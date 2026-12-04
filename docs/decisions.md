@@ -35,6 +35,11 @@ Newest first. Each entry: the decision, why, and what it replaces.
   for calls made from a chat (`OMG_CHAT`, forwarded by `omg` as a header),
   the `paid`/`public` entries' previews: there `--yes` doesn't count and the
   person decides. A UX rule, not a security boundary.
+- **Paid asks in a chat can be answered "Always"; public ones can't.**
+  "Always" allows that entry for the rest of the chat (kept in memory while
+  the engine runs) and answers the chat's other open asks for it, so three
+  images generated in parallel take one click (H9 comparison: 5 asks down to
+  3). Publishing stays one yes per call: it can't be taken back.
 
 - **The desktop shell reaches the engine only through `omg`.** It runs `omg
   open --no-browser` for a signed-in address (which starts the engine) and

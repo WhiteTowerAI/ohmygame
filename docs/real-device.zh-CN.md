@@ -1,6 +1,6 @@
 # 真机验证清单（交给维护者）
 
-两份：[M4 手机和账号](#m4手机和账号)、[M5 干净电脑上安装](#m5干净电脑上安装)。
+三份：[M4 手机和账号](#m4手机和账号)、[M5 干净电脑上安装](#m5干净电脑上安装)、[M6 对话和画布](#m6对话和画布)。
 
 ## M4：手机和账号
 
@@ -115,3 +115,63 @@ rm -rf ~/Desktop/test-game ~/.ohmygame-next
 ### 记下来
 
 同上：哪一步和「应该看到」不一样，写下步骤号、看到了什么、macOS 版本和机型。第 7 步搜不到不算失败，但要写下来。全部通过就在 [计划](plan.zh-CN.md) 里勾上 M5 任务 7。
+
+## M6：对话和画布
+
+M6 任务 10：真手机上和 Agent 对话，真电脑上用画布。Claude 用假 Agent、假旧版守护进程在真浏览器里点过一遍（`experiments/web-flows.ts`），也在临时目录里跑过真 Claude Code、真 Codex（`experiments/H9/compare.ts`）和真旧版画布（`experiments/canvas-smoke.ts`）；这里看真手机上的输入、滚动、确认，和真鼠标拖画布的手感。大约 20 分钟。
+
+需要：本机装好并登录了 Claude Code 或 Codex（用你自己的；对话花的是它们的额度）；一份 OhMyGame 的仓库，装好依赖，给画布生成用。
+
+### 准备
+
+```sh
+cd ~/Git/ohmygame-next && bun install && bun run build:web && bun run build:cli
+alias omg="$PWD/crates/omg/target/release/omg"
+export OMG_HOME="$(mktemp -d)/home"     # 旧版守护进程的数据也在这里面，不碰旧版应用的数据
+omg config set legacy.root ~/Git/ohmygame
+cd "$(mktemp -d)" && omg new chat-test && cd chat-test
+```
+
+### 手机上对话
+
+电脑和手机连同一个 Wi-Fi；`omg pair`，手机扫码，打开 chat-test。
+
+| # | 做什么 | 应该看到 |
+| --- | --- | --- |
+| 1 | 往下滚到「Chat」，点输入框 | 页面不放大；键盘弹出时输入框还看得见 |
+| 2 | 发「把方块改成红色，跑起来看看」 | 文字一段段出来；工具调用折成一行「N steps · …」，点开能看每一步；做完游戏上方的预览是红色 |
+| 3 | 发「给游戏生成一张星空背景图」 | 出一张确认卡片（花钱的），有「No」「Always」「Yes」；点「Yes」后卡片缩成一行灰字，过一会图出现在「Assets」里 |
+| 4 | 发一条长任务，做到一半点发送键（这时是方块） | 停下来，写「Stopped.」 |
+| 5 | 电脑上 `omg chat send "现在几点"`（同一个对话） | 手机上这条消息和回复实时出现 |
+| 6 | 锁屏一分钟再打开 | 对话还在，没有重复或缺字 |
+| 7 | 栏顶点对话标题，切到别的对话再切回 | 两个对话都在，内容对 |
+
+想试另一个 Agent：「New chat」时选 Codex（或 Claude Code），把第 2、3 步再做一遍。
+
+### 电脑上编辑画布
+
+电脑浏览器 `omg open`，进 chat-test，左栏上方切到「Canvas」。
+
+| # | 做什么 | 应该看到 |
+| --- | --- | --- |
+| 8 | 点「+ Image」，在节点下面的框里写提示词，点「Run」 | 节点写「Generating · 0:0x」，大约半分钟后出图；`canvas/boards/` 里那块板的文件有这个提示词 |
+| 9 | 拖动节点、滚轮缩放、点「Fit」 | 跟手，不跳；松手后位置留着（刷新页面还在原处） |
+| 10 | 「+ Text」写一句话，从文字节点右边的点拖到图片节点左边的点 | 出现一条连线；刷新还在 |
+| 11 | 选中文字节点按 Delete | 节点和它的连线一起没了 |
+| 12 | 在右栏对话里说「在画布上加一个敌人的图片节点并生成」 | 先问花钱的确认；节点自己出现在画布上，然后出图，不用刷新 |
+| 13 | 系统设置里切换浅色和深色 | 节点、连线、点状背景在两种模式下都看得清 |
+| 14 | 手机上打开同一个项目的「Canvas」 | 能看、能缩放、能点「Run」；拖不动、连不了线 |
+
+### 收尾
+
+```sh
+omg unpair iPhone
+omg stop
+game="$PWD"; cd ~ && rm -rf "$(dirname "$OMG_HOME")" "$game"
+```
+
+Claude Code 在 `~/.claude/projects/` 下为这个临时文件夹留了一个记录目录（名字里有 `chat-test`），Codex 在 `~/.codex/sessions/` 里留了会话；不想留就删掉这几个。
+
+### 记下来
+
+同上：哪一步和「应该看到」不一样，写下步骤号、看到了什么、手机型号和系统版本、用的是哪个 Agent。全部通过就在 [计划](plan.zh-CN.md) 里勾上 M6 任务 10。

@@ -15,6 +15,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud } from "../test/fakes.ts";
 
@@ -25,6 +26,7 @@ if (!out) {
 }
 mkdirSync(out, { recursive: true });
 const root = path.resolve(import.meta.dirname, "..");
+assertWebBuilt(root);
 const omgBinary = path.join(root, "crates/omg/target/debug/omg");
 const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-flows-"));
 // Fake sign-in service and cloud: pat@example.com signs in with the code 123456.

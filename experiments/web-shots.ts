@@ -12,6 +12,7 @@ import { spawn } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
 
 const [out, ...paths] = process.argv.slice(2);
@@ -20,6 +21,7 @@ if (!out) {
   process.exit(2);
 }
 const root = path.resolve(import.meta.dirname, "..");
+assertWebBuilt(root);
 const omgBinary = path.join(root, "crates/omg/target/debug/omg");
 const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-shots-"));
 const env = { ...process.env, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1" };
