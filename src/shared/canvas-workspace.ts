@@ -14,6 +14,8 @@ export type CanvasSyncScope = "workspace" | "board" | "jobs";
 export interface CanvasOpsEvent { boardId: string; from: string; revision: string; ops: readonly CanvasOp[]; batch?: string }
 export type CanvasBoard = AssetCanvasDocument & { id: string };
 export interface CanvasBoardDetail { board: CanvasBoard; revision: string }
+/** One of a node's versions: what a successful run made. The node's `assetId` is its current one. */
+export interface CanvasNodeVersion { jobId: string; assetId: string; createdAt: string; by?: "agent" }
 export interface CanvasWorkspaceIndex {
   version: 1;
   mainDocumentId?: string;

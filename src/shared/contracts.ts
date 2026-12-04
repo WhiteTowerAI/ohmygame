@@ -1600,6 +1600,8 @@ export interface ToolJob {
   error?: string;
   /** A canvas run: what each source node gave when it started, by node id (see `canvas-chains.ts`). */
   upstream?: Record<string, string>;
+  /** Who started it, when not a person in the app: the agent, through its tools. Older jobs don't say. */
+  by?: "agent";
 }
 
 export type ToolArtifact =

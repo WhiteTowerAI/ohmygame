@@ -4107,6 +4107,12 @@ const zhCN: typeof en = {
     recheckDetail: "重新检查 {{name}}：{{error}}",
     recheck: "重新检查 {{name}}",
     renameNode: "重命名{{label}}",
+    byAgent: "Agent",
+    byAgentHint: "这一版由 Agent 生成",
+    versions: "版本",
+    versionOf: "第 {{index}} 版，共 {{count}} 版",
+    previousVersion: "上一版",
+    nextVersion: "下一版",
   },
   windowControls: {
     minimize: "最小化",

@@ -253,6 +253,8 @@ describe("Markdown design workspace", () => {
       expect((await app.inject({ method: "PUT", url: `${url}/view`, payload: { x: 12, y: -4, zoom: 0.5 } })).statusCode).toBe(204);
       expect((await app.inject(url)).json()).toMatchObject({ revision: board.revision, board: { editorLayout: { viewport: { x: 12, y: -4, zoom: 0.5 } } } });
       expect((await app.inject({ method: "PUT", url: `${base}/boards/missing/view`, payload: { x: 0, y: 0, zoom: 1 } })).statusCode).toBe(404);
+      // Nothing on the board has run yet, so no node has versions.
+      expect((await app.inject(`${url}/versions`)).json()).toEqual({});
     } finally { streaming.abort(); }
   });
   it("keeps imported files beside the project's media and reports file nodes whose file is gone", async () => {
@@ -1090,6 +1092,21 @@ describe("Markdown design workspace", () => {
     expect((await store.cancel(project.id, job.id)).status).toBe("cancelled");
     await vi.waitFor(() => expect(calls).toBe(1));
     await store.start(project.id, boardId, node.id, "generate-image", { prompt: "Garden" }); expect((await waitForJob(store, project.id)).status).toBe("succeeded");
+  });
+  it("lists each node's versions, oldest first, with the agent's runs marked", async () => {
+    const { store, project, boardId, node } = await runtime({ generate: async () => ({ bytes: Buffer.from(`image ${Math.random()}`), mediaType: "image/png" }) });
+    await store.start(project.id, boardId, node.id, "generate-image", { prompt: "Garden" });
+    const first = await waitForJob(store, project.id);
+    await store.start(project.id, boardId, node.id, "generate-image", { prompt: "Garden at night" }, { by: "agent" });
+    const second = await waitForJob(store, project.id);
+    expect([first.by, second.by]).toEqual([undefined, "agent"]);
+    const versions = await store.versions(project.id, boardId);
+    expect(versions).toEqual({ [node.id]: [
+      { jobId: first.id, assetId: first.run!.files[0]!.assetId, createdAt: first.createdAt },
+      { jobId: second.id, assetId: second.run!.files[0]!.assetId, createdAt: second.createdAt, by: "agent" },
+    ] });
+    expect(first.run!.files[0]!.assetId).not.toBe(second.run!.files[0]!.assetId);
+    expect(await store.versions(project.id, "another-board")).toEqual({});
   });
   it("restores interrupted jobs as cancelled without another paid call", async () => {
     let started = false;

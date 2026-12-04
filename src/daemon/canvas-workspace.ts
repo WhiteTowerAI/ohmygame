@@ -8,7 +8,7 @@ import { applyCanvasNodeLayout, canvasNodeLayout, contentNodeSizeIssue, isResiza
 import { lstat, readdir, readFile, rm, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AssetCanvasNode, AssetCanvasNodeLayout, AssetCanvasReference, ModelRef, ProjectState, RunToolRequest, ToolJob, ToolId } from "../shared/contracts.js";
-import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasOpsEvent, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
+import { createCanvasBoard, fitCanvasLayout, isCanvasBoard, isCanvasIndex, CANVAS_INDEX_SCHEMA, CANVAS_BOARD_SCHEMA, CANVAS_LAYOUT_SCHEMA, type CanvasBoard, type CanvasBoardDetail, type CanvasNodeVersion, type CanvasOpsEvent, type CanvasWorkspaceDetail, type CanvasWorkspaceIndex } from "../shared/canvas-workspace.js";
 import { canvasNodeAssetIds } from "../shared/canvas-assets.js";
 import { migrateLegacyAudioNodes } from "../shared/audio-legacy.js";
 import { migrateNodeParams } from "../shared/canvas-node-params.js";
@@ -417,6 +417,8 @@ export interface CanvasPluginRunner {
 const publicJob = ({ recoveryId: _recoveryId, inputRevision: _inputRevision, pluginOutput: _pluginOutput, ...job }: StoredJob): ToolJob => structuredClone(job);
 /** How a reusing generation request was satisfied without starting another paid job. */
 export type CanvasGenerationReuse = "running" | "output";
+/** How a node's run starts: see `CanvasStore.start`. */
+export interface CanvasRunOptions { reads?: string; reuse?: boolean; signal?: AbortSignal; by?: ToolJob["by"] }
 /** The nodes the daemon runs, and the tool each runs as. */
 const NODE_TOOLS = { image: "generate-image", video: "generate-video", "model-3d": "image-to-3d", "animate-3d": "animate-3d", audio: "generate-audio", plugin: "plugin-node" } as const satisfies Partial<Record<AssetCanvasNode["type"], ToolJob["toolId"]>>;
 /** What a run of a node reads from the board: its own data and what each of its sources gives. */
@@ -694,14 +696,30 @@ export class CanvasStore {
         .map((job) => publicJob(mediaJobNotice(job, this.mediaMigrations)));
     });
   }
+  /** Each node's versions on a board: what its successful runs made, oldest first. */
+  async versions(id: string, boardId: string): Promise<Record<string, CanvasNodeVersion[]>> {
+    return withCanvasLock(this.#project(id).workspacePath, async () => {
+      const versions: Record<string, CanvasNodeVersion[]> = {};
+      // Jobs are newest first.
+      for (const job of [...await this.#loadJobs(id)].reverse()) {
+        const assetId = job.run?.files[0]?.assetId, nodeId = job.context?.nodeId;
+        if (job.status !== "succeeded" || job.context?.boardId !== boardId || !nodeId || !assetId) continue;
+        (versions[nodeId] ??= []).push({ jobId: job.id, assetId, createdAt: job.createdAt, ...(job.by ? { by: job.by } : {}) });
+      }
+      return versions;
+    });
+  }
   async job(id: string, jobId: string): Promise<ToolJob | undefined> {
     return withCanvasLock(this.#project(id).workspacePath, async () => {
       const job = (await this.#loadJobs(id)).find((candidate) => candidate.id === jobId);
       return job && publicJob(mediaJobNotice(job, this.mediaMigrations));
     });
   }
-  /** `signal`: the caller stopped waiting, so no run starts once it has; a run already going is followed as usual. */
-  async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, expectedReads?: string, reuse = false, signal?: AbortSignal): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
+  /**
+   * `reads`: what the node read when the request was built; `signal`: the caller stopped waiting, so no run starts
+   * once it has, and a run already going is followed as usual; `by`: who started it, when not a person in the app.
+   */
+  async start(id: string, boardId: string, nodeId: string, toolId: ToolId, input: RunToolRequest, { reads: expectedReads, reuse = false, signal, by }: CanvasRunOptions = {}): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
     const workspace = this.#project(id).workspacePath;
     const read = await this.board(id, boardId), reading = read.board.nodes.find((node) => node.id === nodeId);
     const upstream = reading ? await this.#upstream(id, read.board, reading) : {};
@@ -726,7 +744,7 @@ export class CanvasStore {
       if (reuse && latest?.status === "succeeded" && latest.inputRevision === inputRevision && currentAssetId && latest.run?.files[0]?.assetId === currentAssetId) return { reused: "output" as const, job: await this.#reused(id, latest, upstream) };
       const prepared = structuredClone(resolved);
       const model = "imageModel" in resolved ? resolved.imageModel : "model" in resolved ? resolved.model : undefined;
-      const job: StoredJob = { recoveryId: randomUUID(), inputRevision, id: randomUUID(), toolId, createdAt: new Date().toISOString(), status: "running", title: "prompt" in input ? (input.prompt ?? "Model 3D").slice(0, 200) : "Model 3D", context: { projectId: id, boardId, nodeId }, upstream, ...(model ? { model } : {}) };
+      const job: StoredJob = { recoveryId: randomUUID(), inputRevision, id: randomUUID(), toolId, createdAt: new Date().toISOString(), status: "running", title: "prompt" in input ? (input.prompt ?? "Model 3D").slice(0, 200) : "Model 3D", context: { projectId: id, boardId, nodeId }, upstream, ...(model ? { model } : {}), ...(by ? { by } : {}) };
       if (jobs.filter((job) => job.status === "running").length >= 20) throw new CanvasError("Too many active generation jobs", 409);
       await this.#record(id, jobs, job); return { job, prepared };
     });
@@ -793,7 +811,7 @@ export class CanvasStore {
    * `reads`: the node's settings as the caller placed them; another change since fails the call instead of
    * generating what someone else asked for. `signal` is passed to `start`.
    */
-  async generateNode(id: string, boardId: string, nodeId: string, reuse = false, options: { reads?: string; signal?: AbortSignal } = {}): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
+  async generateNode(id: string, boardId: string, nodeId: string, reuse = false, options: Omit<CanvasRunOptions, "reuse"> = {}): Promise<ToolJob & { reused?: CanvasGenerationReuse }> {
     const project = this.#project(id), { board } = await this.board(id, boardId);
     const node = board.nodes.find((node) => node.id === nodeId);
     if (node?.type === "plugin") return this.#startPlugin(id, boardId, nodeId, reuse);
@@ -813,7 +831,7 @@ export class CanvasStore {
       return linked?.type === "text" ? linked.data.text : linked?.type === "document" ? (await this.read(id, linked.data.documentId))?.document.markdown : undefined;
     });
     const { toolId, request } = await mediaRequest(project.workspacePath, recipe);
-    return this.start(id, boardId, nodeId, toolId, request, revision, reuse, options.signal);
+    return this.start(id, boardId, nodeId, toolId, request, { ...options, reads: revision, reuse });
   }
   /**
    * Runs a node again, then each node after it that makes something, in

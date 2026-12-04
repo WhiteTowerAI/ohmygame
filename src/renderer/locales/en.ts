@@ -4174,6 +4174,12 @@ const en = {
     recheckDetail: "Recheck {{name}}: {{error}}",
     recheck: "Recheck {{name}}",
     renameNode: "Rename {{label}}",
+    byAgent: "Agent",
+    byAgentHint: "The agent made this version",
+    versions: "Versions",
+    versionOf: "Version {{index}} of {{count}}",
+    previousVersion: "Previous version",
+    nextVersion: "Next version",
   },
   windowControls: {
     minimize: "Minimize",

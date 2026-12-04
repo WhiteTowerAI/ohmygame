@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Pencil, RefreshCw, type IconComponent } from "./icons.js";
+import { ChevronLeft, ChevronRight, Pencil, RefreshCw, type IconComponent } from "./icons.js";
 import { t } from "./i18n.js";
 
 export interface CanvasNodeDetails {
@@ -12,6 +12,10 @@ export interface CanvasNodeDetails {
   stale?: { regenerate?: () => void };
   /** Where its run is, when that isn't shown on the node itself: waiting to start, or failed and why. */
   status?: { label: string; detail?: string; tone?: "danger" };
+  /** Its versions, when it has more than one: which one it shows, and how to show another. */
+  versions?: { index: number; count: number; show(index: number): void };
+  /** The agent made the version it shows. */
+  byAgent?: boolean;
 }
 
 /** A missing result leaves the stored title, including an automatic or localized one, untouched. */
@@ -63,8 +67,19 @@ export function CanvasNodeLabel({ icon: Icon, label, details, titleEditor, trail
     <Icon size={14} />
     {details?.rename ? <CanvasNodeRenameInput name={title || label} placeholder={label} onFinish={details.rename} /> : title ? <span title={title}>{title}</span> : titleEditor ?? <span title={label}>{label}</span>}
     {trailing ? <div className="canvas-node-meta">{trailing}</div> : null}
+    {details?.byAgent ? <small className="canvas-node-status is-accent" title={t("canvasNode.byAgentHint")}>{t("canvasNode.byAgent")}</small> : null}
+    {details?.versions ? <CanvasNodeVersions {...details.versions} /> : null}
     {details?.status ? <small className={`canvas-node-status${details.status.tone ? ` is-${details.status.tone}` : ""}`} role="status" title={details.status.detail}>{details.status.label}</small> : null}
     {details?.stale ? <button className="canvas-node-stale nodrag" type="button" disabled={!details.stale.regenerate} title={t("assetCanvas.staleHint")} onClick={details.stale.regenerate}><RefreshCw size="xs" /><span>{t("assetCanvas.stale")}</span></button> : null}
     {details && !details.rename ? <button className="canvas-node-details nodrag" type="button" title={t("common.rename")} aria-label={t("canvasNode.renameNode", { label: title || label })} onClick={details.edit}><Pencil size="xs" /></button> : null}
   </header>;
+}
+
+/** Steps through a node's versions; showing one changes only which file the node points at. */
+function CanvasNodeVersions({ index, count, show }: NonNullable<CanvasNodeDetails["versions"]>) {
+  return <div className="canvas-node-versions nodrag" role="group" aria-label={t("canvasNode.versions")}>
+    <button type="button" aria-label={t("canvasNode.previousVersion")} title={t("canvasNode.previousVersion")} disabled={index === 0} onClick={() => show(index - 1)}><ChevronLeft size="xs" /></button>
+    <small title={t("canvasNode.versionOf", { index: index + 1, count })}>{index + 1}/{count}</small>
+    <button type="button" aria-label={t("canvasNode.nextVersion")} title={t("canvasNode.nextVersion")} disabled={index === count - 1} onClick={() => show(index + 1)}><ChevronRight size="xs" /></button>
+  </div>;
 }
