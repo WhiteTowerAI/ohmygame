@@ -399,11 +399,13 @@ describe("Pi", () => {
   test("a message sent now goes into the turn running, which carries on", async () => {
     const turn = await client.call("chat_send", { text: "work slowly" }, { wait: 0 });
     const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
-    for (let tries = 0; tries < 500; tries++) {
-      const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
-      if (items.some((item) => item.kind === "tool")) break;
+    // `sleep` isn't OhMyGame's, so Pi's extension asks first; then it runs for two seconds.
+    let question: ChatItem | undefined;
+    for (let tries = 0; tries < 500 && !question; tries++) {
+      question = ((await client.run("chat_show")).data as { items: ChatItem[] }).items.find((item) => item.kind === "confirm");
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+    await client.run("chat_answer", { question: question!.id, answer: "yes" });
     const later = client.call("chat_send", { text: "also do this", chat: id }, { wait: 0 });
     const queued = await later;
     expect("job" in queued).toBe(true);
@@ -414,15 +416,21 @@ describe("Pi", () => {
     // Both sends end with the one turn.
     const [a, b] = await Promise.all([client.job((turn as { job: JobState }).job.id, 15_000), client.job((queued as { job: JobState }).job.id, 15_000)]);
     const items = "result" in a ? (a.result.data as Turn).items : [];
-    expect(texts(items)).toEqual(["user:work slowly", "tool:Ran sleep 2", "user:also do this", "agent:You said: also do this"]);
+    expect(texts(items)).toEqual(["user:work slowly", "tool:Ran sleep 2", "confirm:Run sleep 2", "user:also do this", "agent:You said: also do this"]);
     expect("result" in b && texts((b.result.data as Turn).items)).toEqual(texts(items));
     // The model got it after the tool's result.
     expect(model.requests.at(-1)!.messages.slice(-3).map((message) => message.role)).toEqual(["assistant", "tool", "user"]);
   });
 
   test("stopping aborts the turn; a refusal from the model is told in the chat", async () => {
-    const response = await client.call("chat_send", { text: "slow please" }, { wait: 300 });
+    const response = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
     expect("job" in response).toBe(true);
+    // Stopped once the reply has begun, however busy the machine is.
+    for (let tries = 0; tries < 1000; tries++) {
+      const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
+      if (items.some((item) => item.kind === "agent" && item.text)) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     await client.run("chat_stop");
     const done = await client.job((response as { job: JobState }).job.id, 10_000);
     expect("result" in done && withoutUsage(done.result.text)).toMatch(/^Pi: 1\n.*\n {2}— Stopped\.$/s);
@@ -430,6 +438,26 @@ describe("Pi", () => {
     const refused = await client.run("chat_send", { text: "fail please" }).catch((cause: EngineCallError) => cause.body);
     expect(refused).toMatchObject({ code: "failed", message: expect.stringContaining("The fake model refused.") });
     expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
+  });
+
+  test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {
+    mkdirSync(path.join(project, "build"));
+    const asked = await sendAndAsk("run the cleanup");
+    expect(asked.question).toMatchObject({ title: "Run rm -rf build", always: true, step: { action: "command", target: "rm -rf build" } });
+    await client.run("chat_answer", { question: asked.question.id, answer: "always" });
+    expect(await asked.finish()).toBe("  · Ran rm -rf build\n  ? [3] Run rm -rf build: always\nPi: Tool said: (no output)");
+    expect(existsSync(path.join(project, "build"))).toBe(false);
+    // The same command again goes ahead without asking.
+    const again = await send("run it again");
+    expect(again.items.filter((item) => item.kind === "confirm")).toEqual([]);
+
+    const outside = await sendAndAsk("write outside");
+    expect(outside.question).toMatchObject({ title: "Write ../outside.txt", step: { action: "write", target: "../outside.txt" } });
+    await client.run("chat_answer", { question: outside.question.id, answer: "no" });
+    expect(await outside.finish()).toContain("Tool said: The person said no.");
+    expect(existsSync(path.join(temp, "outside.txt"))).toBe(false);
+    // The extension is in Pi's folder, as OhMyGame wrote it.
+    expect(readFileSync(path.join(temp, "home/pi/ohmygame-confirm.mjs"), "utf8")).toMatch(/^\/\/ Written by OhMyGame.*\nexport default function confirmExtension\(pi\)/s);
   });
 
   test("spending from a chat waits for the person there", async () => {

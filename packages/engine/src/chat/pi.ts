@@ -1,11 +1,12 @@
 // Drives Pi for a chat (H9): one `pi --mode rpc` per chat, a JSON command a line on stdin and a response or event
 // a line on stdout (docs/research/pi.zh-CN.md). Pi comes with Next: its settings, models and sessions live in the
 // engine's folder (`<home>/pi`), never in the person's own `~/.pi`, and keys reach it only through its environment.
-// It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call; the
-// confirmation cards come with its extension (M25 task 5).
+// It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call by itself:
+// OhMyGame's extension (`confirmExtension`) asks for the calls Codex would ask about, and they become questions in
+// the chat.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -15,7 +16,7 @@ import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage,
 
 /** Told to Pi on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
-  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the `omg` command for OhMyGame (generating images and sounds, playtesting with `omg play`; see `omg help`). Run the OhMyGame commands that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask. Use `omg` for pictures: `omg gen image` (several at once: run each with `--wait 0`, then `omg job wait <id> <id>…`), `omg image cutout <file> --trim --max-size 256` (transparent, cropped and smaller).";
+  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the `omg` command for OhMyGame (generating images and sounds, playtesting with `omg play`; see `omg help`). Run the OhMyGame commands that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask. Each `omg` command run on its own (no `cd`, `&&`, `;`, pipes or loops around it) runs without the person approving it, and so do your reads and your edits inside the project; every other shell command waits for their approval, so edit files with your edit and write tools rather than sed or scripts. Use `omg` for pictures: `omg gen image` (several at once: run each with `--wait 0`, then `omg job wait <id> <id>…`), `omg image cutout <file> --trim --max-size 256` (transparent, cropped and smaller).";
 /** How long `omg` waits before it hands back a job id. Pi's shell has no time limit of its own. */
 const COMMAND_WAIT_S = 540;
 const STOP_GRACE_MS = 3_000;
@@ -53,6 +54,56 @@ function piEnv(env: Record<string, string>): Record<string, string> {
   const home = env.OMG_HOME ?? process.env.OMG_HOME;
   if (!home) throw new Error("Pi needs the engine's folder (OMG_HOME).");
   return { ...env, PI_CODING_AGENT_DIR: piFolder(home), PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" };
+}
+
+/**
+ * OhMyGame's Pi extension: asks the person about the tool calls Codex asks about in its workspace-write sandbox.
+ * Reads, edits inside the project and a lone `omg` command go ahead; other commands, edits elsewhere and tools that
+ * may change things or reach out (by their annotations) ask, through `ctx.ui.confirm`, which RPC passes to the
+ * driver. The question carries the tool and what it acts on as JSON. It runs inside Pi, written into Pi's folder as
+ * this function's source (so the engine's bundle needs no file of its own): it uses nothing from outside itself.
+ */
+export function confirmExtension(pi: any): void {
+  const READS = ["read", "grep", "find", "ls"];
+  /** `file` relative to `cwd`, without `.` and `..`; an absolute path stays one. */
+  const resolve = (cwd: string, file: string): string => {
+    const parts: string[] = [];
+    for (const part of (file.startsWith("/") ? file : `${cwd}/${file}`).split("/")) {
+      if (part === "..") parts.pop();
+      else if (part && part !== ".") parts.push(part);
+    }
+    return `/${parts.join("/")}`;
+  };
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    const name = String(event.toolName);
+    const input = event.input ?? {};
+    if (READS.includes(name)) return undefined;
+    if (name === "write" || name === "edit") {
+      const cwd = resolve("/", String(ctx.cwd));
+      if (resolve(cwd, String(input.path ?? "")).startsWith(`${cwd}/`)) return undefined;
+    } else if (name === "bash") {
+      // One OhMyGame command on its own: it asks in the chat itself about anything that spends or publishes.
+      if (/^\s*(?:omg|ohmygame)(?:\s+[^;&|<>`$()\\\n]*)?$/.test(String(input.command ?? ""))) return undefined;
+    } else {
+      const hints = pi.getAllTools().find((tool: any) => tool.name === name)?.annotations;
+      const asks = hints?.destructiveHint === true || (!hints?.readOnlyHint && ((hints?.destructiveHint ?? true) || (hints?.openWorldHint ?? true)));
+      if (!asks) return undefined;
+    }
+    const question = { tool: name, ...(typeof input.command === "string" ? { command: input.command } : {}), ...(typeof input.path === "string" ? { path: input.path } : {}) };
+    if (await ctx.ui.confirm("Allow this?", JSON.stringify(question))) return undefined;
+    return { block: true, reason: "The person said no." };
+  });
+}
+
+/** Writes the extension into Pi's folder when it isn't there as it is now; returns its path. */
+function extensionFile(folder: string): string {
+  const file = path.join(folder, "ohmygame-confirm.mjs");
+  const source = `// Written by OhMyGame; it is replaced when OhMyGame changes it.\nexport default ${confirmExtension.toString()};\n`;
+  if (!existsSync(file) || readFileSync(file, "utf8") !== source) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(file, source);
+  }
+  return file;
 }
 
 /** A chat model id as Pi's provider and model: `openai/gpt-5` → `openai`, `gpt-5`. Model ids may have slashes too. */
@@ -167,7 +218,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const env = piEnv(start.env);
       const sessions = path.join(env.PI_CODING_AGENT_DIR!, "sessions");
       const resume = start.resume ? sessionFile(sessions, start.resume, start.cwd) : undefined;
-      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "--append-system-prompt", INSTRUCTIONS];
+      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), "--append-system-prompt", INSTRUCTIONS];
       const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
     },
@@ -184,6 +235,8 @@ class PiSession {
   /** Ids this process gives items: unique in the chat across processes. */
   readonly #prefix = randomBytes(3).toString("hex");
   readonly #tools = new Map<string, { title: string; step: ChatStep }>();
+  /** Questions answered "always" in this process, by tool and what it acts on. */
+  readonly #allowed = new Set<string>();
   readonly #exited: Promise<void>;
   #next = 0;
   #message = 0;
@@ -370,8 +423,9 @@ class PiSession {
         return;
       }
       case "extension_ui_request":
-        // Dialogs need a person; until Pi's confirmations come to the chat (task 5) they get no answer but "cancelled".
-        if (["select", "confirm", "input", "editor"].includes(record.method)) this.#write({ type: "extension_ui_response", id: record.id, cancelled: true });
+        if (record.method === "confirm") return void this.#confirm(record);
+        // Other dialogs (choices, text) need cards of their own; until then they are cancelled.
+        if (["select", "input", "editor"].includes(record.method)) this.#write({ type: "extension_ui_response", id: record.id, cancelled: true });
         return;
       case "agent_settled": {
         this.#busy = false;
@@ -382,6 +436,28 @@ class PiSession {
         return this.#sink.ended(usage);
       }
     }
+  }
+
+  /** A question from Pi: OhMyGame's extension's (a tool call, as JSON) or another extension's (its own words). */
+  async #confirm(record: Message): Promise<void> {
+    let question: Message | undefined;
+    try {
+      question = JSON.parse(String(record.message ?? ""));
+    } catch {
+      question = undefined;
+    }
+    const reply = (confirmed: boolean) => this.#write({ type: "extension_ui_response", id: record.id, confirmed });
+    if (!question || typeof question.tool !== "string") {
+      const answer = await this.#sink.confirm({ title: String(record.title ?? "Allow this?"), ...(record.message ? { detail: String(record.message) } : {}), always: false });
+      return reply(answer !== "no");
+    }
+    const key = `${question.tool}\0${question.command ?? question.path ?? ""}`;
+    if (this.#allowed.has(key)) return reply(true);
+    const { title, step } = describe(question.tool, question, this.#cwd);
+    const asked = title.replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Used /, "Use ");
+    const answer = await this.#sink.confirm({ title: asked, always: true, step });
+    if (answer === "always") this.#allowed.add(key);
+    reply(answer !== "no");
   }
 
   /** A tool call's item id: providers' call ids needn't differ between turns. */

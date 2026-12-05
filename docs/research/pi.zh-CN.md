@@ -60,6 +60,6 @@ Next 不这么做：按 H9 和[决定](../decisions.md)，引擎只转发，Agen
 
 1. Pi 是第三个驱动，子进程 `pi --mode rpc`，不当库嵌进引擎。
 2. 配置目录、会话都在引擎目录里；key 只经环境变量给。
-3. 确认用 OhMyGame 带的一个 Pi 扩展（任务 5），规则照 Codex：只读的不问。
+3. 确认用 OhMyGame 带的一个 Pi 扩展（任务 5），规则照 Codex：只读的不问。任务 5 做了：读、项目里的改动、单独一条 `omg` 不问，别的命令、项目外的改动、注解没说只读的工具都问；扩展是 `chat/pi.ts` 里 `confirmExtension` 的源码，启动时写进 `<home>/pi/ohmygame-confirm.mjs`，用 `-e` 带上。
 4. `/` 菜单只列 `get_commands` 给的。
 5. 用 1.8.0 起步，任务 4 用真 Pi 在临时目录里把上面每一行实测一遍，对不上的回来改这里。

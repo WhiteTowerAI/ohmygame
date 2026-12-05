@@ -296,6 +296,8 @@ export interface FakeModel {
  *   edit the notes    writes notes.txt with its `write` tool, then says "Wrote it."
  *   work slowly       runs `sleep 2`, then answers the last message as below
  *   spend some money  runs `omg test slow 10`, then says what it printed
+ *   run the cleanup, run it again   runs `rm -rf build`, then says what the tool said
+ *   write outside     writes ../outside.txt, then says what the tool said
  *   slow please       writes a line every 50 ms, up to 200, until the request is dropped
  *   fail please       refuses with a 400
  *   <request>…call it X  (naming a project) answers {"name":"X"}
@@ -338,6 +340,8 @@ export async function fakeModel(): Promise<FakeModel> {
     if (text.includes("look at these")) return say(`You said: ${text} (pictures: ${parts.filter((part) => part.type === "image_url").length})`);
     if (text.includes("edit the notes")) return afterTool ? say("Wrote it.") : call("write", { path: "notes.txt", content: "hi\n" });
     if (text.includes("work slowly") && !afterTool) return call("bash", { command: "sleep 2" });
+    if (text.includes("run the cleanup") || text.includes("run it again")) return afterTool ? say(`Tool said: ${toolOutput}`) : call("bash", { command: "rm -rf build" });
+    if (text.includes("write outside")) return afterTool ? say(`Tool said: ${toolOutput}`) : call("write", { path: "../outside.txt", content: "x\n" });
     if (text.includes("spend some money")) return afterTool ? say(`omg said: ${toolOutput.trim().split("\n").at(-1)}`) : call("bash", { command: "omg test slow 10" });
     if (text.includes("slow please")) {
       let line = 0;

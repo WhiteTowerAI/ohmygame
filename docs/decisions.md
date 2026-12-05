@@ -137,6 +137,16 @@ Newest first. Each entry: the decision, why, and what it replaces.
   started); otherwise the chat starts Pi over, as Codex does with a lost
   thread. Pi's extensions aren't turned off (`-ne`): its folder is Next's,
   so only Next's own are there. `OMG_PI` points at another `pi`.
+- **Pi asks what Codex would ask, through OhMyGame's extension (M25 task
+  5).** Pi has no approvals of its own. `confirmExtension` (`chat/pi.ts`)
+  lets reads, edits inside the project and one `omg` command on its own go
+  ahead, and asks about every other command, edits elsewhere and other tools
+  unless their annotations say they only read. The question goes out as
+  `ctx.ui.confirm` with the tool and its target as JSON; the driver words it
+  as a card like Claude Code's ("Run rm -rf build") and keeps "always" for
+  the same tool and target while the process runs. The extension is the
+  function's own source, written into Pi's folder on start, so the bundled
+  engine carries no extra file.
 - **"Send now" steers when the agent can (`steer`, `steers`).** A queued
   message sent now goes into the running turn, read after the agent's
   current step, instead of stopping it; both sends end with that turn.
