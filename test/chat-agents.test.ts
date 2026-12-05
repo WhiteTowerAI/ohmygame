@@ -9,7 +9,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piDriver, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
+import { claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
+import { codexLimits } from "../packages/engine/src/chat/codex.ts";
 import type { ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
 
@@ -736,6 +737,19 @@ describe("Pi", () => {
     const failed = await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body);
     expect(failed).toMatchObject({ code: "failed", message: expect.stringMatching(/^Could not run Pi \(.*no-pi\): .*Set OMG_PI/) });
   });
+});
+
+test("usage limits read as OhMyGame reads them: Claude Code's windows and Codex's buckets", () => {
+  expect(claudeLimits({ unifiedWindows: { five_hour: { utilization: 1.2, resetsAt: 1800000000 }, seven_day: { utilization: 0.4 } } })).toEqual([
+    { id: "claude/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 },
+    { id: "claude/seven_day", usedPercent: 40, windowMinutes: 10080 },
+  ]);
+  expect(claudeLimits({ rateLimitType: "five_hour", utilization: 1, resetsAt: 1800000000 })).toEqual([{ id: "claude/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 }]);
+  expect(claudeLimits({ status: "allowed" })).toEqual([]);
+  expect(codexLimits({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: { usedPercent: 12 } } })).toEqual([
+    { id: "codex/primary", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 },
+    { id: "codex/secondary", usedPercent: 12 },
+  ]);
 });
 
 test("a Claude Code command over several lines is named on one line", () => {

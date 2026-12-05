@@ -478,6 +478,42 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   step("Chat: a message edited goes again from there, its later file changes put back and what came after folded; Send again from here does it as it was; Branch starts a new chat with the conversation (light, dark, phone)");
 
+  // /later sets a message to go later, listed above the box; Edit puts the command back, Remove takes it out.
+  await page.fill(field, "/later");
+  await page.waitForSelector("#chat-commands [role=option]:has-text('/later')");
+  await page.press(field, "Enter");
+  if ((await page.inputValue(field)) !== "/later ") throw new Error("Picking /later didn't put the command in the box");
+  await page.fill(field, "/later soon check the build");
+  await page.press(field, "Enter");
+  await page.waitForSelector(".composer-notice:has-text('Add a time after /later')");
+  await page.fill(field, "/later 2h check the build");
+  await page.press(field, "Enter");
+  const scheduled = page.locator(".message-queue[aria-label='Scheduled messages'] .message-queue-row:has-text('check the build')");
+  await scheduled.waitFor();
+  if ((await page.inputValue(field)) !== "") throw new Error("The box kept the scheduled message");
+  await page.screenshot({ path: path.join(out, "chat-later.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await scheduled.hover();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "chat-later-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('text="Chat" >> visible=true');
+  await page.waitForSelector(".message-queue-row:has-text('check the build') >> visible=true");
+  await page.screenshot({ path: path.join(out, "chat-later-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await scheduled.hover();
+  await scheduled.locator("button[aria-label='Edit scheduled message']").click();
+  await scheduled.waitFor({ state: "detached" });
+  if (!/^\/later 1[12]\dm check the build$/.test(await page.inputValue(field))) throw new Error(`Edit put back ${await page.inputValue(field)}`);
+  await page.press(field, "Enter");
+  await scheduled.waitFor();
+  await scheduled.hover();
+  await scheduled.locator("button[aria-label='Remove scheduled message']").click();
+  await scheduled.waitFor({ state: "detached" });
+  if (omg(["chat", "show"], path.join(work, "second")).includes("Later [")) throw new Error("A removed scheduled message is still set");
+  step("Chat: /later sets a message to go later, listed above the box (light, dark, phone); a time it can't read is said; Edit puts the command back, Remove takes it out");
+
   // Tuning: the game's own (Phaser) has no tuning file; the agent is asked for one, which the flow then writes as an
   // agent would, and the panel moves the running game.
   const tuned = path.join(work, "second");

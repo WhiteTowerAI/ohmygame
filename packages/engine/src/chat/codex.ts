@@ -10,7 +10,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -390,6 +390,8 @@ class CodexSession {
       case "item/started":
       case "item/completed":
         return this.#item(params.item ?? {}, message.method === "item/completed");
+      case "account/rateLimits/updated":
+        return this.#sink.limits?.(codexLimits(params));
       case "thread/tokenUsage/updated": {
         const total = codexUsage(params.tokenUsage?.total);
         const last = codexUsage(params.tokenUsage?.last);
@@ -456,4 +458,17 @@ class CodexSession {
         this.#write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
     }
   }
+}
+
+/** The account's usage windows from `account/rateLimits/updated` (as OhMyGame reads them): each bucket's primary and secondary. */
+export function codexLimits(value: Message): AgentLimit[] {
+  const buckets: Message = value?.rateLimitsByLimitId && typeof value.rateLimitsByLimitId === "object" ? value.rateLimitsByLimitId : { codex: value?.rateLimits };
+  const limits: AgentLimit[] = [];
+  for (const [bucket, windows] of Object.entries(buckets))
+    for (const name of ["primary", "secondary"]) {
+      const window = (windows as Message | undefined)?.[name];
+      if (typeof window?.usedPercent !== "number") continue;
+      limits.push({ id: `${bucket}/${name}`, usedPercent: Math.max(0, Math.min(100, window.usedPercent)), ...(typeof window.windowDurationMins === "number" ? { windowMinutes: window.windowDurationMins } : {}), ...(typeof window.resetsAt === "number" ? { resetsAt: window.resetsAt } : {}) });
+    }
+  return limits;
 }

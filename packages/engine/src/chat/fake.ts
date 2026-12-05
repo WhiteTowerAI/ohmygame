@@ -8,6 +8,7 @@
 //   write <file> <text>  writes the file in the project (once per message; \\n and \\0 in the text are a newline and a NUL); delete <file> removes it
 //   count  reports what the turn spent: 12,000 tokens in (10,000 from cache) and 340 out
 //   (Save as a Skill)  writes .agents/skills/level-tips/SKILL.md and says so
+//   exhausted  stops at a usage limit that resets in an hour, as Claude Code and Codex report one
 //   recall  says the messages its session has (their first lines), and whether it was told what was said before
 // Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large; its `/` commands: /wave and /compact
@@ -97,6 +98,10 @@ export const fakeDriver: AgentDriver = {
       }
       const remove = /\bdelete (\S+)/.exec(text);
       if (remove) rmSync(path.join(options.cwd, remove[1]!), { force: true });
+      if (text.includes("exhausted")) {
+        sink.limits?.([{ id: "fake/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }]);
+        return sink.ended({ error: "You've hit your usage limit." });
+      }
       if (text.includes("recall")) {
         sink.text(id, `I remember: ${history.map((each) => each.text.split("\n")[0]).join(" | ")}${text.includes("This chat went back") ? " (told what was said)" : ""}`);
         return sink.ended({});

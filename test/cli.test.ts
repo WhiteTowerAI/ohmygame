@@ -881,6 +881,13 @@ describe("with the engine", () => {
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").slice(1, 4)).toEqual([expect.stringContaining("↺ Went back to before [1]"), "You: recall this", "Fake agent: I remember: recall this"]);
     expect(run({ home, cwd: game }, ["chat", "branch"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Started chat [a-z0-9]+: use a tool \(branch\)$/) });
+    // A message for later is listed with the chat, and taken out by its id.
+    const later = run({ home, cwd: game }, ["chat", "later", "2h", "check the build"]);
+    expect(later).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Later \[l[0-9a-f]+\] at .+: check the build \(omg chat unschedule (l[0-9a-f]+) takes it out\)$/) });
+    const laterId = /unschedule (l[0-9a-f]+)/.exec(later.stdout)![1]!;
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toContain(`Later [${laterId}] at `);
+    expect(run({ home, cwd: game }, ["chat", "unschedule", laterId]).stdout).toBe(`Took out ${laterId}: check the build`);
+    expect(run({ home, cwd: game }, ["chat", "later", "soon"])).toMatchObject({ code: 2, stderr: expect.stringContaining("isn't a time to send at") });
   });
 
   test("a project made with --auto-name takes the name its first chat message gives", () => {

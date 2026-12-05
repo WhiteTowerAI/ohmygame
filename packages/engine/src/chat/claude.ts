@@ -11,7 +11,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -418,6 +418,8 @@ class ClaudeSession {
           }
         return;
       }
+      case "rate_limit_event":
+        return this.#sink.limits?.(claudeLimits(message.rate_limit_info));
       case "control_request":
         void this.#answer(message);
         return;
@@ -451,4 +453,18 @@ class ClaudeSession {
     if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
     reply({ behavior: "allow", updatedInput: input, ...(answer === "always" ? { updatedPermissions: suggestions } : {}) });
   }
+}
+
+const CLAUDE_WINDOWS: Record<string, number> = { five_hour: 300, seven_day: 7 * 24 * 60 };
+
+/**
+ * Claude Code's subscription windows from a `rate_limit_event` (as OhMyGame reads them): every window it tracks when
+ * it reports them, else the one limiting now. Utilization is a fraction, and may pass 1.
+ */
+export function claudeLimits(info: Message | undefined): AgentLimit[] {
+  const limit = (name: string, utilization: unknown, resetsAt: unknown): AgentLimit[] =>
+    typeof utilization === "number" && CLAUDE_WINDOWS[name] ? [{ id: `claude/${name}`, usedPercent: Math.max(0, Math.min(100, utilization * 100)), windowMinutes: CLAUDE_WINDOWS[name], ...(typeof resetsAt === "number" ? { resetsAt } : {}) }] : [];
+  const windows: Message | undefined = info?.unifiedWindows;
+  const tracked = Object.keys(CLAUDE_WINDOWS).flatMap((name) => limit(name, windows?.[name]?.utilization, windows?.[name]?.resetsAt));
+  return tracked.length ? tracked : limit(String(info?.rateLimitType), info?.utilization, info?.resetsAt);
 }

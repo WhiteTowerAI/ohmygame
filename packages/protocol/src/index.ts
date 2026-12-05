@@ -123,6 +123,7 @@ export const EVENT_TYPES = [
   "chat.item",
   "chat.delta",
   "chat.queue",
+  "chat.later",
   "canvas.changed",
   "preview.changed",
   "preview.tuning",
@@ -270,6 +271,23 @@ export interface ChatItemEvent {
   item: ChatItem;
 }
 /** `chat.queue`'s data: the chat's queue as it is now. */
+/**
+ * A message set to go later (`chat_later`): `l…` ids. `missed`: it came due while the engine was stopped, and waits for
+ * the person to send or remove it. `afterLimit`: set for when the agent's usage limit resets.
+ */
+export interface ChatLater {
+  id: string;
+  text: string;
+  at: string;
+  missed?: boolean;
+  afterLimit?: boolean;
+}
+/** `chat.later`'s data: the chat's scheduled messages as they are now. */
+export interface ChatLaterEvent {
+  chat: string;
+  project: string;
+  later: ChatLater[];
+}
 export interface ChatQueueEvent {
   chat: string;
   project: string;

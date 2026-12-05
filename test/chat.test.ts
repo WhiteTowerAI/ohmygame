@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import { chatModule, fakeDriver, previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
+import { laterTime } from "../packages/engine/src/chat/later.ts";
 import type { ChatItem, ChatSummary, EngineEvent, JobState } from "../packages/protocol/src/index.ts";
 
 let temp: string;
@@ -14,7 +15,7 @@ let engine: RunningEngine;
 let client: EngineClient;
 
 async function start(idleMs = 60_000) {
-  engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), previewModule(), chatModule({ drivers: { fake: fakeDriver }, idleMs })] });
+  engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), previewModule(), chatModule({ drivers: { fake: fakeDriver }, idleMs, laterTickMs: 50 })] });
   client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
 }
 
@@ -327,6 +328,57 @@ describe("chats", () => {
     await start();
     const told = (await client.run("chat_edit", { item: "3", text: "recall told", chat: branched.chat.id })).data as Turn;
     expect(texts(told.items).at(-1)).toBe("agent:I remember: recall told (told what was said)");
+  });
+
+  test("a message set for later goes when due, waits as missed when the engine was stopped, and can be taken out", async () => {
+    type Later = { id: string; text: string; at: string; missed?: boolean; afterLimit?: boolean };
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const shown = async () => (await client.run("chat_show")).data as { items: ChatItem[]; later: Later[] };
+    await send("hello");
+    const set = await client.run("chat_later", { when: "1s", text: "later on" });
+    expect(set.text).toMatch(/^Later \[l[0-9a-f]+\] at \d{4}-\d\d-\d\d \d\d:\d\d: later on \(omg chat unschedule l[0-9a-f]+ takes it out\)$/);
+    expect((await client.run("chat_show")).text).toContain(`Later [${(set.data as { later: Later }).later.id}] at `);
+    for (let tries = 0; tries < 100 && !texts((await shown()).items).includes("agent:You said: later on"); tries++) await sleep(50);
+    expect(texts((await shown()).items).slice(-2)).toEqual(["user:later on", "agent:You said: later on"]);
+    expect((await shown()).later).toEqual([]);
+
+    // Without words it asks to carry on; taken out, it doesn't go.
+    const out = ((await client.run("chat_later", { when: "2h" })).data as { later: Later }).later;
+    expect(out).toMatchObject({ text: "Continue where you left off." });
+    expect(Date.parse(out.at) - Date.now()).toBeGreaterThan(2 * 3600_000 - 5000);
+    await client.run("chat_unschedule", { id: out.id });
+    expect((await shown()).later).toEqual([]);
+    expect(await failure(client.run("chat_unschedule", { id: out.id }))).toMatchObject({ code: "not_found" });
+
+    // Due while the engine was stopped: missed, and not sent by itself.
+    const away = ((await client.run("chat_later", { when: "1s", text: "while away" })).data as { later: Later }).later;
+    await engine.close();
+    await sleep(1200);
+    await start();
+    expect((await shown()).later).toEqual([{ ...away, missed: true }]);
+    expect((await client.run("chat_show")).text).toContain(`Later [${away.id}] missed, was due`);
+    await sleep(200);
+    expect(texts((await shown()).items)).not.toContain("user:while away");
+
+    // Once the usage limit resets: only when the agent said it is at one.
+    expect(await failure(client.run("chat_later", { when: "limit" }))).toMatchObject({ code: "invalid_input", message: expect.stringContaining("hasn't said it is at a usage limit") });
+    expect(await failure(client.run("chat_later", { when: "soon" }))).toMatchObject({ code: "invalid_input" });
+    await client.run("chat_send", { text: "exhausted" }).catch(() => undefined);
+    const limited = ((await client.run("chat_later", { when: "limit" })).data as { later: Later }).later;
+    expect(limited).toMatchObject({ afterLimit: true, text: "Continue where you left off." });
+    expect(Date.parse(limited.at) - Date.now()).toBeGreaterThan(3600_000);
+    expect(Date.parse(limited.at) - Date.now()).toBeLessThan(3600_000 + 60_000);
+  });
+
+  test("a time to send at: a duration (a plain number is hours), or a clock time's next turn", () => {
+    const now = new Date(2026, 11, 6, 1, 0).getTime();
+    const none = () => undefined;
+    expect(laterTime("02:30", now, none).at).toBe(new Date(2026, 11, 6, 2, 30).getTime());
+    expect(laterTime("00:30", now, none).at).toBe(new Date(2026, 11, 7, 0, 30).getTime());
+    expect(laterTime("1.5", now, none).at).toBe(now + 90 * 60_000);
+    expect(laterTime("30m", now, none).at).toBe(now + 30 * 60_000);
+    expect(laterTime("1d", now, none).at).toBe(now + 24 * 3600_000);
+    for (const wrong of ["0m", "400d", "25:00", "tomorrow"]) expect(() => laterTime(wrong, now, none)).toThrow(/isn't a time to send at/);
   });
 
   test("chats outlive the engine; the record skips a line cut short", async () => {

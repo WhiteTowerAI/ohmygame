@@ -24,10 +24,20 @@ export interface DriverSink {
   tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
   /** Needs a person's yes; resolves with the answer, or "no" if the turn is stopped first. */
   confirm(request: { title: string; detail?: string; always: boolean; step?: ChatStep }): Promise<ChatAnswer>;
+  /** Optional: the account's usage limits as the agent reported them; each by `id`, replacing what it said before. */
+  limits?(limits: AgentLimit[]): void;
   /** The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said what it spent. */
   ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage }): void;
   /** The process is gone; `error` when it wasn't asked to go. */
   exited(error?: string): void;
+}
+
+/** One window of an agent's usage limit: how much is used, how long it is, and when it resets (Unix seconds). */
+export interface AgentLimit {
+  id: string;
+  usedPercent: number;
+  windowMinutes?: number;
+  resetsAt?: number;
 }
 
 /** The person's message, as a driver gets it. */

@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatCommand, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -21,7 +21,8 @@ import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
 import { unified } from "../line-diff.ts";
-import { type AgentDriver, type AgentInstall, type DriverSession, IMAGE_TYPES } from "./driver.ts";
+import { type AgentDriver, type AgentInstall, type AgentLimit, type DriverSession, IMAGE_TYPES } from "./driver.ts";
+import { CONTINUE, LIMIT_MARGIN_MS, Later, laterTime } from "./later.ts";
 import { readBoard, readIndex } from "../canvas/store.ts";
 import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
 
@@ -42,6 +43,8 @@ export interface ChatOptions {
   /** The agents chats can use, by name; the first is the default. */
   drivers: Record<string, AgentDriver>;
   idleMs?: number;
+  /** How often scheduled messages are looked at; 30 s. */
+  laterTickMs?: number;
 }
 
 /** A message waiting for the turn to end; `release` lets it go (true) or takes it out (false). */
@@ -131,6 +134,8 @@ export class Chats {
   readonly #names = new Map<string, string>();
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
+  /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
+  readonly #limits = new Map<string, AgentLimit[]>();
   readonly #unwatch: () => void;
 
   constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
@@ -197,6 +202,16 @@ export class Chats {
     const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
     this.#chats.set(key(project, id), chat);
     return chat;
+  }
+
+  /**
+   * When `agent`'s usage limit resets, with a margin, while it is at one: the latest reset of the windows it reported
+   * full. Undefined when none is.
+   */
+  limitAt(agent: string): number | undefined {
+    const now = Date.now();
+    const resets = (this.#limits.get(agent) ?? []).filter((limit) => limit.usedPercent >= 100 && limit.resetsAt !== undefined && limit.resetsAt * 1000 > now).map((limit) => limit.resetsAt! * 1000);
+    return resets.length ? Math.max(...resets) + LIMIT_MARGIN_MS : undefined;
   }
 
   /** The agent's models, asked once in a while: listing starts the agent's program. */
@@ -700,6 +715,10 @@ export class Chats {
         mark: (mark) => {
           if (live() && chat.turn) chat.turn.mark = mark;
         },
+        limits: (limits) => {
+          const known = (this.#limits.get(chat.meta.agent) ?? []).filter((limit) => !limits.some((each) => each.id === limit.id));
+          this.#limits.set(chat.meta.agent, [...known, ...limits]);
+        },
         text: (item, delta) => {
           if (!live()) return;
           const id = ours(item);
@@ -904,6 +923,11 @@ async function canvasContext(root: string, board: string, selected: string[]): P
   };
 }
 
+/** "Later [l1a2b3c] at 2026-12-06 03:00: Continue…", or missed. */
+function describeLater(item: ChatLater): string {
+  return `Later [${item.id}] ${item.missed ? "missed, was due" : "at"} ${localTime(item.at)}${item.afterLimit ? " (when the usage limit resets)" : ""}: ${oneLine(item.text, TITLE_LENGTH)}`;
+}
+
 function queuedOf({ id, text, images, at }: ChatQueued): ChatQueued {
   return { id, text, ...(images ? { images } : {}), at };
 }
@@ -1054,6 +1078,29 @@ export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
     const chats = new Chats(options, context);
     context.onRelease((root) => chats.release(root));
+    const later = new Later(
+      context.home,
+      {
+        due(item) {
+          let chat: Chat | undefined;
+          try {
+            chat = chats.find(item.project, item.chat);
+          } catch (cause) {
+            return context.log(`scheduled message ${item.id} not sent: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+          if (!chat) return;
+          // Waits in the queue when the agent is busy, as a message the person sends does.
+          void chats.send(chat, { text: item.text }, () => {}, new AbortController().signal).catch((cause: unknown) => context.log(`scheduled message ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+        },
+        changed(project, chat) {
+          context.publish("chat.later", { chat, project, later: later.list(project, chat) } satisfies ChatLaterEvent);
+        },
+        activity: () => context.activity(),
+        log: (message) => context.log(message),
+      },
+      options.laterTickMs,
+    );
+    later.start();
     // omg doctor: which agents are here, asked fresh as the chat page does.
     context.check(() => {
       const agents = Object.entries(options.drivers).map(([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true }));
@@ -1279,6 +1326,45 @@ export function chatModule(options: ChatOptions): EngineModule {
         },
       }),
       defineEntry({
+        name: "chat_later",
+        command: ["chat", "later"],
+        summary: "Send a message to a chat later: at a time, or once the agent's usage limit resets",
+        description:
+          "when: 30m, 2h, 1d (a plain number is hours) or 02:30 (its next time on this computer's clock), or limit: once the usage limit the agent reported resets. The engine keeps running while messages wait. One that comes due while the engine is stopped isn't sent by itself: `omg chat show` lists it as missed, to send or take out (`omg chat unschedule`). Without text it says to continue where it left off.",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["when", "text"],
+        input: Type.Object({
+          when: Type.String({ minLength: 1, maxLength: 20, description: "30m, 2h, 1d, 02:30, or limit" }),
+          text: Type.Optional(Type.String({ minLength: 1, description: "The message; to continue where it left off by default" })),
+          chat: chatInput,
+          agent: agentInput,
+        }),
+        async run(input, call) {
+          const root = await project(call.cwd);
+          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent);
+          const { at, afterLimit } = laterTime(input.when, Date.now(), () => chats.limitAt(chat.meta.agent));
+          const item = later.add(chat.project, chat.meta.id, input.text?.trim() || CONTINUE, at, afterLimit);
+          return { text: `${describeLater(item)} (omg chat unschedule ${item.id} takes it out)`, data: { later: item, chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_unschedule",
+        command: ["chat", "unschedule"],
+        summary: "Take out a message set to go later",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["id"],
+        input: Type.Object({ id: Type.String({ pattern: "^l[0-9a-f]+$", description: "The scheduled message, as `omg chat show` lists it (l…)" }), chat: chatInput }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const gone = later.remove(chat.project, chat.meta.id, input.id);
+          return { text: `Took out ${gone.id}: ${oneLine(gone.text, TITLE_LENGTH)}`, data: { later: gone } };
+        },
+      }),
+      defineEntry({
         name: "chat_unqueue",
         command: ["chat", "unqueue"],
         summary: "Take a queued message out before it is sent",
@@ -1421,11 +1507,17 @@ export function chatModule(options: ChatOptions): EngineModule {
           const folded = foldedItems(items);
           const usage = chatUsage(items);
           const queued = chat.queue.map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
-          const foot = [...queued, ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
-          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, agent)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], ...(usage ? { usage } : {}) } };
+          const scheduled = later.list(chat.project, chat.meta.id);
+          const foot = [...queued, ...scheduled.map(describeLater), ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
+          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, agent)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}) } };
         },
       }),
     );
-    return { stop: () => chats.close() };
+    return {
+      stop: () => {
+        later.stop();
+        return chats.close();
+      },
+    };
   };
 }

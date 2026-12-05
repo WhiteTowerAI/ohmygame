@@ -2,13 +2,13 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import type { ChatAnswer, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
+import type { ChatAnswer, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { ago, fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -70,6 +70,8 @@ export function useChat(client: EngineClient, root: string) {
   const [status, setStatus] = useState<ChatStatus>("off");
   /** Messages waiting for the agent's turn to end. */
   const [queued, setQueued] = useState<ChatQueued[]>([]);
+  /** Messages set to go later (`/later`). */
+  const [later, setLater] = useState<ChatLater[]>([]);
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);
@@ -104,17 +106,19 @@ export function useChat(client: EngineClient, root: string) {
     setItems([]);
     setStatus("off");
     setQueued([]);
+    setLater([]);
     if (!current) return;
     let stopped = false;
     void client
       .run("chat_show", { chat: current })
       .then((result) => {
         if (stopped) return;
-        const data = result.data as { chat: ChatSummary; items: ChatItem[] };
+        const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
         // Events seen before (or while) reading may repeat what it says; items replace by id, text by offset.
         setItems((seen) => merge(data.items, seen));
         setStatus(data.chat.status);
         setQueued(data.chat.queued ?? []);
+        setLater(data.later ?? []);
       })
       .catch(fail);
     return () => {
@@ -126,8 +130,12 @@ export function useChat(client: EngineClient, root: string) {
     () =>
       onEvents((event) => {
         if (!event.type.startsWith("chat.")) return;
-        const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent;
+        const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent | ChatLaterEvent;
         if (data.project !== root) return;
+        if (event.type === "chat.later") {
+          if (data.chat === currentRef.current) setLater((data as ChatLaterEvent).later);
+          return;
+        }
         if (event.type === "chat.queue") {
           if (data.chat === currentRef.current) setQueued((data as ChatQueueEvent).queued);
           return;
@@ -186,15 +194,18 @@ export function useChat(client: EngineClient, root: string) {
    * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
    * `elements`: what was picked in the game. `skill`: save what the chat worked out as a Skill.
    */
+  /** The chat shown, or a new one made for the first message. */
+  const ensureChat = async (): Promise<string> => {
+    if (current) return current;
+    const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}) })).data as ChatSummary;
+    setChats((list) => [started, ...(list ?? [])]);
+    setCurrent(started.id);
+    return started.id;
+  };
   const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false) => {
     setFailed(undefined);
     try {
-      let id = current;
-      if (!id) {
-        const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}) })).data as ChatSummary;
-        setChats((list) => [started, ...(list ?? [])]);
-        setCurrent((id = started.id));
-      }
+      const id = await ensureChat();
       // A model changed in the menu goes with the message; the chat keeps it for the next ones.
       const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
       // Its reply comes through the event stream; the job runs until the turn ends.
@@ -236,6 +247,14 @@ export function useChat(client: EngineClient, root: string) {
     send,
     stop: () => void client.run("chat_stop", { chat: current }).catch(fail),
     queued,
+    later,
+    /** Sets a message to go later (`omg chat later`): `when` is 30m, 2h, 1d, 02:30 or limit. Rejects when it can't. */
+    schedule: async (when: string, text?: string) => {
+      setFailed(undefined);
+      const id = await ensureChat();
+      await client.run("chat_later", { when, chat: id, ...(text ? { text } : {}) });
+    },
+    unschedule: (id: string) => client.run("chat_unschedule", { id, chat: current }).then(() => undefined, fail),
     unqueue: (id: string) => client.run("chat_unqueue", { id, chat: current }).then(() => undefined, fail),
     /** Stops the turn; the message goes next. */
     sendNow: (id: string) => void client.run("chat_send_now", { id, chat: current }).catch(fail),
@@ -1134,6 +1153,22 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
     const message = text.trim() || (savingSkill ? SAVE_SKILL_TEXT : "");
     // While the agent works the message waits in the chat's queue, above the box.
     if (!message || sending) return;
+    // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
+    const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
+    if (later) {
+      if (!later[1]) return setNotice(t("chat.laterInvalid"));
+      if (pictures.length || carried || picks?.list.length || savingSkill) return setNotice(t("chat.laterTextOnly"));
+      setSending(true);
+      try {
+        await state.schedule(later[1], later[2]?.trim() || undefined);
+        setText("");
+        setNotice(undefined);
+      } catch (cause) {
+        setNotice(cause instanceof EngineCallError && cause.body.code === "invalid_input" ? t(later[1].toLowerCase() === "limit" ? "chat.laterNoLimit" : "chat.laterInvalid") : cause instanceof Error ? cause.message : String(cause));
+      }
+      setSending(false);
+      return;
+    }
     setSending(true);
     try {
       const elements = picks?.list ?? [];
@@ -1150,10 +1185,11 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
     setSending(false);
   };
   const pick = (item: MenuCommand) => {
-    if (item.builtin) {
+    if (item.builtin === "skill") {
       setSavingSkill(true);
       setText("");
-    } else setText(`/${item.name} `);
+    } else if (item.builtin === "later") setText("/later ");
+    else setText(`/${item.name} `);
     field.current?.focus();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1198,6 +1234,17 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
 
   return (
     <div className="composer">
+      <ScheduledMessages
+        items={state.later}
+        onEdit={(item) => {
+          // Back into the box as the command that sets it again (a missed one as plain text), as OhMyGame's.
+          void state.unschedule(item.id).then(() => {
+            setText(item.missed ? item.text : `/later ${Math.max(1, Math.ceil((Date.parse(item.at) - Date.now()) / 60_000))}m ${item.text}`);
+            field.current?.focus();
+          });
+        }}
+        onRemove={(id) => void state.unschedule(id)}
+      />
       <MessageQueue
         items={state.queued}
         steers={Boolean(state.agents.find((candidate) => candidate.name === state.agent)?.steers)}
@@ -1325,7 +1372,8 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
 const SAVE_SKILL_TEXT = "Save this as a Skill.";
 
 /** A row of the / menu: one of the agent's commands, or Next's own (Save as Skill). */
-type MenuCommand = ChatCommand & { builtin?: boolean };
+/** Next's own entries: Save as Skill, Send later. */
+type MenuCommand = ChatCommand & { builtin?: "skill" | "later" };
 
 function useSlashMenu(text: string, state: ChatState) {
   const typed = /^\/(\S*)$/.exec(text);
@@ -1339,7 +1387,12 @@ function useSlashMenu(text: string, state: ChatState) {
   useEffect(() => setSelected(0), [query]);
   const known = Array.isArray(state.commands) ? state.commands : [];
   // Next's own first: Save as Skill, found by its name in either language.
-  const own: MenuCommand[] = [{ name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: true }].filter((command) => !query || `${command.name} save skill`.toLowerCase().includes(query));
+  const own: MenuCommand[] = [
+    { name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: "skill" as const, words: "save skill" },
+    { name: "later", description: t("chat.laterCommand"), builtin: "later" as const, words: "later schedule" },
+  ]
+    .filter((command) => !query || `${command.name} ${command.words}`.toLowerCase().includes(query))
+    .map(({ words: _words, ...command }) => command);
   const theirs = known.filter((command) => command.name.toLowerCase().includes(query)).sort((a, b) => Number(!a.name.toLowerCase().startsWith(query)) - Number(!b.name.toLowerCase().startsWith(query)));
   const items: MenuCommand[] = [...own, ...theirs];
   const open = Boolean(typed) && closedFor !== text;
@@ -1391,12 +1444,12 @@ function CommandMenu({ items, selected, onHover, onPick }: { items: MenuCommand[
               role="option"
               aria-selected={selected === index}
               className={selected === index ? "is-selected" : undefined}
-              title={[command.builtin ? command.name : `/${command.name}`, command.argument, command.description].filter(Boolean).join(" · ")}
+              title={[command.builtin === "skill" ? command.name : `/${command.name}`, command.argument, command.description].filter(Boolean).join(" · ")}
               onMouseEnter={() => onHover(index)}
               onClick={() => onPick(command)}
             >
-              <span className="composer-context-menu-icon">{command.builtin ? <SkillMark size="sm" /> : <WandSparkles size="sm" />}</span>
-              <span className={`composer-context-menu-command${command.builtin ? " is-plain" : ""}`}>{command.builtin ? command.name : `/${command.name}`}</span>
+              <span className="composer-context-menu-icon">{command.builtin === "skill" ? <SkillMark size="sm" /> : command.builtin === "later" ? <Clock size="sm" /> : <WandSparkles size="sm" />}</span>
+              <span className={`composer-context-menu-command${command.builtin === "skill" ? " is-plain" : ""}`}>{command.builtin === "skill" ? command.name : `/${command.name}`}</span>
               <small>{command.description}</small>
             </button>
           ))}
@@ -1422,6 +1475,35 @@ function CommandMenu({ items, selected, onHover, onPick }: { items: MenuCommand[
  * Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (into the turn when
  * the agent `steers`, else stopping it) or remove.
  */
+/** Messages set to go later, above the box as OhMyGame's: when, what, change it, take it out. */
+function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; onEdit: (item: ChatLater) => void; onRemove: (id: string) => void }) {
+  if (!items.length) return null;
+  const when = (at: string) => new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(at));
+  return (
+    <div className="message-queue" aria-label={t("chat.laterLabel")}>
+      {items.map((item) => (
+        <div key={item.id} className="message-queue-row">
+          <Clock className="message-queue-marker" size="xs" aria-hidden="true" />
+          <span className={`message-queue-time${item.missed ? " is-missed" : ""}`} title={item.afterLimit ? t("chat.laterAfterLimit") : undefined}>
+            {item.missed ? t("chat.laterMissed", { time: when(item.at) }) : when(item.at)}
+          </span>
+          <span className="message-queue-text" title={item.text}>
+            {item.text}
+          </span>
+          <div className="message-queue-actions">
+            <button type="button" onClick={() => onEdit(item)} aria-label={t("chat.laterEdit")} title={t("chat.laterEdit")}>
+              <Pencil size="xs" />
+            </button>
+            <button type="button" onClick={() => onRemove(item.id)} aria-label={t("chat.laterRemove")} title={t("chat.laterRemove")}>
+              <Trash2 size="xs" />
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
   if (!items.length) return null;
   return (

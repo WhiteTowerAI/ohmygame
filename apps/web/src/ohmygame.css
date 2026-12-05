@@ -7086,6 +7086,15 @@ summary.work-summary:hover {
   white-space: nowrap;
 }
 
+.message-queue-time {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.message-queue-time.is-missed {
+  color: var(--color-warning);
+}
+
 .message-queue-actions {
   display: flex;
   flex: none;
