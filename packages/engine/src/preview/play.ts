@@ -9,13 +9,21 @@ import { record } from "./record.ts";
 
 export const STEP_HELP =
   "Steps: `wait <ms>`, `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
+export const PLAYERS_HELP =
+  "With --players N, each player is a separate browser (a separate guest): `2: click text=Join` is one player's step, a step without a number is every player's at the same time, and `type {{1:#code}}` types the text of #code on player 1's page (an invite code).";
+/** As many as OhMyGame's playtests had. */
+export const MAX_PLAYERS = 4;
 const MAX_STEP_WAIT_MS = 60_000;
 const KEEP_RUNS = 10;
 const REPORT = "report.json";
 const VIDEO = "recording.webm";
 const ALIASES: Record<string, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", space: "Space", enter: "Enter", esc: "Escape", escape: "Escape", tab: "Tab" };
 
-type Step =
+type Step = Action & {
+  /** The player who does it (1-based); every player at once when missing. */
+  player?: number;
+};
+type Action =
   | { kind: "wait"; ms: number }
   | { kind: "press"; keys: string[] }
   | { kind: "hold"; keys: string[]; ms: number }
@@ -27,7 +35,7 @@ type Step =
 const keyName = (key: string) => ALIASES[key.toLowerCase()] ?? key;
 
 /** Reads the steps before anything starts, so a typo costs nothing. */
-export function parseSteps(steps: string[]): Step[] {
+export function parseSteps(steps: string[], players = 1): Step[] {
   const parsed: Step[] = [];
   let waited = 0;
   const fail = (step: string, why: string): never => {
@@ -41,7 +49,12 @@ export function parseSteps(steps: string[]): Step[] {
     return number;
   };
   for (const step of steps) {
-    const [verb = "", ...rest] = step.trim().split(/\s+/);
+    const numbered = /^(\d+):\s*(.*)$/s.exec(step.trim());
+    const player = numbered ? Number(numbered[1]) : undefined;
+    if (player !== undefined && (players === 1 || player < 1 || player > players)) fail(step, players === 1 ? "names a player, which needs --players" : `there are players 1 to ${players}`);
+    const text = numbered ? numbered[2]! : step.trim();
+    const [verb = "", ...rest] = text.split(/\s+/);
+    const before = parsed.length;
     switch (verb.toLowerCase()) {
       case "wait":
         parsed.push({ kind: "wait", ms: ms(step, rest[0]) });
@@ -62,7 +75,8 @@ export function parseSteps(steps: string[]): Step[] {
         break;
       }
       case "type":
-        parsed.push({ kind: "type", text: step.trim().slice(4).trimStart() });
+        parsed.push({ kind: "type", text: text.slice(4).trimStart() });
+        for (const [, from] of text.matchAll(/\{\{(\d+):[^}]+\}\}/g)) if (Number(from) < 1 || Number(from) > players) fail(step, `{{${from}:…}} names a player there isn't`);
         break;
       case "shot":
         parsed.push({ kind: "shot" });
@@ -70,6 +84,7 @@ export function parseSteps(steps: string[]): Step[] {
       default:
         fail(step, `unknown step ${verb}`);
     }
+    if (player !== undefined) parsed[before]!.player = player;
   }
   return parsed;
 }
@@ -81,8 +96,10 @@ export interface PlayOptions {
   width: number;
   height: number;
   settleMs: number;
-  /** Also records the playtest as a video (record.ts). */
+  /** Also records the playtest as a video (record.ts); one player only. */
   record?: boolean;
+  /** Separate browsers playing together (multiplayer); 1 by default. */
+  players?: number;
   signal: AbortSignal;
   progress(message: string): void;
 }
@@ -93,8 +110,11 @@ export interface PlayReport {
   errors: string[];
   console: string[];
   failedRequests: string[];
-  /** What the game put in `window.__OHMYGAME_PLAYTEST__`, if anything. */
+  /** What the game put in `window.__OHMYGAME_PLAYTEST__`, if anything; with several players, each one's, in order. */
   state?: unknown;
+  /** With several players: how many, and whether their pages saw the same room (from the SDK's snapshot). */
+  players?: number;
+  rooms?: string;
   /** The step that could not be done; the steps after it were skipped. */
   stoppedAt?: string;
   /** The playtest as a WebM video, with --record. */
@@ -102,53 +122,67 @@ export interface PlayReport {
 }
 
 export async function play(options: PlayOptions): Promise<PlayReport> {
+  const players = options.players ?? 1;
+  if (players > 1 && options.record) throw new EngineError("invalid_input", "--record films one player; leave it out with --players.");
   const runs = path.join(options.root, ".ohmygame", "playtest");
   const folder = path.join(runs, new Date().toISOString().replace(/[:.]/g, "-"));
   await mkdir(folder, { recursive: true });
   await prune(runs);
 
-  const report: PlayReport = { title: "", screenshots: [], errors: [], console: [], failedRequests: [] };
+  const report: PlayReport = { title: "", screenshots: [], errors: [], console: [], failedRequests: [], ...(players > 1 ? { players } : {}) };
   const browser = await launchBrowser();
   const abort = () => void browser.close();
   options.signal.addEventListener("abort", abort, { once: true });
   try {
-    const page = await browser.newPage({ viewport: { width: options.width, height: options.height } });
-    // A playtest plays the game as saved, not with values moved in the tuning panel (tuning.ts).
-    await page.addInitScript("window.__omgPlaytest = true");
-    const origin = new URL(options.url).origin;
-    const local = (url: string) => (url.startsWith(origin) ? url.slice(origin.length) : url);
-    page.on("pageerror", (error) => report.errors.length < 50 && report.errors.push(error.message));
-    page.on("console", (message) => {
-      // Already reported, with the path, under failed loads.
-      if (message.text().startsWith("Failed to load resource")) return;
-      // Chromium's note that a screenshot read the GPU's pixels: caused by playtesting, not the game.
-      if (message.text().includes("GL Driver Message") && message.text().includes("ReadPixels")) return;
-      if ((message.type() === "error" || message.type() === "warning") && report.console.length < 50) report.console.push(`${message.type()}: ${message.text()}`);
-    });
-    page.on("requestfailed", (request) => {
-      const reason = request.failure()?.errorText ?? "failed";
-      // The page itself cancelled it (Godot's loader drops its first read of the .wasm, for one): not a failed load.
-      if (reason === "net::ERR_ABORTED") return;
-      report.failedRequests.push(`${request.method()} ${local(request.url())}: ${reason}`);
-    });
-    page.on("response", (response) => {
-      // Browsers ask for a favicon on their own; a game needn't have one.
-      if (response.status() >= 400 && new URL(response.url()).pathname !== "/favicon.ico") report.failedRequests.push(`${response.request().method()} ${local(response.url())}: HTTP ${response.status()}`);
-    });
-    const recording = options.record ? await record(browser, page, options.width, options.height) : undefined;
-    options.progress("Opening the game");
-    await page.goto(options.url, { waitUntil: "load", timeout: 30_000 });
-    await page.waitForTimeout(options.settleMs);
-    const shot = async () => {
-      const file = path.join(folder, `${report.screenshots.length + 1}.png`);
-      await page.screenshot({ path: file });
+    // With several players, the SDK's room client reports each page's room to the playtest (snapshot()).
+    const url = new URL(options.url);
+    if (players > 1) url.searchParams.set("ohmygamePlaytest", "1");
+    const origin = url.origin;
+    const local = (address: string) => (address.startsWith(origin) ? address.slice(origin.length) : address);
+    const pages: Page[] = [];
+    for (let player = 1; player <= players; player++) {
+      // Each player a browser of their own: own storage, so own guest, as on two computers.
+      const context = await browser.newContext({ viewport: { width: options.width, height: options.height } });
+      const page = await context.newPage();
+      const who = players > 1 ? `player ${player}: ` : "";
+      // A playtest plays the game as saved, not with values moved in the tuning panel (tuning.ts).
+      await page.addInitScript("window.__omgPlaytest = true");
+      page.on("pageerror", (error) => report.errors.length < 50 && report.errors.push(who + error.message));
+      page.on("console", (message) => {
+        // Already reported, with the path, under failed loads.
+        if (message.text().startsWith("Failed to load resource")) return;
+        // Chromium's note that a screenshot read the GPU's pixels: caused by playtesting, not the game.
+        if (message.text().includes("GL Driver Message") && message.text().includes("ReadPixels")) return;
+        if ((message.type() === "error" || message.type() === "warning") && report.console.length < 50) report.console.push(`${who}${message.type()}: ${message.text()}`);
+      });
+      page.on("requestfailed", (request) => {
+        const reason = request.failure()?.errorText ?? "failed";
+        // The page itself cancelled it (Godot's loader drops its first read of the .wasm, for one): not a failed load.
+        if (reason === "net::ERR_ABORTED") return;
+        report.failedRequests.push(`${who}${request.method()} ${local(request.url())}: ${reason}`);
+      });
+      page.on("response", (response) => {
+        // Browsers ask for a favicon on their own; a game needn't have one.
+        if (response.status() >= 400 && new URL(response.url()).pathname !== "/favicon.ico") report.failedRequests.push(`${who}${response.request().method()} ${local(response.url())}: HTTP ${response.status()}`);
+      });
+      pages.push(page);
+    }
+    const recording = options.record ? await record(browser, pages[0]!, options.width, options.height) : undefined;
+    options.progress(players > 1 ? `Opening the game for ${players} players` : "Opening the game");
+    await Promise.all(pages.map((page) => page.goto(url.href, { waitUntil: "load", timeout: 30_000 })));
+    await pages[0]!.waitForTimeout(options.settleMs);
+    const shot = async (player: number) => {
+      const file = path.join(folder, players > 1 ? `${report.screenshots.length + 1}-p${player}.png` : `${report.screenshots.length + 1}.png`);
       report.screenshots.push(file);
+      await pages[player - 1]!.screenshot({ path: file });
     };
     for (const [index, step] of options.steps.entries()) {
       if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
       options.progress(`Step ${index + 1} of ${options.steps.length}`);
       try {
-        await runStep(page, step, shot);
+        // A step for every player happens on every page at once (players moving together).
+        const who = step.player ? [step.player] : pages.map((_page, at) => at + 1);
+        await Promise.all(who.map((player) => runStep(pages, player, step, shot)));
       } catch (cause) {
         if (options.signal.aborted || !(cause instanceof StepError)) throw cause;
         // Keep what was seen so far, and show where the player got stuck.
@@ -156,18 +190,29 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
         break;
       }
     }
-    await shot();
-    report.title = await page.title();
-    report.state = await page
-      .evaluate(() => {
-        const hook = (globalThis as unknown as { __OHMYGAME_PLAYTEST__?: unknown }).__OHMYGAME_PLAYTEST__;
-        const value = typeof hook === "function" ? (hook as () => unknown)() : hook;
-        return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-      })
-      .catch((cause: unknown) => {
-        report.errors.push(`__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
-        return undefined;
-      });
+    for (let player = 1; player <= players; player++) await shot(player);
+    report.title = await pages[0]!.title();
+    const states = await Promise.all(
+      pages.map((page, at) =>
+        page
+          .evaluate(() => {
+            const hook = (globalThis as unknown as { __OHMYGAME_PLAYTEST__?: unknown }).__OHMYGAME_PLAYTEST__;
+            // A function, an object with snapshot() (OhMyGame's playtest bridge, and the SDK's room client), or the state itself.
+            const snapshot = typeof hook === "object" && hook !== null ? (hook as { snapshot?: unknown }).snapshot : undefined;
+            const value = typeof hook === "function" ? (hook as () => unknown)() : typeof snapshot === "function" ? (snapshot as () => unknown).call(hook) : hook;
+            return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+          })
+          .catch((cause: unknown) => {
+            report.errors.push(`${players > 1 ? `player ${at + 1}: ` : ""}__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
+            return undefined;
+          }),
+      ),
+    );
+    if (players > 1) {
+      if (states.some((state) => state !== undefined)) report.state = states;
+      const rooms = compareRooms(states);
+      if (rooms) report.rooms = rooms;
+    } else if (states[0] !== undefined) report.state = states[0];
     if (recording) {
       options.progress("Saving the recording");
       const video = path.join(folder, VIDEO);
@@ -185,7 +230,28 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
   }
 }
 
-async function runStep(page: Page, step: Step, shot: () => Promise<void>): Promise<void> {
+interface RoomView {
+  roomId?: string;
+  sequence?: number;
+  phase?: string;
+  players?: unknown[];
+}
+
+/**
+ * Whether the players' pages saw the same room, from the SDK room client's snapshot ({ multiplayer: { roomId,
+ * sequence, phase, players } }); undefined when no page reported one.
+ */
+export function compareRooms(states: unknown[]): string | undefined {
+  const views = states.map((state) => (state as { multiplayer?: RoomView } | undefined)?.multiplayer);
+  if (!views.some(Boolean)) return undefined;
+  const describe = (view: RoomView | undefined, at: number) =>
+    view?.roomId ? `player ${at + 1} in ${view.roomId} at ${view.sequence ?? "?"} (${view.phase ?? "?"}, ${view.players?.length ?? "?"} seated)` : `player ${at + 1} in no room`;
+  const same = views.every((view) => view?.roomId && view.roomId === views[0]?.roomId && view.sequence === views[0]?.sequence);
+  return same ? `all ${views.length} players in ${views[0]!.roomId} at ${views[0]!.sequence} (${views[0]!.phase ?? "?"})` : `not the same: ${views.map(describe).join("; ")}`;
+}
+
+async function runStep(pages: Page[], player: number, step: Step, shot: (player: number) => Promise<void>): Promise<void> {
+  const page = pages[player - 1]!;
   switch (step.kind) {
     case "wait":
       return page.waitForTimeout(step.ms);
@@ -205,10 +271,22 @@ async function runStep(page: Page, step: Step, shot: () => Promise<void>): Promi
         const why = count ? whyNotClickable(cause) : "nothing matches it";
         throw new StepError(`could not click ${step.selector}: ${why}`);
       });
-    case "type":
-      return page.keyboard.type(step.text);
+    case "type": {
+      // {{2:#code}}: what another player's page shows there, such as an invite code.
+      let text = step.text;
+      for (const [whole, from, selector] of step.text.matchAll(/\{\{(\d+):([^}]+)\}\}/g)) {
+        const shown = await pages[Number(from) - 1]!
+          .locator(selector!.trim())
+          .first()
+          .textContent({ timeout: 5_000 })
+          .catch(() => null);
+        if (!shown?.trim()) throw new StepError(`player ${from}'s page shows nothing at ${selector!.trim()}`);
+        text = text.replace(whole!, shown.trim());
+      }
+      return page.keyboard.type(text);
+    }
     case "shot":
-      return shot();
+      return shot(player);
   }
 }
 

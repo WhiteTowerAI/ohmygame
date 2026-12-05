@@ -72,6 +72,13 @@ pixels. In the game's code:
 `omg play` prints what it returns after the last step ("Game state: ...").
 Keep it small, plain data and cheap to compute.
 
+A multiplayer game: `omg play --players 2` plays it in two separate browsers
+(two guests). `2: click text=Join` is one player's step, a step without a
+number is everyone's at once, and `2: type {{1:#code}}` types what player
+1's page shows at `#code`, such as an invite code. The report says whether
+every page saw the same room. Don't install Playwright or open browsers of
+your own for this.
+
 ## Online play, saves and leaderboards
 
 Never write a server or networking of your own for a game. OhMyGame's game

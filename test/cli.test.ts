@@ -277,6 +277,20 @@ describe("with the engine", () => {
     expect(inDuel("multiplayer", "setup", "arena", "--players", "3")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set up realtime rooms for 3 players (invite or public): the arena rules run on the game service.") });
     const served = (await (await fetch(new URL("manifest.json", inDuel("preview").stdout.trim()))).json()) as { multiplayer: { serverUrl: string; deploymentId: string } };
     expect(served.multiplayer).toMatchObject({ serverUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/), deploymentId: "local-arena-3p-v1" });
+    // Two players in one room on this computer's game service: one creates it, the other joins with its code.
+    writeFileSync(
+      path.join(duel, "index.html"),
+      `<!doctype html><title>Duel</title><b id="code"></b><input id="join"><button id="create">Create</button><button id="go">Join</button>
+<script type="module">
+  import { init } from "./ohmygame/client.js";
+  import { createMultiplayerClient } from "./ohmygame/multiplayer.js";
+  const client = createMultiplayerClient(await init({ allowLocalhost: true }), { onReady: (id, code) => code && (document.getElementById("code").textContent = code) });
+  document.getElementById("create").onclick = () => client.createRoom({ displayName: "Ann" });
+  document.getElementById("go").onclick = () => client.joinRoom({ roomCode: document.getElementById("join").value, displayName: "Bo" });
+</script>`,
+    );
+    const played = inDuel("play", "--players", "2", "--settle", "500", "--step", "1: click #create", "--step", "wait 1500", "--step", "2: click #join", "--step", "2: type {{1:#code}}", "--step", "2: click #go", "--step", "wait 1500");
+    expect(played).toMatchObject({ code: 0, stdout: expect.stringMatching(/Played "Duel" as 2 players with 6 steps; 2 screenshots\.\nNo errors\.\nRooms: all 2 players in \w+ at \d+ \(lobby\)/) });
     mkdirSync(path.join(duel, "server"));
     writeFileSync(path.join(duel, "server/rules.test.js"), 'import { test } from "../ohmygame/testing.js";\ntest("fine", () => {});\ntest("broken", () => { throw new Error("no"); });\n');
     expect(inDuel("multiplayer", "test")).toMatchObject({ code: 1, stderr: expect.stringContaining("server/rules.test.js: 1 passed, 1 failed.\nok - fine\nFAILED - broken: no") });

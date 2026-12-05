@@ -128,7 +128,46 @@ describe("play", () => {
     expect(result.text).toContain('Game state: {"score":2');
   }, 60_000);
 
+  test("--players opens separate browsers: one player's steps, everyone's at once, text from another page, rooms compared", async () => {
+    writeFileSync(
+      path.join(game, "index.html"),
+      `<!doctype html><title>Pair</title><p id="code"></p><input id="join">
+<script>
+  // Each browser its own storage, so its own guest; the room is whatever code was typed, or this page's own.
+  localStorage.me ??= Math.random().toString(36).slice(2, 8);
+  document.getElementById("code").textContent = "R" + localStorage.me;
+  let x = 0, held = false;
+  addEventListener("keydown", (e) => { if (e.code === "ArrowRight") held = true; if (e.code === "Escape") throw new Error("boom"); });
+  addEventListener("keyup", () => (held = false));
+  setInterval(() => held && x++, 10);
+  const room = () => document.getElementById("join").value || document.getElementById("code").textContent;
+  window.__OHMYGAME_PLAYTEST__ = { snapshot: () => ({ x, multiplayer: { roomId: room(), sequence: 1, phase: "playing", players: [] }, flag: new URL(location.href).searchParams.get("ohmygamePlaytest") }) };
+</script>`,
+    );
+    const result = await client().run("play", { players: 2, step: ["2: click #join", "2: type {{1:#code}}", "hold right 300", "2: press esc"], settle: 100 });
+    const data = result.data as { state: { x: number; flag: string; multiplayer: { roomId: string } }[]; screenshots: string[]; errors: string[]; rooms: string; players: number };
+    expect(data.players).toBe(2);
+    const [one, two] = data.state;
+    expect(one!.multiplayer.roomId).toMatch(/^R\w+$/);
+    expect(two!.multiplayer.roomId).toBe(one!.multiplayer.roomId);
+    // Both held the key at once; the SDK's room client sees it is a playtest.
+    expect(one!.x).toBeGreaterThan(10);
+    expect(two!.x).toBeGreaterThan(10);
+    expect(one!.flag).toBe("1");
+    expect(data.errors).toEqual(["player 2: boom"]);
+    expect(data.rooms).toBe(`all 2 players in ${one!.multiplayer.roomId} at 1 (playing)`);
+    expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1-p1.png", "2-p2.png"]);
+    expect(result.text).toContain(`Played "Pair" as 2 players with 4 steps; 2 screenshots.`);
+    expect(result.text).toContain("Player 2's state: ");
+    // Without the code, player 2 stays in a room of its own.
+    expect((await client().run("play", { players: 2, settle: 100 })).text).toMatch(/Rooms: not the same: player 1 in R\w+ at 1 \(playing, 0 seated\); player 2 in R\w+/);
+  }, 60_000);
+
   test("checks steps before starting anything", async () => {
+    await expect(client().run("play", { step: ["1: press space"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("names a player, which needs --players") } });
+    await expect(client().run("play", { players: 2, step: ["3: press space"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("there are players 1 to 2") } });
+    await expect(client().run("play", { players: 2, step: ["type {{3:#code}}"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("names a player there isn't") } });
+    await expect(client().run("play", { players: 2, record: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("--record films one player") } });
     await expect(client().run("play", { step: ["jump 3"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("unknown step jump") } });
     await expect(client().run("play", { step: ["hold Space"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client().run("play", { step: ["wait 40000", "wait 30000"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("60 seconds") } });

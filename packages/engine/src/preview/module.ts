@@ -15,7 +15,7 @@ import { BROWSER_HELP, findBrowser } from "./browser.ts";
 import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-service.ts";
 import { projectRoot } from "../project/module.ts";
 import { ensurePlayable } from "../project/web.ts";
-import { listPlaytests, parseSteps, play, type PlayReport, STEP_HELP } from "./play.ts";
+import { listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
 import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG, describeTuning, parseChange, STREAM_PATH, Tuning, TUNING_CONTRACT, TUNING_FILES } from "./tuning.ts";
 
 export interface Preview {
@@ -253,7 +253,7 @@ export function previewModule(): EngineModule {
         name: "play",
         command: ["play"],
         summary: "Playtest the game in a headless browser: act like a player, get screenshots and errors",
-        description: `Opens the project's preview in headless Chromium, runs the steps in order, and reports screenshots (the last one is taken at the end), page errors, console errors and warnings, failed loads, and what the game exposes as window.__OHMYGAME_PLAYTEST__. Look at the screenshots. ${STEP_HELP}`,
+        description: `Opens the project's preview in headless Chromium, runs the steps in order, and reports screenshots (the last one is taken at the end), page errors, console errors and warnings, failed loads, and what the game exposes as window.__OHMYGAME_PLAYTEST__ (a function, or an object with snapshot()). Look at the screenshots. ${STEP_HELP} ${PLAYERS_HELP} The SDK's room client then reports each page's room, and the report says whether they agree.`,
         risk: "write",
         scope: "project",
         input: Type.Object({
@@ -263,9 +263,10 @@ export function previewModule(): EngineModule {
           height: Type.Integer({ minimum: 200, maximum: 2160, default: 640, description: "Viewport height in pixels" }),
           settle: Type.Integer({ minimum: 0, maximum: 30_000, default: 1000, description: "Milliseconds to let the game start before the first step" }),
           record: Type.Boolean({ default: false, description: "Also record the playtest as a WebM video (no sound; the first minute)" }),
+          players: Type.Integer({ minimum: 1, maximum: MAX_PLAYERS, default: 1, description: "Players, each in a browser of their own, for multiplayer games" }),
         }),
         async run(input, context) {
-          const steps = parseSteps(input.step ?? []);
+          const steps = parseSteps(input.step ?? [], input.players);
           const root = await projectRoot(context.cwd ?? process.cwd());
           const build = await ensurePlayable(home, catalog, root, context);
           const preview = await previews.open(root, build?.folder);
@@ -277,11 +278,12 @@ export function previewModule(): EngineModule {
             height: input.height,
             settleMs: input.settle,
             record: input.record,
+            players: input.players,
             signal: context.signal,
             progress: (message) => context.progress(message),
           });
           const text = [
-            `Played ${report.title ? `"${report.title}"` : preview.url} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
+            `Played ${report.title ? `"${report.title}"` : preview.url}${input.players > 1 ? ` as ${input.players} players` : ""} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
             ...describeReport(report),
           ].join("\n");
           return { text, data: { url: preview.url, ...report }, files: [...report.screenshots, ...(report.video ? [report.video] : [])] };
@@ -355,6 +357,9 @@ export function previewModule(): EngineModule {
   };
 }
 
+/** A room's state can be long (a whole board); --json has all of it. */
+const clip = (text: string) => (text.length > 1000 ? `${text.slice(0, 1000)}… (--json has all of it)` : text);
+
 /** Errors, where it stopped and the game's state, as lines. */
 function describeReport(report: PlayReport): string[] {
   const section = (title: string, lines: string[]) => (lines.length ? [`${title} (${lines.length}):`, ...lines.map((line) => `  ${line}`)] : []);
@@ -365,7 +370,8 @@ function describeReport(report: PlayReport): string[] {
     ...section("Page errors", report.errors),
     ...section("Failed loads", report.failedRequests),
     ...section("Console", report.console),
-    ...(report.state === undefined ? [] : [`Game state: ${JSON.stringify(report.state)}`]),
+    ...(report.rooms ? [`Rooms: ${report.rooms}`] : []),
+    ...(report.state === undefined ? [] : report.players ? (report.state as unknown[]).map((state, at) => `Player ${at + 1}'s state: ${clip(JSON.stringify(state) ?? "none")}`) : [`Game state: ${JSON.stringify(report.state)}`]),
     ...(report.video ? [`Recording: ${report.video}`] : []),
   ];
 }
