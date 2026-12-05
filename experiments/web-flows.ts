@@ -55,6 +55,8 @@ const env: Record<string, string | undefined> = {
   // The fake old daemon, whose models the canvas also runs, and a fake Codex for Codex Image.
   OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, path.join(root, "test/fixtures/fake-legacy.ts")]),
   OMG_CODEX: path.join(work, "codex"),
+  // And a fake Claude Code: the pages ask every installed agent for its subscription windows.
+  OMG_CLAUDE: path.join(work, "claude"),
   // The fake TapTap Maker CLI's state (test/fixtures/fake-maker.mjs).
   FAKE_MAKER_STATE: path.join(work, "maker-state"),
   // Show in Finder runs this open (xdg-open elsewhere), which writes down what it was given instead.
@@ -77,6 +79,7 @@ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebK
 mkdirSync(path.join(work, "bin"));
 // `open -Ra` is the code panel asking which editors there are (every one, here): not something opened.
 for (const name of ["open", "xdg-open"]) writeFileSync(path.join(work, "bin", name), `#!/bin/sh\n[ "$1" = "-Ra" ] && exit 0\necho "$@" > ${JSON.stringify(path.join(work, "revealed.txt"))}\n`, { mode: 0o755 });
+writeFileSync(env.OMG_CLAUDE!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
 writeFileSync(env.OMG_CODEX!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
 
 try {
@@ -417,6 +420,10 @@ try {
     // and stays for later messages; Default goes back to the agent's own.
     await page.click("button[aria-label=Model]");
     await page.getByRole("menuitemradio", { name: "Default (Medium)" }).waitFor();
+    // Under them, the subscription's windows: the weekly one, at 85%, nears its limit.
+    const usage = page.locator(".ui-menu .agent-usage-inline");
+    await usage.locator("small:has-text('42%')").waitFor();
+    await usage.locator(".agent-usage-meter.is-warning[aria-valuenow='85']").waitFor();
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
@@ -443,7 +450,7 @@ try {
     await page.press(field, "Enter");
     await page.waitForSelector("text=Effort: its own");
   }
-  step("Chat: the model menu sets how hard a model with levels thinks; it shows by the model's name and stays until Default (dark, light, phone)");
+  step("Chat: the model menu sets how hard a model with levels thinks, and shows the subscription's windows; the level shows by the model's name and stays until Default (dark, light, phone)");
 
   {
     // Any file goes with a message: a chip in the box, uploaded when it goes, then a chip in the message; the agent
@@ -2480,6 +2487,17 @@ try {
   // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
   const codexRow = page.locator(".settings-body .settings-row:has-text('Codex')");
   await codexRow.locator("text=codex-cli 0.130.0").waitFor();
+  // With its subscription's windows, read from it (account/rateLimits/read).
+  await codexRow.locator(".agent-usage-inline small:has-text('31% used')").waitFor();
+  await page.screenshot({ path: path.join(out, "settings-agents-usage.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "settings-agents-usage-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "settings-agents-usage-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
   await codexRow.locator("button:has-text('Make default')").click();
   await codexRow.locator("text=Default").waitFor();
   if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
@@ -2501,7 +2519,7 @@ try {
   await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
   omg(["config", "unset", "chat.instructions", "--yes"]);
-  step("Settings: Agents shows each agent's version; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
+  step("Settings: Agents shows each agent's version and its subscription's windows; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
 
   if (flags.includes("--lan")) {
     // The phone signs in itself when the computer isn't.

@@ -3,7 +3,7 @@
 // entries and the event stream; `omg chat` sees the same chat.
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError, type EngineClient } from "@omg/client";
-import type { ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
+import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
@@ -21,6 +21,7 @@ import { place } from "./panels.tsx";
 import { ChatHistory } from "./chat-history.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
 import { size } from "./file-history.tsx";
+import { AgentUsageInline } from "./agent-usage.tsx";
 
 interface Agent {
   name: string;
@@ -73,6 +74,8 @@ export function useChat(client: EngineClient, root: string) {
   const [picked, setPicked] = useState<{ chat?: string; model?: string; effort?: string }>();
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>({});
   const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
+  /** Each agent's subscription windows, asked when the model menu opens (the engine asks its program once a minute). */
+  const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
   const [items, setItems] = useState<ChatItem[]>([]);
   const [status, setStatus] = useState<ChatStatus>("off");
   /** Messages waiting for the agent's turn to end. */
@@ -194,7 +197,12 @@ export function useChat(client: EngineClient, root: string) {
 
   // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while.
   const loadModels = useCallback(() => {
-    if (!agent || models[agent]) return;
+    if (!agent) return;
+    client.run("chat_limits", { agent }).then(
+      (result) => setLimits((known) => ({ ...known, [agent]: (result.data as { agents: { limits: AgentLimit[] }[] }).agents[0]?.limits ?? [] })),
+      () => {},
+    );
+    if (models[agent]) return;
     setModels((known) => ({ ...known, [agent]: "loading" }));
     client.run("chat_models", { agent }).then(
       (result) => setModels((known) => ({ ...known, [agent]: (result.data as { models: ChatModel[] }).models })),
@@ -266,6 +274,8 @@ export function useChat(client: EngineClient, root: string) {
     model,
     models: agent ? models[agent] : undefined,
     loadModels,
+    /** The agent's subscription windows, once the model menu asked for them. */
+    limits: agent ? (limits[agent] ?? []) : [],
     /** The `/` commands the agent runs here, once asked for. */
     commands: agent ? commands[agent] : undefined,
     loadCommands,
@@ -1865,6 +1875,9 @@ function ModelSelector({ state }: { state: ChatState }) {
       ...current.efforts.map((level) => ({ label: effortLabel(level), checked: state.effort === level, radio: true, onSelect: () => state.chooseEffort(level) })),
     );
   }
+  // The subscription's windows, as OhMyGame's composer shows them: what's left before the agent stops.
+  if (state.limits.length && state.agent)
+    items.push("separator", { heading: t("agentUsage.title") }, { label: <AgentUsageInline limits={state.limits} agent={state.agent} compact />, disabled: true });
   const level = current?.efforts && state.effort ? effortLabel(state.effort) : undefined;
   return (
     <div className="model-selector">

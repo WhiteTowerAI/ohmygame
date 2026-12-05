@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
+import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -37,13 +37,7 @@ export interface DriverSink {
   exited(error?: string): void;
 }
 
-/** One window of an agent's usage limit: how much is used, how long it is, and when it resets (Unix seconds). */
-export interface AgentLimit {
-  id: string;
-  usedPercent: number;
-  windowMinutes?: number;
-  resetsAt?: number;
-}
+export type { AgentLimit };
 
 /** The person's message, as a driver gets it. */
 export interface UserMessage {
@@ -141,6 +135,11 @@ export interface AgentDriver {
    * starts with `/<name>` runs one; the driver passes it as its agent takes it.
    */
   commands?(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<ChatCommand[]>;
+  /**
+   * Optional: the person's subscription windows (5-hour, weekly), asked without a model request; empty when the
+   * account has none (signed in with an API key).
+   */
+  limits?(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<AgentLimit[]>;
   /** Whether its program is on this computer; asked each time, so installing one needs no restart. Absent: always. */
   installed?(): boolean;
   /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */

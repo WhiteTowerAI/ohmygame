@@ -12,7 +12,7 @@ import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp-servers.ts";
 import { claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexLimits } from "../packages/engine/src/chat/codex.ts";
-import type { ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
+import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -40,6 +40,8 @@ const AGENTS = [
     // Effort: every model's levels as Claude Code lists them; with none set it thinks at its own (no --effort).
     efforts: ["low", "medium", "high", "xhigh", "max"],
     ownEffort: "its own",
+    // get_usage: the 5-hour and weekly windows, a percentage each.
+    limits: [["claude/five_hour", 12, 300], ["claude/seven_day", 40, 10080]],
     // AskUserQuestion: ids are the questions' places; every one takes the person's own words; answers by the question.
     questions: {
       ids: ["0", "1"],
@@ -100,6 +102,8 @@ const AGENTS = [
     // Effort: model/list's levels; the thread's own is what thread/start said (the person's config), set back when cleared.
     efforts: ["low", "medium", "high", "xhigh"],
     ownEffort: "high",
+    // account/rateLimits/read: the codex bucket's primary (5-hour) and secondary (weekly) windows.
+    limits: [["codex/primary", 7, 300], ["codex/secondary", 31, 10080]],
     // requestUserInput: its ids; its own words where isOther says, or there are no options; answers by id.
     questions: {
       ids: ["style", "name"],
@@ -477,6 +481,14 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
     expect((await client.run("chat_send", { text: "now the enemies", plan: true })).text).toContain("1. Read now the enemies");
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
+  });
+
+  test("its subscription windows are read from its program, with no model request", async () => {
+    const read = await client.run("chat_limits", { agent: agent.name });
+    const [limits] = (read.data as { agents: { limits: AgentLimit[] }[] }).agents;
+    expect(limits!.limits.map((limit) => [limit.id, limit.usedPercent, limit.windowMinutes])).toEqual(agent.limits);
+    expect(limits!.limits.every((limit) => limit.resetsAt! > Date.now() / 1000)).toBe(true);
+    expect(read.text).toMatch(new RegExp(`^${agent.title}  5-hour \\d+% used \\(resets in \\d+h \\d+m\\) · weekly \\d+% used \\(resets in \\dd \\d+h\\)$`));
   });
 
   test("an effort level is kept for later messages; another model starts at its own, and default goes back to it", async () => {

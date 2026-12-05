@@ -1025,6 +1025,9 @@ describe("with the engine", () => {
     // Plan mode: the agent proposes a plan and changes nothing; the message says it went in plan mode.
     expect(run({ home, cwd: game }, ["chat", "send", "a double jump", "--plan"])).toMatchObject({ code: 0, stdout: "Fake agent's plan:\n  | ## Plan for: a double jump\n  | \n  | 1. Draw the hero\n  | 2. Add a jump\nFake agent: That's the plan; say go to build it." });
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: a double jump \[plan mode\]\n/);
+    // The subscription's windows, read from the agent's program: how much is used and when each resets.
+    expect(run({ home, cwd: game }, ["chat", "limits", "--agent", "fake"]).stdout).toMatch(/^Fake agent {2}5-hour 42% used \(resets in (1h 59m|2h 0m)\) · weekly 85% used \(resets in (2d 23h|3d 0h)\)$/);
+    expect(run({ home, cwd: game }, ["chat", "limits", "--agent", "nobody"])).toMatchObject({ code: 2, stderr: expect.stringContaining("No agent nobody") });
     // Effort: the model's levels; one is kept for the chat's later messages until the model changes.
     expect(run({ home, cwd: game }, ["chat", "models"]).stdout).toContain("fake-large        Fake Large: Careful · effort low, medium (default), high");
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--effort", "high"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Fake Small has no effort levels to choose from.") });

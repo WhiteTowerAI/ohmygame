@@ -37,6 +37,11 @@ export const fakeDriver: AgentDriver = {
     { id: "fake-small", title: "Fake Small", description: "Quick", default: true },
     { id: "fake-large", title: "Fake Large", description: "Careful", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
   ],
+  // Its subscription: 42% of the 5-hour window, resetting in two hours, and 85% of the week's, in three days.
+  limits: async () => [
+    { id: "fake/five_hour", usedPercent: 42, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 },
+    { id: "fake/seven_day", usedPercent: 85, windowMinutes: 7 * 24 * 60, resetsAt: Math.floor(Date.now() / 1000) + 3 * 24 * 3600 },
+  ],
   commands: async () => [
     { name: "wave", description: "Waves back" },
     { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "[instructions]" },

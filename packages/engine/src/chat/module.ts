@@ -47,6 +47,8 @@ const MAX_FILE_BYTES = 500 * 1024 ** 2;
 const MAX_FILES_BYTES = 1024 ** 3;
 /** How long an agent's list of models is kept before asking it again. */
 const MODELS_TTL_MS = 10 * 60_000;
+/** How long an agent's subscription windows are kept before its program is asked again. */
+const LIMITS_TTL_MS = 60_000;
 /** Commands change as the person adds Skills, so they are asked again sooner. */
 const COMMANDS_TTL_MS = 30_000;
 
@@ -155,6 +157,9 @@ export class Chats {
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
   readonly #limits = new Map<string, AgentLimit[]>();
+  /** When each agent's windows were last reported (a turn or asking), and when its program was last asked. */
+  readonly #limitsAt = new Map<string, number>();
+  readonly #limitsAsked = new Map<string, { at: number; asking: Promise<void> }>();
   readonly #unwatch: () => void;
   readonly #awake: KeepAwake;
   /** File history being cleared, by project: a turn's snapshot waits for it. */
@@ -305,6 +310,32 @@ export class Chats {
     const now = Date.now();
     const resets = (this.#limits.get(agent) ?? []).filter((limit) => limit.usedPercent >= 100 && limit.resetsAt !== undefined && limit.resetsAt * 1000 > now).map((limit) => limit.resetsAt! * 1000);
     return resets.length ? Math.max(...resets) + LIMIT_MARGIN_MS : undefined;
+  }
+
+  /**
+   * The agent's subscription windows: asked from its program (no model request) at most once a minute, else as a turn
+   * last reported them. `at`: when they were reported; none for an agent with no subscription.
+   */
+  async limits(agent: string): Promise<{ limits: AgentLimit[]; at?: number }> {
+    const driver = this.#driver(agent);
+    const asked = this.#limitsAsked.get(agent);
+    if (driver.limits && (!asked || Date.now() - asked.at > LIMITS_TTL_MS)) {
+      const asking = driver.limits({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } }).then(
+        (limits) => this.#reportLimits(agent, limits, true),
+        (cause: unknown) => this.#context.log(`${agent}: usage limits not read: ${cause instanceof Error ? cause.message : String(cause)}`),
+      );
+      this.#limitsAsked.set(agent, { at: Date.now(), asking });
+    }
+    await this.#limitsAsked.get(agent)?.asking;
+    const at = this.#limitsAt.get(agent);
+    return { limits: this.#limits.get(agent) ?? [], ...(at !== undefined ? { at } : {}) };
+  }
+
+  /** Windows an agent reported: all it has (`whole`), or some, each replacing its own. */
+  #reportLimits(agent: string, limits: AgentLimit[], whole: boolean): void {
+    const known = whole ? [] : (this.#limits.get(agent) ?? []).filter((limit) => !limits.some((each) => each.id === limit.id));
+    this.#limits.set(agent, [...known, ...limits]);
+    this.#limitsAt.set(agent, Date.now());
   }
 
   /** The agent's models, asked once in a while: listing starts the agent's program. */
@@ -913,10 +944,7 @@ export class Chats {
         mark: (mark) => {
           if (live() && chat.turn) chat.turn.mark = mark;
         },
-        limits: (limits) => {
-          const known = (this.#limits.get(chat.meta.agent) ?? []).filter((limit) => !limits.some((each) => each.id === limit.id));
-          this.#limits.set(chat.meta.agent, [...known, ...limits]);
-        },
+        limits: (limits) => this.#reportLimits(chat.meta.agent, limits, false),
         text: (item, delta) => {
           if (!live()) return;
           const id = ours(item);
@@ -1292,6 +1320,24 @@ async function savePictures(project: string, chat: string, cwd: string, images: 
   return saved;
 }
 
+/** "5-hour", "weekly": what a window covers, from its length; a bucket other than the agent's own is named. */
+function limitWindow(limit: AgentLimit, agent: string): string {
+  const minutes = limit.windowMinutes ?? 0;
+  const window = minutes <= 0 ? "limit" : minutes === 7 * 24 * 60 ? "weekly" : minutes === 24 * 60 ? "daily" : minutes % (24 * 60) === 0 ? `${minutes / (24 * 60)}-day` : minutes % 60 === 0 ? `${minutes / 60}-hour` : `${minutes}-minute`;
+  const bucket = limit.id.split("/")[0] ?? "";
+  return bucket && bucket !== agent ? `${bucket} ${window}` : window;
+}
+
+/** "5-hour 12% used (resets in 2h 27m)": a window whose reset has passed counts as empty. */
+function describeLimit(limit: AgentLimit, agent: string, now: number): string {
+  const reset = limit.resetsAt === undefined ? undefined : limit.resetsAt * 1000 - now;
+  if (reset !== undefined && reset <= 0) return `${limitWindow(limit, agent)} 0% used (reset since)`;
+  const minutes = reset === undefined ? 0 : Math.max(1, Math.ceil(reset / 60_000));
+  const [days, hours, rest] = [Math.floor(minutes / (24 * 60)), Math.floor((minutes % (24 * 60)) / 60), minutes % 60];
+  const time = days ? `${days}d ${hours}h` : hours ? `${hours}h ${rest}m` : `${rest}m`;
+  return `${limitWindow(limit, agent)} ${Math.round(limit.usedPercent)}% used${reset === undefined ? "" : ` (resets in ${time})`}`;
+}
+
 /** A project-relative path with forward slashes, as items keep them. */
 function relativeTo(project: string, file: string): string {
   return path.relative(project, file).split(path.sep).join("/");
@@ -1520,6 +1566,36 @@ export function chatModule(options: ChatOptions): EngineModule {
           }
           const text = models.length ? models.map((model) => `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}${model.efforts ? ` · effort ${model.efforts.map((level) => (level === model.defaultEffort ? `${level} (default)` : level)).join(", ")}` : ""}`).join("\n") : `${titleOf(agent)} lists no models.`;
           return { text, data: { agent, models } };
+        },
+      }),
+      defineEntry({
+        name: "chat_limits",
+        command: ["chat", "limits"],
+        summary: "Show how much of the agents' subscription limits is used",
+        description: "Claude Code's and Codex's 5-hour and weekly windows on the person's subscription: asked from the agent's own program (no model request) at most once a minute, else as its last turn reported them. An agent signed in with an API key has none.",
+        risk: "read",
+        scope: "global",
+        experimental: true,
+        input: Type.Object({ agent: Type.Optional(Type.String({ minLength: 1, description: "One agent (see `omg agents`); all that are installed when absent" })) }),
+        async run(input) {
+          const names = input.agent ? [input.agent] : chats.agents.filter((name) => chats.installed(name));
+          const now = Date.now();
+          const agents = await Promise.all(
+            names.map(async (agent) => {
+              try {
+                return { agent, title: titleOf(agent), ...(await chats.limits(agent)) };
+              } catch (cause) {
+                if (input.agent) throw cause;
+                return { agent, title: titleOf(agent), limits: [] };
+              }
+            }),
+          );
+          const width = Math.max(0, ...agents.map((each) => each.title.length));
+          const text = agents
+            .filter((each) => input.agent || each.limits.length)
+            .map((each) => `${each.title.padEnd(width)}  ${each.limits.length ? each.limits.map((limit) => describeLimit(limit, each.agent, now)).join(" · ") : "no subscription limits"}`)
+            .join("\n");
+          return { text: text || "No agent has subscription limits.", data: { agents } };
         },
       }),
       defineEntry({

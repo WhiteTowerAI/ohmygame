@@ -1130,6 +1130,18 @@ export default {
     recentOne: "{{time}} · {{count}} tool call",
     recentDetail: "{{time}} · {{count}} tool calls",
   },
+  agentUsage: {
+    title: "Usage limits",
+    window: "Limit",
+    weekly: "Weekly",
+    daily: "Daily",
+    days: "{{count}}-day",
+    hours: "{{count}}-hour",
+    minutes: "{{count}}-minute",
+    used: "{{percent}}% used",
+    resetsIn: "Resets in {{time}}",
+    wasReset: "Reset since last report",
+  },
   effort: {
     title: "Thinking",
     default: "Default",

@@ -194,8 +194,11 @@ async function listCommands(program: string, first: string[], start: Omit<StartO
     });
 }
 
-/** Claude Code's answer to `initialize` on a short-lived process: no model request is made. */
-function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<Message> {
+/**
+ * Claude Code's answer to `initialize` on a short-lived process: no model request is made. With `usage`, also its
+ * answer to `get_usage` (the account's plan windows), or none when it couldn't say.
+ */
+function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, usage = false): Promise<Message> {
   return new Promise((resolve, reject) => {
     const child = spawn(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
@@ -205,7 +208,8 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
       if (error) reject(error);
       else resolve(answer!);
     };
-    const timer = setTimeout(() => finish(new Error("Claude Code didn't list its models in time.")), MODELS_TIMEOUT_MS);
+    let listed: Message | undefined;
+    const timer = setTimeout(() => (listed ? finish(undefined, listed) : finish(new Error("Claude Code didn't list its models in time."))), MODELS_TIMEOUT_MS);
     child.once("error", (cause) => finish(new Error(`Could not run Claude Code (${program}): ${cause.message}. Install it, or set OMG_CLAUDE to where it is.`)));
     child.stdin!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1_000)));
@@ -217,10 +221,14 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
       } catch {
         return;
       }
-      if (message.type !== "control_response" || message.response?.request_id !== "models") return;
+      if (message.type !== "control_response") return;
+      if (message.response?.request_id === "usage" && listed) return finish(undefined, { ...listed, ...(message.response.subtype === "success" ? { usage: message.response.response ?? {} } : {}) });
+      if (message.response?.request_id !== "models") return;
       if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
       const answer: Message = message.response.response ?? {};
-      finish(undefined, { models: Array.isArray(answer.models) ? answer.models : [], commands: Array.isArray(answer.commands) ? answer.commands : [] });
+      listed = { models: Array.isArray(answer.models) ? answer.models : [], commands: Array.isArray(answer.commands) ? answer.commands : [] };
+      if (!usage) return finish(undefined, listed);
+      child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
     });
     child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`);
   });
@@ -268,6 +276,10 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     commands(start) {
       const [program, ...first] = options.command ?? [claudePath()];
       return listCommands(program!, first, start);
+    },
+    async limits(start) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      return claudeUsageLimits((await initialize(program!, first, start, true)).usage?.rate_limits);
     },
     answer(answer) {
       const [program, ...first] = options.command ?? [claudePath()];
@@ -512,6 +524,19 @@ const CLAUDE_WINDOWS: Record<string, number> = { five_hour: 300, seven_day: 7 * 
  * Claude Code's subscription windows from a `rate_limit_event` (as OhMyGame reads them): every window it tracks when
  * it reports them, else the one limiting now. Utilization is a fraction, and may pass 1.
  */
+/**
+ * Claude Code's subscription windows from its answer to `get_usage` (`rate_limits`; null with an API key): each one's
+ * utilization is a percentage, and its reset an ISO time.
+ */
+export function claudeUsageLimits(rates: Message | null | undefined): AgentLimit[] {
+  return Object.entries(CLAUDE_WINDOWS).flatMap(([name, minutes]): AgentLimit[] => {
+    const window: Message | null | undefined = rates?.[name];
+    if (typeof window?.utilization !== "number") return [];
+    const resetsAt = typeof window.resets_at === "string" ? Math.floor(Date.parse(window.resets_at) / 1000) : typeof window.resets_at === "number" ? window.resets_at : Number.NaN;
+    return [{ id: `claude/${name}`, usedPercent: Math.max(0, Math.min(100, window.utilization)), windowMinutes: minutes, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) }];
+  });
+}
+
 export function claudeLimits(info: Message | undefined): AgentLimit[] {
   const limit = (name: string, utilization: unknown, resetsAt: unknown): AgentLimit[] =>
     typeof utilization === "number" && CLAUDE_WINDOWS[name] ? [{ id: `claude/${name}`, usedPercent: Math.max(0, Math.min(100, utilization * 100)), windowMinutes: CLAUDE_WINDOWS[name], ...(typeof resetsAt === "number" ? { resetsAt } : {}) }] : [];

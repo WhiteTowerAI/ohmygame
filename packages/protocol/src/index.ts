@@ -181,6 +181,17 @@ export interface ChatQueued {
   at: string;
 }
 
+/**
+ * One window of an agent's subscription limit, as the agent reports it (`chat_limits`): `id` is `<bucket>/<window>`
+ * (`claude/five_hour`, `codex/primary`), how much is used, how long the window is, and when it resets (Unix seconds).
+ */
+export interface AgentLimit {
+  id: string;
+  usedPercent: number;
+  windowMinutes?: number;
+  resetsAt?: number;
+}
+
 /** A model an agent offers, as `chat_models` lists them. */
 export interface ChatModel {
   /** The agent's own id for it, e.g. `sonnet` or `gpt-6.2-sol`. */

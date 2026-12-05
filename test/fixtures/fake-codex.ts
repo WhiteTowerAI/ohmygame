@@ -252,6 +252,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
       return reply({ thread: { id }, model, reasoningEffort: "high", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
     }
+    case "account/rateLimits/read": {
+      // As codex-cli 0.172.0 answers for a ChatGPT plan: the 5-hour and weekly windows, also by bucket.
+      const codex = { limitId: "codex", primary: { usedPercent: 7, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 31, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 4 * 86_400 }, planType: "plus" };
+      return reply({ rateLimits: codex, rateLimitsByLimitId: { codex } });
+    }
     case "config/read":
       return reply({ config: { model, mcp_servers: { mine: { command: "mine" } } } });
     case "thread/resume":

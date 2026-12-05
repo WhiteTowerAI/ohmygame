@@ -4812,6 +4812,36 @@ body {
   gap: 7px;
 }
 
+.agent-usage-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-usage-inline > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-usage-inline small {
+  font-size: var(--text-xs);
+}
+
+.agent-usage-inline .agent-usage-meter {
+  width: 56px;
+}
+
+.agent-usage-meter.is-warning > span {
+  background: var(--color-warning);
+}
+
+.agent-usage-meter.is-danger > span {
+  background: var(--color-danger);
+}
+
 .settings-detail-hint {
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
@@ -9150,6 +9180,12 @@ summary.work-summary:hover {
 }
 
 /*  styles/additions.css  */
+
+.cloud-quota-meter { height: 3px; overflow: hidden; border-radius: 2px; background: var(--color-border); }
+
+.cloud-quota-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--color-text-secondary); }
+
+:is(.agent-account-trigger-usage, .agent-account-row-usage, .agent-account-window).is-warning { --usage-color: var(--color-warning); }
 
 :is(.agent-account-trigger-usage, .agent-account-row-usage, .agent-account-window).is-danger { --usage-color: var(--color-danger); }
 

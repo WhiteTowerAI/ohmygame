@@ -79,6 +79,9 @@ const MODELS = [
   { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
   { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
 ];
+// `get_usage` on a subscription, as Claude Code 2.1.337 describes it: each window's percentage and ISO reset.
+const hence = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString();
+const USAGE = { subscription_type: "max", rate_limits_available: true, rate_limits: { five_hour: { utilization: 12, resets_at: hence(2) }, seven_day: { utilization: 40, resets_at: hence(72) }, seven_day_opus: null } };
 let requests = 0;
 let messages = 0;
 
@@ -220,7 +223,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (level !== null && !EFFORTS.includes(level)) return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `invalid_effort_level: ${level}` } });
       effort = level ?? undefined;
     }
-    const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS } : message.request.subtype === "set_model" ? { model } : {};
+    const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS } : message.request.subtype === "set_model" ? { model } : message.request.subtype === "get_usage" ? USAGE : {};
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     // An interrupt also answers a question still open, as Claude Code cancels it.
     if (interrupted)

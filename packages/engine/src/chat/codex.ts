@@ -206,6 +206,11 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [codexPath()];
       return listCommands(program!, first, start);
     },
+    limits(start) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      // Signed in with an API key, there is no account to read: no windows.
+      return asking(program!, first, start, "usage limits", (request) => request("account/rateLimits/read", {}).then(codexLimits, () => []));
+    },
     answer(answer) {
       const [program, ...first] = options.command ?? [codexPath()];
       const args = (out: string) => [...first, "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-c", 'model_reasoning_effort="low"', "-o", out, answer.prompt];

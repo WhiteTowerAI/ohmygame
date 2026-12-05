@@ -27,6 +27,8 @@ import { PluginPanel } from "./plugin-panel.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
+import { AgentUsageInline } from "./agent-usage.tsx";
+import type { AgentLimit } from "@omg/protocol";
 import { Providers } from "./providers.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
 import { McpServer } from "./mcp-server-settings.tsx";
@@ -746,6 +748,8 @@ interface AgentRow {
 function Agents() {
   const [agents, setAgents] = useState<AgentRow[]>();
   const [failed, setFailed] = useState<string>();
+  /** Claude Code's and Codex's subscription windows (`omg chat limits`), by agent; shown once known. */
+  const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
   const load = useCallback(async () => {
     try {
       setAgents(((await engine.run("agents", {})).data as { agents: AgentRow[] }).agents);
@@ -753,6 +757,10 @@ function Agents() {
     } catch (cause) {
       setFailed(failure(cause));
     }
+    engine.run("chat_limits", {}).then(
+      (result) => setLimits(Object.fromEntries((result.data as { agents: { agent: string; limits: AgentLimit[] }[] }).agents.map((each) => [each.agent, each.limits]))),
+      () => {},
+    );
   }, []);
   useEffect(() => {
     void load();
@@ -774,7 +782,23 @@ function Agents() {
     <Group description={t("settings.agentsHint")}>
       {failed ? <Row title={failed} /> : null}
       {agents?.map((agent) => (
-        <Row key={agent.name} compact={agent.installed} title={agent.title} description={agent.installed ? [t("settings.agentInstalled"), agent.version].filter(Boolean).join(" · ") : agent.install ? <CopyCommand command={agent.install.command} /> : t("settings.agentMissing")}>
+        <Row
+          key={agent.name}
+          compact={agent.installed}
+          title={agent.title}
+          description={
+            agent.installed ? (
+              <>
+                {[t("settings.agentInstalled"), agent.version].filter(Boolean).join(" · ")}
+                {limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} /> : null}
+              </>
+            ) : agent.install ? (
+              <CopyCommand command={agent.install.command} />
+            ) : (
+              t("settings.agentMissing")
+            )
+          }
+        >
           {!agent.installed ? (
             <span className="settings-agent-state">{t("settings.agentMissing")}</span>
           ) : agent.default ? (

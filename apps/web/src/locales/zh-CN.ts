@@ -1131,6 +1131,18 @@ const zhCN: typeof en = {
     recentOne: "{{time}} · {{count}} 次工具调用",
     recentDetail: "{{time}} · {{count}} 次工具调用",
   },
+  agentUsage: {
+    title: "额度",
+    window: "额度",
+    weekly: "每周",
+    daily: "每日",
+    days: "{{count}} 天",
+    hours: "{{count}} 小时",
+    minutes: "{{count}} 分钟",
+    used: "已用 {{percent}}%",
+    resetsIn: "{{time}} 后重置",
+    wasReset: "上次报告后已重置",
+  },
   effort: {
     title: "思考",
     default: "默认",
