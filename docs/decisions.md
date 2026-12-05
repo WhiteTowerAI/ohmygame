@@ -619,3 +619,7 @@ M29 做完时补的：网关认的就是引擎的令牌，没另发 `omg-gw-` ke
 
 M30 定的（[研究](research/chat-code.zh-CN.md)）。改已发的消息、从某条重来、分支，都让 Agent 在自己的会话里从那一轮接着（每轮记下它自己的位置：Pi 的 entry、Claude Code 的消息 uuid、Codex 的 turn id）；记不到的开新会话，把之前的对话交给它。之后的轮次不删，收成「之前的版本」；文件用每轮的撤销从新到旧撤回。代码面板的删除进项目的 `.ohmygame/trash/`，7 天内能恢复（导出不带）。Git 只读：不暂存、不提交，git 不加可选的锁、不带人的 `GIT_*`；项目在别的仓库里面不算仓库。MCP 连接存在引擎目录，值在机密里，只在这次进程里经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`、`env_http_headers`，Pi 引擎自己的 `pi/mcp.json`），不改人自己的配置；Codex 的 MCP 工具不经它再问（它的问法 Next 还接不住，服务器是人自己加的），Claude Code 和 Pi 照旧在对话里问。
 
+
+## 2026-12-06 设置和素材：小设置记在浏览器，文件历史一直留，素材来源由插件声明，选来的文件复制进项目
+
+M31 定的（[研究](research/settings-assets.zh-CN.md)）。照旧版，打开时去哪、发送键、通知和提示音、对话字体记在这台浏览器；要引擎做的才进引擎设置（`projects.folder`、`power.keepAwake`、`files.historyDays`、`search.*`、`chat.instructions`）。文件历史就是每轮的快照，不再只留 30 轮，照旧版一直留，人看了大小自己清，或设成自动清；清的时候不删别的轮次还用着的内容。联网搜索照旧版走 Exa、Parallel 的公开 MCP 端点，不带 key 也能用，key 放机密；只交给 Pi（写在它的说明里），Claude Code、Codex 用自己的搜索。素材来源全由插件的 `sources` 声明，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg；剪好的是旁边的新文件，原文件不动。媒体选择器里从别的项目或电脑来的，复制进 `.ohmygame/media/imported/`，重名加序号，本项目的原地用。用量不另存：从对话记录里每轮的用量算，按浏览器的时区分天；用量那一条从此记下当时选的模型。
