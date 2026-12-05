@@ -3,7 +3,7 @@
 // project when a bridged command first needs it.
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -20,6 +20,29 @@ import { ProjectRegistry } from "./registry.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
+
+/**
+ * The kinds of project Home starts (the web UI's cards): what each puts in the folder. A kind does its work once,
+ * here: the project doesn't remember it, and the project page follows what is in the folder. Notes for agents go
+ * in AGENTS.md, which Codex reads, and CLAUDE.md points Claude Code at it.
+ */
+export const STARTS: Record<string, { summary: string; template?: string; notes?: string }> = {
+  web: { summary: "a small playable web game to replace", template: DEFAULT_TEMPLATE },
+  general: {
+    summary: "a game whose engine isn't chosen yet",
+    notes: "This game's engine isn't chosen yet. Before building it, suggest an engine or framework that suits what the person wants, and say why; a web game plays in OhMyGame's preview and shares as a link, so it is the easiest. Start once they agree.",
+  },
+  assets: {
+    summary: "assets made on the canvas, without a game",
+    notes: "This project is for assets, not a game: images, sprites, video, audio and 3D models, made with `omg gen` and kept on the canvas (`omg canvas`). Don't make a game here unless the person asks for one.",
+  },
+};
+
+async function writeNotes(root: string, notes: string | undefined): Promise<void> {
+  if (!notes) return;
+  await writeFile(path.join(root, "AGENTS.md"), `# This project\n\n${notes}\n`);
+  await writeFile(path.join(root, "CLAUDE.md"), "@AGENTS.md\n");
+}
 
 export function projectModule(): EngineModule {
   return ({ home, catalog, config, log, onCall, route, releaseProject }) => {
@@ -118,7 +141,7 @@ export function projectModule(): EngineModule {
         name: "project_new",
         command: ["new"],
         summary: "Make a new web game project to start from",
-        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. --from <zip or folder> starts from a game instead: an \`omg export\` ZIP, the old app's, any zipped game folder (one folder at the top is taken as the game) or a folder, copied without node_modules, .git, .env files or the running state of the computer it came from. The folder must not exist yet, or be empty.`,
+        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. --from <zip or folder> starts from a game instead: an \`omg export\` ZIP, the old app's, any zipped game folder (one folder at the top is taken as the game) or a folder, copied without node_modules, .git, .env files or the running state of the computer it came from. --kind general or assets makes a project with no game yet, and notes for agents in AGENTS.md. The folder must not exist yet, or be empty.`,
         risk: "write",
         scope: "global",
         positional: ["folder"],
@@ -127,15 +150,17 @@ export function projectModule(): EngineModule {
           template: Type.Optional(Type.String({ minLength: 1, description: `What to start from; \`omg templates\` lists them. Default ${DEFAULT_TEMPLATE}` })),
           example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
           from: Type.Optional(Type.String({ minLength: 1, description: "Start from a game's .zip or folder instead, such as one `omg export` made" })),
+          kind: Type.Optional(Type.Union(Object.keys(STARTS).map((name) => Type.Literal(name)), { description: `What kind of project: ${Object.entries(STARTS).map(([name, start]) => `${name} (${start.summary})`).join(", ")}. Default web` })),
         }),
         async run(input, context) {
-          if ([input.example, input.template, input.from].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example or --from, only one.");
+          if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
+          const start = input.kind ? STARTS[input.kind] : undefined;
           const example = input.example ? exampleCatalog().examples.find((candidate) => candidate.id === input.example) : undefined;
           if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
           const templates = await allTemplates(home);
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
-          if (!template && !example) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
+          if (!template && !example && !start) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
           // HOME first: Bun's os.homedir() keeps the HOME it started with, so a test's HOME would be ignored.
           const folder = input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir());
           const root = path.resolve(context.cwd ?? process.cwd(), folder);
@@ -178,6 +203,14 @@ export function projectModule(): EngineModule {
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             await remember(await realpath(root), true);
             return { text: `Made ${input.folder} from the example ${example.name}: ${files.join(", ")}.\n${next}`, data: { root: await realpath(root), example: example.id, files } };
+          }
+          if (start && !start.template) {
+            await mkdir(root, { recursive: true });
+            await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+            await writeNotes(root, start.notes);
+            const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
+            await remember(await realpath(root), true);
+            return { text: `Made ${input.folder}, ${start.summary}: ${files.join(", ")}.`, data: { root: await realpath(root), kind: input.kind, files } };
           }
           await copyTemplate(template!, root);
           // Named after its folder: the title is what a shared game is called.

@@ -33,6 +33,7 @@ import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { isKind, kindPlaceholder } from "./home.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -120,6 +121,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const chat = useChat(client, project.root);
+  // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
+  const [kind] = useState(() => {
+    const asked = new URLSearchParams(location.search).get("kind");
+    if (asked) history.replaceState(null, "", location.pathname);
+    return isKind(asked) ? asked : undefined;
+  });
 
   const loadPlaytest = useCallback(
     () =>
@@ -176,9 +183,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       return [];
     }
   });
-  const [center, setCenter] = useState<PanelId>("game");
-  const [phoneActive, setPhoneActive] = useState<PanelId>("game");
-  const [mounted, setMounted] = useState(new Set<PanelId>(["chat", "game"]));
+  const [center, setCenter] = useState<PanelId>(kind === "assets" ? "canvas" : "game");
+  const [phoneActive, setPhoneActive] = useState<PanelId>(kind === "assets" ? "canvas" : "game");
+  const [mounted, setMounted] = useState(new Set<PanelId>(["chat", "game", ...(kind === "assets" ? (["canvas"] as const) : [])]));
   const show = (id: PanelId) => {
     setMounted((set) => (set.has(id) ? set : new Set(set).add(id)));
     if (isExtra(id) && !extras.includes(id)) {
@@ -268,7 +275,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [client]);
 
   const views: Record<BuiltIn, () => ReactNode> = {
-    chat: () => <ChatPane state={chat} />,
+    chat: () => <ChatPane state={chat} placeholder={kind && kindPlaceholder(kind)} />,
     game: () => (
       <GamePanel title={project.name} preview={preview} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
         {tuning && tunable && (
@@ -561,7 +568,7 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
               );
             })}
         </div>
-        <a href="/?new" className="sidebar-app sidebar-app-new" aria-label={t("sidebar.newProject")} title={t("sidebar.newProject")} onClick={(event) => follow(event, "/?new")}>
+        <a href="/" className="sidebar-app sidebar-app-new" aria-label={t("sidebar.newProject")} title={t("sidebar.newProject")} onClick={(event) => follow(event, "/")}>
           <Plus size="md" />
         </a>
       </div>

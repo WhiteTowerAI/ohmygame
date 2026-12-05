@@ -5,6 +5,7 @@
 //   apps/web/src/ui/           OhMyGame's src/renderer/ui/, as it is: tokens and base components
 //   apps/web/src/icons.ts      OhMyGame's icon set
 //   apps/web/src/brand/        its logo and mark
+//   apps/web/src/project-types/ the pictures on its project type cards
 //   apps/web/src/fonts/        the fonts the copied rules use
 //   apps/web/src/ohmygame.css  OhMyGame's page styles (SOURCES), only the rules whose classes the web UI uses
 //
@@ -35,6 +36,8 @@ const SOURCES = [
   "plugins.css",
   "settings.css",
   "community.css",
+  "home.css",
+  "new-game.css",
   "styles/shell.css",
   "styles/settings.css",
   "styles/pages.css",
@@ -66,6 +69,9 @@ rmSync(path.join(web, "brand"), { recursive: true, force: true });
 mkdirSync(path.join(web, "brand"));
 writeFileSync(path.join(web, "brand/brand-logo.tsx"), show("brand-logo.tsx"));
 writeFileSync(path.join(web, "brand/mark.svg"), show("src/shared/assets/ohmygame-mark-v2.svg"));
+rmSync(path.join(web, "project-types"), { recursive: true, force: true });
+mkdirSync(path.join(web, "project-types"));
+for (const file of list("assets/project-types")) writeFileSync(path.join(web, "project-types", file), show(`assets/project-types/${file}`));
 
 // Every word in the web UI's code: a superset of the classes it uses.
 const words = new Set<string>();
@@ -127,6 +133,10 @@ out.walkDecls("src", (decl) => {
     fonts.add(asset);
     return `url("./fonts/${path.basename(asset)}")`;
   });
+});
+// The type cards' pictures dissolve in through a mask that comes with them.
+out.walkDecls(/^(-webkit-)?mask(-image)?$/, (decl) => {
+  decl.value = decl.value.replace(/url\("\.\/assets\/project-types\/([^"]+)"\)/g, 'url("./project-types/$1")');
 });
 rmSync(path.join(web, "fonts"), { recursive: true, force: true });
 mkdirSync(path.join(web, "fonts"));

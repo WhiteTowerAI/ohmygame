@@ -13,7 +13,7 @@
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
@@ -65,38 +65,37 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
 
-  // No project yet: the first steps, with the agent (the test entries' fake one) already there.
+  // No project yet: Home asks what to make, over the three kinds' cards; nothing is missing (the test entries' fake agent).
   await page.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
-  await page.waitForSelector(".first-steps li.is-done:has-text('Install Claude Code or Codex')");
-  await page.click(".first-steps button:has-text('Open an example')");
-  await page.waitForSelector(".ui-dialog [aria-checked=true]:has-text('Example'), .ui-dialog [aria-pressed=true]:has-text('Example'), .ui-dialog [aria-selected=true]:has-text('Example')");
-  await page.keyboard.press("Escape");
-  step("No project yet: the first steps mark the agent as installed, and Open an example opens New project on the examples");
+  await page.waitForSelector(".home-first h1:has-text('What game do you want to make?')");
+  if ((await page.locator(".new-game-card").count()) !== 3) throw new Error("Home doesn't show the three kinds");
+  if (await page.locator(".projects-missing").count()) throw new Error("Home says this computer lacks something");
+  await page.screenshot({ path: path.join(out, "home-first.png") });
+  step("No project yet: Home asks what to make, with the three kinds' cards");
 
   omg(["new", "first"]);
   await page.reload();
-  await page.waitForSelector("text=first");
-  if (await page.locator(".first-steps").count()) throw new Error("The first steps stayed after the first project");
-  step("omg open signs in and lists the project; the first steps are gone");
+  await page.waitForSelector(".home-continue .project-card:has-text('first')");
+  await page.click(".sidebar a[href='/projects']");
+  await page.waitForSelector(".projects-grid .project-card:has-text('first')");
+  step("omg open signs in; Home and Projects list the project");
 
-  await page.click("text=New project");
-  const suggested = await page.inputValue(".ui-dialog input");
-  if (!suggested.endsWith("/my-game")) throw new Error(`New project suggested ${suggested}`);
-  await page.fill(".ui-dialog input", path.join(work, "second"));
-  await page.click(".ui-dialog button:has-text('Canvas 2D')");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "new-project-templates.png") });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({ path: path.join(out, "new-project-templates-phone-dark.png") });
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.click("[role=option]:has-text('Phaser')");
-  await page.click(".ui-dialog button:has-text('Create')");
-  await page.waitForURL(/\/p\/second$/);
+  // ZIP or folder is the dialog's only way in now.
+  await page.click("button:has-text('New project')");
+  await page.click("[role=menuitem]:has-text('ZIP or folder')");
+  await page.waitForSelector(".ui-dialog .new-project-drop");
+  await page.keyboard.press("Escape");
+  await page.click(".sidebar a[href='/']");
+  await page.click(".new-game-card:has-text('Web Game')");
+  await page.waitForURL(/\/p\/my-game$/);
+  await page.waitForSelector("textarea[placeholder^='Describe your web game']");
+  if (!existsSync(path.join(work, "my-game/index.html"))) throw new Error("The web game kind came without index.html");
+  if (path.dirname(realpathSync(path.join(work, "my-game"))) !== realpathSync(work)) throw new Error("The project isn't beside the others");
+  await page.screenshot({ path: path.join(out, "new-web-game.png") });
+  omg(["project", "rename", "second"], path.join(work, "my-game"));
+  await page.goto(new URL("/p/second", page.url()).href);
   await page.waitForSelector(".project-name:has-text('second')");
-  if (!existsSync(path.join(work, "second/vendor/phaser.js"))) throw new Error("The Phaser template came without vendor/phaser.js");
-  step(`New project suggests a folder beside the others, starts from the chosen template (Phaser) and opens it`);
+  step("A kind's card makes that project beside the others and opens it, the chat asking for that kind of game");
 
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });
@@ -668,15 +667,6 @@ try {
   await page.waitForSelector(".plugin-props dd:has-text('Notebook')");
   await page.screenshot({ path: path.join(out, "plugins.png") });
   step("Plugins: Add plugin shows what it reaches and its templates first, installs, and takes its key, which the page doesn't show again");
-  await page.click(".sidebar a[href='/']");
-  await page.click("text=New project");
-  await page.click(".ui-dialog button:has-text('Canvas 2D')");
-  await page.waitForSelector("[role=option]:has-text('Notebook')");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "new-project-plugin-template.png") });
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
-  step("Plugins: a plugin's template is offered in New project");
   await page.goto(back);
   await page.click("button[aria-label='Add panel']");
   await page.click("[role=menuitem]:has-text('Notes')");
@@ -688,6 +678,7 @@ try {
 
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
   await page.click(".project-rail .sidebar-brand");
+  await page.click(".sidebar a[href='/projects']");
   await page.waitForSelector("text=1 generating", { timeout: 5000 });
   await page.screenshot({ path: path.join(out, "generating.png") });
   await page.waitForSelector("text=1 generating", { state: "detached", timeout: 15_000 });
@@ -832,7 +823,7 @@ try {
   cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
   await page.goto(new URL("/settings", page.url()).href);
   await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
-  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('Link only · Just now')");
+  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('Link only · second · Just now')");
   await page.locator("section[aria-label='Account']").scrollIntoViewIfNeeded();
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });

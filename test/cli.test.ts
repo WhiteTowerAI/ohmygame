@@ -316,6 +316,12 @@ describe("with the engine", () => {
     await expect(fetch(new URL("healthz", served.cloud.serverUrl))).rejects.toThrow();
     expect(omg("new", "nothing", "--template", "unity")).toMatchObject({ code: 2, stderr: expect.stringContaining("There is no template unity; there are canvas, phaser, three.") });
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
+    // Home's kinds: no game yet, with notes for the agents.
+    expect(omg("new", "sketches", "--kind", "assets")).toMatchObject({ code: 0, stdout: "Made sketches, assets made on the canvas, without a game: AGENTS.md, CLAUDE.md, ohmygame.json." });
+    expect(readFileSync(path.join(home, "sketches/AGENTS.md"), "utf8")).toContain("This project is for assets, not a game");
+    expect(readFileSync(path.join(home, "sketches/CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
+    expect(omg("new", "web-start", "--kind", "web").stdout).toContain("from the Canvas 2D template");
+    expect(omg("new", "both", "--kind", "general", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
   });
 
   test("omg export packs a project; omg new --from starts one from that zip, a zipped folder, a folder or a page's upload", async () => {
@@ -354,7 +360,7 @@ describe("with the engine", () => {
     writeFileSync(path.join(home, "not.zip"), "hello");
     expect(omg("new", "broken", "--from", "not.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("not.zip isn't a ZIP.") });
     expect(existsSync(path.join(home, "broken"))).toBe(false);
-    expect(omg("new", "both", "--from", "not.zip", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("Start from a template, an example or --from, only one.") });
+    expect(omg("new", "both", "--from", "not.zip", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("Start from a template, an example, --from or --kind, only one.") });
 
     // The new-project dialog uploads a dropped ZIP, then starts from it; the upload is gone afterwards.
     const endpoint = JSON.parse(readFileSync(path.join(home, "run/endpoint.json"), "utf8")) as { url: string; token: string };

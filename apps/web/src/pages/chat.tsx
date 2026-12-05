@@ -254,7 +254,8 @@ export function ChatActions({ state }: { state: ChatState }) {
 }
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
-export function ChatPane({ state }: { state: ChatState }) {
+/** `placeholder`: the box's words in a project just made from Home, which also puts the cursor there. */
+export function ChatPane({ state, placeholder }: { state: ChatState; placeholder?: string }) {
   const { chats, agents, items, status, failed, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
   const body = useRef<HTMLDivElement>(null);
@@ -322,7 +323,7 @@ export function ChatPane({ state }: { state: ChatState }) {
         </div>
         <div className="chat-input">
           {waiting && <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} />}
-          <Composer state={state} busy={busy} />
+          <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} />
         </div>
       </div>
     </section>
@@ -687,7 +688,7 @@ const dataUrl = (file: File) =>
   });
 
 /** OhMyGame's prompt box: what to say, pictures to send with it, the agent and its model, Send or Stop. */
-function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
+function Composer({ state, busy, placeholder }: { state: ChatState; busy: boolean; placeholder?: string }) {
   const [text, setText] = useState("");
   const [pictures, setPictures] = useState<Picture[]>([]);
   const [notice, setNotice] = useState<string>();
@@ -814,7 +815,8 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
               rows={1}
               value={text}
               className="prompt-editor"
-              placeholder={t("chat.placeholder", { agent: state.agentTitle })}
+              placeholder={placeholder ?? t("chat.placeholder", { agent: state.agentTitle })}
+              autoFocus={placeholder !== undefined}
               aria-label={t("chat.message")}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={onKeyDown}

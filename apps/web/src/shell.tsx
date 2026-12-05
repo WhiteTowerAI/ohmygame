@@ -15,6 +15,8 @@ import {
   FolderWithFilesBold,
   Gamepad2,
   GhostSmile,
+  House,
+  HouseBold,
   type IconComponent,
   Leaf,
   PanelToggle,
@@ -86,7 +88,8 @@ export function follow(event: React.MouseEvent, to: string): void {
   navigate(to);
 }
 
-export function PageFrame({ active, children }: { active: "projects" | "community" | "plugins" | "settings"; children: ReactNode }) {
+/** `bare`: the page brings its own scrolling area, as Home does. */
+export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "plugins" | "settings"; bare?: boolean; children: ReactNode }) {
   const { collapsed, narrow } = useSidebarLayout();
   const list = useProjects();
   return (
@@ -110,11 +113,12 @@ export function PageFrame({ active, children }: { active: "projects" | "communit
           </div>
         ) : null}
         <div className="sidebar-group">
+          <SidebarItem icon={active === "home" ? <HouseBold size="md" /> : <House size="md" />} label={t("sidebar.home")} active={active === "home"} href="/" />
           <SidebarItem
             icon={active === "projects" ? <FolderWithFilesBold size="md" /> : <FolderWithFiles size="md" />}
             label={t("sidebar.projects")}
             active={active === "projects"}
-            href="/"
+            href="/projects"
           />
           <SidebarItem icon={active === "community" ? <UsersGroupRoundedBold size="md" /> : <UsersGroupRounded size="md" />} label={t("sidebar.community")} active={active === "community"} href="/community" />
           <SidebarItem icon={active === "plugins" ? <PlugBold size="md" /> : <Plug size="md" />} label={t("sidebar.plugins")} active={active === "plugins"} href="/plugins" />
@@ -150,9 +154,13 @@ export function PageFrame({ active, children }: { active: "projects" | "communit
         </div>
       </nav>
       <div className="page-sheet">
-        <main className="sidebar-page scroll-on-hover">
-          <div className="sidebar-page-inner">{children}</div>
-        </main>
+        {bare ? (
+          children
+        ) : (
+          <main className="sidebar-page scroll-on-hover">
+            <div className="sidebar-page-inner">{children}</div>
+          </main>
+        )}
       </div>
     </div>
   );
