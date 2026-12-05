@@ -2230,6 +2230,102 @@
   }
 }
 
+.plugin-publish {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.plugin-publish p {
+  margin: 0;
+}
+
+.plugin-publish-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.plugin-publish-account {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--weight-medium);
+}
+
+.plugin-publish-login {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plugin-publish-facts {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.plugin-publish-facts > div {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+}
+
+.plugin-publish-facts > div + div {
+  border-top: 1px solid var(--color-border);
+}
+
+.plugin-publish-facts dt {
+  flex: 0 0 72px;
+  color: var(--color-text-tertiary);
+}
+
+.plugin-publish-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plugin-publish-facts dd > span {
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-publish-code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.plugin-publish-code .settings-device-code {
+  align-self: stretch;
+  font-size: 22px;
+}
+
+.plugin-publish-done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  text-align: center;
+}
+
+.plugin-publish-done > svg {
+  color: var(--color-success);
+}
+
+.plugin-publish-done > p {
+  color: var(--color-text-secondary);
+}
+
 /*  skills.css  */
 
 .skills-toolbar {
@@ -2868,6 +2964,33 @@
 .skills-open-back:hover {
   background: var(--color-hover);
   color: var(--color-text);
+}
+
+.skill-publish-skills {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.skill-publish-skills > legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.skill-publish-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.skill-publish-done-icon {
+  width: 28px;
+  height: 28px;
 }
 
 /*  discover-dialog.css  */
@@ -4310,6 +4433,18 @@ body {
   gap: 7px;
 }
 
+.settings-device-code {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--settings-row-surface-emphasis);
+  color: var(--color-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-align: center;
+}
+
 @media (max-width: 560px) {
 
   .settings-provider-details {
@@ -4691,6 +4826,61 @@ body {
 
 .publication-secondary-actions a:hover {
   color: var(--color-text);
+}
+
+.plugin-file-picker {
+  display: grid;
+  gap: 7px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.plugin-file-picker-control {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+}
+
+.plugin-file-picker-button {
+  display: inline-flex;
+  height: 32px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.plugin-file-picker-button:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.plugin-file-picker-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.plugin-file-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-file-picker-name.is-empty {
+  color: var(--color-text-tertiary);
 }
 
 .plugin-icon-image {

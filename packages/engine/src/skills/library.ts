@@ -41,6 +41,11 @@ export function readSkill(folder: string): { name: string; description: string }
   } catch {
     return undefined;
   }
+  return readSkillText(text);
+}
+
+/** `readSkill` of a SKILL.md's text. */
+export function readSkillText(text: string): { name: string; description: string } | undefined {
   const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
   if (front === undefined) return undefined;
   const fields = frontMatter(front);

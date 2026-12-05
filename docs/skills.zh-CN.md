@@ -34,6 +34,8 @@ Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SK
 - `omg skill market [--refresh]`：市场里的 Skill 和合集，哪些装过；读不到时用存的并说明。
 - `omg skill show <名> [--scope …] [--file <文件>]`：这里起作用的那个的 `SKILL.md`（或它的另一个文本文件）和文件列表。
 - `omg skill move <名> --to global|project [--replace]`：在项目里把它的 Skill 改成给所有项目用，或反过来；装过的来源跟着走。
+- `omg skill publish <名>… [--project] [--repository <仓库> --title <标题> [--description …] [--cover <图片>]]`：发布到市场，见下面「发布」。
+- `omg github login [--background]`、`omg github status`、`omg github logout`：发布用的 GitHub 账号。
 
 ## 从对话存成
 
@@ -58,3 +60,17 @@ Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SK
 - 地址指向按摘要命名的索引，核对 sha256；
 - 每个 Skill 的 Release 要用市场的公钥验过签名，压缩包只能来自索引自己的主机，不跟重定向，下载后核对大小和 sha256；
 - 索引存在引擎目录的 `skills-market.json` 里，半小时内不再读，读不到时用存的。
+
+## 发布
+
+照旧版的「发布到发现」：自己的 Skill（自己写的、从这台电脑的文件夹或 ZIP 装的；不是从市场、GitHub 装的）发到自己 GitHub 账号的公开仓库，市场半小时内列出来。
+
+- **登录**：`omg github login` 用 GitHub 的设备码登录（和旧版的插件发布同一个 OAuth App，只要公开仓库权限）：给一个码，在 GitHub 页面输入。令牌和账号名存在引擎目录的机密里（钥匙串或只有自己能读的文件），不出现在输出里。GitHub 不认这个令牌时自动退出登录。
+- **一个**：仓库 `<账号>/<名>`，文件放在根目录，市场 id 是 `<账号小写>/<名>`。
+- **几个**：一个合集，仓库名由人起（`--repository`），每个放在 `skills/<名>/`，根目录生成 README（标题、简介、每个 Skill 一行），可以带封面（PNG、JPEG、WebP，5 MB 内）。
+- 仓库加 `ohmygame-skill` 标签，发一个 Release，标签是内容的哈希：内容没变时再发什么也不做；删掉的文件从仓库里删掉，仓库里别人加的（许可证、工作流）留着。
+- 发之前按市场的规则查：`SKILL.md` 的 `name` 要和文件夹同名、要有 `description`（1024 字内）、一个 Skill 最多 20 MB、5,000 个文件；链接到旁边别的 Skill 的文件时要一起发。同名仓库不是这个 Skill 的不动它。
+- 是公开操作：不带 `--yes` 只说要发什么、发到哪；对话里的 Agent 调用时对话里先问人。
+- **页面**：技能页「已安装」里自己的 Skill 的菜单里有「发布到发现」：没登录时先登录（显示码，「复制代码并打开 GitHub」），登录后可以勾上同一处的别的 Skill 一起发成合集。
+
+只用假 GitHub 测（`OMG_GITHUB_API`、`OMG_GITHUB_LOGIN` 指过去），没有对真 GitHub 发过。

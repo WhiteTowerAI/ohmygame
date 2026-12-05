@@ -8,9 +8,11 @@ import type { EngineModule } from "../module.ts";
 import { findProject } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { EngineError } from "../errors.ts";
+import { GitHubAccount } from "../github/account.ts";
 import { choose, install, installedIds, move, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
-import { listSkills, type Skill } from "./library.ts";
+import { listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";
 import { type MarketIndex, marketUrl, readMarket } from "./market.ts";
+import { type Collection, COVER_MAX_BYTES, prepare, publish, REPOSITORY_NAME, slug } from "./publish.ts";
 
 /** The largest file `skill_show` gives as text. */
 const MAX_SHOWN = 512 * 1024;
@@ -35,8 +37,27 @@ function filesOf(folder: string, max = 200): string[] {
   return found;
 }
 
+/** A folder's names, or none when it isn't there. */
+const readdirSafe = (folder: string) => {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+};
+
 /** Where each chat's agent gets its Skills copied: one folder per chat, made again each time its agent starts. */
 export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
+
+/** A cover's kind, from its first bytes. */
+const pictureType = (bytes: Buffer) =>
+  bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    ? "png"
+    : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+      ? "jpg"
+      : bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP"
+        ? "webp"
+        : undefined;
 
 const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with Next", plugin: "comes with a plugin", global: "every project", project: "this project" };
 
@@ -59,6 +80,42 @@ export function skillsModule(): EngineModule {
     const market = async () => {
       const url = marketUrl(config.get("skills.url").value);
       return url ? (await readMarket(home, url).catch(() => undefined))?.index : undefined;
+    };
+    /** The Skills `skill_publish` names, checked to be the person's own, and the collection they go in. */
+    const publishing = async (
+      input: { names: string[]; project?: boolean; repository?: string; title?: string; description?: string; cover?: string },
+      cwd: string | undefined,
+    ): Promise<{ skills: { name: string; folder: string }[]; collection: Collection | undefined; others: string[] }> => {
+      const place = await placeOf(input.project, cwd);
+      const folder = placeFolder(home, place);
+      const skills = input.names.map((name) => {
+        if (!readdirSafe(folder).includes(name) || !readSkillFile(path.join(folder, name)))
+          throw new EngineError("not_found", `No Skill ${name} ${where(place)}`, { next: input.project ? "omg skill list" : "omg skill list (--project for this project's own)" });
+        const source = recordOf(home, place, name)?.source;
+        if (source?.startsWith("market:") || source?.startsWith("github:"))
+          throw new EngineError("invalid_input", `${name} came from ${source.startsWith("market:") ? "the Skills market" : "someone's GitHub repository"}; only your own Skills can be published`);
+        return { name, folder: path.join(folder, name) };
+      });
+      if (skills.length === 1) return { skills, collection: undefined, others: readdirSafe(folder) };
+      if (!input.repository || !REPOSITORY_NAME.test(input.repository)) throw new EngineError("invalid_input", "Name the repository the collection goes in (--repository; letters, digits, '.', '-' and '_')");
+      let cover: Collection["cover"];
+      if (input.cover) {
+        const data = /^data:image\/(?:png|jpeg|webp);base64,/.exec(input.cover);
+        let bytes: Buffer;
+        try {
+          bytes = data ? Buffer.from(input.cover.slice(data[0].length), "base64") : readFileSync(path.resolve(cwd ?? process.cwd(), input.cover));
+        } catch {
+          throw new EngineError("not_found", `No picture ${input.cover}`);
+        }
+        const type = pictureType(bytes);
+        if (!type || bytes.length > COVER_MAX_BYTES) throw new EngineError("invalid_input", "A cover is a PNG, JPEG or WebP picture of up to 5 MB");
+        cover = { bytes, extension: type };
+      }
+      return {
+        skills,
+        collection: { repository: input.repository, title: input.title ?? "", description: input.description ?? "", ...(cover ? { cover } : {}) },
+        others: readdirSafe(folder),
+      };
     };
     const addInput = Type.Object({
       source: Type.String({ minLength: 1, description: "A folder or .zip, a market Skill (publisher/name), or GitHub: owner/repo[@tag], github:owner/repo, or a github.com address" }),
@@ -125,6 +182,45 @@ export function skillsModule(): EngineModule {
           const [from, to] = input.to === "global" ? [project, { scope: "global" } as Place] : [{ scope: "global" } as Place, project];
           const folder = move(home, from, to, input.name, input.replace ?? false);
           return { text: input.to === "global" ? `${input.name} is a Skill for every project now` : `${input.name} is only this project's now`, data: { name: input.name, to: input.to, folder } };
+        },
+      }),
+      defineEntry({
+        name: "skill_publish",
+        command: ["skill", "publish"],
+        summary: "Publish your own Skills to the Skills market from your GitHub account",
+        description:
+          "One Skill goes to the public repository <your GitHub login>/<name>; several go together as a collection in --repository, with --title (and --description, --cover). The repository gets the ohmygame-skill topic and a release; the market lists it as <login>/<name> in about half an hour. Publishing again unchanged does nothing. Only Skills you made or added from your own files, not ones from the market or GitHub. Needs omg github login.",
+        risk: "public",
+        scope: "global",
+        positional: ["names"],
+        input: Type.Object({
+          names: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 100, uniqueItems: true, description: "The Skills" }),
+          project: Type.Optional(Type.Boolean({ description: "This project's own, in .agents/skills, instead of the ones for every project" })),
+          repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "For several: the repository the collection goes in" })),
+          title: Type.Optional(Type.String({ maxLength: 200, description: "For several: the collection's title, shown on the market" })),
+          description: Type.Optional(Type.String({ maxLength: 1000, description: "For several: a paragraph about the collection" })),
+          cover: Type.Optional(Type.String({ minLength: 1, description: "For several: a PNG, JPEG or WebP picture (a file, or a data: URL), up to 5 MB" })),
+        }),
+        preview: async (input, context) => {
+          const login = GitHubAccount.for(home).view().login;
+          if (!login) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
+          const { skills, collection, others } = await publishing(input, context.cwd);
+          const { files } = prepare(skills, collection, others);
+          const repository = `github.com/${login}/${collection?.repository ?? skills[0]!.name}`;
+          const id = `${login.toLowerCase()}/${collection ? slug(collection.repository) : skills[0]!.name}`;
+          const what = collection ? `the collection "${collection.title.trim()}" (${skills.map((skill) => skill.name).join(", ")})` : skills[0]!.name;
+          return {
+            text: `Publish ${what} to the public repository ${repository} (${files.length} file${files.length === 1 ? "" : "s"}) with a release; the Skills market lists it as ${id} in about half an hour.`,
+            data: { login, repository: `https://${repository}`, id, names: skills.map((skill) => skill.name), files: files.length },
+          };
+        },
+        run: async (input, context) => {
+          const { skills, collection, others } = await publishing(input, context.cwd);
+          const published = await GitHubAccount.for(home).session((github) => publish(github, skills, collection, others));
+          return {
+            text: published.unchanged ? `${published.id} hasn't changed since its last release (${published.repository}).` : `Published ${published.id}: ${published.release}. The Skills market lists it in about half an hour.`,
+            data: published,
+          };
         },
       }),
       defineEntry({

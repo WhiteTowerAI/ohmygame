@@ -7,13 +7,14 @@
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
-// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer pixel-sprites comes with Next; with OMG_SHOTS_MAKER=1 there is also maker-game, a TapTap Maker project; OMG_SHOTS_LOCALE=zh-CN gives the browser that language.
+// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer pixel-sprites comes with Next; with OMG_SHOTS_MAKER=1 there is also maker-game, a TapTap Maker project; OMG_SHOTS_LOCALE=zh-CN gives the browser that language; OMG_SHOTS_GITHUB=1 a fake GitHub to publish Skills to (=signed-in, signed in to it).
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
+import { startFakeGitHub } from "../test/fixtures/fake-github.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
 
 const [out, ...paths] = process.argv.slice(2);
@@ -32,7 +33,9 @@ writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nFAKE_GODOT_VERSION=4.6.1.stab
 // The plugins that come with Next, from a copy, so OMG_SHOTS_UPDATE=1 can ship a newer pixel-sprites after it's installed.
 const shipped = path.join(work, "shipped");
 cpSync(path.join(root, "plugins"), shipped, { recursive: true });
-const env = { ...process.env, OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1",
+// With OMG_SHOTS_GITHUB=1 a fake GitHub, whose sign-in waits for the code for ever; =signed-in, signed in to it as Octo.
+const github = process.env.OMG_SHOTS_GITHUB ? await startFakeGitHub("Octo", [{ error: "authorization_pending" }], 2) : undefined;
+const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1",
   // Neither Claude Code nor Codex on this computer, for the chat's install help.
   ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex"), OMG_PI: path.join(work, "no-pi") } : {}) };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
@@ -73,6 +76,7 @@ try {
     skill(path.join(work, "home/skills"), "pixel-style", "Draws sprites in a 16-colour palette with 1 px outlines.", "Use the palette in palette.png and outline every sprite.");
     skill(path.join(game, ".agents/skills"), "meteor-waves", "How meteor-run's waves get harder.", "Each wave adds one meteor and 5% speed.");
     omg(["plugin", "add", "tiled", "--yes"]);
+    if (process.env.OMG_SHOTS_GITHUB === "signed-in") writeFileSync(path.join(work, "home/github.json"), JSON.stringify({ token: "gho_valid", login: "Octo" }), { mode: 0o600 });
     for (const [file, color] of [
       ["assets/ship.png", [79, 91, 213]],
       ["assets/meteor.png", [180, 120, 60]],
@@ -127,7 +131,9 @@ try {
           continue;
         }
         const target = click.replace(/^[@!+]/, "");
-        await page.click(click.startsWith("@") ? `[aria-label="${target}"]` : `text="${target}" >> visible=true`, { button: click.startsWith("!") ? "right" : "left", ...(click.startsWith("+") ? { modifiers: ["ControlOrMeta" as const] } : {}) });
+        // Text in an open dialog rather than the page behind it.
+        const inDialog = (await page.locator('[role="dialog"]:visible').count()) > 0 ? '[role="dialog"]:visible >> ' : "";
+        await page.click(click.startsWith("@") ? `[aria-label="${target}"]` : `${inDialog}text="${target}" >> visible=true`, { button: click.startsWith("!") ? "right" : "left", ...(click.startsWith("+") ? { modifiers: ["ControlOrMeta" as const] } : {}) });
         await page.waitForTimeout(300);
       }
       // A model's viewer takes a moment to load three.js and draw.
@@ -146,6 +152,7 @@ try {
   } catch {
     // Not running.
   }
+  await github?.close();
   rmSync(work, { recursive: true, force: true });
 }
 

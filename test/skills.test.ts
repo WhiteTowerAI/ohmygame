@@ -9,7 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { githubModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
 let temp: string;
 let home: string;
@@ -26,14 +27,14 @@ beforeEach(async () => {
   home = path.join(temp, "home");
   game = path.join(temp, "game");
   mkdirSync(game);
-  engine = await startEngine({ home, modules: [projectModule(), skillsModule()] });
+  engine = await startEngine({ home, modules: [projectModule(), skillsModule(), githubModule()] });
 });
 
 afterEach(async () => {
   await engine.close();
   server?.close();
   server = undefined;
-  for (const name of ["OMG_SKILLS_URL", "OMG_SKILLS_KEYS", "OMG_GITHUB_API"]) delete process.env[name];
+  for (const name of ["OMG_SKILLS_URL", "OMG_SKILLS_KEYS", "OMG_GITHUB_API", "OMG_GITHUB_LOGIN"]) delete process.env[name];
   rmSync(temp, { recursive: true, force: true });
 });
 
@@ -239,5 +240,101 @@ describe("installing", () => {
     const { skills } = (await client().run("skill_list")).data as { skills: { name: string; source?: string }[] };
     expect(skills.find((each) => each.name === "dash")?.source).toBe("github:acme/skills@v2");
     expect((await add({ source: "https://github.com/acme/skills/tree/main/skills/jump", project: true })).text).toBe("Installed jump in game");
+  });
+});
+
+describe("publishing", () => {
+  let github: Awaited<ReturnType<typeof startFakeGitHub>> | undefined;
+  afterEach(async () => {
+    await github?.close();
+    github = undefined;
+  });
+  const signIn = async () => {
+    github = await startFakeGitHub("Octo", [{ error: "authorization_pending" }, { access_token: "gho_valid" }]);
+    process.env.OMG_GITHUB_API = github.origin;
+    process.env.OMG_GITHUB_LOGIN = github.origin;
+    return github;
+  };
+  const publish = (input: Record<string, unknown>, cwd = game) => client(cwd).run("skill_publish", input, { yes: true });
+
+  test("one Skill becomes <login>/<name> on GitHub, with the market's topic and a release; again unchanged does nothing, a change releases again", async () => {
+    const fake = await signIn();
+    const global = path.join(home, "skills");
+    skill(global, "hit-feel", "name: hit-feel\ndescription: Make hits feel heavy");
+    mkdirSync(path.join(global, "hit-feel", "scripts"));
+    writeFileSync(path.join(global, "hit-feel", "scripts", "shake.sh"), "echo shake\n", { mode: 0o755 });
+    writeFileSync(path.join(global, "hit-feel", ".DS_Store"), "");
+
+    // Signed out, it says how to sign in.
+    await expect(client().run("skill_publish", { names: ["hit-feel"] })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg github login" } });
+    const login = await client().run("github_login", { background: true });
+    expect(login.data).toMatchObject({ signIn: { code: "ABCD-1234", url: "https://github.com/login/device" } });
+    expect(login.text).toBe("Enter ABCD-1234 at https://github.com/login/device to sign in to GitHub.");
+    expect((await client().run("github_login", {})).text).toBe("Signed in to GitHub as Octo.");
+    expect((await client().run("github_status")).data).toEqual({ login: "Octo" });
+    // The token stays in the home's secret, never in what an entry says.
+    expect(readFileSync(path.join(home, "github.json"), "utf8")).toContain("gho_valid");
+
+    const preview = await client().call("skill_publish", { names: ["hit-feel"] });
+    expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("to the public repository github.com/Octo/hit-feel (2 files)"), data: { id: "octo/hit-feel" } } });
+    const first = await publish({ names: ["hit-feel"] });
+    expect(first.data).toEqual({ id: "octo/hit-feel", repository: "https://github.com/Octo/hit-feel", release: expect.stringMatching(/^https:\/\/github.com\/Octo\/hit-feel\/releases\/tag\/[0-9a-f]{12}$/) });
+    const repo = fake.repos.get("octo/hit-feel")!;
+    expect(repo.topics).toEqual(["ohmygame-skill"]);
+    expect([...repo.files.keys()].sort()).toEqual(["SKILL.md", "scripts/shake.sh"]);
+    expect(repo.releases).toHaveLength(1);
+
+    expect((await publish({ names: ["hit-feel"] })).data).toEqual({ id: "octo/hit-feel", repository: "https://github.com/Octo/hit-feel", unchanged: true });
+    rmSync(path.join(global, "hit-feel", "scripts"), { recursive: true });
+    writeFileSync(path.join(global, "hit-feel", "SKILL.md"), "---\nname: hit-feel\ndescription: Make hits feel heavier\n---\nShake less.\n");
+    expect((await publish({ names: ["hit-feel"] })).data).toHaveProperty("release");
+    expect([...repo.files.keys()]).toEqual(["SKILL.md"]);
+    expect(repo.releases).toHaveLength(2);
+
+    // A repository of the name that isn't this Skill is left alone.
+    skill(global, "other", "name: other\ndescription: Another");
+    fake.repos.set("octo/other", { ...repo, full_name: "Octo/other", html_url: "https://github.com/Octo/other", releases: [] });
+    await expect(publish({ names: ["other"] })).rejects.toMatchObject({ body: { code: "conflict", message: expect.stringContaining("already has a repository named other") } });
+
+    // A token GitHub no longer takes signs the person out.
+    fake.revoke();
+    await expect(publish({ names: ["hit-feel"] })).rejects.toMatchObject({ body: { code: "auth_required" } });
+    expect((await client().run("github_status")).data).toEqual({});
+    await signIn();
+    await client().run("github_login", {});
+    expect((await client().run("github_logout")).text).toBe("Signed out of GitHub.");
+    expect(existsSync(path.join(home, "github.json"))).toBe(false);
+  });
+
+  test("several go as a collection in a repository named for it, with a README and cover; only the person's own, with the Skills they link to", async () => {
+    const fake = await signIn();
+    await client().run("github_login", {});
+    writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+    const own = path.join(game, ".agents", "skills");
+    skill(own, "boss-patterns", "name: boss-patterns\ndescription: How the boss fires");
+    skill(own, "level-tips", "name: level-tips\ndescription: How levels get harder");
+    writeFileSync(path.join(own, "level-tips", "SKILL.md"), "---\nname: level-tips\ndescription: How levels get harder\n---\nSee ../boss-patterns/SKILL.md.\n");
+    skill(own, "wrong-name", "name: something-else\ndescription: Misnamed");
+
+    await expect(publish({ names: ["level-tips"], project: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "level-tips uses files of boss-patterns. Publish it with it." } });
+    await expect(publish({ names: ["wrong-name"], project: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("it must name it wrong-name") } });
+    await expect(publish({ names: ["level-tips", "boss-patterns"], project: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("Name the repository") } });
+    await expect(publish({ names: ["level-tips", "boss-patterns"], project: true, repository: "game-skills" })).rejects.toMatchObject({ body: { message: expect.stringContaining("Give the collection a title") } });
+    await expect(publish({ names: ["level-tips", "boss-patterns"], project: true, repository: "game-skills", title: "Game", cover: "data:image/png;base64,AAAA" })).rejects.toMatchObject({ body: { message: expect.stringContaining("A cover is") } });
+
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+    const result = await publish({ names: ["level-tips", "boss-patterns"], project: true, repository: "Game-Skills", title: "Meteor  Run", description: "Bosses and levels.", cover: `data:image/png;base64,${png.toString("base64")}` });
+    expect(result.data).toMatchObject({ id: "octo/game-skills", repository: "https://github.com/Octo/Game-Skills" });
+    const repo = fake.repos.get("octo/game-skills")!;
+    expect([...repo.files.keys()].sort()).toEqual(["README.md", "cover.png", "skills/boss-patterns/SKILL.md", "skills/level-tips/SKILL.md"]);
+    expect(repo.files.get("README.md")!.toString()).toBe(
+      "# Meteor Run\n\nBosses and levels.\n\n## Skills\n\n- [`level-tips`](skills/level-tips/SKILL.md): How levels get harder\n- [`boss-patterns`](skills/boss-patterns/SKILL.md): How the boss fires\n",
+    );
+    expect(repo.topics).toEqual(["ohmygame-skill"]);
+
+    // One from someone's repository or the market isn't the person's to publish.
+    const records = { version: 1, places: { [game]: { "boss-patterns": { source: "github:ada/skills@v1", at: "2026-12-05T00:00:00.000Z" } } } };
+    writeFileSync(path.join(home, "skills.json"), JSON.stringify(records));
+    await expect(publish({ names: ["boss-patterns"], project: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "boss-patterns came from someone's GitHub repository; only your own Skills can be published" } });
   });
 });

@@ -11,6 +11,7 @@ import { Markdown } from "../markdown.tsx";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, DropdownMenu, Empty, IconButton, SearchInput, Tabs, useConfirm } from "../ui/index.ts";
 import { AddSkill, type Market, SkillDiscover, type Target } from "./skill-discover.tsx";
+import { SkillPublish } from "./skill-publish.tsx";
 
 type Scope = "builtin" | "plugin" | "global" | "project";
 
@@ -179,6 +180,7 @@ export function Skills() {
                 key={`${open.root ?? open.skill.scope}/${open.skill.plugin ?? ""}/${open.skill.name}`}
                 skill={open.skill}
                 root={open.root}
+                beside={(open.root ? listed?.projects.find((project) => project.root === open.root)?.skills : listed?.skills.filter((each) => each.scope === "global")) ?? []}
                 usedIn={open.skill.scope === "plugin" ? t("skills.withPlugin", { name: plugins.get(open.skill.plugin!) ?? open.skill.plugin! }) : open.skill.scope === "builtin" ? t("skills.withNext") : (projectOf(open.root) ?? t("skills.everyProject"))}
                 onRemoved={async () => {
                   setChosen(undefined);
@@ -249,11 +251,15 @@ export function Skills() {
 }
 
 /** One Skill, as OhMyGame's: its head with ⋯ (remove), About (its SKILL.md) and Files, and Information. */
-function SkillPage({ skill, root, usedIn, onRemoved, onMoved }: { skill: Skill; root?: string; usedIn: string; onRemoved: () => Promise<void>; onMoved: () => Promise<void> }) {
+/** One the person made or added from their own files, which they may publish: not from the market or someone's GitHub. */
+const isOwn = (skill: Skill) => (skill.scope === "global" || skill.scope === "project") && !skill.source?.startsWith("market:") && !skill.source?.startsWith("github:");
+
+function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill: Skill; root?: string; usedIn: string; beside: Skill[]; onRemoved: () => Promise<void>; onMoved: () => Promise<void> }) {
   const [shown, setShown] = useState<{ text: string; files: string[] }>();
   const [failed, setFailed] = useState<string>();
   const [tab, setTab] = useState<"about" | "files">("about");
   const [confirm, confirmDialog] = useConfirm();
+  const [publishing, setPublishing] = useState(false);
   const client = useMemo(() => (root ? projectClient(root) : engine), [root]);
   const removable = isLocal() && (skill.scope === "global" || skill.scope === "project");
 
@@ -306,7 +312,9 @@ function SkillPage({ skill, root, usedIn, onRemoved, onMoved }: { skill: Skill; 
             <DropdownMenu
               placement="bottom-end"
               items={[
-                ...(skill.scope === "project" ? [{ label: t("skills.moveToEveryProject"), onSelect: () => void share() }, "separator" as const] : []),
+                ...(isOwn(skill) ? [{ label: t("skillPublish.action"), onSelect: () => setPublishing(true) }] : []),
+                ...(skill.scope === "project" ? [{ label: t("skills.moveToEveryProject"), onSelect: () => void share() }] : []),
+                ...(isOwn(skill) || skill.scope === "project" ? ["separator" as const] : []),
                 { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() },
               ]}
               trigger={(props) => (
@@ -367,6 +375,15 @@ function SkillPage({ skill, root, usedIn, onRemoved, onMoved }: { skill: Skill; 
         </aside>
       </div>
       {confirmDialog}
+      {publishing ? (
+        <SkillPublish
+          name={skill.name}
+          project={skill.scope === "project"}
+          choices={beside.filter((each) => isOwn(each) && each.scope === skill.scope).map((each) => each.name)}
+          client={client}
+          onClose={() => setPublishing(false)}
+        />
+      ) : null}
     </div>
   );
 }

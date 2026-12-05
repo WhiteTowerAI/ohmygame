@@ -1545,3 +1545,8 @@ a.project-row-open {
 .composer-context-menu-command.is-plain {
   font-family: inherit;
 }
+
+/* The publish dialog's text, at the dialog's size: OhMyGame's page sets it on the body. */
+.skill-publish {
+  font-size: var(--text-md);
+}
