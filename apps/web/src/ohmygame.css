@@ -7475,12 +7475,29 @@ summary.work-summary:hover {
   margin: 0 18px 10px;
 }
 
+.proposed-plan {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: var(--text-md);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
 .questionnaire-card > header,
 .questionnaire-card > footer,
 .questionnaire-navigation,
 .questionnaire-option-copy strong {
   display: flex;
   align-items: center;
+}
+
+.chat-card-kind {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
 }
 
 .approval-card > header {
@@ -8010,6 +8027,43 @@ summary.work-summary:hover {
   margin-left: 6px;
 }
 
+.composer-plan-mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-text);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.composer-plan-mode button {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.composer-plan-mode button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.composer-plan-mode button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .prompt-box-project {
   min-height: 148px;
   padding: 15px 15px 12px 17px;
@@ -8091,6 +8145,16 @@ summary.work-summary:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+@container prompt-toolbar (max-width: 360px) {
+  .composer-plan-mode {
+    padding-left: 6px;
+  }
+
+  .composer-plan-mode-label {
+    display: none;
+  }
 }
 
 .prompt-box-leading,

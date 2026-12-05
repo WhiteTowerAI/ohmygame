@@ -23,6 +23,8 @@ export interface DriverSink {
   text(item: string, delta: string): void;
   /** A tool call started or changed; `title` is one line a person reads, `step` the same for a page to word. */
   tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
+  /** Optional: the plan a turn in plan mode proposes (Markdown), as an item of its own (`item` as for `text`). */
+  plan?(item: string, text: string): void;
   /** Needs a person's yes; resolves with the answer, or "no" if the turn is stopped first. */
   confirm(request: { title: string; detail?: string; always: boolean; step?: ChatStep }): Promise<ChatAnswer>;
   /** The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the turn stops first. */
@@ -50,6 +52,8 @@ export interface UserMessage {
   images: string[];
   /** The model for this turn and later ones, by the agent's id; the one it has when absent. */
   model?: string;
+  /** A turn in plan mode (a driver that `plans`): the agent reads and plans, changes nothing, and proposes a plan. */
+  plan?: boolean;
 }
 
 /** A running agent process for one chat. */
@@ -109,6 +113,8 @@ export interface AgentDriver {
   instructions?: string;
   /** Its sessions have `steer`: a message sent now goes into the turn running rather than stopping it. */
   steers?: boolean;
+  /** It has a plan mode: a message with `plan` makes a turn that only plans, reported with the sink's `plan`. */
+  plans?: boolean;
   /**
    * How it goes back in a conversation (`StartOptions.fork`), with the marks its sessions report: "through" a turn
    * (its mark is where the turn ended: Claude Code, Codex) or to "before" one (its mark is the person's message: Pi).

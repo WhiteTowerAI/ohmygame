@@ -802,6 +802,7 @@ const zhCN: typeof en = {
   runAlerts: {
     finished: "已完成",
     question: "有问题想问你",
+    plan: "计划已准备好，等你审阅",
   },
   chat: {
     laterLabel: "定时消息",
@@ -1126,6 +1127,17 @@ const zhCN: typeof en = {
     recent: "最近的连接",
     recentOne: "{{time}} · {{count}} 次工具调用",
     recentDetail: "{{time}} · {{count}} 次工具调用",
+  },
+  planMode: {
+    active: "规划模式已开启",
+    exit: "退出规划模式",
+    mode: "规划模式",
+    turnOff: "关闭规划模式",
+    turnOn: "开启规划模式",
+  },
+  proposedPlan: {
+    label: "计划方案",
+    carryOut: "按计划开始做",
   },
   questionnaire: {
     label: "Agent 提问",

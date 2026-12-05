@@ -247,6 +247,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     title: "Claude Code",
     instructions: INSTRUCTIONS,
     forks: "through",
+    plans: true,
     install: CLAUDE_INSTALL,
     installed: () => Boolean(options.command) || isFound(claudePath()),
     version() {
@@ -298,6 +299,10 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
   };
 }
 
+/** Claude Code's tool that proposes a plan and leaves plan mode: the chat shows the plan, the person carries it out. */
+const PLAN_TOOL = "ExitPlanMode";
+const PLAN_SHOWN = "The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.";
+
 /** Claude Code's tool for questions with choices, answered from the chat's card. */
 const QUESTION_TOOL = "AskUserQuestion";
 
@@ -311,6 +316,8 @@ class ClaudeSession {
   readonly #streamed = new Set<string>();
   #message = "";
   #model: string | undefined;
+  /** The permission mode it is in: it starts accepting edits; a turn in plan mode switches it. */
+  #mode: "plan" | "acceptEdits" = "acceptEdits";
   #busy = false;
   #stopping = false;
   #closing = false;
@@ -364,6 +371,12 @@ class ClaudeSession {
       this.#model = message.model;
       this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: relayModel(message.model) } });
     }
+    // Plan mode is Claude Code's own permission mode, for this turn; the next one goes back to accepting edits.
+    const mode = message.plan ? "plan" : "acceptEdits";
+    if (mode !== this.#mode) {
+      this.#mode = mode;
+      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode } });
+    }
     const text = message.text + attachedNote(message.images, this.#cwd);
     const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
     this.#write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
@@ -413,8 +426,10 @@ class ClaudeSession {
         content.forEach((block, index) => {
           // Without partial messages, the whole text arrives here only.
           if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) this.#sink.text(`${message.message?.id}:${index}`, block.text);
+          // The plan it proposes in plan mode is an item of its own; `#answer` refuses the switch out of plan mode.
+          if (block.type === "tool_use" && block.name === PLAN_TOOL && typeof block.input?.plan === "string") this.#sink.plan?.(block.id, block.input.plan);
           // Its questions show as their own card (`#answer`), not as a tool call.
-          if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
+          else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
             const title = describeTool(block.name, block.input ?? {}, this.#cwd);
             const step = toolStep(block.name, block.input ?? {}, this.#cwd);
             this.#tools.set(block.id, { title, step });
@@ -460,6 +475,7 @@ class ClaudeSession {
       return;
     }
     const input: Message = request.input ?? {};
+    if (request.tool_name === PLAN_TOOL) return reply({ behavior: "deny", message: PLAN_SHOWN });
     if (request.tool_name === QUESTION_TOOL) {
       // Questions with choices: the person's answers go back in the tool's input, by each question's words.
       const questions = agentQuestions(input.questions, "claude");

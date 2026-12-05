@@ -34,6 +34,9 @@ const AGENTS = [
     edited: "tool:Wrote notes.txt",
     allowedAlways: "  ? [2] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed always.",
     denied: /Claude Code: Denied: The person said no\.$/,
+    // Plan mode: its permission mode for the turn; ExitPlanMode's call is the plan, and refused.
+    planned: "Claude Code: Told: The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.",
+    working: "acceptEdits",
     // AskUserQuestion: ids are the questions' places; every one takes the person's own words; answers by the question.
     questions: {
       ids: ["0", "1"],
@@ -88,6 +91,9 @@ const AGENTS = [
     usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 50 },
     allowedAlways: "  · Ran rm -rf build\n  ? [3] Run rm -rf build (Remove the build folder): always\nCodex: Allowed for the session.",
     denied: /Codex: Declined \(decline\)\.$/,
+    // Plan mode: its collaboration mode, said with the thread's model while it changes; the plan is an item of its own.
+    planned: "Codex: Planned.",
+    working: "default",
     // requestUserInput: its ids; its own words where isOther says, or there are no options; answers by id.
     questions: {
       ids: ["style", "name"],
@@ -438,6 +444,21 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(await refused.finish()).toMatch(agent.denied);
   });
 
+  test("plan mode makes a turn that proposes a plan and changes nothing; the next message works again", async () => {
+    const planned = await client.run("chat_send", { text: "make the jump higher", plan: true });
+    const items = (planned.data as Turn).items;
+    expect(items[0]).toMatchObject({ kind: "user", text: "make the jump higher", plan: true });
+    expect(items.find((item) => item.kind === "plan")).toMatchObject({ text: expect.stringMatching(/^# Plan\n\n1\. Read make the jump higher\n2\. Change it/) });
+    expect(withoutUsage(planned.text)).toMatch(new RegExp(`^${agent.title}'s plan:\n {2}\\| # Plan\n`));
+    expect(withoutUsage(planned.text).split("\n").at(-1)).toBe(agent.planned);
+    expect(planned.text).not.toContain("ExitPlanMode");
+    expect((await client.run("chat_show")).text).toContain("]: make the jump higher [plan mode]");
+    // Out of plan mode again, and into it again.
+    expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
+    expect((await client.run("chat_send", { text: "now the enemies", plan: true })).text).toContain("1. Read now the enemies");
+    expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
+  });
+
   test("its questions with choices become a card; the answers or a skip go back to it", async () => {
     const asked = await sendAndAsk("choose a style", "questions");
     const card = asked.question as ChatItem & { kind: "questions" };
@@ -622,6 +643,8 @@ describe("Pi", () => {
     ]);
     // The page offers to send a message into a turn only for agents that take one.
     expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "Pi", installed: true, default: true, steers: true }]);
+    // Pi has no plan mode: a message in it is refused before a chat starts.
+    expect(await client.run("chat_send", { text: "plan it", plan: true }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "invalid_input", message: "Pi has no plan mode; Claude Code and Codex do." });
     await client.run("chat_start", { agent: "pi", model: "fake/fake-2" });
     expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-2");
     expect(texts(((await client.run("chat_send", { text: "which model now", model: "fake/fake-1" })).data as Turn).items).at(-1)).toBe("agent:Model: fake-1");

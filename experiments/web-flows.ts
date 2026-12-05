@@ -377,6 +377,41 @@ try {
   }
   step("Chat: the agent's questions with choices wait as a card, one at a time with an own answer and several picks; submitted or skipped, they fold into the turn (dark, light, phone)");
 
+  {
+    // Plan mode from the + menu: a chip beside +, the plan shown as its own card, carried out from its button.
+    const chip = page.locator(".composer-plan-mode");
+    await page.click(".composer-attach-button");
+    await page.getByRole("menuitemcheckbox", { name: "Plan mode" }).click();
+    await chip.waitFor();
+    await page.fill(field, "a double jump");
+    await page.press(field, "Enter");
+    const plan = page.locator(".proposed-plan").last();
+    await plan.locator("h3:has-text('Plan for: a double jump')").waitFor();
+    await plan.getByRole("button", { name: "Carry out the plan" }).waitFor();
+    if (!(await chip.isVisible())) throw new Error("Plan mode went off after one message");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `chat-plan-${scheme}.png`) });
+    }
+    const wide = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-plan-phone.png") });
+    await page.setViewportSize(wide);
+    await plan.getByRole("button", { name: "Carry out the plan" }).click();
+    await page.waitForSelector("text=You said: Go ahead with the plan.");
+    await chip.waitFor({ state: "detached" });
+    if (await plan.getByRole("button", { name: "Carry out the plan" }).count()) throw new Error("The plan carried out still offers to carry it out");
+    // /plan turns it on, the chip's × off.
+    await page.fill(field, "/pla");
+    await page.locator(".composer-context-menu [role=option]:has-text('Turn plan mode on')").click();
+    await chip.waitFor();
+    await chip.getByRole("button", { name: "Exit plan mode" }).click();
+    await chip.waitFor({ state: "detached" });
+  }
+  step("Chat: plan mode from + or /plan shows beside +; the plan is a card of its own, and its button carries it out out of plan mode (dark, light, phone)");
+
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
   await page.waitForSelector("button[aria-label=Stop]", { timeout: 5000 });

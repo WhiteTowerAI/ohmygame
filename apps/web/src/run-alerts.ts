@@ -2,7 +2,7 @@
 // something while they aren't in that project (another project, another tab, the window in the back), a notification
 // that opens the project, and a short sound when Settings › General asks for one. Several tabs of the page hear the
 // same event; the first one to claim it alerts.
-import type { ChatStatusEvent } from "@omg/protocol";
+import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
 import { navigate } from "./app.tsx";
 import { onNewEvents } from "./engine.ts";
 import { t } from "./i18n.ts";
@@ -53,12 +53,17 @@ function claim(id: number): boolean {
 /** Listens for the page's whole life. */
 export function watchRuns(): () => void {
   const last = new Map<string, string>();
+  const planned = new Set<string>();
   return onNewEvents((event) => {
+    // A turn that proposed a plan ends with "a plan is ready" rather than "finished".
+    if (event.type === "chat.item" && (event.data as ChatItemEvent).item.kind === "plan") planned.add((event.data as ChatItemEvent).chat);
     if (event.type !== "chat.status") return;
     const { chat, project, status } = event.data as ChatStatusEvent;
     const before = last.get(chat);
     last.set(chat, status);
-    const kind = status === "waiting" ? "question" : status === "idle" && before === "working" ? "finished" : undefined;
+    const finished = status === "idle" && before === "working";
+    const kind = status === "waiting" ? "question" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
+    if (status === "idle" || status === "off") planned.delete(chat);
     if (!kind) return;
     const name = project.slice(project.lastIndexOf("/") + 1);
     const where = projectPath({ name });
@@ -67,7 +72,7 @@ export function watchRuns(): () => void {
     if ((!notify && !runSound()) || !claim(event.id)) return;
     if (runSound()) chime();
     if (!notify) return;
-    const note = new Notification(name, { body: t(kind === "question" ? "runAlerts.question" : "runAlerts.finished"), tag: chat });
+    const note = new Notification(name, { body: t(`runAlerts.${kind}`), tag: chat });
     note.onclick = () => {
       window.focus();
       if (location.pathname !== where) navigate(where);

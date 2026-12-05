@@ -3,6 +3,8 @@
 //   edit   changes notes.txt (a fileChange item)
 //   as a Skill   writes the Skill level-tips in the project's .agents/skills
 //   run    asks to run a command (item/commandExecution/requestApproval) and says what it was told
+//   what mode  says the thread's collaboration mode (turn/start's collaborationMode, which stays)
+// In plan mode any message gets a plan item, which says the model collaborationMode named.
 //   choose asks two questions (item/tool/requestUserInput: a style, or its own; a name, its own only) and says the
 //          answers it got; "choose a secret" asks for one, as a sign-in would
 //   spend  runs `<ohmygame MCP command> test slow 10` with that server's env, as its MCP tool call would reach
@@ -64,6 +66,10 @@ let items = 0;
 let interrupted = false;
 let cwd = process.cwd();
 let model = "gpt-6.2-sol";
+/** Whether initialize asked for the experimental API, which collaborationMode needs, as Codex's own checks. */
+let experimental = false;
+/** Each thread's collaboration mode, and the model the last change named. */
+const modes = new Map<string, { mode: string; model: string }>();
 const MODELS = [
   { id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", hidden: false, isDefault: true },
   { id: "gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", description: "Our most capable model for complex coding and professional work.", hidden: false, isDefault: false },
@@ -118,6 +124,17 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress", result: "" } });
     notify("item/completed", { threadId, turnId, item });
     say(threadId, turnId, "Here it is.");
+    return done();
+  }
+  if (modes.get(threadId)?.mode === "plan") {
+    const item = { type: "plan", id: `plan_${++items}`, text: `# Plan\n\n1. Read ${text}\n2. Change it (${modes.get(threadId)!.model})` };
+    notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+    notify("item/completed", { threadId, turnId, item });
+    say(threadId, turnId, "Planned.");
+    return done();
+  }
+  if (text.includes("what mode")) {
+    say(threadId, turnId, `Mode: ${modes.get(threadId)?.mode ?? "default"}`);
     return done();
   }
   if (text.includes("die")) {
@@ -209,6 +226,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const params: Message = message.params ?? {};
   switch (message.method) {
     case "initialize":
+      experimental = params.capabilities?.experimentalApi === true;
       return reply({ userAgent: "fake-codex/0.172.0" });
     case "initialized":
       return;
@@ -225,7 +243,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       totals.set(id, { input: 0, cached: 0, output: 0 });
       if (String(params.developerInstructions).startsWith("Generate exactly one image")) drawing.add(id);
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
-      return reply({ thread: { id }, model: "fake", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
+      return reply({ thread: { id }, model, sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
     }
     case "config/read":
       return reply({ config: { model, mcp_servers: { mine: { command: "mine" } } } });
@@ -236,7 +254,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       threads.add(params.threadId);
       totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
-      return reply({ thread: { id: params.threadId } });
+      return reply({ thread: { id: params.threadId }, model, collaborationMode: modes.has(params.threadId) ? { mode: modes.get(params.threadId)!.mode, settings: { model, reasoning_effort: null, developer_instructions: null } } : null });
     case "thread/fork": {
       const id = randomUUID();
       const all = histories();
@@ -246,9 +264,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       cwd = params.cwd ?? cwd;
       threads.add(id);
       totals.set(id, { input: 0, cached: 0, output: 0 });
-      return reply({ thread: { id } });
+      return reply({ thread: { id }, model });
     }
     case "turn/start": {
+      if (params.collaborationMode && !experimental) return out({ id: message.id, error: { code: -32600, message: "turn/start.collaborationMode requires experimentalApi capability" } });
+      if (params.collaborationMode && typeof params.collaborationMode.settings?.model !== "string") return out({ id: message.id, error: { code: -32600, message: "collaborationMode.settings.model: missing field" } });
+      if (params.collaborationMode) modes.set(params.threadId, { mode: params.collaborationMode.mode, model: params.collaborationMode.settings.model });
       const turnId = randomUUID();
       reply({ turn: { id: turnId, status: "inProgress", items: [] } });
       notify("turn/started", { threadId: params.threadId, turn: { id: turnId } });

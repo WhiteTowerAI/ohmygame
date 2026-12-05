@@ -1022,6 +1022,9 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "answer", questions, "--answers", '{"0":["Watercolour"],"1":["Forest","Sky"]}'])).toMatchObject({ code: 0, stdout: "Answered the questions." });
     expect(await choosing).toMatchObject({ code: 0, stdout: expect.stringContaining("Fake agent: Style: Watercolour. Levels: Forest, Sky.") });
     expect(run({ home, cwd: game }, ["chat", "answer", questions, "--skip"])).toMatchObject({ code: 1, stderr: expect.stringContaining("were already answered") });
+    // Plan mode: the agent proposes a plan and changes nothing; the message says it went in plan mode.
+    expect(run({ home, cwd: game }, ["chat", "send", "a double jump", "--plan"])).toMatchObject({ code: 0, stdout: "Fake agent's plan:\n  | ## Plan for: a double jump\n  | \n  | 1. Draw the hero\n  | 2. Add a jump\nFake agent: That's the plan; say go to build it." });
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: a double jump \[plan mode\]\n/);
     const wrote = run({ home, cwd: game }, ["chat", "send", "write notes.txt hi"]);
     expect(wrote.stdout).toMatch(/~ \[(\d+)\] 1 file changed: \+notes\.txt$/);
     const item = /~ \[(\d+)\]/.exec(wrote.stdout)![1]!;

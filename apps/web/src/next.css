@@ -2095,3 +2095,9 @@ a.project-row-open {
   margin-bottom: 18px;
   margin-left: auto;
 }
+
+/* Under the latest proposed plan: the button that has it carried out. */
+.proposed-plan-actions {
+  display: flex;
+  margin-top: var(--space-3);
+}

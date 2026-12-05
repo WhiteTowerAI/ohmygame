@@ -67,6 +67,8 @@ interface Outgoing {
   elements?: string[];
   /** Asks for what the chat worked out to be saved as a Skill; the turn then notes the Skills it wrote. */
   skill?: boolean;
+  /** A turn in plan mode: the agent plans and changes nothing. */
+  plan?: boolean;
 }
 
 interface Waiting extends ChatQueued {
@@ -406,7 +408,7 @@ export class Chats {
     const { text } = message;
     const images = message.images ?? [];
     const agent = chat.agent!;
-    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}) });
+    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.plan ? { plan: true as const } : {}) });
     this.#status(chat, "working");
     if (chat.turn) chat.turn.user = user.id;
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
@@ -425,7 +427,7 @@ export class Chats {
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     if (signal.aborted) this.stop(chat);
-    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(message.plan ? { plan: true } : {}) });
     let result: TurnResult;
     try {
       result = await finished;
@@ -544,7 +546,8 @@ export class Chats {
     this.#publishQueue(chat);
     const turn = chat.turn;
     const session = chat.agent?.session;
-    if (turn && session?.steer) {
+    // A message in plan mode makes a turn of its own: the running turn's mode can't change.
+    if (turn && session?.steer && !waiting!.message.plan) {
       const { message } = waiting!;
       const images = message.images ?? [];
       const steered = await session.steer({ text: message.text + (message.context ?? ""), images }).catch(() => false);
@@ -680,7 +683,7 @@ export class Chats {
     appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff });
     const rewound = this.#add(chat, { kind: "rewound", from: id, edited: text !== undefined && text !== item.text });
     const images = (item.images ?? []).map((file) => path.join(chat.project, file));
-    const result = await this.send(chat, { text: text ?? item.text, images }, progress, signal);
+    const result = await this.send(chat, { text: text ?? item.text, images, ...(item.plan ? { plan: true } : {}) }, progress, signal);
     return { ...result, items: [rewound, ...result.items] };
   }
 
@@ -907,6 +910,13 @@ export class Chats {
           chat.open.set(id, text);
           this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: delta } satisfies ChatDeltaEvent);
           chat.turn?.progress(oneLine(text.split("\n").filter(Boolean).at(-1) ?? "", 80));
+        },
+        plan: (item, text) => {
+          if (!live() || !text.trim()) return;
+          this.#flush(chat);
+          const id = ours(item);
+          this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "plan", text });
+          chat.turn?.progress("Proposed a plan");
         },
         tool: (item, title, status, detail, step) => {
           if (!live()) return;
@@ -1170,7 +1180,7 @@ export function describeItem(item: ChatItem, agent: string): string {
   switch (item.kind) {
     case "user":
       // Numbered, as `omg chat edit` and `branch` take it.
-      return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.skill ? " [save as a Skill]" : ""}`;
+      return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.skill ? " [save as a Skill]" : ""}${item.plan ? " [plan mode]" : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":
@@ -1185,6 +1195,8 @@ export function describeItem(item: ChatItem, agent: string): string {
           return `  ? [${item.id}${item.questions.length > 1 ? ` ${question.id}` : ""}] ${question.question}${choices ? ` (${choices}${question.other ? " / your own" : ""}${question.multiple ? "; several" : ""})` : ""}: ${answer}`;
         })
         .join("\n");
+    case "plan":
+      return `${agent}'s plan:\n${item.text.split("\n").map((line) => `  | ${line}`).join("\n")}`;
     case "note":
       return `  — ${item.text}`;
     case "changes": {
@@ -1388,7 +1400,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               : 'No chats yet. Start one with omg chat send "<message>".';
           const agents = chats.agents.map((name) => {
             const install: AgentInstall | undefined = options.drivers[name]?.install;
-            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(options.drivers[name]?.steers ? { steers: true } : {}) };
+            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(options.drivers[name]?.steers ? { steers: true } : {}), ...(options.drivers[name]?.plans ? { plans: true } : {}) };
           });
           const missing = agents.filter((agent) => !agent.installed);
           const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.flatMap((agent) => (agent.install ? [`${agent.title}: ${agent.install.command}`] : [])).join("; ")}.` : "";
@@ -1498,15 +1510,19 @@ export function chatModule(options: ChatOptions): EngineModule {
           nodes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { maxItems: 500, description: "The nodes selected on that board, which the message is about" })),
           elements: Type.Optional(Type.Array(PickedElement, { maxItems: MAX_ELEMENTS, description: "Elements the person picked in the game preview, which the message is about" })),
           skill: Type.Optional(Type.Boolean({ description: "Save what the chat worked out as a Skill in the project's .agents/skills; the reply lists the Skills written" })),
+          plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
-          const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent, "", input.model);
+          const found = input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat);
+          const planner = found?.meta.agent ?? input.agent ?? chats.defaultAgent;
+          if (input.plan && !(planner && options.drivers[planner]?.plans)) throw new EngineError("invalid_input", `${planner ? titleOf(planner) : "This agent"} has no plan mode; Claude Code and Codex do.`);
+          const chat = found ?? chats.start(root, input.agent, "", input.model);
           const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
           const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
           const picked = input.elements?.length ? elementContext(input.elements) : undefined;
           const context = (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL : "");
-          const outgoing: Outgoing = { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}) };
+          const outgoing: Outgoing = { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.plan ? { plan: true } : {}) };
           const turn = await chats.send(chat, outgoing, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));

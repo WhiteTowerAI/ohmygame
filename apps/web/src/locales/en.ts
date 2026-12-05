@@ -801,6 +801,7 @@ export default {
   runAlerts: {
     finished: "Finished",
     question: "Has a question for you",
+    plan: "A plan is ready for your review",
   },
   chat: {
     laterLabel: "Scheduled messages",
@@ -1125,6 +1126,17 @@ export default {
     recent: "Recent connections",
     recentOne: "{{time}} · {{count}} tool call",
     recentDetail: "{{time}} · {{count}} tool calls",
+  },
+  planMode: {
+    active: "Plan mode active",
+    exit: "Exit plan mode",
+    mode: "Plan mode",
+    turnOff: "Turn plan mode off",
+    turnOn: "Turn plan mode on",
+  },
+  proposedPlan: {
+    label: "Proposed plan",
+    carryOut: "Carry out the plan",
   },
   questionnaire: {
     label: "Agent questions",

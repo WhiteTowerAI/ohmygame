@@ -3,6 +3,9 @@
 //   edit   writes notes.txt (no question: the chat runs in acceptEdits)
 //   as a Skill   writes the Skill level-tips in the project's .agents/skills
 //   run    asks to run a command (can_use_tool) and says what it was told
+//   what mode  says its permission mode (from --permission-mode, then set_permission_mode)
+// In plan mode (set_permission_mode plan) any message gets a plan: ExitPlanMode's tool call and its permission
+// request, then what it was told.
 //   choose asks two questions with AskUserQuestion (an art style; levels, several) and says the answers it got
 //   spend  runs `$OMG_BIN test slow 10`, a paid entry, as Claude's Bash tool would, and says what omg printed
 //   slow   streams a line every 20 ms until interrupted
@@ -51,6 +54,7 @@ const out = (message: Message): void => void process.stdout.write(`${JSON.string
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const waiting = new Map<string, (response: Message) => void>();
 let interrupted = false;
+let mode = args.includes("--permission-mode") ? args[args.indexOf("--permission-mode") + 1]! : "default";
 let model = args.includes("--model") ? args[args.indexOf("--model") + 1]! : "default";
 const COMMANDS = [
   { name: "wave", description: "Waves back. Use when the person waves.", argumentHint: "" },
@@ -114,6 +118,19 @@ async function turn(text: string, pictures: string[]): Promise<void> {
   (all[session] ??= []).push({ text });
   keep(all);
   out({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "fake" });
+  if (mode === "plan") {
+    const input = { plan: `# Plan\n\n1. Read ${text}\n2. Change it` };
+    lastReply = randomUUID();
+    out({ type: "assistant", uuid: lastReply, session_id: session, message: { id: `msg_${++messages}`, role: "assistant", content: [{ type: "tool_use", id: "toolu_plan", name: "ExitPlanMode", input }] } });
+    const answer = await ask({ tool_name: "ExitPlanMode", display_name: "ExitPlanMode", input, tool_use_id: "toolu_plan" });
+    out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_plan", content: answer.message ?? "", is_error: answer.behavior !== "allow" }] } });
+    say(answer.behavior === "allow" ? "Leaving plan mode." : `Told: ${answer.message}`);
+    return done();
+  }
+  if (text.includes("what mode")) {
+    say(`Mode: ${mode}`);
+    return done();
+  }
   if (text.includes("die")) {
     process.stderr.write("boom: the fake ran out of luck\n");
     process.exit(3);
@@ -188,6 +205,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (message.type === "control_request") {
     if (message.request.subtype === "interrupt") interrupted = true;
     if (message.request.subtype === "set_model") model = message.request.model;
+    if (message.request.subtype === "set_permission_mode") mode = message.request.mode;
     const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS } : message.request.subtype === "set_model" ? { model } : {};
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     // An interrupt also answers a question still open, as Claude Code cancels it.

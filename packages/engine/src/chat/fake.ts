@@ -2,6 +2,7 @@
 // depends on words in the message:
 //   tool   runs a pretend tool call
 //   ask    asks for a yes before going on, and says what it got
+//   (plan mode)  proposes a two-step plan for the message and changes nothing
 //   choose asks two questions with choices (an art style, one or your own; levels, several) and says the answers
 //   slow   writes a line every 20 ms, up to 500, until stopped
 //   crash  quits mid-turn
@@ -30,6 +31,7 @@ export const fakeDriver: AgentDriver = {
   title: "Fake agent",
   instructions: INSTRUCTIONS,
   forks: "through",
+  plans: true,
   models: async () => [
     { id: "fake-small", title: "Fake Small", description: "Quick", default: true },
     { id: "fake-large", title: "Fake Large", description: "Careful" },
@@ -58,7 +60,7 @@ export const fakeDriver: AgentDriver = {
     sink.session(session);
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    async function run(text: string, images: string[]): Promise<void> {
+    async function run(text: string, images: string[], plan = false): Promise<void> {
       const id = `t${++turn}`;
       stopped = false;
       const mark = `${session}#${history.length + 1}`;
@@ -67,6 +69,11 @@ export const fakeDriver: AgentDriver = {
       if (resumed) {
         sink.text(`${id}-resumed`, `Resumed ${session}.`);
         resumed = false;
+      }
+      if (plan) {
+        sink.plan?.(`${id}-plan`, `## Plan for: ${text}\n\n1. Draw the hero\n2. Add a jump`);
+        sink.text(id, "That's the plan; say go to build it.");
+        return sink.ended({});
       }
       if (text.includes("crash")) {
         closed = true;
@@ -136,7 +143,7 @@ export const fakeDriver: AgentDriver = {
     return {
       send: (message) => {
         model = message.model ?? model;
-        void run(message.text, message.images);
+        void run(message.text, message.images, message.plan);
       },
       stop: () => {
         stopped = true;

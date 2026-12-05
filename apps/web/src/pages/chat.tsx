@@ -10,7 +10,7 @@ import { fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts"
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -31,6 +31,8 @@ interface Agent {
   install?: { command: string; url: string; signIn: string };
   /** A message sent now goes into the turn running rather than stopping it. */
   steers?: boolean;
+  /** It has a plan mode (`chat_send --plan`). */
+  plans?: boolean;
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -74,6 +76,8 @@ export function useChat(client: EngineClient, root: string) {
   /** Messages set to go later (`/later`). */
   const [later, setLater] = useState<ChatLater[]>([]);
   const [failed, setFailed] = useState<string>();
+  /** Plan mode, as OhMyGame's composer: on until turned off, for an agent that has one. */
+  const [planning, setPlanning] = useState(false);
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);
   currentRef.current = current;
@@ -213,14 +217,14 @@ export function useChat(client: EngineClient, root: string) {
     setCurrent(started.id);
     return started.id;
   };
-  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false) => {
+  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false) => {
     setFailed(undefined);
     try {
       const id = await ensureChat();
       // A model changed in the menu goes with the message; the chat keeps it for the next ones.
       const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}) }, { wait: 0 });
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
       if (change) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, model: change } : candidate)));
       setPicked(undefined);
     } catch (cause) {
@@ -228,8 +232,13 @@ export function useChat(client: EngineClient, root: string) {
       throw cause;
     }
   };
+  const plans = Boolean(agents.find((candidate) => candidate.name === agent)?.plans);
   return {
     agents,
+    /** Plan mode is on, for an agent that has one; `plans`: the chat's agent has one. */
+    planning: planning && plans,
+    plans,
+    setPlanning,
     ready,
     checkAgain,
     chats,
@@ -429,6 +438,9 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
   const busy = status === "working" || status === "waiting";
   const turns = useMemo(() => chatTurns(items), [items]);
   const waiting = items.some(waitsForAnswer);
+  // The chat's latest plan, while nothing the person said came after it.
+  const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
+  const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
   /** The message being changed, and what it says so far. */
   const [editing, setEditing] = useState<{ id: string; draft: string }>();
   /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
@@ -553,6 +565,25 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
       <Event key={item.id} icon={Terminal} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
     ) : item.kind === "questions" ? (
       <QuestionsOutcome key={item.id} item={item} />
+    ) : item.kind === "plan" ? (
+      <section key={item.id} className="proposed-plan" aria-label={t("proposedPlan.label")}>
+        <span className="chat-card-kind">{t("proposedPlan.label")}</span>
+        <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
+        {/* The latest plan, once its turn ended: carried out by a message out of plan mode. */}
+        {!busy && item.id === lastPlan ? (
+          <footer className="proposed-plan-actions">
+            <Button
+              size="sm"
+              onClick={() => {
+                state.setPlanning(false);
+                void state.send(CARRY_OUT_PLAN).catch(() => {});
+              }}
+            >
+              {t("proposedPlan.carryOut")}
+            </Button>
+          </footer>
+        ) : null}
+      </section>
     ) : item.kind === "note" ? (
       <Event key={item.id} icon={InfoCircle} text={item.text} />
     ) : item.kind === "changes" ? (
@@ -606,7 +637,7 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
                     </details>
                   )}
                   {final.length > 0 ? (
-                    <FinalResponse items={final as (ChatItem & { kind: "agent" })[]} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
+                    <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} other={entry} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
                       {footer.map(entry)}
                     </FinalResponse>
                   ) : (
@@ -646,17 +677,22 @@ function Earlier({ rewound, items, root }: { rewound: ChatItem & { kind: "rewoun
 }
 
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
-function FinalResponse({ items, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" })[]; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
+/** `other` draws what isn't a reply: the plan a turn proposed. */
+function FinalResponse({ items, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const text = items.map((item) => item.text).join("\n\n");
   const at = items.at(-1)!.at;
   return (
     <div className="assistant-response">
-      {items.map((item) => (
-        <div key={item.id} className="assistant-message">
-          <Markdown text={item.text} root={root} onFile={onFile} />
-        </div>
-      ))}
+      {items.map((item) =>
+        item.kind === "agent" ? (
+          <div key={item.id} className="assistant-message">
+            <Markdown text={item.text} root={root} onFile={onFile} />
+          </div>
+        ) : (
+          other(item)
+        ),
+      )}
       {children}
       <div className="assistant-response-footer">
         <button
@@ -698,12 +734,13 @@ function turnsOf(entries: Entry[]): ChatTurn[] {
   return turns;
 }
 
-/** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with, then its changes and usage. */
+/** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with (and its plan), then its changes and usage. */
 function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
   let end = entries.length;
   while (end > 0 && !Array.isArray(entries[end - 1]) && ["changes", "usage"].includes((entries[end - 1] as ChatItem).kind)) end--;
   let start = end;
-  while (start > 0 && !Array.isArray(entries[start - 1]) && (entries[start - 1] as ChatItem).kind === "agent") start--;
+  // A plan proposed in plan mode shows with the answer, not folded into the work.
+  while (start > 0 && !Array.isArray(entries[start - 1]) && ["agent", "plan"].includes((entries[start - 1] as ChatItem).kind)) start--;
   return { work: entries.slice(0, start), final: entries.slice(start, end), footer: entries.slice(end) };
 }
 
@@ -1334,7 +1371,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
     setSending(true);
     try {
       const elements = picks?.list ?? [];
-      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, savingSkill);
+      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, savingSkill, state.planning);
       picks?.sent(elements);
       setSavingSkill(false);
       setText("");
@@ -1351,6 +1388,10 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
       setSavingSkill(true);
       setText("");
     } else if (item.builtin === "later") setText("/later ");
+    else if (item.builtin === "plan") {
+      state.setPlanning(!state.planning);
+      setText("");
+    }
     else setText(`/${item.name} `);
     field.current?.focus();
   };
@@ -1492,15 +1533,25 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
             <DropdownMenu
               placement="top-start"
               items={[
-                { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, onSelect: () => setPicking(true) },
-                { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, onSelect: () => picker.current?.click() },
+                { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: pictures.length >= MAX_PICTURES, onSelect: () => setPicking(true) },
+                { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, disabled: pictures.length >= MAX_PICTURES, onSelect: () => picker.current?.click() },
+                ...(state.plans ? (["separator", { label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: state.planning, onSelect: () => state.setPlanning(!state.planning) }] as const) : []),
               ]}
               trigger={(props) => (
-                <button {...props} className="icon-button composer-attach-button" type="button" disabled={pictures.length >= MAX_PICTURES} aria-label={t("chat.addPictures")} title={t("chat.addPictures")}>
+                <button {...props} className="icon-button composer-attach-button" type="button" aria-label={t("chat.addPictures")} title={t("chat.addPictures")}>
                   <Plus size="md" />
                 </button>
               )}
             />
+            {state.planning ? (
+              <span className="composer-plan-mode" aria-label={t("planMode.active")} title={t("planMode.active")}>
+                <ClipboardList size="sm" aria-hidden="true" />
+                <span className="composer-plan-mode-label">{t("planMode.mode")}</span>
+                <button type="button" onClick={() => state.setPlanning(false)} title={t("planMode.exit")} aria-label={t("planMode.exit")}>
+                  <X size="xs" aria-hidden="true" />
+                </button>
+              </span>
+            ) : null}
             {picking && (
               <MediaPicker
                 title={t("chat.addPictures")}
@@ -1554,12 +1605,15 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
  * The `/` menu, as OhMyGame's: while the message is `/` and one word, the agent's commands that hold the word, those
  * starting with it first. Picking one writes `/<name> ` to go on writing; the agent runs it when the message goes.
  */
+/** What the person's message says when they carry out a plan from its card; it goes to the agent, so in English. */
+const CARRY_OUT_PLAN = "Go ahead with the plan.";
+
 /** What the person's message says when they ask for a Skill and write nothing more; it goes to the agent, so in English. */
 const SAVE_SKILL_TEXT = "Save this as a Skill.";
 
 /** A row of the / menu: one of the agent's commands, or Next's own (Save as Skill). */
 /** Next's own entries: Save as Skill, Send later. */
-type MenuCommand = ChatCommand & { builtin?: "skill" | "later" };
+type MenuCommand = ChatCommand & { builtin?: "skill" | "later" | "plan" };
 
 function useSlashMenu(text: string, state: ChatState) {
   const typed = /^\/(\S*)$/.exec(text);
@@ -1576,6 +1630,7 @@ function useSlashMenu(text: string, state: ChatState) {
   const own: MenuCommand[] = [
     { name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: "skill" as const, words: "save skill" },
     { name: "later", description: t("chat.laterCommand"), builtin: "later" as const, words: "later schedule" },
+    ...(state.plans ? [{ name: "plan", description: t(state.planning ? "planMode.turnOff" : "planMode.turnOn"), builtin: "plan" as const, words: "plan" }] : []),
   ]
     .filter((command) => !query || `${command.name} ${command.words}`.toLowerCase().includes(query))
     .map(({ words: _words, ...command }) => command);
@@ -1634,7 +1689,7 @@ function CommandMenu({ items, selected, onHover, onPick }: { items: MenuCommand[
               onMouseEnter={() => onHover(index)}
               onClick={() => onPick(command)}
             >
-              <span className="composer-context-menu-icon">{command.builtin === "skill" ? <SkillMark size="sm" /> : command.builtin === "later" ? <Clock size="sm" /> : <WandSparkles size="sm" />}</span>
+              <span className="composer-context-menu-icon">{command.builtin === "skill" ? <SkillMark size="sm" /> : command.builtin === "later" ? <Clock size="sm" /> : command.builtin === "plan" ? <ClipboardList size="sm" /> : <WandSparkles size="sm" />}</span>
               <span className={`composer-context-menu-command${command.builtin === "skill" ? " is-plain" : ""}`}>{command.builtin === "skill" ? command.name : `/${command.name}`}</span>
               <small>{command.description}</small>
             </button>

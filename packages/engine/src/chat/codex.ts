@@ -183,6 +183,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     title: "Codex",
     instructions: INSTRUCTIONS,
     forks: "through",
+    plans: true,
     install: CODEX_INSTALL,
     installed: () => Boolean(options.command) || isFound(codexPath()),
     version() {
@@ -241,6 +242,9 @@ class CodexSession {
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
   #total: ChatUsage | undefined;
   #base: ChatUsage | undefined;
+  /** The thread's model as Codex names it, and its collaboration mode: plan mode needs the model said with it. */
+  #model: string | undefined;
+  #mode: "plan" | "default" = "default";
   #stopWanted = false;
   #closing = false;
   #stderr = "";
@@ -292,7 +296,7 @@ class CodexSession {
 
   /** Starts Codex's side: the handshake, then the chat's thread, resumed when it has one. */
   async #handshake(): Promise<void> {
-    await this.#request("initialize", { clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" }, capabilities: null });
+    await this.#request("initialize", { clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" }, capabilities: { experimentalApi: true } });
     this.#notify("initialized");
     // OhMyGame's Skills and the ones for every project, copied to a folder Codex is told to look in too; a project's
     // .agents/skills it reads itself. A Codex without `skills/extraRoots/set` goes on without them.
@@ -321,6 +325,8 @@ class CodexSession {
     }
     const id = String(thread.thread?.id ?? "");
     if (!id) throw new Error("Codex started no thread.");
+    if (typeof thread.model === "string") this.#model = thread.model;
+    if (thread.collaborationMode?.mode === "plan") this.#mode = "plan";
     this.#sink.session(id);
     return id;
   }
@@ -343,7 +349,13 @@ class CodexSession {
         const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
         this.#base = this.#total;
         // A model given for a turn stays the thread's from then on.
-        const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: relayModel(message.model) } : {}) });
+        if (message.model) this.#model = relayModel(message.model);
+        // Plan mode is Codex's collaboration mode, which stays until changed: said only when it changes.
+        const mode = message.plan ? "plan" : "default";
+        if (mode !== this.#mode && !this.#model) throw new Error("it didn't say which model the thread uses, which its plan mode needs");
+        const collaboration = mode !== this.#mode ? { collaborationMode: { mode, settings: { model: this.#model, reasoning_effort: null, developer_instructions: null } } } : {};
+        const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: relayModel(message.model) } : {}), ...collaboration });
+        this.#mode = mode;
         this.#turn = started.turn?.id;
         if (this.#turn) this.#sink.mark?.(this.#turn);
         if (this.#stopWanted) this.stop();
@@ -453,6 +465,10 @@ class CodexSession {
     switch (item.type) {
       case "agentMessage":
         if (completed && item.text && !this.#streamed.has(item.id)) this.#sink.text(item.id, String(item.text));
+        return;
+      // The plan it proposes in plan mode.
+      case "plan":
+        if (completed && typeof item.text === "string") this.#sink.plan?.(item.id, item.text);
         return;
       case "commandExecution": {
         const done = status(item.status);
