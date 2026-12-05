@@ -114,6 +114,21 @@ Newest first. Each entry: the decision, why, and what it replaces.
   it speaks the same stream-json underneath. `codex exec --json` can't take a
   second message or hand approvals over. Both chosen ways continue in one
   process, stop within 10 ms and pass their approval requests to us (H9).
+- **Every agent is an `AgentDriver` (`chat/driver.ts`): a required core and
+  optional abilities (M25 task 2).** The core is what Claude Code and Codex
+  both do today and Pi must do too: `start` a process for a chat (resuming
+  the agent's own session), `send` a turn, `stop` it, `close`; report text,
+  tool steps with a `ChatStep`, confirmations, usage and the end of a turn
+  through a `DriverSink`; list `models`; say whether it's `installed`, how to
+  `install` it and its `version`; give one tool-less `answer` for naming.
+  What only some agents can do is an optional method, added with the first
+  driver that really has it and the code that uses it, never as a stub: the
+  `/` commands that work (`commands`), a message into a running turn
+  (`steer`), compacting the context (`compact`). The chat module and the page
+  offer a feature only when the chat's driver has it, so a missing ability
+  is an absent button, not an error. A driver translates; it never runs a
+  model or a tool loop of its own.
+
 - **The chat driver is an engine module, one CLI process per chat.** Web and
   phone can't start local processes; the engine already runs, streams events
   and pairs phones. It translates and forwards, with no model calls and no
