@@ -1,0 +1,17 @@
+{
+  "name": "unreal",
+  "version": "0.1.0",
+  "description": "Work on Unreal Engine projects: the engine version a project needs, Blueprint and C++ builds without a window, the Editor, and connecting agents to the Editor's MCP server",
+  "programs": {
+    "editor": {
+      "about": "the Unreal Editor of the project's engine version, installed with the Epic Games Launcher (unrealengine.com)",
+      "find": ["/Users/Shared/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor", "~/UnrealEngine/UE_*/Engine/Binaries/Linux/UnrealEditor"]
+    },
+    "build": {
+      "about": "Unreal's build script (Build.sh), which comes with the engine",
+      "find": ["/Users/Shared/Epic Games/UE_*/Engine/Build/BatchFiles/Mac/Build.sh", "~/UnrealEngine/UE_*/Engine/Build/BatchFiles/Linux/Build.sh"]
+    }
+  },
+  "network": ["127.0.0.1", "localhost"],
+  "entries": "./entries.mjs"
+}

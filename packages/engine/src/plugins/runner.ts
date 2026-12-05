@@ -69,6 +69,7 @@ process.on("message", async (message) => {
     },
     save: (file, body) => ask({ type: "save", run, file: String(file), body: bytes(body) }),
     read: (file) => ask({ type: "read", run, file: String(file) }),
+    list: (folder = ".") => ask({ type: "list", run, folder: String(folder) }),
     write: (file, body) => ask({ type: "write", run, file: String(file), body: bytes(body) }),
     run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
     which: (program, options = {}) => ask({ type: "which", run, program: String(program), all: options.all === true }),
@@ -128,6 +129,8 @@ export interface RunHooks {
   fetch(request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer>;
   save(file: string, body: Uint8Array): Promise<string>;
   read(file: string): Promise<Uint8Array>;
+  /** The names in a project folder, folders ending with "/". */
+  list(folder: string): Promise<string[]>;
   write(file: string, body: Uint8Array): Promise<string>;
   exec(request: ExecRequest, signal: AbortSignal): Promise<ExecAnswer>;
   which(program: string, all: boolean): Promise<string | string[] | null>;
@@ -142,6 +145,7 @@ type Message =
   | ({ type: "fetch"; run: number; id: number } & FetchRequest)
   | { type: "save"; run: number; id: number; file: string; body?: Uint8Array }
   | { type: "read"; run: number; id: number; file: string }
+  | { type: "list"; run: number; id: number; folder: string }
   | { type: "write"; run: number; id: number; file: string; body?: Uint8Array }
   | ({ type: "exec"; run: number; id: number } & ExecRequest)
   | { type: "which"; run: number; id: number; program: string; all?: boolean };
@@ -276,6 +280,7 @@ export class PluginProcess {
       void answer(running.hooks.fetch({ url: message.url, method: message.method, headers: message.headers ?? {}, ...(message.body ? { body: message.body } : {}) }, running.hooks.signal));
     else if (message.type === "save") void answer(running.hooks.save(message.file, message.body ?? new Uint8Array()));
     else if (message.type === "read") void answer(running.hooks.read(message.file));
+    else if (message.type === "list") void answer(running.hooks.list(message.folder));
     else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array()));
     else if (message.type === "exec") void answer(running.hooks.exec({ program: message.program, args: Array.isArray(message.args) ? message.args.map(String) : [], options: message.options ?? {} }, running.hooks.signal));
     else if (message.type === "which") void answer(running.hooks.which(message.program, message.all === true));

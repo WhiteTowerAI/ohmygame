@@ -54,6 +54,7 @@ export default [
 - `host.write(file, bytes)`：写到项目里的 `file`（相对路径，出不了项目），同样列进 `files`。给游戏直接用的文件（`assets/sword.png`）用它。
 - `host.data`：插件自己的文件夹（`~/.ohmygame-next/plugin-data/<插件>/`），用 `node:fs` 直接读写，放下载的数据和缓存；卸载时一起删。
 - `host.read(file)`：读项目里的文件（相对路径，出不了项目）。
+- `host.list(folder)`：项目里一个文件夹有什么（`"."` 是项目本身），文件夹名后面带 `/`；同样出不了项目。
 - `host.progress(message, fraction?)`：任务进度，各个界面实时看到。
 - `host.signal`：任务取消时中止。
 - `host.project`：项目的路径，不在项目里时没有。
@@ -129,6 +130,8 @@ const call = (entry, input = {}) =>
 [`plugins/blender/`](../plugins/blender/)：`omg blender export <文件>.blend` 不开窗口跑 Blender，把整个场景导出成 `.glb`（默认放在 `.blend` 旁边、同名；应用修改器，每个动作一个动画片段，NLA 里的动作各自导出），再读回 `.glb` 说网格、三角形、材质和动画，三角形太多（20 万以上）提醒一句；`script <py>` 不开窗口跑 Python（`--file` 先打开一个 `.blend`，`--arg` 放在 `--` 后面），Python 出错就算失败；`open`、`status`。模板 `blender/three`：一个 Blender 做的小机器人（`models/hero.blend` 和导出的 `hero.glb`，有 Idle、Walk 两个动画），three.js 用 `GLTFLoader` 读，走路时放 Walk；GLTFLoader 也放进了引擎自带的 Three.js 模板（`vendor/addons/`，导入写 `three/addons/…`）。批量运行用出厂设置（`--factory-startup`），Blender 的用户文件夹指到插件自己的 `host.data`：在本机查过，Blender 5.0.1 这样跑不往这个人的 `~/Library/Application Support/Blender` 和程序包里写东西。`open` 用这个人自己的设置。旧版没有 Blender 插件。没搬：Windows 上找 Blender。
 
 [`plugins/unity/`](../plugins/unity/)：用项目自己的 Unity 版本（读 `ProjectSettings/ProjectVersion.txt`，在 Unity Hub 的 `Hub/Editor/*/` 里找；版本不对的不用，那会升级项目，只给出 Unity Hub 的安装链接 `unityhub://版本/修订`）。`omg unity check` 不开窗口编译，报 C# 错误（`文件:行:列`）；`test` 跑 Test Framework 的测试（`--platform EditMode|PlayMode`、`--filter`），报每个失败和消息；`export` 构建不压缩的 WebGL 到 `.ohmygame/build/web/`，`web` 用它给预览、`omg play`、`omg share`；`open`、`status`。构建脚本放在项目里一个嵌入包 `Packages/ai.ohmygame.webbuild/`（只在编辑器里编译，不和项目自己的程序集定义混），缺了 `export` 就写。编辑器开着项目时批量模式用不了，没许可证、没装 WebGL 模块都直说怎么办。引擎扫描项目文件（预览要不要重建、对话的撤销）时跳过 Unity 的 `Library/`、`Temp/` 等。和旧版比：旧版是一份 Skill（教 Agent 用 Unity 的实验命令行）加「在编辑器里开始」的按钮；Next 把找版本、编译、测试、构建做进条目。没搬：Windows 上找 Unity、Unity Hub 装在别处时的路径、新建 Unity 项目（用 Unity Hub）。真 Unity 还没跑过（见[真机清单](real-device.zh-CN.md)）。
+
+[`plugins/unreal/`](../plugins/unreal/)：用 `.uproject` 的 `EngineAssociation` 那个版本的引擎（Epic Games Launcher 装在 `UE_<版本>/`；别的版本不用，会转换项目；从源码编译的引擎找不到，直说）。`omg unreal build` 用引擎自带的 `Build.sh` 编译 `<项目>Editor`，C++ 错误按 `文件:行:列`；`check` 不开窗口跑 `CompileAllBlueprints`，报每个编译不过或加载不了的蓝图（C++ 没编译时说先 `build`）；`open`、`status`；`mcp` 看 Unreal 编辑器（5.8 起）的 MCP 服务在不在 `127.0.0.1`，给出加到 Claude Code、Codex 的命令，Agent 之后直接用它的工具（Next 的插件还没有 MCP 形式的条目，所以不经插件转）。没有网页版（Unreal 不出网页），预览和分享用不了。和旧版比：旧版是一份 Skill 加经插件转的编辑器 MCP；Next 把找版本、编译做进条目，MCP 交给 Agent CLI 自己接。没搬：Windows、源码编译的引擎、打包（`BuildCookRun`）。真 Unreal 还没跑过。
 
 ## 生成（M8）
 

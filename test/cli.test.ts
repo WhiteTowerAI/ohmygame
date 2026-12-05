@@ -451,7 +451,7 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "tiled", "tripo", "unity", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "tiled", "tripo", "unity", "unreal", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [] });
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }] });
@@ -540,6 +540,21 @@ describe("with the engine", () => {
     expect(check.code).not.toBe(0);
     expect(check.stderr).toContain("This project needs Unity 6000.9.99f1");
     expect(omg("plugin", "remove", "unity", "--yes").code).toBe(0);
+  });
+
+  test("the Unreal plugin finds the project by its .uproject and says what it needs: omg unreal status, mcp", () => {
+    // A version no computer has, so the answers don't depend on what is installed here.
+    const game = path.join(home, "tanks-unreal");
+    mkdirSync(game);
+    writeFileSync(path.join(game, "Tanks.uproject"), JSON.stringify({ EngineAssociation: "5.99", Modules: [{ Name: "Tanks" }] }));
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
+    expect(omg("plugin", "add", "unreal", "--yes").stdout).toContain("Installed unreal 0.1.0: 5 entries");
+    const inGame = (...args: string[]) => run({ home, cwd: game }, args);
+    expect(inGame("unreal", "status").stdout).toContain("The project needs Unreal Engine 5.99, which isn't here. Install it with the Epic Games Launcher. It has C++: omg unreal build compiles it.");
+    expect(inGame("unreal", "build").stderr).toContain("This project needs Unreal Engine 5.99");
+    // Port 1: nothing listens there.
+    expect(omg("unreal", "mcp", "--port", "1").stdout).toContain("Nothing answers at http://127.0.0.1:1/mcp. In the Unreal Editor (5.8 or later)");
+    expect(omg("plugin", "remove", "unreal", "--yes").code).toBe(0);
   });
 
   test("the Aseprite plugin exports a sprite by its positional file", () => {

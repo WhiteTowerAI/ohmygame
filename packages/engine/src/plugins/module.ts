@@ -207,6 +207,19 @@ export function pluginsModule(): EngineModule {
                   if (!real.startsWith(`${await realpath(root)}${path.sep}`)) throw new Error(`host.read: ${file} is outside the project`);
                   return new Uint8Array(await readFile(real));
                 },
+                list: async (folder) => {
+                  // "." is the project itself; folders end with "/".
+                  const root = inProject(project, "host.list", folder || ".");
+                  const real = await realpath(path.join(root, path.normalize(folder || "."))).catch(() => {
+                    throw new Error(`host.list: no folder ${folder} in the project`);
+                  });
+                  const top = await realpath(root);
+                  if (real !== top && !real.startsWith(`${top}${path.sep}`)) throw new Error(`host.list: ${folder} is outside the project`);
+                  const names = await readdir(real, { withFileTypes: true }).catch(() => {
+                    throw new Error(`host.list: ${folder} isn't a folder`);
+                  });
+                  return names.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name)).sort();
+                },
               });
               return toResult(value, saved);
             },

@@ -492,6 +492,90 @@ describe("the Unity plugin", () => {
   });
 });
 
+describe("the Unreal plugin", () => {
+  let log: string;
+  let project: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  const engineFolder = (version: string) => path.join(home, "Epic Games", `UE_${version}`);
+  beforeEach(async () => {
+    // Two engines side by side, as the Epic Games Launcher installs them, and the plugin looking there.
+    for (const version of ["5.4", "5.6"]) {
+      for (const [mode, file] of [["editor", "Engine/Binaries/Mac/UnrealEditor"], ["build", "Engine/Build/BatchFiles/Mac/Build.sh"]] as const) {
+        mkdirSync(path.dirname(path.join(engineFolder(version), file)), { recursive: true });
+        writeFileSync(path.join(engineFolder(version), file), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-unreal.ts"))} ${mode} "$@"\n`, { mode: 0o755 });
+      }
+    }
+    const plugin = path.join(home, "unreal-plugin");
+    execFileSync("cp", ["-R", path.resolve("plugins/unreal"), plugin]);
+    const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
+    manifest.programs.editor.find = [`${home}/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor`];
+    manifest.programs.build.find = [`${home}/Epic Games/UE_*/Engine/Build/BatchFiles/Mac/Build.sh`];
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
+    project = path.join(home, "Tanks");
+    for (const folder of ["Content", "Source/Tanks", "Config"]) mkdirSync(path.join(project, folder), { recursive: true });
+    writeFileSync(path.join(project, "Tanks.uproject"), JSON.stringify({ FileVersion: 3, EngineAssociation: "5.4", Modules: [{ Name: "Tanks", Type: "Runtime", LoadingPhase: "Default" }] }));
+    writeFileSync(path.join(project, "Source/Tanks/Tank.cpp"), '#include "Tank.h"\n');
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    log = path.join(home, "unreal.log");
+    process.env.FAKE_UNREAL_LOG = log;
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: plugin }, { yes: true });
+  });
+  afterEach(() => {
+    delete process.env.FAKE_UNREAL_LOG;
+    delete process.env.FAKE_UNREAL_UNBUILT;
+  });
+
+  test("uses the project's engine version: builds its C++, compiles its Blueprints, opens it, and says what's missing", async () => {
+    const editor = (version: string) => path.join(engineFolder(version), "Engine/Binaries/Mac/UnrealEditor");
+    expect((await client(project).run("unreal_status", {})).text).toBe(`The project needs Unreal Engine 5.4: found. It has C++: omg unreal build compiles it.\nUnreal Engine 5.6: ${editor("5.6")}\nUnreal Engine 5.4: ${editor("5.4")}`);
+
+    writeFileSync(path.join(project, "Source/Tanks/Tank.cpp"), "BUG\n");
+    expect((await client(project).run("unreal_build", {})).text).toBe("1 C++ error (exit 6):\nSource/Tanks/Tank.cpp:12:5 use of undeclared identifier 'BUG'");
+    expect(calls()[0]).toBe(`build TanksEditor ${process.platform === "darwin" ? "Mac" : "Linux"} Development -Project=${project}/Tanks.uproject -WaitMutex`);
+    writeFileSync(path.join(project, "Source/Tanks/Tank.cpp"), '#include "Tank.h"\n');
+    expect((await client(project).run("unreal_build", {})).text).toBe("Built TanksEditor with Unreal Engine 5.4.");
+
+    expect((await client(project).run("unreal_check", {})).text).toBe("Compiled the Blueprints with Unreal Engine 5.4: no errors.");
+    expect(calls().at(-1)).toBe(`editor ${project}/Tanks.uproject -run=CompileAllBlueprints -unattended -nullrhi -nosplash -nopause -stdout -FullStdOutLogOutput`);
+    writeFileSync(path.join(project, "Content/BP_Tank.txt"), "BUG");
+    expect((await client(project).run("unreal_check", {})).text).toBe(
+      "1 Blueprint error (Unreal Engine 5.4, exit 1):\n[Compiler] In use pin  Target  no longer exists on node  Jump . Please refresh node or break links to remove pin. from Source: /Game/BP_Tank.BP_Tank",
+    );
+    process.env.FAKE_UNREAL_UNBUILT = "1";
+    await expect(client(project).run("unreal_check", {})).rejects.toMatchObject({ body: { message: "The project's C++ isn't built for Unreal Engine 5.4. Run omg unreal build first." } });
+
+    await client(project).run("unreal_open", {});
+    for (let tries = 0; tries < 50 && !existsSync(path.join(project, "editor-opened")); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(path.join(project, "editor-opened"))).toBe(true);
+
+    // Another version: never used (it would convert the project). A source build, Blueprints only, no project.
+    writeFileSync(path.join(project, "Tanks.uproject"), JSON.stringify({ EngineAssociation: "5.7" }));
+    await expect(client(project).run("unreal_open", {})).rejects.toMatchObject({
+      body: { message: "This project needs Unreal Engine 5.7; this computer has 5.6, 5.4. Install it with the Epic Games Launcher: Unreal Engine › Library › +.\nOpening the project in another version converts it; do that in the Editor if you mean to." },
+    });
+    writeFileSync(path.join(project, "Tanks.uproject"), JSON.stringify({ EngineAssociation: "{6A0C4A3B-1D2E-4F5A-9B8C-7D6E5F4A3B2C}" }));
+    await expect(client(project).run("unreal_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("uses an engine built from source") } });
+    writeFileSync(path.join(project, "Tanks.uproject"), JSON.stringify({ EngineAssociation: "5.4" }));
+    expect((await client(project).run("unreal_build", {})).text).toBe("Tanks.uproject has no C++ modules: nothing to build.");
+    await expect(client(game).run("unreal_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("This isn't an Unreal project") } });
+  });
+
+  test("mcp says whether the Editor's MCP server answers and how to connect an agent to it", async () => {
+    const mcp = createServer((_request, response) => response.writeHead(400, { "content-type": "application/json" }).end('{"error":"no session"}'));
+    await new Promise<void>((resolve) => mcp.listen(0, "127.0.0.1", resolve));
+    const port = (mcp.address() as AddressInfo).port;
+    const url = `http://127.0.0.1:${port}/mcp`;
+    try {
+      const up = await client().run("unreal_mcp", { port });
+      expect(up.text).toBe(`The Unreal Editor's MCP server answers at ${url}.\nTo connect an agent:\n  Claude Code: claude mcp add --transport http unreal ${url}\n  Codex: add to ~/.codex/config.toml:\n    [mcp_servers.unreal]\n    url = "${url}"`);
+    } finally {
+      await new Promise((resolve) => mcp.close(resolve));
+    }
+    expect((await client().run("unreal_mcp", { port })).text).toMatch(new RegExp(`^Nothing answers at ${url.replaceAll(".", "\\.")}\\. In the Unreal Editor \\(5\\.8 or later\\)`));
+  });
+});
+
 describe("the Aseprite plugin", () => {
   const PATH = process.env.PATH;
   let log: string;
