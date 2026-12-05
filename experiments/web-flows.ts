@@ -1501,6 +1501,11 @@ try {
   await page.goto(new URL("/settings/account", page.url()).href);
   await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
   await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('second'):has-text('In the community · Just now')");
+  // The credits: what's left, the last 30 days, the latest requests; adding more opens the account dashboard.
+  await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Balance'):has-text('$4.50')");
+  await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Spent in the last 30 days'):has-text('2 requests'):has-text('$0.04')");
+  await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('gpt-5.1'):has-text('1,200 in, 300 out'):has-text('$0.0042')");
+  if ((await page.getAttribute("section[aria-label=Credits] a:has-text('Add credits')", "href")) !== "https://account.ohmygame.ai") throw new Error("Add credits doesn't open the account dashboard");
   await page.locator("section[aria-label='Account']").scrollIntoViewIfNeeded();
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -1516,10 +1521,10 @@ try {
   await page.click(".ui-dialog button:has-text('Unpublish')");
   await page.waitForSelector(".settings-share-link:text-is('Elsewhere')", { state: "detached" });
   if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
-  step("Settings: the account and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
+  step("Settings: the account, its credits and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
   // Signed in, OhMyGame's models are there for Pi with no key: the relay's chat ones, through the engine's gateway.
   await page.click(".settings-nav-item:has-text('Providers')");
-  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('2 models, paid from your account'):has-text('Connected')");
+  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('2 models, paid from your account · $4.50 left'):has-text('Connected')");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);

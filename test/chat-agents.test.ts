@@ -229,7 +229,7 @@ describe.each(AGENTS)("$title", (agent) => {
       if (agent.name === "claude") {
         expect(args).toEqual(expect.arrayContaining(["--model", own]));
         // The engine's gateway with its token; no key of the person's.
-        expect(env).toEqual({ ANTHROPIC_BASE_URL: `${engine.url}/gateway`, ANTHROPIC_AUTH_TOKEN: engine.token, ANTHROPIC_DEFAULT_HAIKU_MODEL: own, ANTHROPIC_SMALL_FAST_MODEL: own });
+        expect(env).toEqual({ ANTHROPIC_BASE_URL: `${engine.url}/gateway`, ANTHROPIC_AUTH_TOKEN: engine.token, ANTHROPIC_DEFAULT_OPUS_MODEL: own, ANTHROPIC_DEFAULT_SONNET_MODEL: own, ANTHROPIC_DEFAULT_HAIKU_MODEL: own, ANTHROPIC_SMALL_FAST_MODEL: own });
       } else {
         // A provider for this process only, its key in the environment, not in the arguments.
         expect(args).toEqual(expect.arrayContaining([`model_providers.ohmygame={ name = "OhMyGame", base_url = "${engine.url}/gateway/v1", env_key = "OMG_GATEWAY_KEY", wire_api = "responses" }`, 'model_provider="ohmygame"']));
@@ -527,6 +527,11 @@ describe("Pi", () => {
       expect(chats.every((seen) => seen.key === "sk-relay-1" && seen.body?.model === "gpt-5.1")).toBe(true);
       expect(JSON.stringify(cloud.relay.seen)).not.toContain(engine.token);
       expect(readFileSync(path.join(settings, "models.json"), "utf8")).not.toContain(engine.token);
+      // The credits run out: the chat says so, and where to add more.
+      cloud.relay.broke = true;
+      const broke = await client.run("chat_send", { text: "hello again" }).catch((cause: EngineCallError) => cause.body);
+      expect(broke).toMatchObject({ code: "failed", message: expect.stringContaining("Your OhMyGame credits have run out. Add more at https://account.ohmygame.ai.") });
+      cloud.relay.broke = false;
 
       // Signed out: the provider goes.
       await client.run("account_logout", {});

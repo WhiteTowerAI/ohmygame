@@ -114,7 +114,7 @@ describe("the gateway to OhMyGame's models", () => {
     expect(shown).not.toContain("access-1");
   });
 
-  test("a key the relay stops taking is traded again once; a spent balance comes back as the relay says it; signing out forgets the key", async () => {
+  test("a key the relay stops taking is traded again once; a spent balance says the credits ran out; signing out forgets the key", async () => {
     signIn();
     engine = await startEngine({ home, modules: [] });
     expect((await ask("/models")).status).toBe(200);
@@ -127,7 +127,7 @@ describe("the gateway to OhMyGame's models", () => {
     cloud.relay.broke = true;
     const broke = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
     expect(broke.status).toBe(403);
-    expect(((await broke.json()) as { error: { type: string } }).error.type).toBe("insufficient_user_quota");
+    expect(((await broke.json()) as { error: { message: string } }).error.message).toBe("Your OhMyGame credits have run out. Add more at https://account.ohmygame.ai.");
 
     const kept = path.join(home, "relay.json");
     expect(JSON.parse(readFileSync(kept, "utf8"))).toMatchObject({ user: FAKE_USER.id, apiKey: "sk-relay-2" });
@@ -214,4 +214,37 @@ describe("omg gen on the account: the relay's pictures and the cloud's free 3D",
     expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
     expect(engine.catalog.get("ohmygame_3d")).toBeUndefined();
   }, 30_000);
+});
+
+describe("the account's credits", () => {
+  test("omg account usage says the balance and the last 30 days; the gateway says when the credits run out", async () => {
+    engine = await startEngine({ home, modules: [] });
+    await expect(client().run("account_usage", {})).rejects.toMatchObject({ body: { code: "auth_required" } });
+    await engine.close();
+    signIn();
+    engine = await startEngine({ home, modules: [] });
+    const usage = await client().run("account_usage", {});
+    expect(usage.text).toBe(
+      [
+        "Balance $4.50. Last 30 days: $0.04 over 2 requests.",
+        "  2026-12-05 10:30  gpt-5.1  1,200 in, 300 out  $0.0042",
+        "  2026-12-04 09:00  gpt-image-1  40 in, 0 out  $0.04",
+        "Add credits at https://account.ohmygame.ai.",
+      ].join("\n"),
+    );
+    expect(usage.data).toMatchObject({ summary: { available_balance: 4.5, total_requests: 2, currency: "USD" }, topUp: "https://account.ohmygame.ai" });
+    // More than a page: it says how to see the rest.
+    cloud.usage.logs = Array.from({ length: 25 }, (_, index) => ({ model: "gpt-5.1", in: 10, out: 10, amount: 0.001, at: `2026-12-0${(index % 5) + 1}T00:00:00.000Z` }));
+    const second = await client().run("account_usage", { page: 2 });
+    expect(second.text.split("\n")).toHaveLength(1 + 5 + 2);
+    expect(second.text).toContain("Page 2 of 2: --page for another.");
+
+    // Credits run out: every agent reads this error (OpenAI's shape and Anthropic's), and says it.
+    cloud.relay.broke = true;
+    for (const [pathname, body] of [["/chat/completions", { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] }], ["/messages", { model: "claude-sonnet-4-5", max_tokens: 10, messages: [{ role: "user", content: "Hi" }] }]] as const) {
+      const refused = await ask(pathname, { body });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ type: "error", error: { type: "permission_error", message: "Your OhMyGame credits have run out. Add more at https://account.ohmygame.ai." } });
+    }
+  });
 });

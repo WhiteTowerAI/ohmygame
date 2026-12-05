@@ -263,6 +263,18 @@ export class Gateway {
       if (cause instanceof EngineError) return sendError(response, cause.code === "auth_required" ? 401 : 503, cause.code === "auth_required" ? "authentication_error" : "api_error", cause.message + (cause.code === "auth_required" ? " Run `omg login`." : ""));
       return sendError(response, 502, "api_error", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`);
     }
+    // Credits run out: the agent shows the relay's error, so it says so, and where to add more.
+    if (upstream.status === 403) {
+      const text = await upstream.text().catch(() => "");
+      let said: unknown;
+      try {
+        said = JSON.parse(text);
+      } catch {}
+      const refused = relayError(403, said);
+      if (refused.next === TOP_UP_URL) return sendError(response, 403, "permission_error", refused.message);
+      response.writeHead(403, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
+      return void response.end(text);
+    }
     const back: Record<string, string> = {};
     upstream.headers.forEach((value, name) => DROPPED_RESPONSE.has(name) || (back[name] = value));
     response.writeHead(upstream.status, back);
@@ -344,8 +356,42 @@ function readBody(request: IncomingMessage): Promise<Buffer> {
   });
 }
 
+/** The cloud's `GET /api/usage`: the account's last 30 days, in dollars. */
+export interface Usage {
+  summary: { total_spend: number; available_balance: number; total_requests: number; currency: string; range_days: number };
+  logs: { id: number | string; created_at: string; model: string; api_key: string; prompt_tokens: number; completion_tokens: number; amount: number }[];
+  pagination: { page: number; total: number; total_pages: number };
+}
+
+/** Dollars as people read them: cents, and a little more for the small amounts one request costs. */
+export const money = (amount: number) => `$${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
+
 export function gatewayEntries(gateway: Gateway, engineUrl: () => string): Entry[] {
   return [
+    defineEntry({
+      name: "account_usage",
+      command: ["account", "usage"],
+      summary: "Show your OhMyGame credits: the balance, and what the last 30 days spent",
+      description: `Your OhMyGame account's balance, what OhMyGame's models spent in the last 30 days and those requests, newest first, 20 a page. Add credits at ${TOP_UP_URL}.`,
+      risk: "read",
+      scope: "global",
+      input: Type.Object({ page: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000, description: "Which page of requests" })) }),
+      async run(input, context) {
+        const response = await gateway.cloud(`/api/usage?page=${input.page ?? 1}`, {}, context.signal);
+        const body = (await response.json().catch(() => undefined)) as { data?: Usage; error?: { message?: string } } | undefined;
+        if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg login" });
+        if (!response.ok || !body?.data?.summary) throw new EngineError("unavailable", `OhMyGame's cloud couldn't say the usage (${response.status}${body?.error?.message ? `: ${body.error.message}` : ""}).`);
+        const { summary, logs, pagination } = body.data;
+        const tokens = (count: number) => count.toLocaleString("en-US");
+        const lines = [
+          `Balance ${money(summary.available_balance)}. Last ${summary.range_days} days: ${money(summary.total_spend)} over ${summary.total_requests} ${summary.total_requests === 1 ? "request" : "requests"}.`,
+          ...logs.map((log) => `  ${log.created_at.slice(0, 16).replace("T", " ")}  ${log.model}  ${tokens(log.prompt_tokens)} in, ${tokens(log.completion_tokens)} out  ${money(log.amount)}`),
+          ...(pagination.total_pages > 1 ? [`Page ${pagination.page} of ${pagination.total_pages}: --page for another.`] : []),
+          `Add credits at ${TOP_UP_URL}.`,
+        ];
+        return { text: lines.join("\n"), data: { ...body.data, topUp: TOP_UP_URL } };
+      },
+    }),
     defineEntry({
       name: "gateway_status",
       command: ["gateway"],

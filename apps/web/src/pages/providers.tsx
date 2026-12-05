@@ -9,7 +9,7 @@ import { t } from "../i18n.ts";
 import { CirclePlus, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Dialog, Field, IconButton, Input, Select, Tabs } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
-import { failure, Group, KeyControl, Row, useConfig } from "./settings.tsx";
+import { failure, Group, KeyControl, money, Row, type Usage, useConfig } from "./settings.tsx";
 import anthropic from "../providers/anthropic.svg";
 import deepseek from "../providers/deepseek-color.svg";
 import elevenlabs from "../providers/elevenlabs.svg";
@@ -219,6 +219,19 @@ interface OwnModels {
 }
 
 function OwnModelsRow({ own }: { own: OwnModels }) {
+  // What's left on the account, when the cloud says.
+  const [balance, setBalance] = useState<number>();
+  useEffect(() => {
+    if (!own.signedIn) return setBalance(undefined);
+    let live = true;
+    engine.run("account_usage", {}).then(
+      (result) => live && setBalance((result.data as Usage).summary.available_balance),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [own.signedIn]);
   return (
     <section className="settings-group" aria-label="OhMyGame">
       <div className="settings-card">
@@ -232,7 +245,7 @@ function OwnModelsRow({ own }: { own: OwnModels }) {
             <strong>
               <span className="settings-provider-name">OhMyGame</span>
             </strong>
-            <span className="settings-meta">{own.signedIn ? (own.models.length ? t("settings.ownModels", { count: own.models.length }) : t("settings.ownModelsNone")) : t("settings.ownSignIn")}</span>
+            <span className="settings-meta">{own.signedIn ? [own.models.length ? t("settings.ownModels", { count: own.models.length }) : t("settings.ownModelsNone"), ...(balance === undefined ? [] : [t("settings.ownBalance", { amount: money(balance) })])].join(" · ") : t("settings.ownSignIn")}</span>
           </div>
           <div className="settings-row-control">
             {own.signedIn ? (

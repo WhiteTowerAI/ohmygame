@@ -57,10 +57,10 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
     let gateway = format!("{}/gateway", endpoint.url);
     let mut command = Command::new(program(agent));
     if agent == "claude" {
-        // Its own key would win over the gateway's; its small background model is the same one (the relay may have no Haiku).
+        // Its own key would win over the gateway's; every tier it picks by itself is the same model (the relay may have no other).
         command.env_remove("ANTHROPIC_API_KEY");
         command.env("ANTHROPIC_BASE_URL", &gateway).env("ANTHROPIC_AUTH_TOKEN", &endpoint.token);
-        for name in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"] {
+        for name in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"] {
             command.env(name, &model);
         }
     } else {

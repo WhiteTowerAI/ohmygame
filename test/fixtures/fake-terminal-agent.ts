@@ -1,15 +1,16 @@
 // Claude Code or Codex as `omg claude` and `omg codex` start it in a terminal: writes its arguments and the
-// environment that points it at a model API to FAKE_AGENT_OUT, asks that API once (Anthropic's Messages with
-// ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN; else Responses at the `-c` provider's base_url with its env_key),
+// environment that points it at a model API to FAKE_AGENT_OUT, asks that API once (as Codex, when the arguments add a
+// model provider: Responses at its base_url with its env_key; else as Claude Code: Messages at ANTHROPIC_BASE_URL),
 // prints the answer and exits 3.
 import { writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
-const API_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "OMG_GATEWAY_KEY"];
+const API_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "OMG_GATEWAY_KEY"];
 writeFileSync(process.env.FAKE_AGENT_OUT!, JSON.stringify({ args, env: Object.fromEntries(API_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))) }));
 
 let answer: Response;
-if (process.env.ANTHROPIC_BASE_URL) {
+// Codex when the arguments add a model provider; Claude Code otherwise.
+if (!args.some((arg) => arg.startsWith("model_providers."))) {
   answer = await fetch(`${process.env.ANTHROPIC_BASE_URL}/v1/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${process.env.ANTHROPIC_AUTH_TOKEN}`, "anthropic-version": "2023-06-01" },

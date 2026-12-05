@@ -110,6 +110,8 @@ export interface FakeCloud {
    * asked for, by its Idempotency-Key, done on the second look. `fail`: jobs fail with this message.
    */
   free3d: { remaining: number; jobs: { id: string; key: string; body: Record<string, any>; polls: number }[]; fail?: string };
+  /** The account's credits as `GET /api/usage` says them: the balance, and the last 30 days' requests, newest first. */
+  usage: { balance: number; logs: { model: string; in: number; out: number; amount: number; at: string }[] };
   close(): Promise<void>;
 }
 
@@ -201,7 +203,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
     // The relay and its key are the model gateway's (fake.relay); `seen` is the publish API's.
-    if (url.pathname !== "/api/credential" && !url.pathname.startsWith("/relay/") && !url.pathname.startsWith("/v1/cloud/") && url.pathname !== "/v1/me/quotas")
+    if (url.pathname !== "/api/credential" && url.pathname !== "/api/usage" && !url.pathname.startsWith("/relay/") && !url.pathname.startsWith("/v1/cloud/") && url.pathname !== "/v1/me/quotas")
       fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
     const json = reply(response);
     // The community: anyone may look. FAKE_USER's listed games, newest first, then the others.
@@ -273,6 +275,19 @@ export async function fakeCloud(): Promise<FakeCloud> {
       job.polls++;
       const status = job.polls < 2 ? "running" : fake.free3d.fail ? "failed" : "succeeded";
       return json(200, { id: job.id, provider: job.body.provider, modelId: job.body.modelId, status, pollAfterMs: 0, ...(status === "failed" ? { message: fake.free3d.fail } : {}) });
+    }
+    // The account's credits, 20 requests a page, as the account dashboard reads them.
+    if (request.method === "GET" && url.pathname === "/api/usage") {
+      const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
+      const pages = Math.max(1, Math.ceil(fake.usage.logs.length / 20));
+      const shown = fake.usage.logs.slice((Math.min(page, pages) - 1) * 20, Math.min(page, pages) * 20);
+      return json(200, {
+        data: {
+          summary: { total_spend: fake.usage.logs.reduce((sum, log) => sum + log.amount, 0), available_balance: fake.usage.balance, total_requests: fake.usage.logs.length, currency: "USD", range_days: 30 },
+          logs: shown.map((log, index) => ({ id: index + 1, created_at: log.at, model: log.model, api_key: "Default", prompt_tokens: log.in, completion_tokens: log.out, amount: log.amount })),
+          pagination: { page: Math.min(page, pages), total: fake.usage.logs.length, total_pages: pages },
+        },
+      });
     }
     // The account's key for the relay, as the cloud trades it (its account routes answer { data }).
     if (request.method === "POST" && url.pathname === "/api/credential") {
@@ -363,7 +378,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     json(404, { error: { code: "not_found", message: "No route" } });
   });
-  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, free3d: { remaining: 20, jobs: [] }, close: closing(server) };
+  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, free3d: { remaining: 20, jobs: [] }, usage: { balance: 4.5, logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] }, close: closing(server) };
   return fake;
 }
 

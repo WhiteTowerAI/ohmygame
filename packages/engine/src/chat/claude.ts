@@ -213,8 +213,8 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
 
 /**
  * Claude Code's environment for an `ohmygame/` model: the engine's gateway as its Anthropic address, the engine's
- * token as its bearer, and no key of the person's (it would win). Its small background model is the same one: the
- * relay may have no Haiku. Any other model: the environment as it is, on the person's own sign-in.
+ * token as its bearer, and no key of the person's (it would win). Every model tier it picks by itself is the same one:
+ * the relay may have no other. Any other model: the environment as it is, on the person's own sign-in.
  */
 export function withGateway(env: NodeJS.ProcessEnv, model: string | undefined): NodeJS.ProcessEnv {
   if (!isOwnModel(model)) return env;
@@ -222,7 +222,8 @@ export function withGateway(env: NodeJS.ProcessEnv, model: string | undefined): 
   if (!access) throw new Error("OhMyGame's models need the engine running: run `omg`, then try again.");
   const { ANTHROPIC_API_KEY: _key, ...rest } = env;
   const id = relayModel(model!);
-  return { ...rest, ANTHROPIC_BASE_URL: access.url, ANTHROPIC_AUTH_TOKEN: access.token, ANTHROPIC_DEFAULT_HAIKU_MODEL: id, ANTHROPIC_SMALL_FAST_MODEL: id };
+  // Every tier it may pick for itself (subagents, background work) is this one: the relay may have no other.
+  return { ...rest, ANTHROPIC_BASE_URL: access.url, ANTHROPIC_AUTH_TOKEN: access.token, ANTHROPIC_DEFAULT_OPUS_MODEL: id, ANTHROPIC_DEFAULT_SONNET_MODEL: id, ANTHROPIC_DEFAULT_HAIKU_MODEL: id, ANTHROPIC_SMALL_FAST_MODEL: id };
 }
 
 /** From code.claude.com/docs/en/setup: the native installer. */
