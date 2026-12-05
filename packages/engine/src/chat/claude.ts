@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { ChatModel, ChatUsage } from "@omg/protocol";
+import type { ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
@@ -57,8 +57,52 @@ export function describeTool(name: string, input: Message, cwd: string): string 
     case "Task":
     case "Agent":
       return `Asked a helper: ${line(input.description, 60)}`;
-    default:
-      return `Used ${name}`;
+    default: {
+      const mcp = mcpName(name);
+      return mcp ? (mcp.server === "ohmygame" ? `Used OhMyGame: ${mcp.name}` : `Used ${mcp.server} ${mcp.name}`) : `Used ${name}`;
+    }
+  }
+}
+
+/** An MCP tool's server and name, from Claude Code's `mcp__<server>__<tool>`. */
+function mcpName(name: string): { server: string; name: string } | undefined {
+  const match = /^mcp__(.+?)__(.+)$/.exec(name);
+  return match ? { server: match[1]!, name: match[2]! } : undefined;
+}
+
+/** What the call does, for a page to word (`ChatStep`). */
+export function toolStep(name: string, input: Message, cwd: string): ChatStep {
+  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? path.relative(cwd, value) || "." : value) : undefined);
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.replace(/\\\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) : undefined);
+  const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
+  switch (name) {
+    case "Bash":
+      return step("command", text(input.command));
+    case "Write":
+      return step("write", file(input.file_path));
+    case "Edit":
+    case "MultiEdit":
+      return step("edit", file(input.file_path));
+    case "Read":
+      return step("read", file(input.file_path));
+    case "Glob":
+    case "Grep":
+      return step("search", text(input.pattern));
+    case "LS":
+      return step("list", file(input.path));
+    case "WebFetch":
+      return step("web_fetch", text(input.url));
+    case "WebSearch":
+      return step("web_search", text(input.query));
+    case "TodoWrite":
+      return step("todo");
+    case "Task":
+    case "Agent":
+      return step("helper", text(input.description));
+    default: {
+      const mcp = mcpName(name);
+      return mcp ? { action: "mcp", server: mcp.server, name: mcp.name } : { action: "other", name };
+    }
   }
 }
 
@@ -179,7 +223,7 @@ class ClaudeSession {
   readonly #sink: DriverSink;
   readonly #cwd: string;
   /** Titles of tool calls by id, to report them done. */
-  readonly #tools = new Map<string, string>();
+  readonly #tools = new Map<string, { title: string; step: ChatStep }>();
   /** Messages whose text was streamed. Their complete copy counts blocks differently (no thinking), so it is skipped whole. */
   readonly #streamed = new Set<string>();
   #message = "";
@@ -286,8 +330,9 @@ class ClaudeSession {
           if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) this.#sink.text(`${message.message?.id}:${index}`, block.text);
           if (block.type === "tool_use") {
             const title = describeTool(block.name, block.input ?? {}, this.#cwd);
-            this.#tools.set(block.id, title);
-            this.#sink.tool(block.id, title, "running");
+            const step = toolStep(block.name, block.input ?? {}, this.#cwd);
+            this.#tools.set(block.id, { title, step });
+            this.#sink.tool(block.id, title, "running", undefined, step);
           }
         });
         return;
@@ -295,8 +340,10 @@ class ClaudeSession {
       case "user": {
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         for (const block of content)
-          if (block.type === "tool_result" && this.#tools.has(block.tool_use_id))
-            this.#sink.tool(block.tool_use_id, this.#tools.get(block.tool_use_id)!, block.is_error ? "failed" : "done", resultText(block.content) || undefined);
+          if (block.type === "tool_result" && this.#tools.has(block.tool_use_id)) {
+            const { title, step } = this.#tools.get(block.tool_use_id)!;
+            this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", resultText(block.content) || undefined, step);
+          }
         return;
       }
       case "control_request":
@@ -328,7 +375,7 @@ class ClaudeSession {
     const suggestions: unknown[] = Array.isArray(request.permission_suggestions) ? request.permission_suggestions : [];
     const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
     const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;
-    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: suggestions.length > 0 });
+    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: suggestions.length > 0, step: toolStep(request.tool_name, input, this.#cwd) });
     if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
     reply({ behavior: "allow", updatedInput: input, ...(answer === "always" ? { updatedPermissions: suggestions } : {}) });
   }

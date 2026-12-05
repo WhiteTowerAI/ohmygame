@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { describeTool } from "../packages/engine/src/chat/claude.ts";
+import { describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import type { ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -310,6 +310,16 @@ test("a Claude Code command over several lines is named on one line", () => {
   // H9 (M7): a card read only `Run \` for three generations started on continued lines.
   expect(describeTool("Bash", { command: 'omg gen image "a ship" --wait 0 && \\\n  omg gen image "a foe" --wait 0' }, "/game")).toBe('Ran omg gen image "a ship" --wait 0 && omg gen image "a foe" --wait 0');
   expect(describeTool("Bash", { command: 'python3 -I -c "\nfrom PIL import Image\nprint(1)"' }, "/game")).toBe('Ran python3 -I -c " from PIL import Image print(1)"');
+});
+
+test("a Claude Code call's step says what it does for the page to word", () => {
+  expect(toolStep("Bash", { command: "omg gen image \\\n  a ship" }, "/game")).toEqual({ action: "command", target: "omg gen image a ship" });
+  expect(toolStep("Edit", { file_path: "/game/src/main.js" }, "/game")).toEqual({ action: "edit", target: "src/main.js" });
+  expect(toolStep("TodoWrite", {}, "/game")).toEqual({ action: "todo" });
+  // Claude Code names MCP tools mcp__<server>__<tool>; the title no longer shows that.
+  expect(toolStep("mcp__ohmygame__gen_image", {}, "/game")).toEqual({ action: "mcp", server: "ohmygame", name: "gen_image" });
+  expect(describeTool("mcp__ohmygame__gen_image", {}, "/game")).toBe("Used OhMyGame: gen_image");
+  expect(toolStep("NotebookEdit", {}, "/game")).toEqual({ action: "other", name: "NotebookEdit" });
 });
 
 test("omg agents says which agents are here and their versions; chat.agent picks the one new chats use", async () => {

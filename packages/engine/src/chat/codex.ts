@@ -7,7 +7,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { ChatModel, ChatUsage } from "@omg/protocol";
+import type { ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
@@ -48,6 +48,22 @@ function command(text: unknown): string {
   const wrapped = /^\S*\/?(?:ba|z)?sh -lc (['"])([\s\S]*)\1$/.exec(raw);
   const line = (wrapped ? wrapped[2]! : raw).split("\n")[0]!.trim();
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
+/**
+ * A command's step: what Codex says it does when that is one read, search or listing (its `commandActions`), else the
+ * command line.
+ */
+function commandStep(text: unknown, actions?: unknown, cwd?: string): ChatStep {
+  const only = Array.isArray(actions) && actions.length === 1 ? (actions[0] as Message) : undefined;
+  const file = (value: unknown) => (typeof value === "string" && value ? (cwd && path.isAbsolute(value) ? path.relative(cwd, value) || "." : value) : undefined);
+  const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
+  if (only?.type === "read") return step("read", file(only.path) ?? file(only.name));
+  if (only?.type === "search") return step("search", typeof only.query === "string" && only.query ? only.query.slice(0, 300) : undefined);
+  if (only?.type === "listFiles") return step("list", file(only.path));
+  const raw = String(text ?? "");
+  const wrapped = /^\S*\/?(?:ba|z)?sh -lc (['"])([\s\S]*)\1$/.exec(raw);
+  return step("command", (wrapped ? wrapped[2]! : raw).replace(/\s+/g, " ").trim().slice(0, 300) || undefined);
 }
 
 const short = (text: unknown) => {
@@ -333,16 +349,16 @@ class CodexSession {
         const done = status(item.status);
         const failedExit = done === "done" && typeof item.exitCode === "number" && item.exitCode !== 0;
         const output = completed ? short(item.aggregatedOutput) : "";
-        return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined);
+        return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined, commandStep(item.command, item.commandActions, this.#cwd));
       }
       case "fileChange": {
         const files = (Array.isArray(item.changes) ? item.changes : []).map((change: Message) => (path.isAbsolute(change.path) ? path.relative(this.#cwd, change.path) : String(change.path)));
-        return this.#sink.tool(item.id, `Edited ${files.length ? files.join(", ") : "files"}`, status(item.status));
+        return this.#sink.tool(item.id, `Edited ${files.length ? files.join(", ") : "files"}`, status(item.status), undefined, files.length ? { action: "edit", target: files.join(", ") } : { action: "edit" });
       }
       case "mcpToolCall":
-        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), item.error?.message ? short(item.error.message) : undefined);
+        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), item.error?.message ? short(item.error.message) : undefined, { action: "mcp", server: String(item.server), name: String(item.tool) });
       case "webSearch":
-        return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running");
+        return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running", undefined, item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" });
     }
   }
 
@@ -351,15 +367,15 @@ class CodexSession {
     const reply = (result: Message) => this.#write({ id: message.id, result });
     const decisions: unknown[] = Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline"];
     const always = decisions.includes("acceptForSession");
-    const ask = async (title: string) => {
-      const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always });
+    const ask = async (title: string, step?: ChatStep) => {
+      const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always, ...(step ? { step } : {}) });
       return answer === "no" ? "decline" : answer === "always" ? "acceptForSession" : "accept";
     };
     switch (message.method) {
       case "item/commandExecution/requestApproval":
-        return reply({ decision: await ask(`Run ${command(params.command)}`) });
+        return reply({ decision: await ask(`Run ${command(params.command)}`, commandStep(params.command)) });
       case "item/fileChange/requestApproval":
-        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files") });
+        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
       default:
         // Questions, sign-in forms and broader permissions need their own cards; until then Codex hears no.
         this.#write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });

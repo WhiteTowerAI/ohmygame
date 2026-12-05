@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatModel, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -15,10 +15,10 @@ export interface DriverSink {
   session(id: string): void;
   /** More text for the agent's reply `item` (an id the driver picks, unique in the chat). */
   text(item: string, delta: string): void;
-  /** A tool call started or changed; `title` is one line a person reads. */
-  tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string): void;
+  /** A tool call started or changed; `title` is one line a person reads, `step` the same for a page to word. */
+  tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
   /** Needs a person's yes; resolves with the answer, or "no" if the turn is stopped first. */
-  confirm(request: { title: string; detail?: string; always: boolean }): Promise<ChatAnswer>;
+  confirm(request: { title: string; detail?: string; always: boolean; step?: ChatStep }): Promise<ChatAnswer>;
   /** The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said what it spent. */
   ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage }): void;
   /** The process is gone; `error` when it wasn't asked to go. */

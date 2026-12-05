@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -367,11 +367,11 @@ export class Chats {
   }
 
   /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
-  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; group?: string }, signal?: AbortSignal): Promise<ChatAnswer> {
+  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; group?: string; step?: ChatStep }, signal?: AbortSignal): Promise<ChatAnswer> {
     if (request.group && chat.allowed.has(request.group)) return Promise.resolve("always");
     if (!chat.turn || signal?.aborted) return Promise.resolve("no");
     this.#flush(chat);
-    const item = this.#add(chat, { kind: "confirm", title: request.title, always: request.always, ...(request.detail ? { detail: request.detail } : {}) });
+    const item = this.#add(chat, { kind: "confirm", title: request.title, always: request.always, ...(request.detail ? { detail: request.detail } : {}), ...(request.step ? { step: request.step } : {}) });
     this.#status(chat, "waiting");
     chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
     if (request.group) chat.groups.set(item.id, request.group);
@@ -469,11 +469,11 @@ export class Chats {
           this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: delta } satisfies ChatDeltaEvent);
           chat.turn?.progress(oneLine(text.split("\n").filter(Boolean).at(-1) ?? "", 80));
         },
-        tool: (item, title, status, detail) => {
+        tool: (item, title, status, detail, step) => {
           if (!live()) return;
           this.#flush(chat);
           const id = ours(item);
-          const changed: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail } : {}) };
+          const changed: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail } : {}), ...(step ? { step } : {}) };
           this.#save(chat, changed);
           chat.turn?.progress(title);
         },

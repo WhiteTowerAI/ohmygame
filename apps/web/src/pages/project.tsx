@@ -40,7 +40,7 @@ import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { isKind, kindPlaceholder } from "./home.tsx";
+import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -265,6 +265,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [project.root, loadContents, loadPreview]);
 
   const [shareWanted, setShareWanted] = useState(false);
+  // A project file a chat reply links to.
+  const [openFile, fileDialog] = useOpenFile(project.root);
   const toggleRail = () =>
     setRailHidden((hidden) => {
       if (!narrow) {
@@ -284,7 +286,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [client]);
 
   const views: Record<BuiltIn, () => ReactNode> = {
-    chat: () => <ChatPane state={chat} placeholder={kind && kindPlaceholder(kind)} />,
+    chat: () => <ChatPane state={chat} placeholder={kind && kindPlaceholder(kind)} start={kind && kindStart(kind)} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={preview} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
         {tuning && tunable && (
@@ -433,6 +435,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         </div>
       </header>
       {projectMenu.dialogs}
+      {fileDialog}
       <div className="project-body">
         {narrow ? (
           <div className="dock" style={{ gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)" }}>
@@ -553,11 +556,8 @@ function DockArea({
           ))}
         </div>
         {add}
-        {toolbar ? (
-          <div className="dock-toolbar">
-            <div className="dock-view-toolbar">{toolbar}</div>
-          </div>
-        ) : null}
+        {/* There even when empty: it takes the room, so Maximize stays at the end, as OhMyGame's. */}
+        <div className="dock-toolbar">{toolbar ? <div className="dock-view-toolbar">{toolbar}</div> : null}</div>
         {maximize ? (
           <IconButton size="sm" className="dock-maximize" label={t(maximize.on ? "panels.restore" : "panels.maximize")} onClick={maximize.toggle}>
             {maximize.on ? <Minimize size="md" /> : <Maximize size="md" />}

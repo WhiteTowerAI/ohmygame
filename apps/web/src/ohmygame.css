@@ -3531,6 +3531,53 @@ button {
   margin-bottom: 0;
 }
 
+.assistant-response-footer {
+  display: flex;
+  min-height: 26px;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+  /* The first icon, not its button, sits on the text line. */
+  margin-left: -6px;
+}
+
+.assistant-response-footer button,
+.assistant-response-footer time {
+  opacity: 0;
+  transition: opacity var(--duration-reveal) ease;
+}
+
+.assistant-response:hover .assistant-response-footer button,
+.assistant-response:focus-within .assistant-response-footer button,
+.assistant-response:hover .assistant-response-footer time,
+.assistant-response:focus-within .assistant-response-footer time {
+  opacity: 1;
+}
+
+.assistant-response-footer button {
+  display: inline-grid;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.assistant-response-footer button:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.assistant-response-footer time {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1;
+}
+
 .change-counts {
   display: inline-flex;
   flex: 0 0 auto;
@@ -3846,6 +3893,37 @@ summary.work-summary:hover {
   display: none;
 }
 
+.work-chevron {
+  display: block;
+  width: 14px;
+  height: 14px;
+  justify-self: start;
+  color: var(--color-text-tertiary);
+  transition: transform 120ms ease;
+}
+
+.work-activity[open] > .work-summary .work-chevron {
+  transform: rotate(90deg);
+}
+
+.work-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 0 2px;
+}
+
+.active-work-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0 2px;
+}
+
+.active-work-items > * {
+  margin: 0;
+}
+
 .timeline-event {
   display: grid;
   min-height: 28px;
@@ -3993,6 +4071,27 @@ summary.work-summary:hover {
 .tool-details pre {
   padding: 2px 0;
   background: transparent;
+}
+
+.tool-shell-details {
+  gap: 0;
+  margin: 2px 0 0;
+  padding: 6px 0 6px 21px;
+}
+
+.tool-shell-details .tool-shell-command,
+.tool-shell-details .tool-shell-output {
+  padding: 0;
+  background: transparent;
+}
+
+.tool-shell-details .tool-shell-output {
+  margin-top: 8px;
+  color: var(--color-text-secondary);
+}
+
+.tool-shell-prompt {
+  color: var(--color-text-tertiary);
 }
 
 .tool-row > svg:first-child,
@@ -4269,6 +4368,7 @@ summary.work-summary:hover {
   overflow-wrap: anywhere;
 }
 
+.approval-card-path,
 .approval-card-reason,
 .approval-card > p {
   margin: 0;
@@ -4276,6 +4376,12 @@ summary.work-summary:hover {
   font-size: var(--text-sm);
   line-height: 1.55;
   overflow-wrap: anywhere;
+}
+
+.approval-card-path code {
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
 }
 
 .approval-card > footer {

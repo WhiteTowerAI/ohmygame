@@ -3,10 +3,11 @@
 // entries and the event stream; `omg chat` sees the same chat.
 import type { EngineClient } from "@omg/client";
 import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
-import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
-import { t } from "../i18n.ts";
-import { ArrowUp, ChevronDown, ChevronRight, CornerDownRight, DangerCircle, ExternalLink, FileText, History, type IconComponent, InfoCircle, MessageSquarePlus, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, Trash2, WandSparkles, X } from "../icons.ts";
+import { language, t } from "../i18n.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, MessageSquarePlus, Pencil, Plus, Spinner, Stop, Terminal, Trash2, X } from "../icons.ts";
+import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { Button, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
@@ -255,8 +256,8 @@ export function ChatActions({ state }: { state: ChatState }) {
 }
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
-/** `placeholder`: the box's words in a project just made from Home, which also puts the cursor there. */
-export function ChatPane({ state, placeholder }: { state: ChatState; placeholder?: string }) {
+/** `placeholder`: the box's words in a project just made from Home, which also puts the cursor there; `start`: what the empty chat says. */
+export function ChatPane({ state, placeholder, start, onOpenFile }: { state: ChatState; placeholder?: string; start?: string; onOpenFile?: (file: string) => void }) {
   const { chats, agents, items, status, failed, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
   const body = useRef<HTMLDivElement>(null);
@@ -266,6 +267,37 @@ export function ChatPane({ state, placeholder }: { state: ChatState; placeholder
   });
   const groups = useMemo(() => group(items.filter((item) => item.kind !== "confirm" || item.answer)), [items]);
   const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
+
+  const userMessage = (item: ChatItem & { kind: "user" }) => (
+    <div key={item.id} className="user-input">
+      {item.images?.length ? (
+        <div className="user-message-images">
+          {item.images.map((file, number) => (
+            <img key={file} src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
+          ))}
+        </div>
+      ) : null}
+      <div className="user-message">{item.text}</div>
+    </div>
+  );
+  const entry = (item: Entry) =>
+    Array.isArray(item) ? (
+      <Steps key={item[0]!.id} steps={item} />
+    ) : item.kind === "agent" ? (
+      <div key={item.id} className="assistant-message">
+        <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
+      </div>
+    ) : item.kind === "confirm" ? (
+      <Event key={item.id} icon={Terminal} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
+    ) : item.kind === "note" ? (
+      <Event key={item.id} icon={InfoCircle} text={item.text} />
+    ) : item.kind === "changes" ? (
+      <TurnChanges key={item.id} item={item} busy={busy} onUndo={state.undo} onDiff={state.diff} />
+    ) : item.kind === "usage" ? (
+      <p key={item.id} className="turn-usage">
+        {t("chat.usageTurn", { input: tokenCount(item.usage.input + item.usage.cacheRead + item.usage.cacheWrite), output: tokenCount(item.usage.output) })}
+      </p>
+    ) : null;
 
   if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
@@ -282,44 +314,51 @@ export function ChatPane({ state, placeholder }: { state: ChatState; placeholder
         <div className="timeline" aria-live="polite">
           {!items.length ? (
             <div className="chat-start">
-              <Empty fill title={t("chat.startTitle")} description={t("chat.startDescription", { agent: agentTitle })} />
+              <Empty fill title={t("chat.startTitle")} description={start ?? t("chat.start.other")} />
             </div>
           ) : (
-            groups.map((entry, index) =>
-              Array.isArray(entry) ? (
-                <Steps key={entry[0]!.id} steps={entry} />
-              ) : entry.kind === "user" ? (
-                <div key={entry.id} className="user-input">
-                  {entry.images?.length ? (
-                    <div className="user-message-images">
-                      {entry.images.map((file, number) => (
-                        <img key={file} src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
-                      ))}
-                    </div>
-                  ) : null}
-                  <div className="user-message">{entry.text}</div>
-                </div>
-              ) : entry.kind === "agent" ? (
-                // The answer that ends a turn is spaced from the next one, as OhMyGame's final response.
-                <div key={entry.id} className={endsTurn(groups, index) ? "assistant-response" : undefined}>
-                  <div className="assistant-message">
-                    <Markdown text={entry.text} />
-                  </div>
-                </div>
-              ) : entry.kind === "confirm" ? (
-                <Event key={entry.id} icon={Terminal} muted={entry.answer === "no"} text={t(entry.answer === "no" ? "chat.denied" : entry.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: entry.title })} />
-              ) : entry.kind === "note" ? (
-                <Event key={entry.id} icon={InfoCircle} text={entry.text} />
-              ) : entry.kind === "changes" ? (
-                <TurnChanges key={entry.id} item={entry} busy={busy} onUndo={state.undo} onDiff={state.diff} />
-              ) : entry.kind === "usage" ? (
-                <p key={entry.id} className="turn-usage">
-                  {t("chat.usageTurn", { input: tokenCount(entry.usage.input + entry.usage.cacheRead + entry.usage.cacheWrite), output: tokenCount(entry.usage.output) })}
-                </p>
-              ) : null,
-            )
+            turnsOf(groups).map((turn, index, turns) => {
+              const last = index === turns.length - 1;
+              const key = turn.user?.id ?? `turn-${index}`;
+              const since = turn.user?.at ?? firstAt(turn.entries[0]);
+              // The turn running: what it does so far, under how long it has worked.
+              if (last && busy)
+                return (
+                  <article key={key} className="agent-turn">
+                    {turn.user && userMessage(turn.user)}
+                    <section className="work-activity work-activity-active">
+                      {!waiting && <Working since={since} />}
+                      {turn.entries.length > 0 && <div className="active-work-items">{turn.entries.map(entry)}</div>}
+                    </section>
+                  </article>
+                );
+              // A finished turn: its work folded under how long it took, the answer it ended with, its changes.
+              const { work, final, footer } = splitTurn(turn.entries);
+              return (
+                <article key={key} className="agent-turn">
+                  {turn.user && userMessage(turn.user)}
+                  {/* No answer at the end (stopped, failed): the work is what there is, open, as OhMyGame's. */}
+                  {work.length > 0 && !final.length ? (
+                    <section className="work-activity work-activity-stopped">
+                      <div className="work-summary work-summary-stopped">
+                        <span>{t("chat.workedFor", { duration: duration(since, lastAt(turn.entries)) })}</span>
+                      </div>
+                      <div className="work-items">{work.map(entry)}</div>
+                    </section>
+                  ) : work.length > 0 && (
+                    <details className="work-activity">
+                      <summary className="work-summary">
+                        <span>{t("chat.workedFor", { duration: duration(since, lastAt(turn.entries)) })}</span>
+                        <ChevronRight className="work-chevron" size="sm" />
+                      </summary>
+                      <div className="work-items">{work.map(entry)}</div>
+                    </details>
+                  )}
+                  {final.length > 0 ? <FinalResponse items={final as (ChatItem & { kind: "agent" })[]} root={state.root} onFile={onOpenFile}>{footer.map(entry)}</FinalResponse> : footer.map(entry)}
+                </article>
+              );
+            })
           )}
-          {busy && !waiting && <Working since={items.findLast((item) => item.kind === "user")?.at} />}
           {failed && <Event icon={DangerCircle} error text={failed} />}
         </div>
         <div className="chat-input">
@@ -331,10 +370,72 @@ export function ChatPane({ state, placeholder }: { state: ChatState; placeholder
   );
 }
 
-function endsTurn(groups: ReturnType<typeof group>, index: number): boolean {
-  const next = groups[index + 1];
-  // A turn's usage line, when its agent reported one, comes last and takes the space instead.
-  return !next || (!Array.isArray(next) && next.kind === "user");
+/** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, and when it came. */
+function FinalResponse({ items, root, onFile, children }: { items: (ChatItem & { kind: "agent" })[]; root: string; onFile?: (file: string) => void; children: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const text = items.map((item) => item.text).join("\n\n");
+  const at = items.at(-1)!.at;
+  return (
+    <div className="assistant-response">
+      {items.map((item) => (
+        <div key={item.id} className="assistant-message">
+          <Markdown text={item.text} root={root} onFile={onFile} />
+        </div>
+      ))}
+      {children}
+      <div className="assistant-response-footer">
+        <button
+          type="button"
+          aria-label={t("chat.copyResponse")}
+          title={t("common.copy")}
+          onClick={() =>
+            void navigator.clipboard.writeText(text).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            })
+          }
+        >
+          {copied ? <Check size="sm" /> : <Copy size="sm" />}
+        </button>
+        <time dateTime={at}>{new Intl.DateTimeFormat(language(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(Date.parse(at))}</time>
+      </div>
+    </div>
+  );
+}
+
+type Entry = ChatItem | Tool[];
+
+/** The chat by turns: each message the person sent, with what came after it. */
+function turnsOf(entries: Entry[]): { user?: ChatItem & { kind: "user" }; entries: Entry[] }[] {
+  const turns: { user?: ChatItem & { kind: "user" }; entries: Entry[] }[] = [];
+  for (const item of entries) {
+    if (!Array.isArray(item) && item.kind === "user") turns.push({ user: item, entries: [] });
+    else if (turns.length) turns.at(-1)!.entries.push(item);
+    else turns.push({ entries: [item] });
+  }
+  return turns;
+}
+
+/** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with, then its changes and usage. */
+function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
+  let end = entries.length;
+  while (end > 0 && !Array.isArray(entries[end - 1]) && ["changes", "usage"].includes((entries[end - 1] as ChatItem).kind)) end--;
+  let start = end;
+  while (start > 0 && !Array.isArray(entries[start - 1]) && (entries[start - 1] as ChatItem).kind === "agent") start--;
+  return { work: entries.slice(0, start), final: entries.slice(start, end), footer: entries.slice(end) };
+}
+
+const firstAt = (item: Entry | undefined) => (Array.isArray(item) ? item[0]?.at : item?.at);
+const lastAt = (entries: Entry[]) => {
+  const item = entries.at(-1);
+  return Array.isArray(item) ? item.at(-1)?.at : item?.at;
+};
+
+/** "12 秒", "1 分 3 秒": from `since` to `until`, or to now. */
+function duration(since: string | undefined, until?: string | number): string {
+  const end = typeof until === "number" ? until : until ? Date.parse(until) : Date.now();
+  const seconds = since ? Math.max(0, Math.round((end - Date.parse(since)) / 1000)) : 0;
+  return seconds < 60 ? t("chat.seconds", { seconds }) : t("chat.minutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
 }
 
 /** 950, 12.3k, 1.2M. */
@@ -533,26 +634,12 @@ function ChangedFile({ item, path, change, load }: { item: string; path: string;
   );
 }
 
-type Tool = ChatItem & { kind: "tool" };
-
-/** A tool's icon, from the verb its title starts with. */
-function toolIcon(title: string): IconComponent {
-  const verb = title.split(" ", 1)[0]!.toLowerCase();
-  if (verb === "ran") return Terminal;
-  if (verb === "read" || verb === "listed") return FileText;
-  if (verb === "edited" || verb === "wrote" || verb === "created") return Pencil;
-  if (verb === "searched" || verb === "found") return Search;
-  if (/^(generat|spend)/.test(verb)) return WandSparkles;
-  return Toolbox;
-}
-
-/** Tool calls in a row, folded into one line as OhMyGame does: the one running, or how many there were. */
+/** Tool calls in a row, folded into one line as OhMyGame does: the one running, or what they did together. */
 function Steps({ steps }: { steps: Tool[] }) {
   const running = steps.findLast((step) => step.status === "running");
-  const failures = steps.filter((step) => step.status === "failed").length;
-  const shown = running ?? steps.at(-1)!;
-  const Icon = toolIcon(shown.title);
-  const label = steps.length > 1 && !running ? `${t("chat.steps", { count: steps.length })} · ${shown.title}` : shown.title;
+  const shown = running ? runningLine(running) : undefined;
+  const label = shown?.label ?? stepsSummary(steps);
+  const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
   return (
     <details className="tool-activity-group">
       <summary className="tool-group-summary">
@@ -560,17 +647,16 @@ function Steps({ steps }: { steps: Tool[] }) {
         <span className={`tool-label${running ? " activity-shimmer" : ""}`} title={label}>
           {label}
         </span>
-        {failures > 0 && <span className="tool-group-failed">{t("chat.failed", { count: failures })}</span>}
         <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
       </summary>
       <div className="tool-group-items">
         {steps.map((step) => {
-          const StepIcon = toolIcon(step.title);
+          const { icon: StepIcon, label: line } = stepLine(step);
           const row = (
             <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${step.detail ? " tool-row-expandable" : ""}`}>
               <StepIcon size={13} aria-hidden="true" />
-              <span className="tool-label" title={step.title}>
-                {step.title}
+              <span className="tool-label" title={line}>
+                {line}
               </span>
               {step.detail ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
               <span className="tool-result" aria-label={step.status}>
@@ -581,7 +667,12 @@ function Steps({ steps }: { steps: Tool[] }) {
           return step.detail ? (
             <details key={step.id} className="tool-activity-details">
               <summary>{row}</summary>
-              <div className="tool-details">
+              <div className="tool-details tool-shell-details">
+                {step.step?.action === "command" && step.step.target ? (
+                  <pre className="tool-shell-command">
+                    <span className="tool-shell-prompt">$</span> {step.step.target}
+                  </pre>
+                ) : null}
                 <pre className="tool-shell-output">{step.detail}</pre>
               </div>
             </details>
@@ -628,15 +719,22 @@ function InstallRow({ title, install }: { title: string; install: NonNullable<Ag
 }
 
 function Question({ item, agentTitle, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; onAnswer: (question: string, answer: ChatAnswer) => void }) {
+  const asking = approvalOf(item, agentTitle);
   return (
     <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
       <header>
         <Terminal size="sm" aria-hidden="true" />
-        <strong>{t("chat.asks", { agent: agentTitle })}</strong>
+        <strong>{asking.title}</strong>
       </header>
-      <pre className="approval-card-detail">
-        <code>{item.title}</code>
-      </pre>
+      {asking.path ? (
+        <p className="approval-card-path">
+          <code>{asking.path}</code>
+        </p>
+      ) : asking.code ? (
+        <pre className="approval-card-detail">
+          <code>{asking.code}</code>
+        </pre>
+      ) : null}
       {item.detail && <p className="approval-card-reason">{item.detail}</p>}
       <footer>
         <Button size="sm" variant="primary" onClick={() => onAnswer(item.id, "yes")}>
@@ -655,17 +753,22 @@ function Question({ item, agentTitle, onAnswer }: { item: ChatItem & { kind: "co
   );
 }
 
+/** What OhMyGame's approval card says for a question: a command, files or a tool, from its step; the engine's own words otherwise. */
+function approvalOf(item: ChatItem & { kind: "confirm" }, agent: string): { title: string; code?: string; path?: string } {
+  const step = item.step;
+  if (step?.action === "command") return { title: t("chat.asksCommand", { agent }), code: step.target ?? item.title };
+  if (step && ["edit", "write", "read", "list"].includes(step.action)) return { title: t("chat.asksFiles", { agent }), ...(step.target ? { path: step.target } : {}) };
+  if (step && step.action !== "todo") return { title: t("chat.asksTool", { agent, tool: step.action === "web_search" || step.action === "web_fetch" || step.action === "helper" ? stepLine({ ...item, kind: "tool", status: "running", step }).label : words(step.name ?? "") }) };
+  return { title: t("chat.asks", { agent }), code: item.title };
+}
+
 /** "Working for 12s", as OhMyGame's turn summary while the agent works. */
 function Working({ since }: { since?: string }) {
   const now = useNow(true);
-  const seconds = since ? Math.max(0, Math.floor((now - Date.parse(since)) / 1000)) : 0;
-  const duration = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   return (
-    <section className="work-activity work-activity-active">
-      <div className="work-summary work-summary-active">
-        <span className="activity-shimmer">{t("chat.workingFor", { duration })}</span>
-      </div>
-    </section>
+    <div className="work-summary work-summary-active">
+      <span className="activity-shimmer">{t("chat.workingFor", { duration: duration(since, now) })}</span>
+    </div>
   );
 }
 
@@ -816,7 +919,7 @@ function Composer({ state, busy, placeholder }: { state: ChatState; busy: boolea
               rows={1}
               value={text}
               className="prompt-editor"
-              placeholder={placeholder ?? t("chat.placeholder", { agent: state.agentTitle })}
+              placeholder={placeholder ?? t(busy ? "chat.followUp" : "chat.change")}
               autoFocus={placeholder !== undefined}
               aria-label={t("chat.message")}
               onChange={(event) => setText(event.target.value)}

@@ -185,14 +185,27 @@ export interface ChatModel {
 export type ChatStatus = "off" | "idle" | "working" | "waiting";
 export type ChatAnswer = "yes" | "always" | "no";
 
+/**
+ * What a tool call (or a question about one) does, for a page to say in its own language; `title` says it in English.
+ * `target`: the command line for command; the file for read, edit, write and list; the pattern for search; the query
+ * for web_search; the URL for web_fetch; the request for helper. mcp: `server` and its tool's `name` (one of the
+ * engine's entries when `server` is "ohmygame"). other: the tool's `name`.
+ */
+export interface ChatStep {
+  action: "command" | "read" | "edit" | "write" | "list" | "search" | "web_search" | "web_fetch" | "todo" | "helper" | "mcp" | "other";
+  target?: string;
+  server?: string;
+  name?: string;
+}
+
 /** One thing in a chat. Items keep their id when they change (a tool finishing, a confirm answered). */
 export type ChatItem = { id: string; at: string } & (
   /** `images`: pictures sent with it, project-relative, in the chat's own folder (`GET /v1/files` serves them). */
   | { kind: "user"; text: string; images?: string[] }
   | { kind: "agent"; text: string }
-  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed" }
+  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
-  | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer }
+  | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
   /** Said by the engine: stopped, the agent quit, an error. */
   | { kind: "note"; text: string }
   /**

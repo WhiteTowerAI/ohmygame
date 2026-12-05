@@ -168,16 +168,21 @@ try {
 
   await page.fill(field, "use a tool, then ask");
   await page.press(field, "Enter");
-  await page.waitForSelector("text=Write notes.txt");
-  await page.waitForSelector(".approval-card:has-text('Fake agent asks for permission')");
+  await page.waitForSelector(".approval-card");
+  await page.waitForSelector(".approval-card:has-text('Fake agent wants to access files'):has-text('notes.txt')");
   await page.screenshot({ path: path.join(out, "chat-question.png") });
   await page.click(".approval-card button:has-text('Always allow')");
   await page.waitForSelector("text=Got always.");
-  await page.waitForSelector(".timeline-event:has-text('Always allowed: Write notes.txt')");
-  await page.click(".tool-group-summary:has-text('Ran omg status')");
-  await page.click(".tool-activity-details > summary:has-text('Ran omg status')");
-  await page.waitForSelector("pre:has-text('engine running')");
-  step("Chat: a question waits as a card above the composer and is answered there; tool steps open for their output");
+  // As OhMyGame's: the turn's work folds under how long it took, its steps under what they did together.
+  const turn = page.locator(".agent-turn").last();
+  await turn.locator(".work-summary:has-text('Worked for')").click();
+  await turn.locator(".timeline-event:has-text('Always allowed: notes.txt')").waitFor();
+  await turn.locator(".tool-group-summary:has-text('Checked OhMyGame')").click();
+  await turn.locator(".tool-activity-details > summary:has-text('Checked OhMyGame')").click();
+  await turn.locator(".tool-shell-command:has-text('omg status')").waitFor();
+  await turn.locator("pre:has-text('engine running')").waitFor();
+  await page.screenshot({ path: path.join(out, "chat-steps.png") });
+  step("Chat: a question waits as a card above the composer and is answered there; a turn's work folds, its steps open for their output");
 
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
@@ -269,7 +274,7 @@ try {
   step("Chat: a message sent with omg chat shows up live");
 
   await page.click("button[aria-label='New conversation']");
-  await page.waitForSelector("text=Tell Fake agent what to make or change. It works on this game's folder.");
+  await page.waitForSelector("text=Say what you want; the agent works in this project.");
   await page.fill(field, "a second chat");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");

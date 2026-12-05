@@ -661,6 +661,8 @@ describe("with the engine", () => {
     writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
     expect(run({ home, cwd: game }, ["chat", "send", "use a tool"])).toMatchObject({ code: 0, stdout: "· Ran omg status\nFake agent: You said: use a tool" });
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/^Chat [a-z0-9]+ with Fake agent \(idle\): use a tool\nYou: use a tool\n/);
+    // A tool's item says what it did for a page to word in its own language.
+    expect(JSON.parse(run({ home, cwd: game }, ["chat", "show", "--json"]).stdout).result.data.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Ran omg status", step: { action: "command", target: "omg status" } }));
     expect(run({ home, cwd: game }, ["chat", "answer", "7", "yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no question 7") });
     const wrote = run({ home, cwd: game }, ["chat", "send", "write notes.txt hi"]);
     expect(wrote.stdout).toMatch(/~ \[(\d+)\] 1 file changed: \+notes\.txt$/);

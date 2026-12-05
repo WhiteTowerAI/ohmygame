@@ -1,6 +1,7 @@
 // The little Markdown agents write in chat replies: paragraphs, lists, headings, code blocks, `code`, **bold**
-// and http(s) links. Built as React elements, never as HTML, so a reply can't put markup in the page. Anything
-// else stays as the text it is. Half-written replies (streaming) render as far as they go.
+// and links: http(s) ones open in a tab, a project file's (`[ship](assets/ship.png)`) opens the file, as OhMyGame's
+// replies open workspace files. Built as React elements, never as HTML, so a reply can't put markup in the page.
+// Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
 import { Fragment, type ReactNode } from "react";
 
 type Block = { kind: "p" | "h"; lines: string[] } | { kind: "ul" | "ol"; items: string[] } | { kind: "code"; lines: string[] };
@@ -38,10 +39,25 @@ function blocks(text: string): Block[] {
   return list.filter((block) => block.kind === "code" || ("lines" in block ? block.lines.length > 0 : block.items.length > 0));
 }
 
-/** `code`, **bold** and [text](https://…) in one line. */
-function inline(text: string): ReactNode[] {
+/** A link's file in the project, relative to it: not a URL, not outside the project. */
+export function projectFile(target: string, root?: string): string | undefined {
+  let file = target.replace(/^<|>$/g, "").replace(/[#?].*$/, "");
+  try {
+    file = decodeURIComponent(file);
+  } catch {}
+  if (file.startsWith("file://")) file = file.slice(7);
+  if (root && file.startsWith(`${root}/`)) file = file.slice(root.length + 1);
+  file = file.replace(/^\.\//, "");
+  if (!file || /^[a-z][a-z0-9+.-]*:/i.test(file) || file.startsWith("/") || file.split("/").includes("..")) return undefined;
+  return file;
+}
+
+type Files = { root?: string; open?: (file: string) => void };
+
+/** `code`, **bold** and [text](https://… or a project file) in one line. */
+function inline(text: string, files: Files): ReactNode[] {
   const parts: ReactNode[] = [];
-  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((<[^>]+>|[^\s)]+)\)/g;
   let at = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > at) parts.push(text.slice(at, match.index));
@@ -58,27 +74,49 @@ function inline(text: string): ReactNode[] {
           {match[2]}
         </strong>,
       );
-    else
+    else if (/^https?:\/\//.test(match[4]!))
       parts.push(
         <a key={key} href={match[4]} target="_blank" rel="noreferrer">
           {match[3]}
         </a>,
       );
+    else {
+      const file = files.open ? projectFile(match[4]!, files.root) : undefined;
+      parts.push(
+        file ? (
+          <a
+            key={key}
+            href={`#${file}`}
+            title={file}
+            onClick={(event) => {
+              event.preventDefault();
+              files.open!(file);
+            }}
+          >
+            {match[3]}
+          </a>
+        ) : (
+          match[0]
+        ),
+      );
+    }
     at = match.index + match[0].length;
   }
   if (at < text.length) parts.push(text.slice(at));
   return parts;
 }
 
-const lines = (list: string[]) =>
+const lines = (list: string[], files: Files) =>
   list.map((line, index) => (
     <Fragment key={index}>
       {index > 0 && <br />}
-      {inline(line)}
+      {inline(line, files)}
     </Fragment>
   ));
 
-export function Markdown({ text }: { text: string }) {
+/** `root` and `onFile`: links to the project's files open them; without, they stay text. */
+export function Markdown({ text, root, onFile }: { text: string; root?: string; onFile?: (file: string) => void }) {
+  const files: Files = { root, open: onFile };
   return (
     // OhMyGame's markdown-content styles the plain elements.
     <div className="markdown-content">
@@ -93,15 +131,15 @@ export function Markdown({ text }: { text: string }) {
             return (
               <List key={index}>
                 {block.items.map((item, at) => (
-                  <li key={at}>{inline(item)}</li>
+                  <li key={at}>{inline(item, files)}</li>
                 ))}
               </List>
             );
           })()
         ) : block.kind === "h" ? (
-          <h3 key={index}>{lines(block.lines)}</h3>
+          <h3 key={index}>{lines(block.lines, files)}</h3>
         ) : (
-          <p key={index}>{lines((block as { lines: string[] }).lines)}</p>
+          <p key={index}>{lines((block as { lines: string[] }).lines, files)}</p>
         ),
       )}
     </div>

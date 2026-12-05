@@ -49,12 +49,12 @@ export const fakeDriver: AgentDriver = {
         return;
       }
       if (text.includes("tool")) {
-        sink.tool(`${id}-tool`, "Ran omg status", "running");
+        sink.tool(`${id}-tool`, "Ran omg status", "running", undefined, { action: "command", target: "omg status" });
         await pause(10);
-        sink.tool(`${id}-tool`, "Ran omg status", "done", "engine running");
+        sink.tool(`${id}-tool`, "Ran omg status", "done", "engine running", { action: "command", target: "omg status" });
       }
       if (text.includes("ask")) {
-        const answer = await sink.confirm({ title: "Write notes.txt", detail: "notes.txt in the project", always: true });
+        const answer = await sink.confirm({ title: "Write notes.txt", detail: "notes.txt in the project", always: true, step: { action: "write", target: "notes.txt" } });
         if (stopped) return sink.ended({ stopped: true });
         sink.text(`${id}-answer`, `Got ${answer}.`);
       }
