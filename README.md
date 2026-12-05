@@ -44,7 +44,7 @@ plugins start, a local network address) and says how to fix what it lacks;
 keys taken out, to send with a problem report.
 
 `bun run package` builds one folder for this platform, and a `.tar.gz` of it,
-in `dist/`: `bin/omg`, a copy of Node and the bundled engine, which needs
+in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
 nothing else installed. It then tries the result in a temp home. Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY` and `OMG_DEFAULT_CLOUD_URL`
 while building to give the package defaults for the three settings below.
@@ -157,7 +157,8 @@ settings, models and sessions in the engine's `pi/` folder, not your own
 asks in the chat what Codex would ask: reads, edits inside the project and one
 `omg` command on its own go ahead, other commands and edits elsewhere wait for
 a yes. Sending a queued message now puts it into Pi's running turn instead of
-stopping it. `OMG_PI` points at another `pi`.
+stopping it. Pi already has OhMyGame's Skill; it needs a key for a model
+provider. `OMG_PI` points at another `pi`.
 
 The canvas (experimental) is OhMyGame's own: the same `canvas/` files, so a
 project opens in both. While generation comes from the OhMyGame app's daemon,

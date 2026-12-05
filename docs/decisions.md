@@ -137,6 +137,12 @@ Newest first. Each entry: the decision, why, and what it replaces.
   started); otherwise the chat starts Pi over, as Codex does with a lost
   thread. Pi's extensions aren't turned off (`-ne`): its folder is Next's,
   so only Next's own are there. `OMG_PI` points at another `pi`.
+- **Pi ships in the package with OhMyGame's Skill (M25 task 7).** The
+  package carries Pi's bundled CLI with `jiti` (its extension loader) and
+  photon-node (images), +14 MB unpacked, +3.3 MB compressed, so a chat works
+  with nothing else installed once a key is in. Pi gets `skills/ohmygame`
+  with `--skill` on every start instead of a setup step; `omg setup` with no
+  agent named picks Claude Code, then Codex, then Pi.
 - **Pi asks what Codex would ask, through OhMyGame's extension (M25 task
   5).** Pi has no approvals of its own. `confirmExtension` (`chat/pi.ts`)
   lets reads, edits inside the project and one `omg` command on its own go

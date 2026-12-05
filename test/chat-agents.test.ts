@@ -464,7 +464,8 @@ describe("Pi", () => {
     writeFileSync(path.join(project, ".agents/skills/wave/SKILL.md"), "---\nname: wave\ndescription: Waves back\n---\nWave back.\n");
     const { commands } = (await client.run("chat_commands", { agent: "pi" })).data as { commands: { name: string }[] };
     // With the person's own Skills (~/.agents/skills) too, which this computer may have.
-    expect(commands).toEqual(expect.arrayContaining([{ name: "greet", description: "Greets someone" }, { name: "skill:wave", description: "Waves back" }]));
+    // OhMyGame's own Skill comes with it, with no setup step.
+    expect(commands).toEqual(expect.arrayContaining([{ name: "greet", description: "Greets someone" }, { name: "skill:wave", description: "Waves back" }, expect.objectContaining({ name: "skill:ohmygame" })]));
     expect(commands.filter((command) => ["mcp", "llama"].includes(command.name))).toEqual([]);
     // Pi expands them before the model sees the message.
     expect(texts((await send("/greet Ada")).items).at(-1)).toBe("agent:You said: Say hello to Ada politely.");
@@ -502,6 +503,12 @@ describe("Pi", () => {
   test("names a project, and without Pi the chat says how to fix it", async () => {
     const answer = await piDriver().answer!({ prompt: "Name it.\n<request>make a frog game, call it Frog Pond</request>", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
     expect(JSON.parse(answer)).toEqual({ name: "Frog Pond" });
+
+    // Without a key for any model it says where to add one, not Pi's own /login.
+    await engine.close();
+    rmSync(path.join(temp, "home/pi"), { recursive: true });
+    await start();
+    expect(await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "failed", message: "Pi has no model to use yet: add a key for a model provider in Settings, then send the message again." });
 
     await engine.close();
     await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });

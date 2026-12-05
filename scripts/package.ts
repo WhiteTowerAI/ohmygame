@@ -13,13 +13,18 @@
 //     lib/omg/engine/node_modules/playwright-core/  as files: bundled, it reads its own files from the build machine
 //     lib/omg/engine/node_modules/@ohmygame/game-sdk/  the game SDK's browser clients, rules modules and guide, for
 //                                                      `omg sdk setup` and `omg multiplayer`
+//     lib/omg/engine/node_modules/@earendil-works/pi-coding-agent/  Pi, the agent that comes with Next: its bundled
+//                                                      command line and what it reads beside it (not its docs)
+//     lib/omg/engine/node_modules/@silvia-odwyer/photon-node/  what Pi makes large pictures smaller with
+//     lib/omg/engine/node_modules/jiti/  what Pi loads extensions with (OhMyGame's confirmations are one)
+//     lib/omg/engine/skills/ohmygame/  OhMyGame's Skill, which the engine gives Pi
 //     OhMyGame Next.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
 //
 // On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_*) sign and notarize it: scripts/sign.ts.
 //
 // Why this shape: experiments/H6/RESULT.md. Then it tries the package in a temp home with no Node on the PATH,
 // through a symlink to bin/omg as the installer makes, and deletes the temp folder.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -90,6 +95,15 @@ for (const file of ["dist/browser/client.js", "dist/browser/multiplayer.js", ...
   copyFileSync(realpathSync(path.join(repo, "packages/engine/node_modules/@ohmygame/game-sdk", file)), path.join(engine, "node_modules/@ohmygame/game-sdk", file));
 }
 
+// Pi: its command line is one bundle (Node built-ins only) that reads its package.json, README and themes from its
+// folder; it loads two libraries from outside: jiti for extensions and photon-node for pictures. Its docs and
+// examples stay out.
+const piFrom = realpathSync(path.join(repo, "packages/engine/node_modules/@earendil-works/pi-coding-agent"));
+const piTo = path.join(engine, "node_modules/@earendil-works/pi-coding-agent");
+for (const part of ["package.json", "README.md", "dist/bundle", "dist/modes/interactive/theme"]) cpSync(path.join(piFrom, part), path.join(piTo, part), { recursive: true, dereference: true });
+for (const library of ["@silvia-odwyer/photon-node", "jiti"]) cpSync(realpathSync(path.join(piFrom, "../..", library)), path.join(engine, "node_modules", library), { recursive: true, dereference: true });
+cpSync(path.join(repo, "skills/ohmygame"), path.join(engine, "skills/ohmygame"), { recursive: true });
+
 // Public values (the old app's builds take them from CI variables too), kept out of the repository.
 const defaults = Object.fromEntries(
   Object.entries({ "auth.url": "OMG_DEFAULT_AUTH_URL", "auth.key": "OMG_DEFAULT_AUTH_KEY", "cloud.url": "OMG_DEFAULT_CLOUD_URL", "games.url": "OMG_DEFAULT_GAMES_URL" })
@@ -114,7 +128,7 @@ run("tar", ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE
 writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
 writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
 
-if (!values["no-smoke"]) smoke();
+if (!values["no-smoke"]) await smoke();
 
 const size = Number(run("du", ["-sk", root]).split("\t")[0]) * 1024;
 process.stdout.write(`${root}  ${mb(size)}\n${archive}  ${mb(statSync(archive).size)}\n`);
@@ -177,8 +191,14 @@ ${entries.join("\n")}
 }
 
 /** Uses the package as someone who just installed it would, without Node on the PATH. */
-function smoke() {
+async function smoke() {
   step("Trying the package");
+  // A fake model for Pi, in a process of its own: the checks below wait on the package synchronously.
+  const model = spawn(process.execPath, ["--input-type=module", "-e", `const { fakeModel } = await import(${JSON.stringify(path.join(repo, "test/fakes.ts"))}); console.log((await fakeModel()).url);`], { stdio: ["ignore", "pipe", "inherit"] });
+  const modelUrl = await new Promise<string>((resolve, reject) => {
+    model.stdout!.once("data", (chunk: Buffer) => resolve(chunk.toString().trim()));
+    model.once("exit", (code) => reject(new Error(`The fake model quit (${code})`)));
+  });
   const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-package-")));
   const home = path.join(temp, "home");
   mkdirSync(path.join(temp, "bin"));
@@ -186,7 +206,7 @@ function smoke() {
   mkdirSync(home);
   const omgPath = path.join(temp, "bin/omg");
   symlinkSync(path.join(root, "bin/omg"), omgPath);
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: os.tmpdir(), OMG_HOME: path.join(home, ".ohmygame-next"), OMG_LAN_ADDRESS: "127.0.0.1", OMG_NO_BROWSER: "1", OMG_NO_UPDATE_CHECK: "1" };
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: os.tmpdir(), OMG_HOME: path.join(home, ".ohmygame-next"), OMG_LAN_ADDRESS: "127.0.0.1", OMG_NO_BROWSER: "1", OMG_NO_UPDATE_CHECK: "1", FAKE_MODEL_KEY: "smoke-key" };
   const omg = (args: string[], cwd = path.join(temp, "games")) => run(omgPath, args, { cwd, env });
   const webkitData = ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.next"));
   const existed = new Set(webkitData.filter((folder) => existsSync(folder)));
@@ -206,6 +226,19 @@ function smoke() {
     const page = run("curl", ["-s", `${endpoint.url}/`]);
     if (!/<script[^>]+type="module"/.test(page)) throw new Error(`The web UI is missing: ${page.slice(0, 120)}`);
     step("  status, config, new, web UI: ok");
+    // Pi, run by the package's Node, chats with a fake model, changes a file and finds photon-node.
+    const pi = path.join(env.OMG_HOME!, "pi");
+    mkdirSync(pi, { recursive: true });
+    writeFileSync(path.join(pi, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: modelUrl, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models: [{ id: "fake-1", name: "Fake One" }] } } }));
+    const agents = omg(["agents"]);
+    if (!/^pi +Pi +\d+\.\d+\.\d+/m.test(agents)) throw new Error(`Pi isn't there:\n${agents}`);
+    const said = omg(["chat", "send", "--agent", "pi", "edit the notes"], path.join(temp, "games/smoke"));
+    if (!said.includes("Wrote it.") || !existsSync(path.join(temp, "games/smoke/notes.txt"))) throw new Error(`Pi didn't edit the notes:\n${said}`);
+    const commands = omg(["chat", "commands", "--agent", "pi"], path.join(temp, "games/smoke"));
+    if (!commands.includes("/skill:ohmygame")) throw new Error(`Pi hasn't OhMyGame's Skill:\n${commands}`);
+    const chunks = path.join(engine, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/x.js");
+    run(path.join(root, `lib/omg/node${exe}`), ["--input-type=module", "-e", `import { createRequire } from "node:module"; await import(createRequire(${JSON.stringify(chunks)}).resolve("@silvia-odwyer/photon-node"));`]);
+    step("  Pi: ok");
     if (existsSync(app)) {
       // Found from inside the package, with nothing on the PATH; WebKit's data for it is removed below.
       const shell = spawnSync(path.join(app, "Contents/MacOS/ohmygame-desktop"), [], { env: { ...env, OMG_DESKTOP_SMOKE: "1" }, encoding: "utf8", timeout: 60_000 });
@@ -214,6 +247,7 @@ function smoke() {
       step("  desktop shell: ok");
     }
   } finally {
+    model.kill();
     spawnSync(omgPath, ["stop", "--no-start"], { env });
     for (let tries = 0; tries < 100 && existsSync(path.join(env.OMG_HOME!, "run/endpoint.json")); tries++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     rmSync(temp, { recursive: true, force: true });

@@ -42,6 +42,7 @@ Next 不这么做：按 H9 和[决定](../decisions.md)，引擎只转发，Agen
 - 命令行是打好的包：`dist/bundle/cli.js` 加 `chunks/`，8.9 MB；外面只要 `@silvia-odwyer/photon-node`（缩图片，wasm，2.2 MB），`kerberos`、`@aws-sdk/signature-v4-crt`、`supports-color` 是可选的。Next 的包现在 41 MB，带上 Pi 大约 52 MB。任务 7 实测打包后能不能单独跑。
 - 要的 Node 是 22.19 起，Next 自带的 Node 24 够。
 - 版本跟着 Next 的发布走，锁在 `package.json`；开发时用依赖里的那份。
+- 任务 7 实测：打好的命令行还要 `jiti`（加载扩展，`-e` 用）和 photon-node，外加它读的 `package.json`、`README.md`、主题；包从 161.2 MB 到 175.3 MB（`.tar.gz` 45.0 → 48.3 MB）。包里的 Pi 对着假模型接口改文件、列 Skill 都过了。
 
 ## 任务 4 实测（1.8.0）
 

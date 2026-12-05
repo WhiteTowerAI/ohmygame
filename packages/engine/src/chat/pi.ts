@@ -20,6 +20,7 @@ const INSTRUCTIONS =
 /** How long `omg` waits before it hands back a job id. Pi's shell has no time limit of its own. */
 const COMMAND_WAIT_S = 540;
 const STOP_GRACE_MS = 3_000;
+const NO_MODEL = "Pi has no model to use yet: add a key for a model provider in Settings, then send the message again.";
 const REQUEST_TIMEOUT_MS = 60_000;
 
 type Message = Record<string, any>;
@@ -104,6 +105,18 @@ function extensionFile(folder: string): string {
     writeFileSync(file, source);
   }
   return file;
+}
+
+/**
+ * OhMyGame's own Skill (how to use `omg`), which Pi gets without a setup step: in a source checkout it is the
+ * repository's `skills/ohmygame`, in the package a copy beside the engine's bundle.
+ */
+function ohmygameSkill(): string[] {
+  for (const candidate of ["../../../../skills/ohmygame/", "./skills/ohmygame/"]) {
+    const folder = fileURLToPath(new URL(candidate, import.meta.url));
+    if (existsSync(path.join(folder, "SKILL.md"))) return ["--skill", folder];
+  }
+  return [];
 }
 
 /**
@@ -232,7 +245,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const env = piEnv(start.env);
       const sessions = path.join(env.PI_CODING_AGENT_DIR!, "sessions");
       const resume = start.resume ? sessionFile(sessions, start.resume, start.cwd) : undefined;
-      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...projectSkills(start.cwd), "--append-system-prompt", INSTRUCTIONS];
+      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...ohmygameSkill(), ...projectSkills(start.cwd), "--append-system-prompt", INSTRUCTIONS];
       const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
     },
@@ -241,7 +254,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
 
 /** Runs `ask` against a short-lived Pi that keeps no session: no model request is made. */
 async function asking<T>([program, ...first]: string[], start: Omit<StartOptions, "resume" | "model">, ask: (request: (command: Message) => Promise<Message>) => Promise<T>): Promise<T> {
-  const child = spawn(program!, [...first, "--mode", "rpc", "--no-session", ...projectSkills(start.cwd)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(program!, [...first, "--mode", "rpc", "--no-session", ...ohmygameSkill(), ...projectSkills(start.cwd)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
   const session = new PiSession(child, program!, start, QUIET);
   try {
     return await ask((record) => session.request(record));
@@ -348,7 +361,10 @@ class PiSession {
         await this.request({ type: "prompt", ...promptOf(message, this.#cwd) });
       } catch (cause) {
         this.#busy = false;
-        this.#sink.ended({ error: cause instanceof Error && cause.message.startsWith("Pi couldn't") ? cause.message : `Pi couldn't take the message: ${cause instanceof Error ? cause.message : String(cause)}` });
+        const said = cause instanceof Error ? cause.message : String(cause);
+        // Pi without a key for any model points at its own terminal's /login.
+        if (said.startsWith("No API key found")) return this.#sink.ended({ error: NO_MODEL });
+        this.#sink.ended({ error: said.startsWith("Pi couldn't") ? said : `Pi couldn't take the message: ${said}` });
       }
     })();
   }

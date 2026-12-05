@@ -65,6 +65,10 @@ describe("before the engine runs", () => {
     expect(readFileSync(path.join(user, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
     expect(readFileSync(path.join(user, ".codex/config.toml"), "utf8")).toContain(`command = "${realpathSync(binary)}"\nargs = ["mcp"]`);
     expect(run({ home, env }, ["setup", "cursor"]).code).toBe(2);
+    // Pi comes with OhMyGame: nothing to install, and without Claude Code or Codex plain `setup` means it.
+    const bare = { ...env, OMG_CLAUDE: path.join(user, "no-claude"), OMG_CODEX: path.join(user, "no-codex") };
+    expect(run({ home, env: bare }, ["setup"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Pi comes with OhMyGame and already has the ohmygame Skill"), stderr: expect.stringContaining("add one in OhMyGame's Settings") });
+    expect(run({ home, env }, ["setup", "pi"]).stdout).toContain("Pi comes with OhMyGame");
   });
 
   test("examples: listed, and a project started from one plays", async () => {

@@ -1,5 +1,8 @@
-//! `omg setup claude|codex`: installs the `ohmygame` Skill for an agent, and for
+//! `omg setup [claude|codex|pi]`: installs the `ohmygame` Skill for an agent, and for
 //! Codex also registers `omg mcp` (its sandbox can't reach the engine directly).
+//! Pi comes with OhMyGame and the engine gives it the Skill, so there is nothing to
+//! install for it. Without an agent named: Claude Code when it's here, else Codex,
+//! else Pi.
 
 use crate::output::{CliError, Exit, Output};
 use std::fs;
@@ -9,18 +12,23 @@ const SKILL: &str = include_str!("../../../skills/ohmygame/SKILL.md");
 const TABLE: &str = "[mcp_servers.ohmygame]";
 
 pub fn run(out: &Output, args: &[String]) -> Result<Exit, CliError> {
-    let usage = || CliError::usage("Usage: omg setup claude|codex [--project]");
+    let usage = || CliError::usage("Usage: omg setup [claude|codex|pi] [--project]");
     let mut agent = None;
     let mut project = false;
     for arg in args {
         match arg.as_str() {
             "--project" => project = true,
-            "claude" | "codex" if agent.is_none() => agent = Some(arg.as_str()),
+            "claude" | "codex" | "pi" if agent.is_none() => agent = Some(arg.as_str()),
             _ => return Err(usage()),
         }
     }
-    let agent = agent.ok_or_else(usage)?;
     let home = home_dir()?;
+    let agent = agent.unwrap_or_else(|| ["claude", "codex"].into_iter().find(|agent| agent_installed(agent, &home)).unwrap_or("pi"));
+    if agent == "pi" {
+        out.data("Pi comes with OhMyGame and already has the ohmygame Skill: chats use it when neither Claude Code nor Codex is here.");
+        out.note("It needs a key for a model provider: add one in OhMyGame's Settings.");
+        return Ok(Exit::Ok);
+    }
     let base = if project { std::env::current_dir().map_err(|cause| CliError::new(Exit::Failed, cause.to_string()))? } else { home.clone() };
     let skills = base.join(if agent == "claude" { ".claude/skills" } else { ".agents/skills" });
     let skill = skills.join("ohmygame/SKILL.md");
