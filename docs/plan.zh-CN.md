@@ -519,9 +519,10 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 - [x] **1. 定怎么搬**：读旧版 `docs/multiplayer.md`、`packages/server`、`packages/games`、`packages/game-sdk` 的多人部分、`src/daemon/local-multiplayer.ts`、`multiplayer-workspace.ts`，和云端怎么起房间（`~/Git/ohmygame-cloud`，只读）。写 `docs/research/multiplayer.zh-CN.md`：哪些照搬（协议必须和云端一致）、哪些重做（Next 没有守护进程的地方由引擎管）、搬进来的代码放哪（`packages/` 下，注明来源和许可）、要哪些依赖。不写代码。
   - 完成：[`docs/research/multiplayer.zh-CN.md`](research/multiplayer.zh-CN.md)。决定：游戏服务照搬旧版 `packages/server`、`packages/games` 的代码（分享后的房间在 `games.ohmygame.ai`，就是这份代码，本机要一模一样），由脚本从固定提交复制到 `packages/game-server/`，不手改，不要 Postgres 和独立命令行；接线在引擎里重做：服务跟着引擎，预览服务器把 `/__ohmygame/game-service/` 转发过去（不用回头改 `serverUrl`，手机也连得上），规则检查用 Node 24 直接读 TS 不带 esbuild，分享前的存档、排行榜、登录也走本机服务。SDK 0.0.1 之后服务端协议没变。要先验证：Colyseus 在 Bun 打包里能不能跑、SDK 认不认相对地址。
-- [ ] **2. 本机服务**：引擎起本机的房间服务（只听 127.0.0.1，引擎停了它也停；预览、试玩前确保在），加本机的账号、存档、排行榜，让分享前的 SDK 调用也有地方去。engine 测试、cli 测试覆盖。
+- [x] **2. 本机服务**：引擎起本机的房间服务（只听 127.0.0.1，引擎停了它也停；预览、试玩前确保在），加本机的账号、存档、排行榜，让分享前的 SDK 调用也有地方去。engine 测试、cli 测试覆盖。
+  - 完成：`scripts/game-server.ts` 从旧版 375a53f61 复制服务和内置玩法到 `packages/game-server/`（改 import、把构造函数的参数属性改成字段，Node 去类型要这样），`src/index.ts` 是 Next 自己的 `startGameService()`。引擎的 `preview/game-service.ts`：有 SDK 的游戏（`ohmygame/client.js` 或 `src/ohmygame/client.js`）的预览第一次要 `manifest.json` 时起服务（43139，被占换一个），发出去的 `manifest.json` 里 `cloud`、`account` 指向它，游戏 id 是 `local-<文件夹的哈希>`；文件不动，游戏自己写了别的服务就不换。验证改了计划：SDK 只认绝对地址、路径是 `/`、http 只认 localhost，所以没有同源转发，手机经局域网照旧只存在浏览器里；游戏要写 `init({ allowLocalhost: true })`（旧版也这样要求），`omg sdk setup` 的说明改了。`omg` 起引擎带 `--disable-warning=ExperimentalWarning`（Bun 打包把 `node:sqlite` 提到最前，代码里拦不住警告）。打包：引擎包 1.5 MB → 3.3 MB，打包后的引擎真起了服务。真浏览器里 `init`、存读档走本机服务、登录可用。测试：`preview.test.ts`（没 SDK 不改、改写、存读档、别的服务保留、跟引擎停）、`cli.test.ts`（模板加 SDK 后预览里有服务，`omg stop` 后停）。
 - [ ] **3. `omg multiplayer setup`**：照旧版写进游戏的文件（SDK、`manifest.json`、`multiplayer.json`、说明），内置玩法和游戏自己的规则（加载检查规则文件）；`omg sdk setup` 和它的关系理清。Skill 和模板里告诉 Agent 什么时候用。engine 测试、cli 测试覆盖。
-- [ ] **4. 多人试玩**：`omg play --players N` 开 N 个页面进同一个房间，截图和日志按玩家分开，Agent 能看到两边是不是同步。cli 测试覆盖。
+- [ ] **4. 多人试玩**：`omg play --players N` 开 N 个页面进同一个房间，截图和日志按玩家分开，Agent 能看到两边是不是同步。cli 测试覆盖。旧版的约定是 `__OHMYGAME_PLAYTEST__` 是带 `snapshot()` 的对象（SDK 的多人客户端在试玩里自己加，网址带 `ohmygamePlaytest=1`），`omg play` 现在只认值或函数，要一起认 `snapshot()`。
 - [ ] **5. 分享带上多人**：`omg share`、`publish` 把多人的部署交给云端（只用假云端测）；网页的游戏页标出这是多人游戏。
 - [ ] **6. 真机（交给维护者）**：两台设备（或两个浏览器）在预览里玩同一局；分享后在两台手机上玩。
 - [ ] **7. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改；按维护者自用的记录排下一个里程碑。

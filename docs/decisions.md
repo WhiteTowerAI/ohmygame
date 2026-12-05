@@ -375,7 +375,9 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-05 游戏 SDK：用 npm 上的包，分享时只改上传的那份
 
-游戏 SDK 不在 Next 里重写：引擎依赖 npm 上的 `@ohmygame/game-sdk`（0.0.1），`omg sdk setup` 把它的浏览器客户端（`dist/browser/client.js`，一个文件、不要构建）和给 Agent 的指南复制进游戏，再放一个 `{}` 的 `manifest.json`。分享时，引擎先建游戏拿到 id，再在**上传的副本**里写 `cloud`（游戏服务，OhMyGame 自己的云对应 `https://games.ohmygame.ai/`，或者设置 `games.url`）和 `account`（登录，云地址是 HTTPS 时），指向本机的条目去掉；项目里的文件不动（旧版改的是构建出来的文件夹）。没做：本机的测试游戏服务（旧版内存里的存档、排行榜和按名字登录）、多人房间（要把规则登记到游戏服务）。分享前 SDK 照样能用：存档在浏览器里，排行榜和登录报告不可用。
+游戏 SDK 不在 Next 里重写：引擎依赖 npm 上的 `@ohmygame/game-sdk`（0.0.1），`omg sdk setup` 把它的浏览器客户端（`dist/browser/client.js`，一个文件、不要构建）和给 Agent 的指南复制进游戏，再放一个 `{}` 的 `manifest.json`。分享时，引擎先建游戏拿到 id，再在**上传的副本**里写 `cloud`（游戏服务，OhMyGame 自己的云对应 `https://games.ohmygame.ai/`，或者设置 `games.url`）和 `account`（登录，云地址是 HTTPS 时），指向本机的条目去掉；项目里的文件不动（旧版改的是构建出来的文件夹）。没做：多人房间（要把规则登记到游戏服务）。
+
+2026-12-05（M23 任务 2）：分享前走本机的游戏服务。预览发 `manifest.json` 时在 `cloud`、`account` 里写本机服务（引擎第一次需要时起，跟着引擎停，内存里的存档、排行榜、按名字登录，代码是从旧版复制的 `packages/game-server`），文件不动；游戏写 `init({ allowLocalhost: true })`，分享的副本换成云端的，所以同一份代码两边都能跑。SDK 只认 localhost 的 http，所以手机经局域网打开预览时存档只在浏览器里。
 
 ## 2026-12-05 自己更新：和 install.sh 同一个地方，整个目录换掉
 

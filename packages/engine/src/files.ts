@@ -31,9 +31,15 @@ const TYPES: Record<string, string> = {
 /**
  * Serves the file at `url` (a path, maybe with a query) from inside `root`, never outside it, even through symlinks.
  * `chatPictures`: also the pictures people sent in chats (for the engine's own pages, not previews). `inject`: HTML
- * put at the start of each page's head (the preview's own script).
+ * put at the start of each page's head (the preview's own script). `manifest`: serves each manifest.json as it returns
+ * (the preview's game service), or as it is when it returns undefined.
  */
-export async function serveFile(root: string, url: string, response: ServerResponse, options: { chatPictures?: boolean; inject?: string } = {}): Promise<void> {
+export async function serveFile(
+  root: string,
+  url: string,
+  response: ServerResponse,
+  options: { chatPictures?: boolean; inject?: string; manifest?: (text: string) => Promise<string | undefined> } = {},
+): Promise<void> {
   const fail = (status: number, message: string) => {
     response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
     response.end(message);
@@ -69,6 +75,16 @@ export async function serveFile(root: string, url: string, response: ServerRespo
     response.writeHead(200, { "content-type": TYPES[".html"]!, "content-length": body.length, "cache-control": "no-store" });
     response.end(body);
     return;
+  }
+  if (options.manifest && path.basename(file) === "manifest.json") {
+    const text = await readFile(file, "utf8").catch(() => undefined);
+    const changed = text === undefined ? undefined : await options.manifest(text).catch(() => undefined);
+    if (changed !== undefined) {
+      const body = Buffer.from(changed);
+      response.writeHead(200, { "content-type": TYPES[".json"]!, "content-length": body.length, "cache-control": "no-store" });
+      response.end(body);
+      return;
+    }
   }
   response.writeHead(200, {
     "content-type": TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",

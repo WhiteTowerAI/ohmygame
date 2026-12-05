@@ -7,6 +7,7 @@
   },
   "dependencies": {
     "@ohmygame/game-sdk": "0.0.1",
+    "@omg/game-server": "workspace:*",
     "@omg/protocol": "workspace:*",
     "jpeg-js": "0.4.4",
     "phaser": "4.2.1",

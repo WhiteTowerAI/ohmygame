@@ -95,7 +95,8 @@ pub fn engine_command(home: &Path) -> Result<Command, CliError> {
         CliError::new(Exit::Unavailable, "Could not find the engine. Set OMG_ENGINE to its main file.")
     })?;
     let mut command = Command::new(node());
-    command.arg(entry).arg("serve").arg("--home").arg(home);
+    // node:sqlite (the game service's rooms) says it is experimental at every start; that's for developers, not players.
+    command.arg("--disable-warning=ExperimentalWarning").arg(entry).arg("serve").arg("--home").arg(home);
     // Agents the engine runs in chats call this same omg, whatever their PATH says.
     if let Ok(exe) = env::current_exe().and_then(fs::canonicalize) {
         command.env("OMG_CLI", exe);

@@ -269,7 +269,7 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["canvas", "import", "manual.pdf", "levels"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/Added file-\w+ \(file "manual\.pdf"\)\nAdded file-\w+ \(folder "levels"\)$/) });
   });
 
-  test("omg templates lists the starts; omg new --template copies one with its library", () => {
+  test("omg templates lists the starts; omg new --template copies one with its library; its preview has the local game service", async () => {
     expect(omg("templates").stdout).toMatch(/^canvas +Canvas 2D \(default\) .+\nphaser +Phaser .+\nthree +Three\.js .+$/);
     const made = omg("new", "phaser-game", "--template", "phaser", "--json");
     expect(made.code).toBe(0);
@@ -279,6 +279,14 @@ describe("with the engine", () => {
     expect(existsSync(path.join(home, "phaser-game/template.json"))).toBe(false);
     expect(run({ home, cwd: path.join(home, "phaser-game") }, ["sdk", "setup"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Added the game SDK: ohmygame/client.js") });
     expect(readFileSync(path.join(home, "phaser-game/manifest.json"), "utf8")).toBe("{}\n");
+    // The preview names this computer's game service in the manifest; the file stays as it was.
+    const preview = run({ home, cwd: path.join(home, "phaser-game") }, ["preview"]).stdout.trim();
+    const served = (await (await fetch(new URL("manifest.json", preview))).json()) as { cloud: { serverUrl: string; gameId: string } };
+    expect(served.cloud).toEqual({ serverUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/$/), gameId: expect.stringMatching(/^local-/) });
+    expect((await fetch(new URL("v1/guests", served.cloud.serverUrl), { method: "POST" })).status).toBe(201);
+    expect(readFileSync(path.join(home, "run/engine.log"), "utf8")).not.toContain("ExperimentalWarning");
+    omg("stop", "--no-start");
+    await expect(fetch(new URL("healthz", served.cloud.serverUrl))).rejects.toThrow();
     expect(omg("new", "nothing", "--template", "unity")).toMatchObject({ code: 2, stderr: expect.stringContaining("There is no template unity; there are canvas, phaser, three.") });
     expect(existsSync(path.join(home, "nothing"))).toBe(false);
   });
@@ -797,7 +805,7 @@ describe("installed as `bun run package` lays it out", () => {
       const status = omgThere("status", "--json");
       expect(status).toMatchObject({ code: 0 });
       const pid = JSON.parse(status.stdout).result.data.pid;
-      expect(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })).toMatch(new RegExp(`^${path.join(installed, "lib/omg/node")} ${path.join(engine, "main.mjs")} serve`));
+      expect(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })).toMatch(new RegExp(`^${path.join(installed, "lib/omg/node")} --disable-warning=ExperimentalWarning ${path.join(engine, "main.mjs")} serve`));
       expect(omgThere("config", "list").stdout).toContain("cloud.url = https://cloud.example.test  (default)\nauth.url = (unset)");
       expect(omgThere("config", "list").stdout).toContain("legacy.root = (unset)");
       expect(omgThere("config", "set", "cloud.url", "https://mine.example.test").stdout).toBe("cloud.url = https://mine.example.test");

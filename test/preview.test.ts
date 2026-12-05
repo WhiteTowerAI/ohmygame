@@ -70,6 +70,31 @@ describe("preview", () => {
     await engine.close();
     await expect(get(url, "/")).rejects.toThrow();
   });
+
+  test("a game with the SDK saves, signs in and ranks on this computer's game service, which stops with the engine", async () => {
+    const url = (await client().run("preview", {})).text;
+    writeFileSync(path.join(game, "manifest.json"), JSON.stringify({ name: "Moon" }));
+    // Without the SDK, a manifest.json (a web app's) is the game's own.
+    expect(JSON.parse((await get(url, "/manifest.json")).body)).toEqual({ name: "Moon" });
+    mkdirSync(path.join(game, "ohmygame"));
+    writeFileSync(path.join(game, "ohmygame", "client.js"), "export {}");
+    const served = JSON.parse((await get(url, "/manifest.json")).body) as { cloud: { serverUrl: string; gameId: string }; account: { issuer: string } };
+    expect(served).toEqual({ name: "Moon", cloud: { serverUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/$/), gameId: expect.stringMatching(/^local-[0-9a-f]{16}$/) }, account: { issuer: served.cloud.serverUrl.slice(0, -1) } });
+    // The file stays as it was.
+    expect(readFileSync(path.join(game, "manifest.json"), "utf8")).toBe(JSON.stringify({ name: "Moon" }));
+    const service = served.cloud.serverUrl;
+    const guest = (await (await fetch(new URL("v1/guests", service), { method: "POST" })).json()) as { token: string };
+    const save = new URL(`v1/games/${served.cloud.gameId}/saves/slot`, service);
+    const headers = { authorization: `Bearer ${guest.token}`, "content-type": "application/json" };
+    expect((await fetch(save, { method: "PUT", headers, body: JSON.stringify({ value: { level: 3 } }) })).status).toBe(200);
+    expect(await (await fetch(save, { headers })).json()).toMatchObject({ value: { level: 3 } });
+    expect((await fetch(new URL("v1/game-auth/authorize", service))).status).not.toBe(404);
+    // A game that names another service keeps it.
+    writeFileSync(path.join(game, "manifest.json"), JSON.stringify({ cloud: { serverUrl: "https://games.example.test/", gameId: "g1" } }));
+    expect(JSON.parse((await get(url, "/manifest.json")).body)).toMatchObject({ cloud: { serverUrl: "https://games.example.test/", gameId: "g1" }, account: { issuer: service.slice(0, -1) } });
+    await engine.close();
+    await expect(fetch(new URL("healthz", service))).rejects.toThrow();
+  });
 });
 
 describe("play", () => {

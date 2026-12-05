@@ -12,6 +12,7 @@ import { serveFile } from "../files.ts";
 import type { LanAccess } from "../lan.ts";
 import type { EngineModule } from "../module.ts";
 import { BROWSER_HELP, findBrowser } from "./browser.ts";
+import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-service.ts";
 import { projectRoot } from "../project/module.ts";
 import { ensurePlayable } from "../project/web.ts";
 import { listPlaytests, parseSteps, play, type PlayReport, STEP_HELP } from "./play.ts";
@@ -46,12 +47,21 @@ export class Previews {
   readonly #watchers = new Map<string, { watcher: FSWatcher; timer?: NodeJS.Timeout; files: Set<string> }>();
   readonly #onChange: (root: string, files: string[]) => void;
   readonly #tuning: Tuning | undefined;
+  /** A game's manifest.json as its preview serves it (game-service.ts), or undefined for as it is. */
+  readonly #manifest: ((root: string, text: string) => Promise<string | undefined>) | undefined;
 
-  constructor(onRequest: () => void = () => {}, lan?: LanAccess, onChange: (root: string, files: string[]) => void = () => {}, tuning?: Tuning) {
+  constructor(
+    onRequest: () => void = () => {},
+    lan?: LanAccess,
+    onChange: (root: string, files: string[]) => void = () => {},
+    tuning?: Tuning,
+    manifest?: (root: string, text: string) => Promise<string | undefined>,
+  ) {
     this.#onRequest = onRequest;
     this.#lan = lan;
     this.#onChange = onChange;
     this.#tuning = tuning;
+    this.#manifest = manifest;
     // Previews follow the engine onto the network and off it.
     lan?.onChange(() => void this.#followLan());
   }
@@ -136,7 +146,11 @@ export class Previews {
         request.once("close", stop);
         return;
       }
-      void serveFile(this.#served.get(root) ?? root, request.url ?? "/", response, tuning ? { inject: BRIDGE_TAG } : {});
+      const manifest = this.#manifest;
+      void serveFile(this.#served.get(root) ?? root, request.url ?? "/", response, {
+        ...(tuning ? { inject: BRIDGE_TAG } : {}),
+        ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
+      });
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -174,7 +188,7 @@ function stop({ server }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, activity, lan, publish, check, onRelease }) => {
+  return ({ home, catalog, activity, lan, publish, check, onRelease, log }) => {
     // omg doctor: playtests need a Chromium.
     check(() => {
       const found = findBrowser();
@@ -183,6 +197,16 @@ export function previewModule(): EngineModule {
       return [{ name: "Playtests", status: "ok", detail: `the browser at ${found.path}` }];
     });
     const tuning = new Tuning((project, state) => publish("preview.tuning", { project, state } satisfies PreviewTuningEvent));
+    const gameService = new LocalGameService();
+    // A game with the SDK saves, signs in and ranks on this computer's game service before it is shared.
+    const manifest = async (root: string, text: string) => {
+      if (!(await hasSdk(root))) return undefined;
+      const url = await gameService.url().catch((cause: unknown) => {
+        log(`The game service didn't start: ${cause instanceof Error ? cause.message : String(cause)}`);
+        throw cause;
+      });
+      return previewManifest(text, url, localGameId(root));
+    };
     const previews = new Previews(
       activity,
       lan,
@@ -191,6 +215,7 @@ export function previewModule(): EngineModule {
         publish("preview.changed", { project, files } satisfies PreviewChangedEvent);
       },
       tuning,
+      manifest,
     );
     // A project being renamed: its preview stops, and starts again at the new folder when asked.
     onRelease(async (root) => {
@@ -319,7 +344,12 @@ export function previewModule(): EngineModule {
         },
       }),
     );
-    return { stop: () => previews.closeAll() };
+    return {
+      stop: async () => {
+        await previews.closeAll();
+        await gameService.stop();
+      },
+    };
   };
 }
 

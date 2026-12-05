@@ -29,9 +29,9 @@
 旧版的 `local-multiplayer.ts`、`multiplayer-workspace.ts` 是应用守护进程的代码，和它的工具、设置、迁移缠在一起，不复制，在引擎里照着做，顺便去掉绕的地方：
 
 - **服务跟着引擎**：第一次要用时起（`multiplayer setup`、预览或试玩一个有多人的游戏、SDK 要本机的存档登录），引擎停了它也停。只听 127.0.0.1，固定端口 43139，被占就换一个。
-- **不改游戏里的地址**：旧版端口变了要回头改两个文件的 `serverUrl`。Next 的预览服务器和游戏同源，把 `/__ohmygame/game-service/` 转发到本机服务，`manifest.json` 里写同源的相对地址；端口怎么变都不用改文件，手机经局域网打开预览时也连得上（旧版的 127.0.0.1 在手机上连不上）。要验证 SDK 收不收相对地址；不收就由预览服务器在发 `manifest.json` 时改写，文件本身不动。
+- **不改游戏里的地址**：旧版端口变了要回头改两个文件的 `serverUrl`。Next 的预览服务器在发 `manifest.json` 时写上本机服务现在的地址，文件本身不动，端口怎么变都不用改文件。（原想同源转发 `/__ohmygame/game-service/`、写相对地址，让手机也连得上；任务 2 验证了不行：SDK 只认绝对地址、路径必须是 `/`、http 只认 localhost。）
 - **规则检查不用 esbuild**：旧版用 esbuild 打包 `server/rules.ts` 只是为了读模式、人数、节拍。Next 带的 Node 24 能直接读 TypeScript（去类型），在 worker 里 `import()` 规则文件，`@ohmygame/game-sdk` 指到引擎自带的那份；规则 import 了别的游戏文件也能读。读不了时（比如用了要编译的 TS 写法）说清楚哪一行。这样不用给每个平台带 esbuild 的二进制。
-- **存档、排行榜、登录在分享前也能用**：`omg sdk setup` 现在说「分享前存档只在浏览器里」。有了本机服务，预览里的 `manifest.json` 指向它（经同一个转发），假账号能登录，排行榜能看。分享的那份照旧改成云端的地址。
+- **存档、排行榜、登录在分享前也能用**：`omg sdk setup` 现在说「分享前存档只在浏览器里」。有了本机服务，预览发出去的 `manifest.json` 指向它，假账号能登录，排行榜能看。分享的那份照旧改成云端的地址。
 
 ### 分享
 
@@ -45,7 +45,7 @@
 
 - Colyseus 0.18 在引擎的 Bun 打包里能不能跑（它用 `ws`、`express` 5）；不能就把服务放成单独的文件，由引擎用自带的 Node 起子进程。
 - 测试在 vitest（Node）里跑，引擎在进程内起服务，`node:sqlite` 可用；Bun 下跑的工具脚本不碰它。
-- SDK 0.0.1 的 `init()` 认不认同源的相对 `serverUrl`（见上）。
+- SDK 0.0.1 的 `init()` 认不认同源的相对 `serverUrl`：不认（任务 2），见上。Bun 打包能跑，引擎包从 1.5 MB 变 3.3 MB。
 - 旧版本机服务默认 `authPolicy: "anonymous"`，托管的是 `guest-or-account`；本机的假账号要和 SDK 的登录流程对得上（旧版 `local-accounts.ts` 已经是这样）。
 
 ## 对任务的影响
