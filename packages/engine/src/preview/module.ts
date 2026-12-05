@@ -206,6 +206,7 @@ export function previewModule(): EngineModule {
           width: Type.Integer({ minimum: 200, maximum: 3840, default: 960, description: "Viewport width in pixels" }),
           height: Type.Integer({ minimum: 200, maximum: 2160, default: 640, description: "Viewport height in pixels" }),
           settle: Type.Integer({ minimum: 0, maximum: 30_000, default: 1000, description: "Milliseconds to let the game start before the first step" }),
+          record: Type.Boolean({ default: false, description: "Also record the playtest as a WebM video (no sound; the first minute)" }),
         }),
         async run(input, context) {
           const steps = parseSteps(input.step ?? []);
@@ -219,6 +220,7 @@ export function previewModule(): EngineModule {
             width: input.width,
             height: input.height,
             settleMs: input.settle,
+            record: input.record,
             signal: context.signal,
             progress: (message) => context.progress(message),
           });
@@ -226,7 +228,7 @@ export function previewModule(): EngineModule {
             `Played ${report.title ? `"${report.title}"` : preview.url} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
             ...describeReport(report),
           ].join("\n");
-          return { text, data: { url: preview.url, ...report }, files: report.screenshots };
+          return { text, data: { url: preview.url, ...report }, files: [...report.screenshots, ...(report.video ? [report.video] : [])] };
         },
       }),
     );
@@ -274,5 +276,6 @@ function describeReport(report: PlayReport): string[] {
     ...section("Failed loads", report.failedRequests),
     ...section("Console", report.console),
     ...(report.state === undefined ? [] : [`Game state: ${JSON.stringify(report.state)}`]),
+    ...(report.video ? [`Recording: ${report.video}`] : []),
   ];
 }

@@ -9,6 +9,7 @@ import { t } from "../i18n.ts";
 import {
   ChatSquare,
   ChevronDown,
+  Film,
   Folder,
   FolderOpen,
   GalleryWide,
@@ -52,6 +53,8 @@ interface Playtest {
   state?: unknown;
   stoppedAt?: string;
   incomplete?: boolean;
+  /** The playtest as a WebM, when it was recorded. */
+  video?: string;
 }
 
 interface Asset {
@@ -197,13 +200,13 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     }
   }, [jobs.length, extras]);
 
-  const playtestNow = async () => {
+  const playtestNow = async (record = false) => {
     setPlaying(true);
     setPlayError(undefined);
     show("playtest");
     try {
       // Without knowing the controls: watch it for two seconds.
-      await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"] });
+      await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"], ...(record ? { record } : {}) });
       await loadPlaytest();
     } catch (cause) {
       setPlayError(cause instanceof Error ? cause.message : String(cause));
@@ -264,7 +267,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         <Canvas client={client} root={project.root} phone={narrow} />
       </Suspense>
     ),
-    playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={playtestNow} />,
+    playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
     assets: () => <AssetsPanel root={project.root} cover={project.cover} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
     files: () => <FilesPanel root={project.root} files={files} />,
   };
@@ -565,11 +568,17 @@ function GamePanel({ title, preview, reloads, error, onRetry }: { title: string;
   );
 }
 
-function PlaytestPanel({ root, playtest, error, playing, onPlaytest }: { root: string; playtest: Playtest | null | undefined; error?: string; playing: boolean; onPlaytest: () => void }) {
+function PlaytestPanel({ root, playtest, error, playing, onPlaytest }: { root: string; playtest: Playtest | null | undefined; error?: string; playing: boolean; onPlaytest: (record?: boolean) => void }) {
   if (playtest === undefined) return null;
   const button = (
-    <Button variant="secondary" size="sm" disabled={playing} icon={playing ? <Spinner size="sm" /> : <Running size="sm" />} onClick={onPlaytest}>
+    <Button variant="secondary" size="sm" disabled={playing} icon={playing ? <Spinner size="sm" /> : <Running size="sm" />} onClick={() => onPlaytest()}>
       {t("game.playtest")}
+    </Button>
+  );
+  // The same playtest, kept as a video too.
+  const record = (
+    <Button variant="ghost" size="sm" disabled={playing} icon={<Film size="sm" />} onClick={() => onPlaytest(true)}>
+      {t("playtest.record")}
     </Button>
   );
   if (!playtest)
@@ -588,9 +597,14 @@ function PlaytestPanel({ root, playtest, error, playing, onPlaytest }: { root: s
         <strong>{t("playtest.last")}</strong>
         <span className={`playtest-status ${status.tone}`}>{status.text}</span>
         <span className="playtest-time">{playing ? t("playtest.playing") : ago(playtest.at)}</span>
+        {record}
         {button}
       </div>
       {error && <p className="playtest-problems is-danger">{error}</p>}
+      {playtest.video && (
+        // A playtest has no sound, so nothing to caption.
+        <video key={playtest.video} className="playtest-video" src={fileUrl(root, playtest.video)} controls muted playsInline aria-label={t("playtest.recording")} />
+      )}
       <div className="playtest-shots">
         {playtest.screenshots.slice(-4).map((shot) => (
           <a key={shot} href={fileUrl(root, shot)} target="_blank" rel="noreferrer">

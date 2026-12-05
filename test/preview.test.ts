@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
@@ -246,6 +246,16 @@ describe("projects", () => {
     expect((kept.data as { playtests: unknown[] }).playtests).toEqual([
       expect.objectContaining({ title: "my game", screenshots: (result.data as { screenshots: string[] }).screenshots, state: data.state, at: expect.stringMatching(/Z$/) }),
     ]);
+    // --record: the playtest as a WebM, in its folder and in the list.
+    const recorded = await client(path.join(home, "my game")).run("play", { step: ["hold right 600"], settle: 200, record: true });
+    const video = (recorded.data as { video?: string }).video!;
+    expect(recorded.text).toContain(`Recording: ${video}`);
+    expect(path.basename(video)).toBe("recording.webm");
+    expect(readFileSync(video).subarray(0, 4).toString("hex")).toBe("1a45dfa3");
+    expect(statSync(video).size).toBeGreaterThan(1000);
+    // With its length written in, so players can show it and seek.
+    expect(readFileSync(video).includes(Buffer.from([0x44, 0x89, 0x88]))).toBe(true);
+    expect(((await client(path.join(home, "my game")).run("playtest_list", { limit: 1 })).data as { playtests: { video?: string }[] }).playtests[0]!.video).toBe(video);
     await expect(client(home).run("project_new", { folder: "game" })).rejects.toMatchObject({ body: { code: "conflict" } });
     // ~/ is the home folder: the web UI has no folder of its own to start from.
     const realHome = process.env.HOME;

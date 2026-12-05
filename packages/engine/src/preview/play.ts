@@ -5,12 +5,14 @@ import path from "node:path";
 import type { Page } from "playwright-core";
 import { EngineError } from "../errors.ts";
 import { launchBrowser } from "./browser.ts";
+import { record } from "./record.ts";
 
 export const STEP_HELP =
   "Steps: `wait <ms>`, `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
 const MAX_STEP_WAIT_MS = 60_000;
 const KEEP_RUNS = 10;
 const REPORT = "report.json";
+const VIDEO = "recording.webm";
 const ALIASES: Record<string, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", space: "Space", enter: "Enter", esc: "Escape", escape: "Escape", tab: "Tab" };
 
 type Step =
@@ -79,6 +81,8 @@ export interface PlayOptions {
   width: number;
   height: number;
   settleMs: number;
+  /** Also records the playtest as a video (record.ts). */
+  record?: boolean;
   signal: AbortSignal;
   progress(message: string): void;
 }
@@ -93,6 +97,8 @@ export interface PlayReport {
   state?: unknown;
   /** The step that could not be done; the steps after it were skipped. */
   stoppedAt?: string;
+  /** The playtest as a WebM video, with --record. */
+  video?: string;
 }
 
 export async function play(options: PlayOptions): Promise<PlayReport> {
@@ -127,6 +133,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       // Browsers ask for a favicon on their own; a game needn't have one.
       if (response.status() >= 400 && new URL(response.url()).pathname !== "/favicon.ico") report.failedRequests.push(`${response.request().method()} ${local(response.url())}: HTTP ${response.status()}`);
     });
+    const recording = options.record ? await record(browser, page, options.width, options.height) : undefined;
     options.progress("Opening the game");
     await page.goto(options.url, { waitUntil: "load", timeout: 30_000 });
     await page.waitForTimeout(options.settleMs);
@@ -159,7 +166,12 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
         report.errors.push(`__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
         return undefined;
       });
-    await writeFile(path.join(folder, REPORT), `${JSON.stringify({ version: 1, ...report, screenshots: report.screenshots.map((file) => path.basename(file)) }, null, 2)}\n`);
+    if (recording) {
+      options.progress("Saving the recording");
+      const video = path.join(folder, VIDEO);
+      if (await recording.finish(video)) report.video = video;
+    }
+    await writeFile(path.join(folder, REPORT), `${JSON.stringify({ version: 1, ...report, screenshots: report.screenshots.map((file) => path.basename(file)), ...(report.video ? { video: VIDEO } : {}) }, null, 2)}\n`);
     return report;
   } catch (cause) {
     if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
@@ -239,7 +251,7 @@ export async function listPlaytests(root: string, limit = KEEP_RUNS): Promise<Pl
         .catch(() => undefined);
       if (saved?.version === 1) {
         const { version: _version, ...report } = saved;
-        return { ...report, at, folder, screenshots: report.screenshots.map((file) => path.join(folder, file)) };
+        return { ...report, at, folder, screenshots: report.screenshots.map((file) => path.join(folder, file)), ...(report.video ? { video: path.join(folder, report.video) } : {}) };
       }
       const shots = (await readdir(folder).catch(() => [] as string[])).filter((file) => /^\d+\.png$/.test(file)).sort((a, b) => Number.parseInt(a) - Number.parseInt(b));
       return { at, folder, screenshots: shots.map((file) => path.join(folder, file)), incomplete: true };

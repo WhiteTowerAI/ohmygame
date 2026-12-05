@@ -105,6 +105,16 @@ try {
   await page.screenshot({ path: path.join(out, "after-playtest.png") });
   step("Playtest opens its panel, with three screenshots and no errors");
 
+  await page.click(".playtest-head button:has-text('Record')");
+  await page.waitForSelector(".playtest-video", { timeout: 60_000 });
+  await page.waitForFunction(`(() => { const video = document.querySelector(".playtest-video"); return video && video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 1; })()`, undefined, { timeout: 10_000 });
+  await page.screenshot({ path: path.join(out, "playtest-recorded.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "playtest-recorded-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  step("Record plays the game again and shows the recording, which knows its length, above the screenshots (light, dark)");
+
   const field = "textarea[aria-label=Message]";
   await page.waitForSelector("text=Tell Fake agent what to make or change. It works on this game's folder.");
   await page.fill(field, "hello there");

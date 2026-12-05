@@ -1154,3 +1154,13 @@ button.project-name > svg {
 /* Files dragged over the canvas, and importing them: OhMyGame's canvas.css, which the copied file predates. */
 .canvas-file-drop-overlay { position: absolute; inset: 8px; z-index: 20; display: flex; align-items: center; justify-content: center; gap: 8px; pointer-events: none; border: 1px dashed var(--color-ink); border-radius: var(--radius-md); background: color-mix(in srgb, var(--color-surface) 90%, transparent); color: var(--color-text-secondary); font-size: var(--text-sm); }
 .canvas-file-import-status { position: absolute; top: 14px; right: 16px; z-index: 6; display: flex; align-items: center; gap: 6px; color: var(--color-text-secondary); font-size: var(--text-xs); }
+
+/* A recorded playtest, above its screenshots. */
+.playtest-video {
+  display: block;
+  width: 100%;
+  max-width: 640px;
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-md);
+  background: #000;
+}

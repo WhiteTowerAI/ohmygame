@@ -362,6 +362,8 @@ const zhCN: typeof en = {
     openInBrowser: "在浏览器中打开",
   },
   playtest: {
+    record: "录屏",
+    recording: "试玩录屏",
     last: "上次试玩",
     none: "还没试玩过",
     noneHint: "试玩会把游戏玩几秒，留下截图和错误。Agent 每次改完都会试玩一次。",

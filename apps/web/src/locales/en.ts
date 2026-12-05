@@ -361,6 +361,8 @@ export default {
     openInBrowser: "Open in browser",
   },
   playtest: {
+    record: "Record",
+    recording: "Recording of the playtest",
     last: "Last playtest",
     none: "Not played yet",
     noneHint: "A playtest plays the game for a few seconds and keeps screenshots and errors. Agents run one after each change.",
