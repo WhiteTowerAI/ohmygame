@@ -11,7 +11,7 @@ import { type AgentDriver, chatModule, claudeDriver, codexDriver, piDriver, proj
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import type { ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
-import { type FakeModel, fakeModel } from "./fakes.ts";
+import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 /** A one-pixel PNG. */
@@ -447,6 +447,49 @@ describe("Pi", () => {
     writeFileSync(file, Buffer.from(PNG_1PX, "base64"));
     const sent = (await client.run("chat_send", { text: "look at these", images: [file, file] })).data as Turn;
     expect(texts(sent.items).at(-1)).toMatch(/^agent:You said: look at these\n\n\(2 pictures are attached, saved in the project at .+\.\) \(pictures: 2\)$/);
+  });
+
+  test("signed in to OhMyGame with no key, Pi chats on the account's models through the engine's gateway", async () => {
+    const cloud = await fakeCloud();
+    cloud.relay.model = model.url;
+    const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
+    try {
+      await engine.close();
+      Object.assign(process.env, { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" });
+      const settings = path.join(temp, "home/pi");
+      writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: {} }));
+      writeFileSync(path.join(settings, "settings.json"), "{}");
+      const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
+      writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
+      await start();
+      // The engine writes Pi's OhMyGame provider once it has the account's models: the chat ones, at its gateway.
+      const provider = async () => (JSON.parse(readFileSync(path.join(settings, "models.json"), "utf8")) as { providers: Record<string, any> }).providers.ohmygame;
+      for (let tries = 0; !(await provider()) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await provider()).toEqual({ name: "OhMyGame", baseUrl: `${engine.url}/gateway/v1`, api: "openai-completions", apiKey: "$OMG_GATEWAY_KEY", models: [{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }] });
+      expect((await client.run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, models: ["gpt-5.1", "claude-sonnet-4-5"] } });
+
+      const { models } = (await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] };
+      // With no other key and nothing chosen, Pi starts on the first of them.
+      expect(models.map((each) => [each.id, each.default ?? false])).toEqual([["ohmygame/gpt-5.1", true], ["ohmygame/claude-sonnet-4-5", false]]);
+      await client.run("chat_start", { agent: "pi", model: "ohmygame/gpt-5.1" });
+      expect(texts((await send("hello")).items)).toEqual(["user:hello", "agent:You said: hello"]);
+      // Pi sent the engine's token to the gateway; the relay got the account's key, never the token.
+      const chats = cloud.relay.seen.filter((seen) => seen.path === "/chat/completions");
+      expect(chats.length).toBeGreaterThan(0);
+      expect(chats.every((seen) => seen.key === "sk-relay-1" && seen.body?.model === "gpt-5.1")).toBe(true);
+      expect(JSON.stringify(cloud.relay.seen)).not.toContain(engine.token);
+      expect(readFileSync(path.join(settings, "models.json"), "utf8")).not.toContain(engine.token);
+
+      // Signed out: the provider goes.
+      await client.run("account_logout", {});
+      for (let tries = 0; (await provider()) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await provider()).toBeUndefined();
+    } finally {
+      for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      await cloud.close();
+    }
   });
 
   test("replies and steps stream in, a turn reports what it spent, and a new process resumes its session", async () => {

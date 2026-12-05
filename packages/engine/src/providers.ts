@@ -8,7 +8,7 @@ import { EngineError } from "./errors.ts";
 import type { EngineModule } from "./module.ts";
 import { bundledPlugins } from "./plugins/bundled.ts";
 import { Secret } from "./secrets.ts";
-import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, readCustom, saveCustom } from "./custom-providers.ts";
+import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, OHMYGAME_PROVIDER, piProvider, readCustom, saveCustom } from "./custom-providers.ts";
 
 export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
@@ -117,10 +117,10 @@ export function providerKeys(home: string): ProviderKeys {
   return keys;
 }
 
-/** Whether Pi has a key for some language model: one given here, one in the engine's own environment, or a custom provider. */
+/** Whether Pi has a key for some language model: one given here, one in the engine's own environment, a custom provider, or OhMyGame's models for the account signed in. */
 export function piHasKey(home: string): boolean {
   const keys = providerKeys(home).read();
-  return PROVIDERS.some((provider) => provider.pi && (keys[provider.id] || process.env[provider.pi.env])) || readCustom(home).some((provider) => !isImageApi(provider.api));
+  return PROVIDERS.some((provider) => provider.pi && (keys[provider.id] || process.env[provider.pi.env])) || readCustom(home).some((provider) => !isImageApi(provider.api)) || Boolean(piProvider(home, OHMYGAME_PROVIDER));
 }
 
 /** A provider as `omg providers` lists it. */
@@ -136,7 +136,7 @@ interface Listed {
 }
 
 export function providersModule(): EngineModule {
-  return ({ home, catalog, log }) => {
+  return ({ home, catalog, log, account }) => {
     const keys = providerKeys(home);
     const listed = async (): Promise<Listed[]> => {
       const bundled = new Set((await bundledPlugins()).map((plugin) => plugin.manifest.name));
@@ -168,7 +168,11 @@ export function providersModule(): EngineModule {
           const providers = await listed();
           const width = Math.max(...providers.map((provider) => provider.id.length));
           const text = providers.map((provider) => `${provider.id.padEnd(width)}  ${provider.set ? "set    " : "not set"}  ${provider.title}${provider.custom ? ` (added: ${provider.custom.url})` : ""}: ${provider.kinds.join(", ")}`).join("\n");
-          return { text, data: { providers, keptIn: keys.keptIn } };
+          // OhMyGame's own models, paid from the account: no key, only signing in (gateway.ts keeps Pi's provider).
+          const models = piProvider(home, OHMYGAME_PROVIDER)?.models;
+          const ohmygame = { signedIn: Boolean(account.user()), models: Array.isArray(models) ? models.map((model: { id: string }) => model.id) : [] };
+          const own = ohmygame.signedIn ? `OhMyGame's models from your account: ${ohmygame.models.length ? ohmygame.models.join(", ") : "none yet"}` : "OhMyGame's models: sign in to OhMyGame to use them (omg login), no key needed";
+          return { text: `${own}\n${text}`, data: { providers, keptIn: keys.keptIn, ohmygame } };
         },
       }),
       defineEntry({

@@ -3,10 +3,12 @@
 // (`omg provider key`): a language model's goes to Pi, a media one's plugin is installed in the background. OhMyGame
 // opens a page per provider; a key is all Next asks for, so it is a small dialog over the list.
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { engine, isLocal } from "../engine.ts";
+import { BrandLogo } from "../brand/brand-logo.tsx";
+import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CirclePlus, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Dialog, Field, IconButton, Input, Select, Tabs } from "../ui/index.ts";
+import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, Row, useConfig } from "./settings.tsx";
 import anthropic from "../providers/anthropic.svg";
 import deepseek from "../providers/deepseek-color.svg";
@@ -93,18 +95,23 @@ export function Providers() {
   const [kind, setKind] = useState<"all" | "added" | Kind>("all");
   const [open, setOpen] = useState<ModelProvider>();
   const [adding, setAdding] = useState(false);
+  const [own, setOwn] = useState<OwnModels>();
+  const user = useUser();
   const load = useCallback(async () => {
     try {
       const [listed, offered, installed] = await Promise.all([engine.run("models", {}), engine.run("providers", {}), engine.run("plugin_list", {}).catch(() => undefined)]);
       setModels(Object.fromEntries((listed.data as { media: { media: string; models: Listed[] }[] }).media.map((list) => [list.media, list.models])));
       setProviders((offered.data as { providers: ModelProvider[] }).providers);
+      setOwn((offered.data as { ohmygame?: OwnModels }).ohmygame);
       setPlugins((installed?.data as { plugins?: Plugin[] } | undefined)?.plugins ?? []);
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
     }
   }, []);
-  useEffect(() => void load(), [load]);
+  // Signing in or out changes OhMyGame's models; the engine says when it has them.
+  useEffect(() => void load(), [load, user?.id]);
+  useEffect(() => onNewEvents((event) => event.type === "providers.changed" && void load()), [load]);
   const error = failed ?? config.failed;
   // Defaults matter once some model can be picked: from a provider, the OhMyGame app, or one set before.
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
@@ -173,8 +180,8 @@ export function Providers() {
         <section className="settings-catalogue" aria-label={t("settings.providers")}>
           <header className="settings-catalogue-head">
             <div>
-              <h2>{added.length ? t("settings.providers") : t("settings.providersStart")}</h2>
-              {added.length ? null : <p>{t("settings.providersHint")}</p>}
+              <h2>{added.length || own?.models.length ? t("settings.providers") : t("settings.providersStart")}</h2>
+              {added.length || own?.models.length ? null : <p>{t("settings.providersHint")}</p>}
             </div>
             {local ? (
               <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
@@ -185,6 +192,7 @@ export function Providers() {
           <div className="settings-catalogue-filters">
             <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={setKind} />
           </div>
+          {own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn)) ? <OwnModelsRow own={own} /> : null}
           {added.length && (shown === "all" || shown === "added" || added.some(matches)) ? (
             <ProviderGroup title={t("settings.providerFilter.added")} providers={added.filter(matches)} local={local} onOpen={setOpen} />
           ) : null}
@@ -201,6 +209,43 @@ export function Providers() {
         </section>
       ) : null}
     </>
+  );
+}
+
+/** OhMyGame's own models, from the account signed in: no key, only signing in. */
+interface OwnModels {
+  signedIn: boolean;
+  models: string[];
+}
+
+function OwnModelsRow({ own }: { own: OwnModels }) {
+  return (
+    <section className="settings-group" aria-label="OhMyGame">
+      <div className="settings-card">
+        <div className="settings-row settings-provider-row">
+          <span className="settings-row-icon">
+            <span className="settings-mark is-color" aria-hidden="true">
+              <BrandLogo size={20} />
+            </span>
+          </span>
+          <div className="settings-row-text">
+            <strong>
+              <span className="settings-provider-name">OhMyGame</span>
+            </strong>
+            <span className="settings-meta">{own.signedIn ? (own.models.length ? t("settings.ownModels", { count: own.models.length }) : t("settings.ownModelsNone")) : t("settings.ownSignIn")}</span>
+          </div>
+          <div className="settings-row-control">
+            {own.signedIn ? (
+              <span className="settings-key-state">{t("settings.ownConnected")}</span>
+            ) : (
+              <Button size="sm" onClick={openSignIn}>
+                {t("sidebar.signIn")}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 

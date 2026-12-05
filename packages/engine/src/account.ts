@@ -93,11 +93,13 @@ export class Account implements AccountAccess {
   }
 
   #write(stored: Stored | undefined): void {
+    const before = this.#loaded ? this.#session?.user.id : this.#read()?.user.id;
     this.#session = stored;
     this.#loaded = true;
-    if (!stored) return this.#secret.delete();
+    if (!stored) this.#secret.delete();
     // Refresh tokens are used once: the new one must be kept before anything else happens.
-    this.#secret.write(JSON.stringify(stored));
+    else this.#secret.write(JSON.stringify(stored));
+    if (before !== stored?.user.id) for (const listener of this.onChange) listener();
   }
 
   /** The sign-in service, from `auth.url` and `auth.key`. */
@@ -275,8 +277,8 @@ export class Account implements AccountAccess {
     response.end(page);
   }
 
-  /** Called when this engine signs out, for what was kept for the account (the relay key). */
-  readonly onSignOut: (() => void)[] = [];
+  /** Called when another account (or none) is signed in here, for what is kept for the account (the relay key). */
+  readonly onChange: (() => void)[] = [];
 
   /** Signs this engine out; other devices signed in to the account stay signed in. */
   async signOut(): Promise<{ wasSignedIn: boolean; serviceReached: boolean }> {
@@ -290,7 +292,6 @@ export class Account implements AccountAccess {
       serviceReached = cause instanceof AuthServiceError;
     }
     this.#write(undefined);
-    for (const listener of this.onSignOut) listener();
     return { wasSignedIn: true, serviceReached };
   }
 }

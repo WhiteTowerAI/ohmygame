@@ -1313,7 +1313,9 @@ try {
   for (let tries = 0; tries < 50 && omg(["config", "list"]).includes("gen.image = codex"); tries++) await page.waitForTimeout(100);
   step("Settings: the account menu opens them; Providers is a section of its own, where a default model is picked and put back to Automatic");
   // Providers: one list; connecting one only takes its key, which never shows again; it moves to Added and back.
+  // OhMyGame's own models lead it, waiting for a sign-in.
   await page.waitForSelector(".settings-catalogue .settings-provider-row:has-text('DeepSeek')");
+  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('Sign in to use OhMyGame') button:has-text('Sign in')");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);
@@ -1515,6 +1517,16 @@ try {
   await page.waitForSelector(".settings-share-link:text-is('Elsewhere')", { state: "detached" });
   if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
   step("Settings: the account and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
+  // Signed in, OhMyGame's models are there for Pi with no key: the relay's chat ones, through the engine's gateway.
+  await page.click(".settings-nav-item:has-text('Providers')");
+  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('2 models, paid from your account'):has-text('Connected')");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `providers-ohmygame-${scheme}.png`) });
+  }
+  if (!omg(["providers"]).startsWith("OhMyGame's models from your account: gpt-5.1, claude-sonnet-4-5")) throw new Error(`omg providers: ${omg(["providers"]).split("\n")[0]}`);
+  step("Settings → Providers: signed in, OhMyGame's models are connected with no key (dark, light)");
 
   // Community: the listed games from the cloud, each opening its page in a new tab.
   const coverOf = async (name: string, colour: number[]) => {

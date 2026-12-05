@@ -101,9 +101,10 @@ export interface FakeCloud {
   /**
    * The model relay (New API) at `${url}/relay/v1`, with the key `POST /api/credential` gives out now (change it to
    * have the relay refuse the one given before), how many keys were given, whether the account's balance is spent,
-   * and every request the relay took.
+   * and every request the relay took. With `model` (a fakeModel's url), chat completions are its answers, as a
+   * real agent needs them.
    */
-  relay: { key: string; credentials: number; broke: boolean; seen: { method: string; path: string; key?: string; body?: Record<string, any> }[] };
+  relay: { key: string; credentials: number; broke: boolean; seen: { method: string; path: string; key?: string; body?: Record<string, any> }[]; model?: string };
   close(): Promise<void>;
 }
 
@@ -136,6 +137,14 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
     };
     next();
   };
+  if (request.method === "POST" && rest === "/chat/completions" && fake.relay.model) {
+    void fetch(`${fake.relay.model}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer upstream" }, body: JSON.stringify(sent) }).then(async (answer) => {
+      response.writeHead(answer.status, { "content-type": answer.headers.get("content-type") ?? "application/json" });
+      for await (const chunk of answer.body as unknown as AsyncIterable<Uint8Array>) response.write(chunk);
+      response.end();
+    });
+    return;
+  }
   if (request.method === "POST" && rest === "/chat/completions") {
     if (!stream) return json(200, { id: "chat-1", object: "chat.completion", model, choices: [{ index: 0, message: { role: "assistant", content: words.join("") }, finish_reason: "stop" }] });
     return events([...words.map((word) => `data: ${JSON.stringify({ id: "chat-1", object: "chat.completion.chunk", model, choices: [{ index: 0, delta: { content: word } }] })}\n\n`), "data: [DONE]\n\n"]);
@@ -167,7 +176,9 @@ export async function fakeCloud(): Promise<FakeCloud> {
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
-    fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
+    // The relay and its key are the model gateway's (fake.relay); `seen` is the publish API's.
+    if (url.pathname !== "/api/credential" && !url.pathname.startsWith("/relay/"))
+      fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
     const json = reply(response);
     // The community: anyone may look. FAKE_USER's listed games, newest first, then the others.
     if (request.method === "GET" && url.pathname === "/v1/community/games") {

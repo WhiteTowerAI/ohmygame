@@ -57,14 +57,7 @@ function writeJson(file: string, value: unknown): void {
  */
 export function saveCustom(home: string, custom: CustomProvider[], dropped: string[] = []): void {
   const piFile = path.join(home, "pi", "models.json");
-  let models: { providers?: Record<string, unknown> } = {};
-  if (existsSync(piFile)) {
-    try {
-      models = JSON.parse(readFileSync(piFile, "utf8")) as typeof models;
-    } catch {
-      throw new EngineError("failed", `Pi's ${piFile} can't be read, so it is left as it is; fix or remove it, then add the provider again.`);
-    }
-  }
+  const models = readPiModels(home);
   const providers = { ...models.providers };
   for (const id of dropped) delete providers[id];
   for (const provider of custom) {
@@ -76,10 +69,43 @@ export function saveCustom(home: string, custom: CustomProvider[], dropped: stri
   writeJson(path.join(home, FILE), { version: 1, custom });
 }
 
+/** Pi's provider for OhMyGame's models, through the engine's gateway (gateway.ts): written by the engine, not a custom one. */
+export const OHMYGAME_PROVIDER = "ohmygame";
+
+/** Pi's models.json, or an empty one; throws when it is there but can't be read. */
+function readPiModels(home: string): { providers?: Record<string, unknown> } {
+  const piFile = path.join(home, "pi", "models.json");
+  if (!existsSync(piFile)) return {};
+  try {
+    return JSON.parse(readFileSync(piFile, "utf8")) as { providers?: Record<string, unknown> };
+  } catch {
+    throw new EngineError("failed", `Pi's ${piFile} can't be read, so it is left as it is; fix or remove it, then add the provider again.`);
+  }
+}
+
+/** Pi's provider `id` as it is in models.json, if it is there. */
+export function piProvider(home: string, id: string): Record<string, unknown> | undefined {
+  try {
+    return readPiModels(home).providers?.[id] as Record<string, unknown> | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Puts Pi's provider `id` into models.json as `value`, or takes it out, leaving everything else as it is. */
+export function setPiProvider(home: string, id: string, value: Record<string, unknown> | undefined): void {
+  const models = readPiModels(home);
+  const providers = { ...models.providers };
+  if (value) providers[id] = value;
+  else if (!(id in providers)) return;
+  else delete providers[id];
+  writeJson(path.join(home, "pi", "models.json"), { ...models, providers });
+}
+
 /** An id for `name`, unlike the others and Pi's own providers. */
 export function customId(name: string, taken: (id: string) => boolean): string {
   const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^(\d)/, "p$1") || "custom";
-  let id = PI_PROVIDERS.has(base) ? `${base}-custom` : base;
+  let id = PI_PROVIDERS.has(base) || base === OHMYGAME_PROVIDER ? `${base}-custom` : base;
   for (let n = 2; taken(id); n++) id = `${base}-${n}`;
   return id;
 }

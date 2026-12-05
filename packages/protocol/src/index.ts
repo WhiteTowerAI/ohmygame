@@ -128,6 +128,7 @@ export const EVENT_TYPES = [
   "preview.tuning",
   "project.renamed",
   "plugin.changed",
+  "providers.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 

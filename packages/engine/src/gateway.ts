@@ -15,9 +15,14 @@ import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import { netFetch } from "./network.ts";
 import { Secret } from "./secrets.ts";
+import { OHMYGAME_PROVIDER, piProvider, setPiProvider } from "./custom-providers.ts";
 
 /** Where the gateway answers on the engine's address. */
 export const GATEWAY_PATH = "/gateway";
+/** The variable an agent the engine starts reads the gateway's key (the engine's token) from. */
+export const GATEWAY_KEY_VARIABLE = "OMG_GATEWAY_KEY";
+/** Relay models that aren't for chatting: pictures, video, sound, embeddings. */
+const NOT_CHAT = /image|dall-e|embed|tts|whisper|moderation|sora|seedance|video|rerank|audio|speech|3d/i;
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const CREDENTIAL_TIMEOUT_MS = 20_000;
 const MODELS_TTL_MS = 5 * 60_000;
@@ -63,6 +68,7 @@ export class Gateway {
   #credential: Credential | undefined;
   #trading: Promise<Credential> | undefined;
   #models: { at: number; for: string; models: RelayModel[] } | undefined;
+  #listing: Promise<RelayModel[]> | undefined;
 
   constructor(options: { home: string; config: Config; account: AccountAccess; token: string; fetch?: typeof fetch }) {
     this.#config = options.config;
@@ -188,10 +194,39 @@ export class Gateway {
     await new Promise<void>((resolve) => response.on("close", resolve));
   }
 
+  /**
+   * Pi's `ohmygame` provider, kept as the account is: signed in, the relay's chat models at this engine's gateway
+   * (its address changes each start), the key read from GATEWAY_KEY_VARIABLE; signed out, gone. When the relay
+   * can't be asked, the models from before stay, at the new address. True when the models changed.
+   */
+  async syncPi(home: string, engineUrl: string): Promise<boolean> {
+    const before = JSON.stringify(piProvider(home, OHMYGAME_PROVIDER)?.models ?? null);
+    const changed = () => JSON.stringify(piProvider(home, OHMYGAME_PROVIDER)?.models ?? null) !== before;
+    if (!this.#account.user() || !this.#config.get("cloud.url").value) {
+      setPiProvider(home, OHMYGAME_PROVIDER, undefined);
+      return changed();
+    }
+    let models: { id: string }[] | undefined;
+    try {
+      models = (await this.models()).filter((model) => !NOT_CHAT.test(model.id)).map((model) => ({ id: model.id }));
+    } catch {
+      const before = piProvider(home, OHMYGAME_PROVIDER)?.models;
+      models = Array.isArray(before) ? (before as { id: string }[]) : undefined;
+    }
+    setPiProvider(home, OHMYGAME_PROVIDER, models?.length ? { name: "OhMyGame", baseUrl: `${engineUrl}${GATEWAY_PATH}/v1`, api: "openai-completions", apiKey: `$${GATEWAY_KEY_VARIABLE}`, models } : undefined);
+    return changed();
+  }
+
   /** The relay's models for this account, kept a few minutes. */
   async models(signal?: AbortSignal): Promise<RelayModel[]> {
     const credential = await this.credential(signal);
     if (this.#models && this.#models.for === credential.apiKey && Date.now() - this.#models.at < MODELS_TTL_MS) return this.#models.models;
+    // Asked twice at once (the engine starting, a page opening): one request.
+    this.#listing ??= this.#list(credential, signal).finally(() => (this.#listing = undefined));
+    return this.#listing;
+  }
+
+  async #list(credential: Credential, signal?: AbortSignal): Promise<RelayModel[]> {
     const read = async (held: Credential) =>
       this.#fetch(`${held.baseUrl}/models`, { headers: { authorization: `Bearer ${held.apiKey}` }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(CREDENTIAL_TIMEOUT_MS)]) : AbortSignal.timeout(CREDENTIAL_TIMEOUT_MS) }).catch((cause: unknown) => {
         throw new EngineError("unavailable", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
