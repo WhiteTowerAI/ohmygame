@@ -16,6 +16,9 @@ const ADD_MORE_PROMPT = `Add more of this game's constants to its tuning file, c
 const CONNECT_PROMPT = `This game has a tuning file, but the running game isn't listening for new values. Connect it. ${CONTRACT} If the page has a Content-Security-Policy that blocks the preview's script, say so.`;
 const fixPrompt = (file: string, error: string) => `${file} can't be used as this game's tuning file: ${error} Fix it. ${CONTRACT}`;
 
+/** Where a game keeps its tuning (the engine's preview/tuning.ts). */
+export const TUNING_FILES = ["public/tuning.json", "tuning.json"];
+
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 const valueOf = (state: TuningState, item: TuningItem): TuningScalar => (Object.hasOwn(state.draft, item.id) ? state.draft[item.id]! : item.value);
 

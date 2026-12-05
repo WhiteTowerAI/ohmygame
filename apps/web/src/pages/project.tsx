@@ -33,7 +33,7 @@ import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { TuningPanel } from "./tuning.tsx";
+import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -237,6 +237,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         working = data.status === "working" || data.status === "waiting";
         if (!working && pending) refresh();
       } else if (event.type === "preview.changed") {
+        // The tuning file reaches the running game by itself (tuning.tsx); saving it shouldn't restart the game.
+        const files = (event.data as { files?: string[] }).files ?? [];
+        if (files.length && files.every((file) => TUNING_FILES.includes(file))) return;
         if (working) pending = true;
         else refresh();
       }

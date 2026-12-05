@@ -283,6 +283,8 @@ try {
   await page.waitForTimeout(200);
   await page.screenshot({ path: path.join(out, "tuning-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
+  // Saving doesn't restart the game: the page that was tuned is still there.
+  await gameFrame().evaluate("window.notReloaded = true");
   await page.click(".game-tuning-panel button:has-text('Save')");
   await page.waitForSelector(".game-tuning-status:has-text('Saved to tuning.json')");
   const savedValues = () => (JSON.parse(readFileSync(path.join(tuned, "tuning.json"), "utf8")) as { values: { value: unknown }[] }).values.map((item) => item.value).join();
@@ -291,6 +293,7 @@ try {
   await page.waitForSelector(".game-tuning-status:has-text('Save undone')");
   if (savedValues() !== "200,false") throw new Error(`Undo left ${savedValues()}`);
   await gameFrame().waitForFunction("window.tuned['player.speed'] === 200 && window.tuned.debug === false");
+  if (!(await gameFrame().evaluate("window.notReloaded === true"))) throw new Error("Saving the tuning reloaded the game");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.click("[role=tab]:has-text('Game')");
   await page.waitForSelector(".game-tuning-status.is-connected", { timeout: 10_000 });
@@ -301,7 +304,7 @@ try {
   await page.click(".game-tuning-panel button[aria-label=Close]");
   rmSync(path.join(tuned, "tuning.json"));
   writeFileSync(path.join(tuned, "game.js"), gameJs);
-  step("Tune: no file asks the agent; with one, sliders and switches move the running game, Save writes the file and Undo puts it back (light, dark, phone)");
+  step("Tune: no file asks the agent; with one, sliders and switches move the running game, Save writes the file without restarting it and Undo puts it back (light, dark, phone)");
 
   // The canvas: Next writes it; a node with the old app's model runs there (test/fixtures/fake-legacy-canvas.ts).
   const second = path.join(work, "second");
