@@ -16,6 +16,7 @@ import { ensureWebBuild, webBuildOf } from "../project/web.ts";
 import { Cloud, CloudError, type MyGame } from "./cloud.ts";
 import { COVER_PATH, coverWebp, shareCover } from "./cover.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
+import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
 import { gameSdkSetup, gameService, sharedManifest } from "./sdk.ts";
 
 const LISTED = 20;
@@ -203,6 +204,8 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     };
 
     catalog.register(gameSdkSetup);
+    catalog.register(multiplayerSetup);
+    catalog.register(multiplayerTest);
     catalog.register(
       defineEntry({
         name: "share",

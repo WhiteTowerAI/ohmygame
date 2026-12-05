@@ -201,11 +201,13 @@ export function previewModule(): EngineModule {
     // A game with the SDK saves, signs in and ranks on this computer's game service before it is shared.
     const manifest = async (root: string, text: string) => {
       if (!(await hasSdk(root))) return undefined;
-      const url = await gameService.url().catch((cause: unknown) => {
-        log(`The game service didn't start: ${cause instanceof Error ? cause.message : String(cause)}`);
+      try {
+        return await previewManifest(text, await gameService.url(), localGameId(root), (config) => gameService.register(config));
+      } catch (cause) {
+        // The game gets its manifest as it is; init() then says what's missing.
+        log(`The game service couldn't serve ${root}: ${cause instanceof Error ? cause.message : String(cause)}`);
         throw cause;
-      });
-      return previewManifest(text, url, localGameId(root));
+      }
     };
     const previews = new Previews(
       activity,

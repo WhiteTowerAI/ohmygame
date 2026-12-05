@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { fakeCloud, FAKE_USER, type FakeCloud } from "./fakes.ts";
-import { buildGame, gameContents, projectModule, shareModule, startEngine, writePicture, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { buildGame, gameContents, previewModule, projectModule, shareModule, startEngine, writePicture, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { gameService } from "../packages/engine/src/share/sdk.ts";
 
 let home: string;
@@ -323,5 +323,77 @@ describe("omg share", () => {
     await expect(client().run("share", {})).rejects.toMatchObject({ body: { code: "auth_required", message: "Sharing needs you signed in to OhMyGame." } });
     delete process.env.OMG_CLOUD_URL;
     await expect(client().run("share", {})).rejects.toMatchObject({ body: { code: "unavailable", next: "omg config set cloud.url <url>" } });
+  });
+});
+
+describe("omg multiplayer", () => {
+  beforeEach(async () => {
+    engine = await startEngine({ home, modules: [projectModule(), shareModule(), previewModule()] });
+    await client(home).run("project_new", { folder: "game" });
+  });
+  const client = (cwd = game) => new EngineClient({ url: engine!.url, token: engine!.token, cwd });
+  const manifest = () => JSON.parse(readFileSync(path.join(game, "manifest.json"), "utf8")) as { multiplayer: Record<string, unknown> };
+  const turnRules = `import { defineGame } from "../ohmygame/define-game.js";
+import { LIMIT } from "./limit";
+export default defineGame({
+  players: { min: 2, max: 3 },
+  setup: () => ({ remaining: LIMIT }),
+  moves: { take: (G, ctx, { count }) => { if (count < 1 || count > 3) throw new Error("Take 1 to 3."); G.remaining -= count; } },
+});
+`;
+
+  test("setup writes the SDK, the room client and the deployment for built-in rules, owner rooms and the game's own", async () => {
+    const gomoku = await client().run("multiplayer_setup", { rules: "gomoku" });
+    expect(gomoku.text).toContain("Set up turn-based rooms for 2 players (invite or public): the gomoku rules run on the game service.");
+    for (const file of ["client.js", "multiplayer.js", "AGENT_GUIDE.md", "define-game.js", "testing.js", "testing.d.ts"]) expect(existsSync(path.join(game, "ohmygame", file))).toBe(true);
+    expect(manifest().multiplayer).toMatchObject({ mode: "turn-based", adapterId: "gomoku", deploymentId: "local-gomoku-2p-v1", maxClients: 2, serverUrl: "http://127.0.0.1:43139", gameId: expect.stringMatching(/^local-/) });
+    expect((await client().run("multiplayer_setup", { rules: "roam" })).data).toMatchObject({ multiplayer: { roomPolicy: "drop-in", deploymentId: "local-roam-4p-dropin-v1", reconnectSeconds: 15 } });
+    expect((await client().run("multiplayer_setup", { rules: "owner", players: 3, tick: 50 })).data).toMatchObject({ multiplayer: { adapterId: "owner", tickMs: 50, deploymentId: "local-owner-50ms-3p-v1" } });
+    await expect(client().run("multiplayer_setup", { rules: "gomoku", dropIn: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("Drop-in rooms need realtime rules") } });
+    await expect(client().run("multiplayer_setup", { rules: "gomoku", players: 4 })).rejects.toMatchObject({ body: { message: "gomoku rooms hold exactly 2 players." } });
+    // The game's own rules: read in a worker (TypeScript's ./x import finds x.ts), turn-based ones run on the host.
+    await expect(client().run("multiplayer_setup", { rules: "custom" })).rejects.toMatchObject({ body: { message: expect.stringContaining("Write server/rules.js first") } });
+    write("server/rules.ts", turnRules);
+    write("server/limit.ts", "export const LIMIT: number = 21;\n");
+    await expect(client().run("multiplayer_setup", { rules: "custom" })).rejects.toMatchObject({ body: { message: expect.stringContaining("This game has no build step") } });
+    rmSync(path.join(game, "server/rules.ts"));
+    write("server/rules.js", turnRules);
+    expect((await client().run("multiplayer_setup", { rules: "custom" })).data).toMatchObject({ rules: "server/rules.js", multiplayer: { adapterId: "host", mode: "turn-based", maxClients: 3, deploymentId: "local-host-turn-based-3p-v1" } });
+    write("server/rules.js", `import { defineRealtimeGame } from "@ohmygame/game-sdk/game";\nexport default defineRealtimeGame({ players: { min: 2, max: 8 }, tickMs: 40, setup: () => ({}), input: () => {}, tick: () => {} });\n`);
+    expect((await client().run("multiplayer_setup", { rules: "custom" })).data).toMatchObject({ multiplayer: { adapterId: "lockstep", mode: "realtime", tickMs: 40, deploymentId: "local-lockstep-40ms-4p-v1" } });
+    write("server/rules.js", "export default { players: {} };\n");
+    await expect(client().run("multiplayer_setup", { rules: "custom" })).rejects.toMatchObject({ body: { message: expect.stringContaining("The rules file must export default defineGame") } });
+    write("server/rules.js", "while (true) {}\n");
+    const started = Date.now();
+    await expect(client().run("multiplayer_setup", { rules: "custom" })).rejects.toMatchObject({ body: { message: expect.stringContaining("took longer than 10 seconds") } });
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 30_000);
+
+  test("omg multiplayer test runs the rules' tests and fails with the failures", async () => {
+    await expect(client().run("multiplayer_test", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("Write server/rules.test.ts first") } });
+    write("server/rules.js", turnRules);
+    write("server/limit.js", "export const LIMIT = 21;\n");
+    await client().run("multiplayer_setup", { rules: "custom" });
+    const tests = (broken: boolean) => `import assert from "node:assert";
+import { test, simulateRoom } from "../ohmygame/testing.js";
+import rules from "./rules.js";
+test("take works", () => { simulateRoom(rules, { players: ["a", "b"] }).start().move("a", "take", { count: 2 }); });
+test("too many is refused", () => { const room = simulateRoom(rules, { players: ["a", "b"] }).start(); assert.throws(() => room.move("a", "take", { count: 9 }), /Take 1 to 3/); });
+${broken ? 'test("broken", () => assert.equal(1, 2));' : ""}
+`;
+    write("server/rules.test.ts", tests(false));
+    expect((await client().run("multiplayer_test", {})).text).toBe("server/rules.test.ts: 2 passed, 0 failed.\nok - take works\nok - too many is refused");
+    write("server/rules.test.ts", tests(true));
+    await expect(client().run("multiplayer_test", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("2 passed, 1 failed.") } });
+  }, 30_000);
+
+  test("the preview registers the deployment with the local service and serves its address", async () => {
+    await client().run("multiplayer_setup", { rules: "arena" });
+    const url = (await client().run("preview", {})).text;
+    const served = (await (await fetch(new URL("manifest.json", url))).json()) as { multiplayer: { serverUrl: string; gameId: string; deploymentId: string }; cloud: { serverUrl: string } };
+    expect(served.multiplayer).toMatchObject({ serverUrl: served.cloud.serverUrl.slice(0, -1), gameId: manifest().multiplayer.gameId, deploymentId: "local-arena-4p-v1" });
+    const rooms = (deploymentId: string) => fetch(new URL(`v1/games/${served.multiplayer.gameId}/rooms?deploymentId=${deploymentId}`, served.cloud.serverUrl));
+    expect((await rooms("local-arena-4p-v1")).status).toBe(200);
+    expect((await rooms("local-gomoku-2p-v1")).status).toBe(404);
   });
 });

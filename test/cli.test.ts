@@ -269,6 +269,19 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["canvas", "import", "manual.pdf", "levels"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/Added file-\w+ \(file "manual\.pdf"\)\nAdded file-\w+ \(folder "levels"\)$/) });
   });
 
+  test("omg multiplayer setup makes rooms the preview serves on this computer; omg multiplayer test exits 1 on a failure", async () => {
+    expect(omg("new", "duel").code).toBe(0);
+    const duel = path.join(home, "duel");
+    const inDuel = (...args: string[]) => run({ home, cwd: duel }, args);
+    expect(inDuel("multiplayer", "setup", "custom")).toMatchObject({ code: 2, stderr: expect.stringContaining("Write server/rules.js first") });
+    expect(inDuel("multiplayer", "setup", "arena", "--players", "3")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set up realtime rooms for 3 players (invite or public): the arena rules run on the game service.") });
+    const served = (await (await fetch(new URL("manifest.json", inDuel("preview").stdout.trim()))).json()) as { multiplayer: { serverUrl: string; deploymentId: string } };
+    expect(served.multiplayer).toMatchObject({ serverUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/), deploymentId: "local-arena-3p-v1" });
+    mkdirSync(path.join(duel, "server"));
+    writeFileSync(path.join(duel, "server/rules.test.js"), 'import { test } from "../ohmygame/testing.js";\ntest("fine", () => {});\ntest("broken", () => { throw new Error("no"); });\n');
+    expect(inDuel("multiplayer", "test")).toMatchObject({ code: 1, stderr: expect.stringContaining("server/rules.test.js: 1 passed, 1 failed.\nok - fine\nFAILED - broken: no") });
+  });
+
   test("omg templates lists the starts; omg new --template copies one with its library; its preview has the local game service", async () => {
     expect(omg("templates").stdout).toMatch(/^canvas +Canvas 2D \(default\) .+\nphaser +Phaser .+\nthree +Three\.js .+$/);
     const made = omg("new", "phaser-game", "--template", "phaser", "--json");

@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { access } from "node:fs/promises";
 import path from "node:path";
+import { isMultiplayerManifestConfig, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import type { GameService } from "@omg/game-server";
 
 const LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
@@ -17,13 +18,20 @@ export class LocalGameService {
 
   /** The service's address (http://127.0.0.1:<port>), starting it if needed. */
   async url(): Promise<string> {
-    if (!this.#starting) {
-      this.#starting = start().catch((cause: unknown) => {
-        this.#starting = undefined;
-        throw cause;
-      });
-    }
-    return (await this.#starting).url;
+    return (await this.#service()).url;
+  }
+
+  /** Registers a game's local deployment (again, after the engine restarted; the same one again does nothing). */
+  async register(config: MultiplayerManifestConfig): Promise<void> {
+    (await this.#service()).register(config);
+  }
+
+  #service(): Promise<GameService> {
+    this.#starting ??= start().catch((cause: unknown) => {
+      this.#starting = undefined;
+      throw cause;
+    });
+    return this.#starting;
   }
 
   async stop(): Promise<void> {
@@ -50,9 +58,10 @@ export async function hasSdk(root: string): Promise<boolean> {
 
 /**
  * The game's manifest.json as the preview serves it: `cloud` (saves, leaderboards) and `account` (sign-in) on the
- * local service, unless the game names another service. Undefined when it isn't a JSON object, to serve as it is.
+ * local service, unless the game names another service, and a local `multiplayer` deployment (`omg multiplayer
+ * setup`) at the service's address, registered with it. Undefined when it isn't a JSON object, to serve as it is.
  */
-export function previewManifest(text: string, service: string, gameId: string): string | undefined {
+export async function previewManifest(text: string, service: string, gameId: string, register: (config: MultiplayerManifestConfig) => Promise<void>): Promise<string | undefined> {
   let manifest: unknown;
   try {
     manifest = JSON.parse(text);
@@ -71,5 +80,14 @@ export function previewManifest(text: string, service: string, gameId: string): 
   };
   if (!elsewhere(fields.cloud)) fields.cloud = { serverUrl: `${service}/`, gameId };
   if (!elsewhere(fields.account)) fields.account = { issuer: service };
+  const multiplayer = fields.multiplayer as { serverUrl?: unknown } | undefined;
+  if (multiplayer !== undefined && !elsewhere(multiplayer)) {
+    const local = { ...multiplayer, serverUrl: service, gameId };
+    // An invalid one is served as it is, so init() says what's wrong with it.
+    if (isMultiplayerManifestConfig(local, { allowLocalhost: true })) {
+      await register(local);
+      fields.multiplayer = local;
+    }
+  }
   return `${JSON.stringify(fields, null, 2)}\n`;
 }

@@ -72,6 +72,21 @@ pixels. In the game's code:
 `omg play` prints what it returns after the last step ("Game state: ...").
 Keep it small, plain data and cheap to compute.
 
+## Online play, saves and leaderboards
+
+Never write a server or networking of your own for a game. OhMyGame's game
+SDK does it, on this computer while you preview and online once the game is
+shared, with the same code:
+
+- Players together in rooms: `omg multiplayer setup <rules>`. Rules are
+  `gomoku`, `stones`, `arena` or `roam` (built in); `custom`, the game's
+  own rules in `server/rules.js` (`.ts` if the game has a build step); or
+  `owner`, where each page runs its own player (casual, co-op, physics).
+  It includes `omg sdk setup`. Test custom rules with `omg multiplayer test`.
+- Saves, leaderboards and player sign-in only: `omg sdk setup`.
+
+Both print how to use them; the SDK's guide is `ohmygame/AGENT_GUIDE.md`.
+
 ## Long work, results and errors
 
 - Commands wait up to 45 seconds. If work takes longer, `omg` exits 5 and

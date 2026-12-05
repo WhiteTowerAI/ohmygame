@@ -20,7 +20,7 @@ const SDK_FILES = { "client.js": "@ohmygame/game-sdk/dist/browser/client.js", "A
 const exists = (file: string) => access(file).then(() => true, () => false);
 
 /** The installed package file `spec`, found as Node finds packages (in a package, beside the bundled engine). */
-async function packageFile(spec: string): Promise<string | undefined> {
+export async function packageFile(spec: string): Promise<string | undefined> {
   for (let folder = import.meta.dirname; ; folder = path.dirname(folder)) {
     const candidate = path.join(folder, "node_modules", spec);
     if (await exists(candidate)) return candidate;
@@ -29,7 +29,7 @@ async function packageFile(spec: string): Promise<string | undefined> {
 }
 
 /** Where the SDK goes: a game with a build script imports it from src/ and ships public/; a static game is its own folder. */
-async function places(root: string): Promise<{ sdk: string; manifest: string }> {
+export async function places(root: string): Promise<{ sdk: string; manifest: string }> {
   const built = (await gameContents(root)).build !== undefined;
   return built ? { sdk: path.join(root, "src", "ohmygame"), manifest: path.join(root, "public", "manifest.json") } : { sdk: path.join(root, "ohmygame"), manifest: path.join(root, "manifest.json") };
 }

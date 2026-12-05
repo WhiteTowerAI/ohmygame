@@ -11,7 +11,8 @@
 //     lib/omg/engine/plugins/    the plugins that come with Next, installed by name (`omg plugin add fal`)
 //     lib/omg/engine/web/        the web UI
 //     lib/omg/engine/node_modules/playwright-core/  as files: bundled, it reads its own files from the build machine
-//     lib/omg/engine/node_modules/@ohmygame/game-sdk/  the game SDK's browser client and guide, for `omg sdk setup`
+//     lib/omg/engine/node_modules/@ohmygame/game-sdk/  the game SDK's browser clients, rules modules and guide, for
+//                                                      `omg sdk setup` and `omg multiplayer`
 //     OhMyGame Next.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
 //
 // On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_*) sign and notarize it: scripts/sign.ts.
@@ -77,8 +78,10 @@ for (const template of readdirSync(path.join(engine, "templates"))) {
 }
 cpSync(path.join(repo, "apps/web/dist"), path.join(engine, "web"), { recursive: true });
 cpSync(realpathSync(path.join(repo, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"), { recursive: true, dereference: true });
-// The game SDK's browser client and guide, which `omg sdk setup` copies into games.
-for (const file of ["dist/browser/client.js", "AGENT_GUIDE.md", "package.json"]) {
+// The game SDK's browser client and guide, which `omg sdk setup` copies into games; the room client and what a game's
+// own rules import, which `omg multiplayer setup` copies and its rules checks and tests load.
+const RULES_SDK = ["define-game", "testing", "host", "rules", "multiplayer-protocol"].flatMap((name) => [`dist/${name}.js`, `dist/${name}.d.ts`]);
+for (const file of ["dist/browser/client.js", "dist/browser/multiplayer.js", ...RULES_SDK, "AGENT_GUIDE.md", "package.json"]) {
   mkdirSync(path.dirname(path.join(engine, "node_modules/@ohmygame/game-sdk", file)), { recursive: true });
   copyFileSync(realpathSync(path.join(repo, "packages/engine/node_modules/@ohmygame/game-sdk", file)), path.join(engine, "node_modules/@ohmygame/game-sdk", file));
 }

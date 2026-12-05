@@ -10,7 +10,8 @@ import { createMultiplayerServer, MemoryGameDataStore, type GameAdapter } from "
 
 /** The OhMyGame app's port, so a game set up there finds the service here too; another one when it's taken. */
 export const GAME_SERVICE_PORT = 43139;
-export { BUILT_IN_ADAPTER_IDS, type BuiltInAdapterId };
+export { BUILT_IN_ADAPTER_IDS, createBuiltInAdapters, type BuiltInAdapterId };
+export { describePlayerRange } from "./server/adapters.ts";
 export type { GameAdapter, MultiplayerManifestConfig };
 
 export interface GameService {
