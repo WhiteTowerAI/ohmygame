@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { canvasModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasBoardData, CanvasChangedEvent, EngineEvent } from "../packages/protocol/src/index.ts";
+import { zipFiles } from "../apps/web/src/zip.ts";
 
 let temp: string;
 let project: string;
@@ -195,7 +196,7 @@ test("tables: made from columns and rows, changed whole or in part, imported fro
 
 test("no canvas yet, an unknown board, and files it can't read", async () => {
   const empty = await board();
-  expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, issues: [] });
+  expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, files: {}, issues: [] });
   expect(empty.text).toContain("This project has no canvas yet.");
 
   seed();
@@ -346,13 +347,53 @@ test("canvas import puts files on a board: media as their nodes, Markdown as a d
   expect(moved.position).not.toEqual({ x: 120, y: 60 });
   await client.run("canvas_edit", { edits: [{ op: "remove", id: moved.id }] });
 
-  writeFileSync(path.join(outside, "level.pdf"), "%PDF");
-  expect(await client.run("canvas_import", { files: [path.join(outside, "hero.png"), path.join(outside, "level.pdf")] }).catch((cause: EngineCallError) => cause.body)).toMatchObject({
+  // A page's folder that isn't a ZIP after all: nothing comes in, and what was copied before it goes again.
+  const broken = path.join(temp, "home/uploads/9a9a.zip");
+  writeFileSync(broken, "not a zip");
+  expect(await client.run("canvas_import", { files: [path.join(outside, "hero.png"), broken], names: ["", "Levels/"] }).catch((cause: EngineCallError) => cause.body)).toMatchObject({
     code: "invalid_input",
-    message: "level.pdf isn't a picture, video, sound, 3D model, Markdown, text, CSV or TSV file.",
+    message: expect.stringContaining("Levels: The archive can't be unpacked"),
   });
   expect(readdirSync(path.join(project, ".ohmygame/media/imported")).sort()).toEqual(["hero-2.png", "hero-3.png", "hero.png", "robot.glb"]);
+  expect(readdirSync(path.join(project, ".ohmygame/media/files"))).toEqual([]);
   expect((await board()).data.board!.nodes).toHaveLength(4);
+});
+
+test("canvas import puts other files and folders on a board as file nodes, as the app keeps them", async () => {
+  const outside = path.join(temp, "dropped");
+  mkdirSync(path.join(outside, "Tiles/node_modules"), { recursive: true });
+  writeFileSync(path.join(outside, "level.pdf"), "%PDF-1.7");
+  writeFileSync(path.join(outside, "Tiles/grass.tsx"), "<tileset/>");
+  writeFileSync(path.join(outside, "Tiles/node_modules/skip.js"), "x");
+  mkdirSync(path.join(project, "maps"));
+  writeFileSync(path.join(project, "maps/one.tmx"), "<map/>");
+  // A folder a page packed as a ZIP, named with a trailing /.
+  mkdirSync(path.join(temp, "home/uploads"), { recursive: true });
+  const packed = path.join(temp, "home/uploads/77ab.zip");
+  const zipped = await zipFiles(Object.entries({ "sfx/boom.txt": "boom", "readme.txt": "hi" }).map(([name, text]) => ({ path: name, file: new File([text], name) })));
+  writeFileSync(packed, Buffer.from(await zipped.arrayBuffer()));
+
+  const imported = await client.run("canvas_import", { files: [path.join(outside, "level.pdf"), path.join(outside, "Tiles"), "maps/one.tmx", packed], names: ["", "", "", "Sounds/"] });
+  expect(imported.text).toMatch(/added 4 nodes\.\nAdded file-\w+ \(file "level\.pdf"\)\nAdded file-\w+ \(folder "Tiles"\)\nAdded file-\w+ \(file "one\.tmx"\)\nAdded file-\w+ \(folder "Sounds"\)$/);
+  const { data } = await board();
+  expect(data.board!.nodes.map((node) => node.data)).toEqual([
+    { path: ".ohmygame/media/files/level.pdf" },
+    { path: ".ohmygame/media/files/Tiles", directory: true },
+    { path: "maps/one.tmx" },
+    { path: ".ohmygame/media/files/Sounds", directory: true },
+  ]);
+  expect(readFileSync(path.join(project, ".ohmygame/media/files/Tiles/grass.tsx"), "utf8")).toBe("<tileset/>");
+  expect(existsSync(path.join(project, ".ohmygame/media/files/Tiles/node_modules"))).toBe(false);
+  expect(readFileSync(path.join(project, ".ohmygame/media/files/Sounds/sfx/boom.txt"), "utf8")).toBe("boom");
+  expect(existsSync(packed)).toBe(false);
+  // The page shows each one's size, or how much a folder holds.
+  expect(data.files).toEqual({ ".ohmygame/media/files/level.pdf": { bytes: 8 }, ".ohmygame/media/files/Tiles": { items: 1 }, "maps/one.tmx": { bytes: 6 }, ".ohmygame/media/files/Sounds": { items: 2 } });
+  // Again: beside the first, under a new name.
+  await client.run("canvas_import", { files: [path.join(outside, "level.pdf"), path.join(outside, "Tiles")] });
+  expect(readdirSync(path.join(project, ".ohmygame/media/files")).sort()).toEqual(["Sounds", "Tiles", "Tiles-2", "level-2.pdf", "level.pdf"]);
+  rmSync(path.join(project, "maps/one.tmx"));
+  expect((await board()).data.files["maps/one.tmx"]).toEqual({ missing: true });
+  expect((await client.run("canvas_read", {})).text).toMatch(/- file-\w+ file "Tiles": folder \.ohmygame\/media\/files\/Tiles/);
 });
 
 test("canvas read says what is on the canvas, for an agent to work on it", async () => {

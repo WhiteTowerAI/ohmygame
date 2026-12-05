@@ -256,6 +256,8 @@ export interface CanvasBoardData {
   documents: Record<string, { title: string; markdown?: string; truncated?: boolean }>;
   /** The board's table nodes' tables, by table id (canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
   tables: Record<string, CanvasTable>;
+  /** The board's file nodes' files and folders, by project path: a file's bytes, how many things a folder holds, or missing. */
+  files: Record<string, { bytes?: number; items?: number; missing?: true }>;
   /** Files that couldn't be read, said for a person. What could be read is still there. */
   issues: string[];
 }

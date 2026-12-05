@@ -3,7 +3,7 @@
 // gives a frontend one board whole, and `canvas.changed` says when the files changed, whoever changed them.
 // Running nodes is `canvas gen`, in the generate module.
 import { watch, type FSWatcher } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { cp, copyFile, lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
@@ -15,6 +15,7 @@ import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { UPLOADS } from "../server.ts";
+import { unzip } from "../zip.ts";
 
 const SETTLE_MS = 100;
 const MAX_WATCHED = 20;
@@ -49,7 +50,7 @@ const MAX_DOCUMENT = 200_000;
 /** Reads a project's canvas as OhMyGame wrote it; what can't be read goes into `issues`. */
 export async function readCanvas(root: string, boardId?: string): Promise<CanvasBoardData> {
   const issues: string[] = [];
-  const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, issues };
+  const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, files: {}, issues };
   const index = await readJson(path.join(root, "canvas/index.json"));
   if (index === undefined) {
     if (boardId) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
@@ -118,6 +119,16 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
     const markdown = await readFile(path.join(root, "canvas/documents", `${id}.md`), "utf8").catch(() => undefined);
     data.documents[id] = { title: titles.get(id) || id, ...(markdown === undefined ? {} : markdown.length > MAX_DOCUMENT ? { markdown: `${markdown.slice(0, MAX_DOCUMENT)}\n\n…`, truncated: true } : { markdown }) };
   }
+  // What the board's file nodes show: a file's size, a folder's count of files, or that it's gone.
+  for (const node of data.board.nodes) {
+    const file = node.type === "file" ? node.data.path : undefined;
+    if (typeof file !== "string" || file in data.files) continue;
+    const full = path.resolve(root, file);
+    const relative = path.relative(root, full);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+    const info = await stat(full).catch(() => undefined);
+    data.files[file] = !info ? { missing: true } : info.isDirectory() ? { items: (await readdir(full).catch(() => [] as string[])).filter((name) => !SKIP_IN_FOLDERS.has(name)).length } : { bytes: info.size };
+  }
   // The tables the board's table nodes show (canvas/tables/<id>.json).
   for (const node of data.board.nodes) {
     const id = node.type === "table" ? node.data.tableId : undefined;
@@ -178,7 +189,7 @@ function gist(node: Json): string {
   if (node.type === "text") return excerpt(String(data.text || data.instruction || ""));
   if (node.type === "group") return `group "${String(data.name)}"`;
   if (node.type === "asset") return `${String(data.mediaType)} asset`;
-  if (node.type === "file") return String(data.path);
+  if (node.type === "file") return `${data.directory ? "folder" : "file"} ${String(data.path)}`;
   if (node.type === "document") return `document ${String(data.documentId)}`;
   if (node.type === "table") return `table ${String(data.tableId)}`;
   if (node.type === "plugin") return String(data.node);
@@ -256,6 +267,11 @@ const MEDIA_TYPES: Record<string, string> = { ".png": "image", ".jpg": "image", 
 
 /** Where files put on the canvas are kept in the project, beside the generated ones. */
 const IMPORTED = ".ohmygame/media/imported";
+/** Files that aren't media, documents or tables, and folders, as the app keeps them: file nodes show them. */
+const IMPORTED_FILES = ".ohmygame/media/files";
+const MAX_FOLDER_FILES = 1000;
+/** Never copied with a folder: dependencies, version control, the file browser's own files. */
+const SKIP_IN_FOLDERS = new Set(["node_modules", ".git", ".DS_Store", "__MACOSX", "Thumbs.db"]);
 const MAX_IMPORT = 50;
 const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 1024 * 1024;
@@ -267,13 +283,32 @@ const IMPORT_TYPES: Record<string, string> = { image: "image", video: "video", a
 const IMPORT_STEP = { x: 400, y: 480 };
 
 /** `name` in `folder`, or `name-2`, `name-3`… when it is taken. */
-async function freeName(folder: string, name: string): Promise<string> {
-  const extension = path.extname(name);
+async function freeName(folder: string, name: string, directory = false): Promise<string> {
+  const extension = directory ? "" : path.extname(name);
   const stem = name.slice(0, name.length - extension.length).replace(/[\\/]/g, "-") || "file";
   for (let count = 1; ; count++) {
     const candidate = path.join(folder, `${stem}${count === 1 ? "" : `-${count}`}${extension}`);
     if (!(await lstat(candidate).catch(() => undefined))) return candidate;
   }
+}
+
+/** How many files a folder holds and their bytes, leaving out what a folder is never copied with. */
+async function folderSize(folder: string): Promise<{ files: number; bytes: number }> {
+  let files = 0;
+  let bytes = 0;
+  const walk = async (at: string) => {
+    for (const entry of await readdir(at, { withFileTypes: true })) {
+      if (SKIP_IN_FOLDERS.has(entry.name)) continue;
+      if (entry.isDirectory()) await walk(path.join(at, entry.name));
+      else if (entry.isFile()) {
+        files++;
+        bytes += (await stat(path.join(at, entry.name))).size;
+      }
+      if (files > MAX_FOLDER_FILES) return;
+    }
+  };
+  await walk(folder);
+  return { files, bytes };
 }
 
 /** Watches projects' canvas files and says when they changed, a little after they settle. */
@@ -403,14 +438,14 @@ export function canvasModule(): EngineModule {
       defineEntry({
         name: "canvas_import",
         command: ["canvas", "import"],
-        summary: "Put files on a canvas board: pictures, videos, sounds and 3D models as their nodes, Markdown and text as documents, CSV and TSV as tables",
-        description: `Copies each file into the project's ${IMPORTED}/ (one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node, a .csv or .tsv a table (its first row the column titles). Running such a node later makes a new version of it. All the files come in, or none.`,
+        summary: "Put files on a canvas board: pictures, videos, sounds and 3D models as their nodes, Markdown and text as documents, CSV and TSV as tables, anything else and folders as file nodes",
+        description: `Copies each file into the project's ${IMPORTED}/ (one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node, a .csv or .tsv a table (its first row the column titles), any other file or a folder a file node (copied into .ohmygame/media/files/ unless it is in the project already). Running such a node later makes a new version of it. All the files come in, or none.`,
         risk: "write",
         scope: "project",
         positional: ["files"],
         input: Type.Object({
           files: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: MAX_IMPORT, description: "The files" }),
-          names: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), { maxItems: MAX_IMPORT, description: "The files' own names, in the same order, for files a page uploaded (\"\" for the others)" })),
+          names: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), { maxItems: MAX_IMPORT, description: "The files' own names, in the same order, for files a page uploaded (\"\" for the others); a name ending in / is a folder the page packed as a ZIP" })),
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board; the first when left out" })),
           x: Type.Optional(Type.Number({ description: "Where the first node goes on the board" })),
           y: Type.Optional(Type.Number()),
@@ -426,13 +461,21 @@ export function canvasModule(): EngineModule {
               const uploaded = path.dirname(source) === uploads;
               const name = path.basename(uploaded ? input.names?.[index] || source : source);
               const info = await stat(source).catch(() => undefined);
+              // A page's folder comes packed, its name ending in /.
+              const packed = uploaded && (input.names?.[index] ?? "").endsWith("/");
+              if (info?.isDirectory() && !uploaded) {
+                const { files, bytes } = await folderSize(source);
+                if (files > MAX_FOLDER_FILES) throw new EngineError("invalid_input", `${name} has more than ${MAX_FOLDER_FILES} files; put fewer on the canvas at once.`);
+                if (bytes > MAX_IMPORT_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_IMPORT_BYTES / 1024 ** 2} MB.`);
+                return { source, uploaded, name, type: "folder", packed: false };
+              }
               if (!info?.isFile()) throw new EngineError("invalid_input", `There is no file ${uploaded ? name : given}.`);
+              if (packed) return { source, uploaded, name: name.replace(/\/+$/, "") || "folder", type: "folder", packed: true };
               const extension = path.extname(name).toLowerCase();
-              const type = IMPORT_TYPES[MEDIA_TYPES[extension] ?? ""] ?? (TEXT_FILES.has(extension) ? "document" : TABLE_FILES[extension] ? "table" : undefined);
-              if (!type) throw new EngineError("invalid_input", `${name} isn't a picture, video, sound, 3D model, Markdown, text, CSV or TSV file.`);
+              const type = IMPORT_TYPES[MEDIA_TYPES[extension] ?? ""] ?? (TEXT_FILES.has(extension) ? "document" : TABLE_FILES[extension] ? "table" : "file");
               if ((type === "document" || type === "table") && info.size > MAX_DOCUMENT_BYTES) throw new EngineError("invalid_input", `${name} is larger than 1 MB, too large for a ${type}.`);
               if (info.size > MAX_IMPORT_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_IMPORT_BYTES / 1024 ** 2} MB.`);
-              return { source, uploaded, name, type };
+              return { source, uploaded, name, type, packed: false };
             }),
           );
           const placed = (index: number) =>
@@ -460,6 +503,22 @@ export function canvasModule(): EngineModule {
                 }
                 const inside = path.relative(root, file.source);
                 let relative = !file.uploaded && !inside.startsWith("..") && !path.isAbsolute(inside) ? inside : undefined;
+                if (file.type === "file" || file.type === "folder") {
+                  if (!relative || !inside) {
+                    const target = await freeName(path.join(root, IMPORTED_FILES), file.name, file.type === "folder");
+                    await mkdir(path.dirname(target), { recursive: true });
+                    copied.push(target);
+                    if (file.packed)
+                      await unzip(await readFile(file.source), target, { maxFiles: MAX_FOLDER_FILES, maxBytes: MAX_IMPORT_BYTES }).catch((cause: Error) => {
+                        throw new EngineError("invalid_input", `${file.name}: ${cause.message}`);
+                      });
+                    else if (file.type === "folder") await cp(file.source, target, { recursive: true, filter: (from) => !SKIP_IN_FOLDERS.has(path.basename(from)) });
+                    else await copyFile(file.source, target);
+                    relative = path.relative(root, target);
+                  }
+                  edits.push({ op: "add", type: "file", path: relative.split(path.sep).join("/"), title: file.name, ...(file.type === "folder" ? { data: { directory: true } } : {}), ...placed(index) } as Edit);
+                  continue;
+                }
                 if (!relative) {
                   const target = await freeName(path.join(root, IMPORTED), file.name);
                   await mkdir(path.dirname(target), { recursive: true });
@@ -492,7 +551,7 @@ export function canvasModule(): EngineModule {
               data: { board: boardId, added },
             };
           } catch (cause) {
-            for (const file of copied) await rm(file, { force: true });
+            for (const file of copied) await rm(file, { recursive: true, force: true });
             throw cause;
           }
         },

@@ -1342,3 +1342,37 @@ button.project-name > svg {
 .canvas-group .react-flow__resize-control {
   pointer-events: auto;
 }
+
+/* A file node: OhMyGame's empty media stage holding the file's path, size and a way to it. */
+.canvas-file-node .canvas-media-empty {
+  max-width: 100%;
+  padding: 0 16px;
+}
+
+.canvas-file-path {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+
+.canvas-file-reveal {
+  padding: 3px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.canvas-file-reveal:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.canvas-file-error {
+  color: var(--color-danger);
+}

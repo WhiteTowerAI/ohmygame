@@ -523,6 +523,30 @@ try {
   await page.click("[role=tab]:has-text('Game')");
   step("Canvas: a dropped Markdown file becomes a document where it was dropped, Upload adds a picture, and Undo takes it off");
 
+  // Any other file is a file node: its name, kind, size and a way to it in the file browser.
+  await page.click("[role=tab]:has-text('Canvas')");
+  await page.click(".canvas-toolbar button[aria-label=Add]");
+  const pdfChooser = page.waitForEvent("filechooser");
+  await page.click("[role=menuitem]:has-text('Upload')");
+  writeFileSync(path.join(work, "manual.pdf"), "%PDF-1.7 manual");
+  await (await pdfChooser).setFiles(path.join(work, "manual.pdf"));
+  const fileNode = page.locator(".react-flow__node-file:has-text('manual.pdf')");
+  await fileNode.locator("text=15 B").waitFor();
+  await fileNode.locator("small:text-is('PDF')").waitFor();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `canvas-file-${scheme}.png`) });
+  }
+  await fileNode.locator(`button:has-text('${process.platform === "darwin" ? "Show in Finder" : "Show in folder"}')`).click();
+  for (let wait = 0; !existsSync(path.join(work, "revealed.txt")) && wait < 50; wait++) await page.waitForTimeout(100);
+  if (!readFileSync(path.join(work, "revealed.txt"), "utf8").includes(".ohmygame/media/files/manual.pdf")) throw new Error("Show in Finder didn't show the file node's file");
+  rmSync(path.join(work, "revealed.txt"));
+  await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
+  await fileNode.waitFor({ state: "detached" });
+  await page.click("[role=tab]:has-text('Game')");
+  step("Canvas: another kind of file becomes a file node with its kind and size, and Show in Finder shows it");
+
   // A sound beside the generated pictures, so there are kinds to pick between.
   writeFileSync(path.join(work, "second/jump.wav"), "RIFF");
   await page.click("[aria-label='Add panel']");

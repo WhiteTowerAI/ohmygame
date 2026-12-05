@@ -248,6 +248,11 @@ describe("with the engine", () => {
     const table = run({ home, cwd: game }, ["canvas", "import", "waves.csv"]);
     const tableNode = /Added (table-\w+) \(table "waves\.csv"\)/.exec(table.stdout)![1]!;
     expect(run({ home, cwd: game }, ["canvas", "read", "--nodes", tableNode]).stdout).toContain("  2 columns × 2 rows:\n  Wave\tRocks\n  1\t5\n  2\t9");
+    // Any other file, and a folder, as file nodes.
+    mkdirSync(path.join(game, "levels"));
+    writeFileSync(path.join(game, "levels", "one.tmx"), "<map/>");
+    writeFileSync(path.join(game, "manual.pdf"), "%PDF");
+    expect(run({ home, cwd: game }, ["canvas", "import", "manual.pdf", "levels"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/Added file-\w+ \(file "manual\.pdf"\)\nAdded file-\w+ \(folder "levels"\)$/) });
   });
 
   test("omg templates lists the starts; omg new --template copies one with its library", () => {

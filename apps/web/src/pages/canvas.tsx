@@ -25,15 +25,17 @@ import {
   useViewport,
 } from "@xyflow/react";
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, onEvents, upload, useNow } from "../engine.ts";
+import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Pencil, Play, Plus, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Package, Pencil, Play, Plus, Trash2, Type, Undo2, Upload } from "../icons.ts";
 import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
+import { filesInEntry } from "../pick.ts";
+import { zipFiles } from "../zip.ts";
 import { ModelView, viewable } from "./model-view.tsx";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
-type Shown = Node<{ node: CanvasNode; file?: string; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable }>;
+type Shown = Node<{ node: CanvasNode; file?: string; stats?: CanvasBoardData["files"][string]; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable }>;
 
 /** The board's actions, for nodes to reach without passing them through React Flow's data. */
 const Actions = createContext<{
@@ -85,12 +87,14 @@ function lines(board: CanvasBoardData["board"]): { id: string; source: string; t
 /** Node types by the kind `models` and `gen` know them as. */
 const GEN_MEDIA: Record<string, string> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
 
-/** What `canvas import` takes: pictures, videos, sounds, 3D models, Markdown, text, CSV and TSV. */
-const IMPORT_ACCEPT = ".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a,.glb,.gltf,.fbx,.obj,.md,.markdown,.txt,.csv,.tsv";
+const IS_MAC = /Mac/.test(navigator.platform);
+/** What a drop brings: files, and folders as entries to read. */
+type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry };
+const sizeOf = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
 
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
 const WIDTH = 240;
-const kind = (type: string) => (MEDIA.has(type) ? "media" : type === "text" || type === "group" || type === "document" || type === "table" ? type : "other");
+const kind = (type: string) => (MEDIA.has(type) ? "media" : type === "text" || type === "group" || type === "document" || type === "table" || type === "file" ? type : "other");
 /** Sizes of the nodes people size, when the board doesn't say (the engine's RESIZABLE). */
 const SIZED: Record<string, { width: number; height: number }> = { text: { width: WIDTH, height: 120 }, group: { width: 480, height: 320 }, document: { width: 320, height: 360 }, table: { width: 640, height: 360 } };
 
@@ -109,7 +113,7 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
       ...(SIZED[node.type] ? { style: { width: node.width ?? SIZED[node.type]!.width, height: node.height ?? SIZED[node.type]!.height } } : {}),
       selected: old?.selected ?? false,
       dragging: old?.dragging ?? false,
-      data: { node, ...(asset ? { file: fileUrl(root, asset.path) } : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}) },
+      data: { node, ...(asset ? { file: fileUrl(root, asset.path) } : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}), ...(typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}) },
     };
   });
 }
@@ -286,15 +290,16 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
   const [importing, setImporting] = useState(false);
   const [dropping, setDropping] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
-  const importFiles = async (files: File[], at?: { x: number; y: number }) => {
+  const importFiles = async (files: Dropped[], at?: { x: number; y: number }) => {
     if (!files.length || importing) return;
     const box = surface.current?.getBoundingClientRect();
     const where = at ?? flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
     setImporting(true);
     setFailed(undefined);
     try {
-      const paths = await Promise.all(files.map((file) => upload(file, file.name)));
-      const result = await client.run("canvas_import", { files: paths, names: files.map((file) => file.name), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
+      // A folder goes packed as a ZIP, its name ending in / (canvas import unpacks it).
+      const paths = await Promise.all(files.map(async (file) => (file instanceof File ? upload(file, file.name) : upload(await zipFiles(await filesInEntry(file.entry)), `${file.folder}.zip`))));
+      const result = await client.run("canvas_import", { files: paths, names: files.map((file) => (file instanceof File ? file.name : `${file.folder}/`)), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
       const added = (result.data as { board: string; added: string[] }).added;
       if (!current) setBoardId((result.data as { board: string }).board);
       history.current.push(added.map((id) => ({ op: "remove", id })));
@@ -342,7 +347,14 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
           if (!carriesFiles(event)) return;
           event.preventDefault();
           setDropping(false);
-          void importFiles([...event.dataTransfer.files], flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+          // Folders are read through their entries, which only last as long as the drop event.
+          const dropped = [...event.dataTransfer.items].flatMap((item): Dropped[] => {
+            const entry = item.webkitGetAsEntry?.();
+            if (entry?.isDirectory) return [{ folder: entry.name, entry: entry as FileSystemDirectoryEntry }];
+            const file = item.getAsFile();
+            return file ? [file] : [];
+          });
+          void importFiles(dropped, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
         }}
       >
         <ReactFlow<Shown, Edge>
@@ -461,7 +473,6 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
           className="visually-hidden"
           type="file"
           multiple
-          accept={IMPORT_ACCEPT}
           tabIndex={-1}
           aria-hidden="true"
           onChange={(event) => {
@@ -1104,7 +1115,58 @@ const GroupNode = memo(function GroupNode({ data: { node }, selected }: NodeProp
   );
 });
 
-/** Tables, files, plugin nodes: shown, not edited here yet. */
+/**
+ * A file or folder in the project that isn't media, a document or a table, as OhMyGame's file node: its name and
+ * kind, where it is and how big; this computer's page can show it in the file browser.
+ */
+const FileNode = memo(function FileNode({ data: { node, stats }, selected }: NodeProps<Shown>) {
+  const { root, readOnly } = useContext(Actions);
+  const filePath = typeof node.data.path === "string" ? node.data.path : "";
+  const folder = node.data.directory === true;
+  const name = filePath.split("/").at(-1) || t(folder ? "canvas.folder" : "canvas.file");
+  const extension = folder ? "" : /\.([^./]+)$/.exec(name)?.[1]?.toUpperCase();
+  const Icon = folder ? Folder : Package;
+  const [failed, setFailed] = useState<string>();
+  const reveal = async () => {
+    setFailed(undefined);
+    try {
+      await projectClient(root).run("project_reveal", { file: filePath });
+    } catch (cause) {
+      setFailed(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+  return (
+    <div className={`canvas-node canvas-media-node canvas-file-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": "300px", "--canvas-media-height": "150px" } as CSSProperties}>
+      <header className="canvas-media-node-label canvas-node-label is-code">
+        <Icon size={14} aria-hidden="true" />
+        <span title={name}>{name}</span>
+        {folder ? <small>{t("canvas.folder")}</small> : extension ? <small>{extension}</small> : null}
+      </header>
+      <div className="canvas-media-stage">
+        <div className="canvas-media-empty">
+          <Icon size={30} />
+          <span className="canvas-file-path" title={filePath}>
+            {filePath}
+          </span>
+          <span>{stats?.missing ? t("canvas.fileMissing") : stats?.bytes !== undefined ? sizeOf(stats.bytes) : stats?.items !== undefined ? t("canvas.folderItems", { count: stats.items }) : ""}</span>
+          {!readOnly && isLocal() && !stats?.missing && (
+            <button className="canvas-file-reveal nodrag" type="button" onClick={() => void reveal()}>
+              {IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder")}
+            </button>
+          )}
+          {failed && (
+            <span className="canvas-file-error" role="alert">
+              {failed}
+            </span>
+          )}
+        </div>
+      </div>
+      {handles}
+    </div>
+  );
+});
+
+/** Plugin nodes: shown, not run here yet. */
 const OtherNode = memo(function OtherNode({ data: { node }, selected }: NodeProps<Shown>) {
   const title = node.title || (typeof node.data.path === "string" ? node.data.path : t("canvas.untitled"));
   return (
@@ -1120,4 +1182,4 @@ const OtherNode = memo(function OtherNode({ data: { node }, selected }: NodeProp
   );
 });
 
-const NODE_TYPES = { media: MediaNode, text: TextNode, document: DocumentNode, table: TableNode, group: GroupNode, other: OtherNode };
+const NODE_TYPES = { media: MediaNode, text: TextNode, document: DocumentNode, table: TableNode, file: FileNode, group: GroupNode, other: OtherNode };
