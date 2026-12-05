@@ -37,6 +37,9 @@ const AGENTS = [
     // Plan mode: its permission mode for the turn; ExitPlanMode's call is the plan, and refused.
     planned: "Claude Code: Told: The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.",
     working: "acceptEdits",
+    // Effort: every model's levels as Claude Code lists them; with none set it thinks at its own (no --effort).
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    ownEffort: "its own",
     // AskUserQuestion: ids are the questions' places; every one takes the person's own words; answers by the question.
     questions: {
       ids: ["0", "1"],
@@ -94,6 +97,9 @@ const AGENTS = [
     // Plan mode: its collaboration mode, said with the thread's model while it changes; the plan is an item of its own.
     planned: "Codex: Planned.",
     working: "default",
+    // Effort: model/list's levels; the thread's own is what thread/start said (the person's config), set back when cleared.
+    efforts: ["low", "medium", "high", "xhigh"],
+    ownEffort: "high",
     // requestUserInput: its ids; its own words where isOther says, or there are no options; answers by id.
     questions: {
       ids: ["style", "name"],
@@ -459,6 +465,22 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
   });
 
+  test("an effort level is kept for later messages; another model starts at its own, and default goes back to it", async () => {
+    const { models } = (await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] };
+    expect(models.map((model) => model.efforts)).toEqual(agent.models.map(() => agent.efforts));
+    expect(texts((await send("what effort")).items).at(-1)).toBe(`agent:Effort: ${agent.ownEffort}`);
+    const set = (await client.run("chat_send", { text: "what effort", effort: "low" })).data as Turn;
+    expect([texts(set.items).at(-1), set.chat.effort]).toEqual(["agent:Effort: low", "low"]);
+    expect(texts((await send("what effort now")).items).at(-1)).toBe("agent:Effort: low");
+    // A level the model doesn't have is refused before it goes.
+    expect(await failure(client.run("chat_send", { text: "what effort", effort: "turbo" }))).toMatchObject({ code: "invalid_input", message: expect.stringContaining(`thinks at ${agent.efforts.join(", ")}, or "default"; not turbo.`) });
+    const moved = (await client.run("chat_send", { text: "what effort", model: agent.models[1] })).data as Turn;
+    expect([texts(moved.items).at(-1), moved.chat.effort]).toEqual([`agent:Effort: ${agent.ownEffort}`, undefined]);
+    await client.run("chat_send", { text: "what effort", effort: "medium" });
+    const back = (await client.run("chat_send", { text: "what effort", effort: "default" })).data as Turn;
+    expect([texts(back.items).at(-1), back.chat.effort]).toEqual([`agent:Effort: ${agent.ownEffort}`, undefined]);
+  });
+
   test("its questions with choices become a card; the answers or a skip go back to it", async () => {
     const asked = await sendAndAsk("choose a style", "questions");
     const card = asked.question as ChatItem & { kind: "questions" };
@@ -623,7 +645,8 @@ describe("Pi", () => {
     // Pi's settings are the engine's: its models file names the key's variable, never the key.
     const settings = path.join(temp, "home/pi");
     mkdirSync(settings, { recursive: true });
-    const models = [{ id: "fake-1", name: "Fake One" }, { id: "fake-2", name: "Fake Two" }].map((each) => ({ ...each, input: ["text", "image"] }));
+    // Fake Two thinks, at the levels Pi offers a model that names no others.
+    const models = [{ id: "fake-1", name: "Fake One" }, { id: "fake-2", name: "Fake Two", reasoning: true }].map((each) => ({ ...each, input: ["text", "image"] }));
     writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: model.url, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models } } }));
     writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1" }));
     model.requests.length = 0;
@@ -639,7 +662,7 @@ describe("Pi", () => {
     const { models } = (await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] };
     expect(models).toEqual([
       { id: "fake/fake-1", title: "Fake One", description: "fake", default: true },
-      { id: "fake/fake-2", title: "Fake Two", description: "fake" },
+      { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"] },
     ]);
     // The page offers to send a message into a turn only for agents that take one.
     expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "Pi", installed: true, default: true, steers: true }]);
@@ -651,6 +674,12 @@ describe("Pi", () => {
     // The key came from the engine's environment, not from a file.
     expect(model.requests.map((request) => request.key)).toEqual(["Bearer test-key", "Bearer test-key"]);
     expect(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).not.toContain("test-key");
+    // Its thinking level: set for the turn and kept; default puts back Pi's own (its settings', else medium).
+    const efforts = () => model.requests.slice(-3).map((request) => [request.model, request.effort]);
+    await client.run("chat_send", { text: "think hard", model: "fake/fake-2", effort: "high" });
+    await send("and again");
+    await client.run("chat_send", { text: "as before", effort: "default" });
+    expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-2", "medium"]]);
 
     const file = path.join(temp, "shot.png");
     writeFileSync(file, Buffer.from(PNG_1PX, "base64"));

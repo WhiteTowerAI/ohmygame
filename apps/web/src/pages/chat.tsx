@@ -65,8 +65,11 @@ export function useChat(client: EngineClient, root: string) {
   /** The chat shown; undefined while writing the first message of a new one. */
   const [current, setCurrent] = useState<string>();
   const [newAgent, setNewAgent] = useState<string>();
-  /** The model picked for the next message: a new chat's, or a change to the shown chat's. Undefined: as it is. */
-  const [picked, setPicked] = useState<{ chat?: string; model: string }>();
+  /**
+   * The model and effort picked for the next message: a new chat's, or a change to the shown chat's. Undefined: as
+   * it is; effort "default": the agent's own.
+   */
+  const [picked, setPicked] = useState<{ chat?: string; model?: string; effort?: string }>();
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>({});
   const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
   const [items, setItems] = useState<ChatItem[]>([]);
@@ -183,7 +186,10 @@ export function useChat(client: EngineClient, root: string) {
   const chat = chats?.find((candidate) => candidate.id === current);
   const agent = chat?.agent ?? newAgent ?? ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
-  const model = picked && picked.chat === current ? picked.model : chat?.model;
+  const mine = picked && picked.chat === current ? picked : undefined;
+  const model = mine?.model ?? chat?.model;
+  // Another model starts at its own effort, as the engine does it.
+  const effort = mine?.effort !== undefined ? (mine.effort === "default" ? undefined : mine.effort) : mine?.model && mine.model !== chat?.model ? undefined : chat?.effort;
 
   // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while.
   const loadModels = useCallback(() => {
@@ -223,9 +229,10 @@ export function useChat(client: EngineClient, root: string) {
       const id = await ensureChat();
       // A model changed in the menu goes with the message; the chat keeps it for the next ones.
       const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
+      const level = mine?.effort;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
-      if (change) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, model: change } : candidate)));
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
+      if (change || level) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }) } : candidate)));
       setPicked(undefined);
     } catch (cause) {
       fail(cause);
@@ -261,6 +268,9 @@ export function useChat(client: EngineClient, root: string) {
     commands: agent ? commands[agent] : undefined,
     loadCommands,
     chooseModel: (id: string) => setPicked({ chat: current, model: id }),
+    /** How hard the model thinks: one of its `efforts`, or "default" for the agent's own. */
+    effort,
+    chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.model ? { model: mine.model } : {}), effort: level }),
     items,
     status,
     failed,
@@ -1802,6 +1812,17 @@ function ModelSelector({ state }: { state: ChatState }) {
         onSelect: () => state.chooseModel(option.id),
       })),
     );
+  // How hard it thinks, for a model that offers a choice: kept for the chat's later messages, as its model is.
+  if (current?.efforts) {
+    const own = current.defaultEffort ? t("effort.defaultIs", { level: effortLabel(current.defaultEffort) }) : t("effort.default");
+    items.push(
+      "separator",
+      { heading: t("effort.title") },
+      { label: own, checked: !state.effort, radio: true, onSelect: () => state.chooseEffort("default") },
+      ...current.efforts.map((level) => ({ label: effortLabel(level), checked: state.effort === level, radio: true, onSelect: () => state.chooseEffort(level) })),
+    );
+  }
+  const level = current?.efforts && state.effort ? effortLabel(state.effort) : undefined;
   return (
     <div className="model-selector">
       <DropdownMenu
@@ -1820,12 +1841,20 @@ function ModelSelector({ state }: { state: ChatState }) {
             title={state.chat ? undefined : state.agentTitle}
           >
             <span className="model-selector-name">{name}</span>
+            {level ? <span className="model-selector-reasoning-value">{level}</span> : null}
             <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
           </button>
         )}
       />
     </div>
   );
+}
+
+const EFFORT_LABELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+
+/** An effort level in the page's language; one it doesn't know, as the agent says it. */
+function effortLabel(level: string): string {
+  return EFFORT_LABELS.has(level) ? t(`effort.${level}`) : level;
 }
 
 /** Items in order; tool calls in a row become one group. */

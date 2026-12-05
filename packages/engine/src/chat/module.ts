@@ -62,6 +62,8 @@ interface Outgoing {
   text: string;
   images?: string[];
   model?: string;
+  /** An effort level for this turn and later ones; "default" for the agent's own. */
+  effort?: string;
   context?: string;
   canvas?: { name: string; selected: number };
   elements?: string[];
@@ -372,6 +374,13 @@ export class Chats {
       if (chat.agent && !chat.turn && !this.#drivers[chat.meta.agent]?.providerKeys && isOwnModel(message.model) !== isOwnModel(chat.meta.model)) this.#letGo(chat);
       chat.meta.model = message.model;
       appendMeta(chat.project, chat.meta.id, { model: message.model });
+      // Another model has levels of its own: it starts at its own unless the message says one.
+      if (chat.meta.effort && message.effort === undefined) message = { ...message, effort: "default" };
+    }
+    const effort = message.effort === "default" ? null : message.effort;
+    if (effort !== undefined && effort !== (chat.meta.effort ?? null)) {
+      chat.meta.effort = effort;
+      appendMeta(chat.project, chat.meta.id, { effort });
     }
     if (!chat.meta.title) {
       chat.meta.title = oneLine(text, TITLE_LENGTH);
@@ -427,7 +436,7 @@ export class Chats {
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     if (signal.aborted) this.stop(chat);
-    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(message.plan ? { plan: true } : {}) });
+    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
     let result: TurnResult;
     try {
       result = await finished;
@@ -709,6 +718,7 @@ export class Chats {
       title: oneLine(`${chat.meta.title || "Chat"} (branch)`, TITLE_LENGTH + 9),
       createdAt: now(),
       ...(chat.meta.model ? { model: chat.meta.model } : {}),
+      ...(chat.meta.effort ? { effort: chat.meta.effort } : {}),
       ...from,
     });
     // Numbered again from 1: a chat numbers what it adds after what it has.
@@ -1122,8 +1132,8 @@ function queuedOf({ id, text, images, at }: ChatQueued): ChatQueued {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, title, createdAt, archived } = meta;
-  return { id, project, agent, ...(model ? { model } : {}), title, createdAt, updatedAt, status: "off", ...(archived ? { archivedAt: archived } : {}) };
+  const { id, agent, model, effort, title, createdAt, archived } = meta;
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(archived ? { archivedAt: archived } : {}) };
 }
 
 /** An element picked in the game preview, as the preview's bridge describes it (OhMyGame's preview pick). */
@@ -1435,7 +1445,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         name: "chat_models",
         command: ["chat", "models"],
         summary: "List the models a chat's agent offers",
-        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`.",
+        description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, and one of its effort levels to `omg chat send --effort`.",
         risk: "read",
         scope: "global",
         experimental: true,
@@ -1449,7 +1459,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             if (cause instanceof EngineError) throw cause;
             throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
           }
-          const text = models.length ? models.map((model) => `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}`).join("\n") : `${titleOf(agent)} lists no models.`;
+          const text = models.length ? models.map((model) => `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}${model.efforts ? ` · effort ${model.efforts.map((level) => (level === model.defaultEffort ? `${level} (default)` : level)).join(", ")}` : ""}`).join("\n") : `${titleOf(agent)} lists no models.`;
           return { text, data: { agent, models } };
         },
       }),
@@ -1511,18 +1521,26 @@ export function chatModule(options: ChatOptions): EngineModule {
           elements: Type.Optional(Type.Array(PickedElement, { maxItems: MAX_ELEMENTS, description: "Elements the person picked in the game preview, which the message is about" })),
           skill: Type.Optional(Type.Boolean({ description: "Save what the chat worked out as a Skill in the project's .agents/skills; the reply lists the Skills written" })),
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
+          effort: Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
           const found = input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat);
-          const planner = found?.meta.agent ?? input.agent ?? chats.defaultAgent;
-          if (input.plan && !(planner && options.drivers[planner]?.plans)) throw new EngineError("invalid_input", `${planner ? titleOf(planner) : "This agent"} has no plan mode; Claude Code and Codex do.`);
+          const named = found?.meta.agent ?? input.agent ?? chats.defaultAgent;
+          if (input.plan && !(named && options.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
+          if (named && input.effort && input.effort !== "default") {
+            // Checked against the model's own levels when the agent lists them; when it can't, the agent itself says.
+            const model = input.model ?? found?.meta.model;
+            const offered = (await Promise.resolve(named).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
+            if (offered && !offered.efforts?.includes(input.effort))
+              throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
+          }
           const chat = found ?? chats.start(root, input.agent, "", input.model);
           const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
           const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
           const picked = input.elements?.length ? elementContext(input.elements) : undefined;
           const context = (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL : "");
-          const outgoing: Outgoing = { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.plan ? { plan: true } : {}) };
+          const outgoing: Outgoing = { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.plan ? { plan: true } : {}) };
           const turn = await chats.send(chat, outgoing, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));

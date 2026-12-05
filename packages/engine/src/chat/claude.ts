@@ -12,7 +12,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -174,7 +174,13 @@ async function listModels(program: string, first: string[], start: Omit<StartOpt
   const listed: Message[] = (await initialize(program, first, start)).models ?? [];
   return listed
     .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
-    .map((model) => ({ id: model.value, title: model.displayName, ...(typeof model.description === "string" ? { description: model.description } : {}), ...(model.value === "default" ? { default: true } : {}) }));
+    .map((model) => ({
+      id: model.value,
+      title: model.displayName,
+      ...(typeof model.description === "string" ? { description: model.description } : {}),
+      ...(model.value === "default" ? { default: true } : {}),
+      ...effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels),
+    }));
 }
 
 /** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
@@ -318,6 +324,8 @@ class ClaudeSession {
   #model: string | undefined;
   /** The permission mode it is in: it starts accepting edits; a turn in plan mode switches it. */
   #mode: "plan" | "acceptEdits" = "acceptEdits";
+  /** The effort level set on it; undefined: its own (it starts with no `--effort`, so clearing the overlay goes back there). */
+  #effort: string | undefined;
   #busy = false;
   #stopping = false;
   #closing = false;
@@ -376,6 +384,11 @@ class ClaudeSession {
     if (mode !== this.#mode) {
       this.#mode = mode;
       this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode } });
+    }
+    // The effort is a flag setting of this process only, as `--effort` would be; null takes it off again.
+    if (message.effort !== this.#effort) {
+      this.#effort = message.effort;
+      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: { effortLevel: message.effort ?? null } } });
     }
     const text = message.text + attachedNote(message.images, this.#cwd);
     const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));

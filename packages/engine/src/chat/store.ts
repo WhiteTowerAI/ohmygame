@@ -20,6 +20,8 @@ export interface ChatMeta {
   session?: string | null;
   /** The agent's model, by its id; its default when absent. */
   model?: string;
+  /** How hard the model thinks, one of its `efforts`; null or absent: the agent's own. */
+  effort?: string | null;
   /** The next start makes a new session from another (`StartOptions.fork`); null once it has. */
   fork?: { session: string; through?: string; before?: string } | null;
   /** Told to the agent with the next message: the conversation so far, for a session that starts without it. */

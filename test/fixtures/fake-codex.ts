@@ -12,6 +12,7 @@
 //   slow   streams a line every 20 ms until turn/interrupt
 //   die    quits with an error
 //   which model  says the thread's model (thread/start's, then a turn's)
+//   what effort  says the thread's reasoning effort: "high" (as from the person's config.toml) until a turn's effort
 //   recall  says the messages its thread has (first lines), kept in <FAKE_CODEX_ARGS>.history.json: thread/fork makes
 //           a thread with the old one's turns through lastTurnId
 // A thread started with the image instructions (Codex Image) draws one picture instead: "refuse" makes none,
@@ -70,9 +71,11 @@ let model = "gpt-6.2-sol";
 let experimental = false;
 /** Each thread's collaboration mode, and the model the last change named. */
 const modes = new Map<string, { mode: string; model: string }>();
+/** Each thread's reasoning effort, once a turn set one; "high" before. */
+const efforts = new Map<string, string>();
 const MODELS = [
-  { id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", hidden: false, isDefault: true },
-  { id: "gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", description: "Our most capable model for complex coding and professional work.", hidden: false, isDefault: false },
+  { id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", hidden: false, isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }] },
+  { id: "gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", description: "Our most capable model for complex coding and professional work.", hidden: false, isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }] },
   { id: "gpt-internal", model: "gpt-internal", displayName: "Hidden", hidden: true, isDefault: false },
 ];
 
@@ -131,6 +134,10 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
     notify("item/completed", { threadId, turnId, item });
     say(threadId, turnId, "Planned.");
+    return done();
+  }
+  if (text.includes("what effort")) {
+    say(threadId, turnId, `Effort: ${efforts.get(threadId) ?? "high"}`);
     return done();
   }
   if (text.includes("what mode")) {
@@ -243,7 +250,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       totals.set(id, { input: 0, cached: 0, output: 0 });
       if (String(params.developerInstructions).startsWith("Generate exactly one image")) drawing.add(id);
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
-      return reply({ thread: { id }, model, sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
+      return reply({ thread: { id }, model, reasoningEffort: "high", sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, instructions: params.developerInstructions, ...(params.permissions && !process.env.FAKE_CODEX_OLD ? { activePermissionProfile: { id: params.permissions } } : {}) });
     }
     case "config/read":
       return reply({ config: { model, mcp_servers: { mine: { command: "mine" } } } });
@@ -254,7 +261,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       threads.add(params.threadId);
       totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
-      return reply({ thread: { id: params.threadId }, model, collaborationMode: modes.has(params.threadId) ? { mode: modes.get(params.threadId)!.mode, settings: { model, reasoning_effort: null, developer_instructions: null } } : null });
+      return reply({ thread: { id: params.threadId }, model, reasoningEffort: efforts.get(params.threadId) ?? "high", collaborationMode: modes.has(params.threadId) ? { mode: modes.get(params.threadId)!.mode, settings: { model, reasoning_effort: null, developer_instructions: null } } : null });
     case "thread/fork": {
       const id = randomUUID();
       const all = histories();
@@ -269,6 +276,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "turn/start": {
       if (params.collaborationMode && !experimental) return out({ id: message.id, error: { code: -32600, message: "turn/start.collaborationMode requires experimentalApi capability" } });
       if (params.collaborationMode && typeof params.collaborationMode.settings?.model !== "string") return out({ id: message.id, error: { code: -32600, message: "collaborationMode.settings.model: missing field" } });
+      if (params.effort !== undefined && !["low", "medium", "high", "xhigh"].includes(params.effort)) return out({ id: message.id, error: { code: -32600, message: `unknown variant \`${params.effort}\`` } });
+      if (params.effort) efforts.set(params.threadId, params.effort);
       if (params.collaborationMode) modes.set(params.threadId, { mode: params.collaborationMode.mode, model: params.collaborationMode.settings.model });
       const turnId = randomUUID();
       reply({ turn: { id: turnId, status: "inProgress", items: [] } });

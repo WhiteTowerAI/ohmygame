@@ -30,7 +30,7 @@ M32 任务 1（2026-12-06）。按[计划第 7 节](../plan.zh-CN.md#7-替换-oh
 | --- | --- | --- | --- | --- |
 | Agent 的提问卡 | Claude Code 的 `AskUserQuestion`、Codex 的 `requestUserInput` 成一张卡：几道题、选项、上一题下一题、提交（`questionnaire`） | 任务 4a 做了 | 否 | Claude Code 做计划、拿不准时常问；在回复里问要人自己打字答，选项也丢了 |
 | 计划模式 | 输入框旁开关；Claude Code 用它自己的 plan 模式，提出的计划成一张卡，点了开始做（`planMode`、`proposedPlan`、`planStatus`，通知「计划好了」） | 有（M32 任务 4b）：+ 菜单或 `/plan`，Claude Code 和 Codex 的计划成卡，「按计划开始做」 | 否 | 做大改动前先看计划是常用的做法；没有它只能靠口头说「先别改」 |
-| 思考强度 | 模型菜单里选：默认、关、最低、低、中、高（`reasoning`） | 没有，用 Agent 的默认 | **是** | 换强度是天天做的事（快问题用低、难题用高），Codex 和 Claude Code 都支持 |
+| 思考强度 | 模型菜单里选：默认、关、最低、低、中、高（`reasoning`） | 有（M32 任务 4c）：模型菜单里的「思考」，档位照各 Agent 自己的，记在对话上 | 否 | 换强度是天天做的事（快问题用低、难题用高），Codex 和 Claude Code 都支持 |
 | 附件不只图片 | 能附任何文件，单个 500 MB、一次 1000 个（`attachments`） | 只有图片，最多 4 张 | **是** | 拖一个设计文档、ZIP、音频给 Agent 很常见；现在要先放进项目再提 |
 | Agent 的额度 | 模型菜单和设置 › Agent 里显示 Claude Code、Codex 订阅的 5 小时、每周额度用了多少（`agentUsage`） | 引擎记着 Agent 报的额度（`/later limit` 用），界面不显示 | **是** | 用订阅的人天天看还剩多少；撞上了才知道太晚 |
 | 输入框下的状态 | 上下文用了多少、输出速度（`composerStatus`） | 每轮、每个对话的 token 数 | 否 | 有用量；上下文快满时 Agent 自己会压缩 |

@@ -1475,6 +1475,11 @@
   white-space: nowrap;
 }
 
+.model-selector-trigger .model-selector-reasoning-value {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
 .model-selector-trigger .model-selector-caret {
   flex: none;
   color: var(--color-text-tertiary);
@@ -8405,6 +8410,12 @@ summary.work-summary:hover {
   font-weight: var(--weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.model-selector-reasoning-value {
+  flex: 0 0 auto;
+  color: color-mix(in srgb, var(--color-text-secondary) 75%, var(--color-text-tertiary));
+  font-weight: var(--weight-regular);
 }
 
 .visually-hidden {

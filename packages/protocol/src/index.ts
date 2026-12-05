@@ -157,6 +157,8 @@ export interface ChatSummary {
   agent: string;
   /** The agent's model for this chat, by the agent's own id (`chat_models`); the agent's default when absent. */
   model?: string;
+  /** How hard its model thinks, one of the model's `efforts`; the agent's own when absent. A new model starts at its own. */
+  effort?: string;
   title: string;
   createdAt: string;
   updatedAt: string;
@@ -185,6 +187,10 @@ export interface ChatModel {
   description?: string;
   /** The one the agent uses when none is chosen. */
   default?: boolean;
+  /** How hard it can think, in the agent's words from least to most (`low`, `high`, Pi's `off`…); absent when there is no choice. */
+  efforts?: string[];
+  /** The level it thinks at when none is chosen, when the agent says. */
+  defaultEffort?: string;
 }
 
 /**

@@ -54,6 +54,14 @@ export interface UserMessage {
   model?: string;
   /** A turn in plan mode (a driver that `plans`): the agent reads and plans, changes nothing, and proposes a plan. */
   plan?: boolean;
+  /** How hard the model thinks for this turn and later ones, one of the model's `efforts`; the agent's own when absent. */
+  effort?: string;
+}
+
+/** A model's effort levels as an agent listed them (`ChatModel.efforts`): only when there is a choice. */
+export function effortsOf(levels: unknown): { efforts?: string[] } {
+  const efforts = Array.isArray(levels) ? [...new Set(levels.filter((level): level is string => typeof level === "string" && /^[a-z]{1,20}$/.test(level)))] : [];
+  return efforts.length > 1 ? { efforts } : {};
 }
 
 /** A running agent process for one chat. */

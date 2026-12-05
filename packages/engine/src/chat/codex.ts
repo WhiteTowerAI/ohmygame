@@ -11,7 +11,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -167,7 +167,14 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
       const listed = await request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) });
       for (const model of Array.isArray(listed.data) ? (listed.data as Message[]) : [])
         if (typeof model.id === "string" && !model.hidden)
-          models.push({ id: model.id, title: typeof model.displayName === "string" ? model.displayName : model.id, ...(typeof model.description === "string" ? { description: model.description } : {}), ...(model.isDefault ? { default: true } : {}) });
+          models.push({
+            id: model.id,
+            title: typeof model.displayName === "string" ? model.displayName : model.id,
+            ...(typeof model.description === "string" ? { description: model.description } : {}),
+            ...(model.isDefault ? { default: true } : {}),
+            ...effortsOf(Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts.map((each: Message) => each?.reasoningEffort) : []),
+            ...(typeof model.defaultReasoningEffort === "string" ? { defaultEffort: model.defaultReasoningEffort } : {}),
+          });
       cursor = typeof listed.nextCursor === "string" && listed.nextCursor ? listed.nextCursor : undefined;
       if (!cursor) break;
     }
@@ -245,6 +252,9 @@ class CodexSession {
   /** The thread's model as Codex names it, and its collaboration mode: plan mode needs the model said with it. */
   #model: string | undefined;
   #mode: "plan" | "default" = "default";
+  /** The effort the thread started at (its own), and the one a message set since; undefined: its own. */
+  #ownEffort: string | undefined;
+  #effort: string | undefined;
   #stopWanted = false;
   #closing = false;
   #stderr = "";
@@ -327,6 +337,7 @@ class CodexSession {
     if (!id) throw new Error("Codex started no thread.");
     if (typeof thread.model === "string") this.#model = thread.model;
     if (thread.collaborationMode?.mode === "plan") this.#mode = "plan";
+    if (typeof thread.reasoningEffort === "string") this.#ownEffort = thread.reasoningEffort;
     this.#sink.session(id);
     return id;
   }
@@ -353,9 +364,12 @@ class CodexSession {
         // Plan mode is Codex's collaboration mode, which stays until changed: said only when it changes.
         const mode = message.plan ? "plan" : "default";
         if (mode !== this.#mode && !this.#model) throw new Error("it didn't say which model the thread uses, which its plan mode needs");
-        const collaboration = mode !== this.#mode ? { collaborationMode: { mode, settings: { model: this.#model, reasoning_effort: null, developer_instructions: null } } } : {};
-        const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: relayModel(message.model) } : {}), ...collaboration });
+        const collaboration = mode !== this.#mode ? { collaborationMode: { mode, settings: { model: this.#model, reasoning_effort: message.effort ?? null, developer_instructions: null } } } : {};
+        // An effort given for a turn also stays the thread's: said when it changes, back to the thread's own when cleared.
+        const effort = message.effort !== this.#effort ? (message.effort ?? this.#ownEffort) : undefined;
+        const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: relayModel(message.model) } : {}), ...(effort ? { effort } : {}), ...collaboration });
         this.#mode = mode;
+        this.#effort = message.effort;
         this.#turn = started.turn?.id;
         if (this.#turn) this.#sink.mark?.(this.#turn);
         if (this.#stopWanted) this.stop();

@@ -412,6 +412,39 @@ try {
   }
   step("Chat: plan mode from + or /plan shows beside +; the plan is a card of its own, and its button carries it out out of plan mode (dark, light, phone)");
 
+  {
+    // The model menu's thinking section, for a model with levels (Fake Large): the level shows by the model's name
+    // and stays for later messages; Default goes back to the agent's own.
+    await page.click("button[aria-label=Model]");
+    await page.getByRole("menuitemradio", { name: "Default (Medium)" }).waitFor();
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `chat-effort-${scheme}.png`) });
+    }
+    await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+    await page.waitForSelector(".model-selector-reasoning-value:has-text('High')");
+    const wide = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-effort-phone.png") });
+    await page.setViewportSize(wide);
+    for (const message of ["what effort", "what effort now"]) {
+      const replies = page.getByText("Effort: high");
+      const before = await replies.count();
+      await page.fill(field, message);
+      await page.press(field, "Enter");
+      await replies.nth(before).waitFor();
+    }
+    await page.click("button[aria-label=Model]");
+    await page.getByRole("menuitemradio", { name: "Default (Medium)" }).click();
+    await page.waitForSelector(".model-selector-reasoning-value", { state: "detached" });
+    await page.fill(field, "what effort");
+    await page.press(field, "Enter");
+    await page.waitForSelector("text=Effort: its own");
+  }
+  step("Chat: the model menu sets how hard a model with levels thinks; it shows by the model's name and stays until Default (dark, light, phone)");
+
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
   await page.waitForSelector("button[aria-label=Stop]", { timeout: 5000 });

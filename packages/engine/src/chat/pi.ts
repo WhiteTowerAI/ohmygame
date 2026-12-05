@@ -16,7 +16,7 @@ import { providerKeys } from "../providers.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
-import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, imageType, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Pi on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -203,6 +203,25 @@ function sessionFile(folder: string, id: string, cwd: string): string | undefine
   }
 }
 
+/** The thinking level Pi starts a session at: its settings' `defaultThinkingLevel`, else medium (pi's defaults.js). */
+function ownThinking(folder: string): string {
+  try {
+    const level = (JSON.parse(readFileSync(path.join(folder, "settings.json"), "utf8")) as Message).defaultThinkingLevel;
+    if (typeof level === "string" && THINKING_LEVELS.includes(level)) return level;
+  } catch {
+    // No settings yet: Pi's own default.
+  }
+  return "medium";
+}
+
+/** Pi's thinking levels, least first, and the ones a model offers: as pi-ai's `getSupportedThinkingLevels`. */
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+function thinkingLevels(model: Message): string[] {
+  if (!model.reasoning) return [];
+  const map: Record<string, unknown> = model.thinkingLevelMap && typeof model.thinkingLevelMap === "object" ? model.thinkingLevelMap : {};
+  return THINKING_LEVELS.filter((level) => map[level] !== null && (level === "xhigh" || level === "max" ? map[level] !== undefined : true));
+}
+
 export function piDriver(options: PiOptions = {}): AgentDriver {
   const command = () => {
     const found = options.command ?? piCommand();
@@ -228,7 +247,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
         return models.flatMap((model): ChatModel[] => {
           const id = modelId(model);
           if (!id) return [];
-          return [{ id, title: typeof model.name === "string" && model.name ? model.name : model.id, description: String(model.provider), ...(id === current ? { default: true } : {}) }];
+          return [{ id, title: typeof model.name === "string" && model.name ? model.name : model.id, description: String(model.provider), ...(id === current ? { default: true } : {}), ...effortsOf(thinkingLevels(model)) }];
         });
       });
     },
@@ -311,6 +330,9 @@ class PiSession {
   /** The model Pi is on, as `provider/id`, once it said; the one the chat wants, when that differs. */
   #model: string | undefined;
   #want: string | undefined;
+  /** Pi's folder, whose settings say its own thinking level; and the level a message set; undefined: its own. */
+  readonly #folder: string;
+  #effort: string | undefined;
   #busy = false;
   #usage: ChatUsage | undefined;
   #cost = 0;
@@ -328,6 +350,7 @@ class PiSession {
     this.#sink = sink;
     this.#cwd = start.cwd;
     this.#want = start.model;
+    this.#folder = piFolder(start.env.OMG_HOME ?? process.env.OMG_HOME ?? "");
     child.stdin!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => {
       this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
@@ -408,6 +431,10 @@ class PiSession {
           });
           this.#model = modelId(switched) ?? this.#want;
         }
+        // Its thinking level stays the session's: set when it changes, back to Pi's own default when cleared.
+        const thinking = message.effort !== this.#effort ? (message.effort ?? ownThinking(this.#folder)) : undefined;
+        if (thinking) await this.request({ type: "set_thinking_level", level: thinking });
+        this.#effort = message.effort;
         await this.request({ type: "prompt", ...promptOf(message, this.#cwd) });
       } catch (cause) {
         this.#busy = false;

@@ -7,6 +7,7 @@
 //   slow   writes a line every 20 ms, up to 500, until stopped
 //   crash  quits mid-turn
 //   which model  says the model it is on
+//   what effort  says the effort it thinks at ("its own" when none was set)
 //   write <file> <text>  writes the file in the project (once per message; \\n and \\0 in the text are a newline and a NUL); delete <file> removes it
 //   count  reports what the turn spent: 12,000 tokens in (10,000 from cache) and 340 out
 //   (Save as a Skill)  writes .agents/skills/level-tips/SKILL.md and says so
@@ -14,7 +15,7 @@
 //   recall  says the messages its session has (their first lines), and whether it was told what was said before
 //   your instructions  says the instructions it was started with
 // Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
-// in its first reply. Its models: Fake Small (the default) and Fake Large; its `/` commands: /wave and /compact
+// in its first reply. Its models: Fake Small (the default) and Fake Large, which thinks at low, medium or high; its `/` commands: /wave and /compact
 // (said back like any message). Asked for a project's name, it gives
 // what follows "call it" in the request, or none. Its sessions go back "through" a turn, as Claude Code's do.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -34,7 +35,7 @@ export const fakeDriver: AgentDriver = {
   plans: true,
   models: async () => [
     { id: "fake-small", title: "Fake Small", description: "Quick", default: true },
-    { id: "fake-large", title: "Fake Large", description: "Careful" },
+    { id: "fake-large", title: "Fake Large", description: "Careful", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
   ],
   commands: async () => [
     { name: "wave", description: "Waves back" },
@@ -46,6 +47,7 @@ export const fakeDriver: AgentDriver = {
   },
   start(options, sink) {
     let model = options.model ?? "fake-small";
+    let effort: string | undefined;
     const session = (!options.fork && options.resume) || `fake-${++sessions}`;
     if (options.fork) {
       const from = histories.get(options.fork.session) ?? [];
@@ -134,6 +136,10 @@ export const fakeDriver: AgentDriver = {
         sink.text(id, `Model: ${model}`);
         return sink.ended({});
       }
+      if (text.includes("what effort")) {
+        sink.text(id, `Effort: ${effort ?? "its own"}`);
+        return sink.ended({});
+      }
       sink.text(id, "You said: ");
       sink.text(id, text);
       if (images.length) sink.text(id, ` (with ${images.length === 1 ? "a picture" : `${images.length} pictures`})`);
@@ -143,6 +149,7 @@ export const fakeDriver: AgentDriver = {
     return {
       send: (message) => {
         model = message.model ?? model;
+        effort = message.effort;
         void run(message.text, message.images, message.plan);
       },
       stop: () => {

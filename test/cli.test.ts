@@ -1025,6 +1025,12 @@ describe("with the engine", () => {
     // Plan mode: the agent proposes a plan and changes nothing; the message says it went in plan mode.
     expect(run({ home, cwd: game }, ["chat", "send", "a double jump", "--plan"])).toMatchObject({ code: 0, stdout: "Fake agent's plan:\n  | ## Plan for: a double jump\n  | \n  | 1. Draw the hero\n  | 2. Add a jump\nFake agent: That's the plan; say go to build it." });
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: a double jump \[plan mode\]\n/);
+    // Effort: the model's levels; one is kept for the chat's later messages until the model changes.
+    expect(run({ home, cwd: game }, ["chat", "models"]).stdout).toContain("fake-large        Fake Large: Careful · effort low, medium (default), high");
+    expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--effort", "high"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Fake Small has no effort levels to choose from.") });
+    expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-large", "--effort", "high"])).toMatchObject({ code: 0, stdout: "Fake agent: Effort: high" });
+    expect(run({ home, cwd: game }, ["chat", "send", "what effort now"]).stdout).toBe("Fake agent: Effort: high");
+    expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-small"]).stdout).toBe("Fake agent: Effort: its own");
     const wrote = run({ home, cwd: game }, ["chat", "send", "write notes.txt hi"]);
     expect(wrote.stdout).toMatch(/~ \[(\d+)\] 1 file changed: \+notes\.txt$/);
     const item = /~ \[(\d+)\]/.exec(wrote.stdout)![1]!;

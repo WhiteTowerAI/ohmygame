@@ -11,6 +11,7 @@
 //   slow   streams a line every 20 ms until interrupted
 //   die    quits with an error
 //   which model  says the model it is on (from --model, then set_model)
+//   what effort  says its effort level (from --effort, then apply_flag_settings' effortLevel; null takes it back off)
 //   recall  says the messages its session has (first lines), kept in <FAKE_CLAUDE_ARGS>.history.json: --resume with
 //           --fork-session makes a new session with the old one's, through the reply --resume-session-at names
 // Anything else: "You said: <message>", and the pictures' types if any came. `initialize` lists two models, and
@@ -56,6 +57,10 @@ const waiting = new Map<string, (response: Message) => void>();
 let interrupted = false;
 let mode = args.includes("--permission-mode") ? args[args.indexOf("--permission-mode") + 1]! : "default";
 let model = args.includes("--model") ? args[args.indexOf("--model") + 1]! : "default";
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+/** `--effort`, which a flag setting overlays; null in a flag setting goes back to it. */
+const flagEffort = args.includes("--effort") ? args[args.indexOf("--effort") + 1]! : undefined;
+let effort: string | undefined;
 const COMMANDS = [
   { name: "wave", description: "Waves back. Use when the person waves.", argumentHint: "" },
   { name: "compact", description: "Free up context by summarizing the conversation so far", argumentHint: "<optional custom summarization instructions>", builtin: true, hostLineRunsOwn: true },
@@ -71,8 +76,8 @@ if (pluginDir) {
     COMMANDS.push({ name: `${plugin}:${name}`, description: /description: (.*)/.exec(readFileSync(path.join(pluginDir, "skills", name, "SKILL.md"), "utf8"))?.[1] ?? "", argumentHint: "" });
 }
 const MODELS = [
-  { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks" },
-  { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks" },
+  { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+  { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
 ];
 let requests = 0;
 let messages = 0;
@@ -125,6 +130,10 @@ async function turn(text: string, pictures: string[]): Promise<void> {
     const answer = await ask({ tool_name: "ExitPlanMode", display_name: "ExitPlanMode", input, tool_use_id: "toolu_plan" });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_plan", content: answer.message ?? "", is_error: answer.behavior !== "allow" }] } });
     say(answer.behavior === "allow" ? "Leaving plan mode." : `Told: ${answer.message}`);
+    return done();
+  }
+  if (text.includes("what effort")) {
+    say(`Effort: ${effort ?? flagEffort ?? "its own"}`);
     return done();
   }
   if (text.includes("what mode")) {
@@ -206,6 +215,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (message.request.subtype === "interrupt") interrupted = true;
     if (message.request.subtype === "set_model") model = message.request.model;
     if (message.request.subtype === "set_permission_mode") mode = message.request.mode;
+    if (message.request.subtype === "apply_flag_settings" && "effortLevel" in (message.request.settings ?? {})) {
+      const level = message.request.settings.effortLevel;
+      if (level !== null && !EFFORTS.includes(level)) return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `invalid_effort_level: ${level}` } });
+      effort = level ?? undefined;
+    }
     const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS } : message.request.subtype === "set_model" ? { model } : {};
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     // An interrupt also answers a question still open, as Claude Code cancels it.
