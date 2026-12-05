@@ -200,8 +200,11 @@ export interface ChatStep {
 
 /** One thing in a chat. Items keep their id when they change (a tool finishing, a confirm answered). */
 export type ChatItem = { id: string; at: string } & (
-  /** `images`: pictures sent with it, project-relative, in the chat's own folder (`GET /v1/files` serves them). */
-  | { kind: "user"; text: string; images?: string[] }
+  /**
+   * `images`: pictures sent with it, project-relative, in the chat's own folder (`GET /v1/files` serves them).
+   * `canvas`: the canvas board the person had open, and how many of its nodes were selected; the agent was told which.
+   */
+  | { kind: "user"; text: string; images?: string[]; canvas?: { name: string; selected: number } }
   | { kind: "agent"; text: string }
   | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */

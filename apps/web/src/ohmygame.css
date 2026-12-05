@@ -4032,6 +4032,34 @@ button {
   object-fit: cover;
 }
 
+.user-message-contexts {
+  display: flex;
+  max-width: min(86%, 520px);
+  align-self: flex-end;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.user-message-context {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--control-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.user-message-context > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .assistant-message {
   margin: 0;
   color: #e6e8eb;
@@ -5063,6 +5091,58 @@ summary.work-summary:hover {
     var(--composer-accent) 70%,
     var(--composer-border)
   );
+}
+
+.composer-contexts {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composer-context {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 20px;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 2px 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-hover);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-context > span {
+  min-width: 0;
+  max-width: 220px;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-context small {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-context button {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.composer-context button:hover {
+  background: var(--control-hover, rgba(255, 255, 255, 0.08));
+  color: var(--color-text);
 }
 
 .prompt-box-project {

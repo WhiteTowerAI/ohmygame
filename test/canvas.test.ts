@@ -311,6 +311,32 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
   expect(existsSync(path.join(project, "canvas/documents"))).toBe(false);
 });
 
+test("canvas boards adds, renames, moves and removes boards as the app does", async () => {
+  seed();
+  const boards = async (input: Record<string, unknown>) => client.run("canvas_boards", input);
+  const added = await boards({ add: "  Bosses " });
+  const id = (added.data as { board: string }).board;
+  expect(added.text).toBe(`Added board ${id} "Bosses".`);
+  expect(file(`canvas/boards/${id}.json`)).toEqual({ id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
+  expect((await boards({ board: id, move: "up" })).text).toBe(`Moved board ${id} "Bosses" to 2 of 3.`);
+  expect((await boards({ board: id, rename: " " })).text).toBe(`Renamed board ${id} "Untitled".`);
+  expect(file("canvas/index.json").boards.map((option: { name: string }) => option.name)).toEqual(["Untitled", "Untitled", "Levels"]);
+  // Removing one leaves the rest of the canvas: its jobs, documents and files.
+  write("canvas/editor/second.json", {});
+  expect((await boards({ board: "second", remove: true })).text).toBe('Removed board second "Levels".');
+  expect(existsSync(path.join(project, "canvas/boards/second.json"))).toBe(false);
+  expect(existsSync(path.join(project, "canvas/editor/second.json"))).toBe(false);
+  expect(existsSync(path.join(project, ".ohmygame/jobs/other-board.json"))).toBe(true);
+  await boards({ board: id, remove: true });
+  await expect(boards({ board: BOARD, remove: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "The canvas keeps at least one board." } });
+  await expect(boards({ board: BOARD, rename: "x", remove: true })).rejects.toMatchObject({ body: { message: "Give one of --add, --rename, --move or --remove." } });
+  await expect(boards({ rename: "x" })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
+  await expect(boards({ board: "nope", move: "down" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  // Up to a hundred, as the app allows.
+  write("canvas/index.json", { version: 1, boards: Array.from({ length: 100 }, (_, n) => ({ id: `b${n}`, name: `B${n}` })), documents: [] });
+  await expect(boards({ add: "One more" })).rejects.toMatchObject({ body: { message: "The canvas holds up to 100 boards." } });
+});
+
 test("canvas import puts files on a board: media as their nodes, Markdown as a document, all or none", async () => {
   const outside = path.join(temp, "dropped");
   mkdirSync(outside);

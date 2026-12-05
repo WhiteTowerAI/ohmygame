@@ -638,8 +638,61 @@ try {
   rmSync(path.join(work, "revealed.txt"));
   await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
   await fileNode.waitFor({ state: "detached" });
-  await page.getByRole("tab", { name: "Game", exact: true }).click();
   step("Canvas: another kind of file becomes a file node with its kind and size, and Show in Finder shows it");
+
+  // Boards from the board menu, as OhMyGame's: a new one opens empty, is renamed and moved up, then deleted.
+  const boardNames = () => (JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")).boards as { name: string }[]).map((board) => board.name);
+  const options = async (name: string, item: string) => {
+    await page.click(".canvas-board-button");
+    await page.click(`[aria-label='Board options: ${name}']`);
+    await page.click(`[role=menuitem]:has-text('${item}')`);
+  };
+  await page.click(".canvas-board-button");
+  await page.click("[role=menuitem]:has-text('New board')");
+  await page.fill("input[aria-label=Name]", "Levels");
+  await page.keyboard.press("Enter");
+  await page.locator(".canvas-board-button:has-text('Levels')").waitFor();
+  await page.locator("text=This board is empty.").waitFor();
+  await options("Levels", "Rename");
+  await page.fill("input[aria-label=Name]", "Stages");
+  await page.keyboard.press("Enter");
+  await page.locator(".canvas-board-button:has-text('Stages')").waitFor();
+  await options("Stages", "Move up");
+  await until(() => boardNames().join() === "Stages,Untitled", `The boards are ${boardNames().join()}, not Stages,Untitled`);
+  await page.click(".canvas-board-button");
+  await page.click(`[aria-label='Board options: Stages']`);
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `canvas-board-options-${scheme}.png`) });
+  }
+  await page.click("[role=menuitem]:has-text('Delete board')");
+  await page.click(".ui-dialog button:has-text('Delete')");
+  await page.locator(".canvas-board-button:has-text('Untitled')").waitFor();
+  await image.waitFor();
+  if (boardNames().join() !== "Untitled") throw new Error(`Deleting left the boards ${boardNames().join()}`);
+  step("Canvas: the board menu makes a board, renames, moves and deletes it");
+
+  // The chat carries the open board and what is selected on it, as a chip the message keeps; the agent is told.
+  await page.locator(".composer-context:has-text('Untitled')").waitFor();
+  await image.locator(".canvas-node-label").click();
+  await page.locator(".composer-context:has-text('Untitled (1 selected)')").waitFor();
+  await page.fill(".dock-area-left textarea.prompt-editor", "make this one bigger");
+  await page.keyboard.press("Enter");
+  await page.locator(".user-message-context:has-text('Untitled (1 selected)')").waitFor();
+  await page.locator(".assistant-message:has-text('The person has canvas board \"Untitled\"')").waitFor();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `chat-canvas-context-${scheme}.png`) });
+  }
+  await page.click(".composer-context button");
+  await page.locator(".composer-context").waitFor({ state: "detached" });
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
+  await page.locator(".composer-context:has-text('Untitled')").waitFor();
+  await page.getByRole("tab", { name: "Game", exact: true }).click();
+  await page.locator(".composer-context").waitFor({ state: "detached" });
+  step("Chat: the open canvas board and its selected nodes go with a message as a chip; × takes it off until they change; closing the canvas drops it");
 
   // A sound beside the generated pictures, so there are kinds to pick between.
   writeFileSync(path.join(work, "second/jump.wav"), "RIFF");

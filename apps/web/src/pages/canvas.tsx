@@ -27,8 +27,9 @@ import {
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Trash2, Type, Undo2, Upload } from "../icons.ts";
 import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
+import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Markdown } from "../markdown.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
@@ -142,15 +143,18 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
   });
 }
 
-export function Canvas({ client, root, phone }: { client: EngineClient; root: string; phone: boolean }) {
+/** The board shown and the nodes selected on it, for the chat to tell the agent; undefined once the canvas closes. */
+export type CanvasFocus = { board: string; name: string; nodes: string[] } | undefined;
+
+export function Canvas({ client, root, phone, onFocus }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void }) {
   return (
     <ReactFlowProvider>
-      <Board client={client} root={root} phone={phone} />
+      <Board client={client} root={root} phone={phone} onFocus={onFocus} />
     </ReactFlowProvider>
   );
 }
 
-function Board({ client, root, phone }: { client: EngineClient; root: string; phone: boolean }) {
+function Board({ client, root, phone, onFocus }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void }) {
   const [data, setData] = useState<CanvasBoardData>();
   const [boardId, setBoardId] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -168,7 +172,9 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
       setNodes((before) => toFlow(result, root, before));
       setEdges(lines(result.board));
     } catch (cause) {
-      say(cause);
+      // The board shown was removed (here or elsewhere): show the first.
+      if (boardId && (cause as { body?: { code?: string } }).body?.code === "not_found") setBoardId(undefined);
+      else say(cause);
     }
   }, [client, boardId, root, say, setNodes, setEdges]);
 
@@ -356,6 +362,13 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
   const empty = data && !data.board?.nodes.length;
   const board = data?.boards.find((option) => option.id === current);
+  // What the chat tells the agent: the board and, as OhMyGame's, the nodes selected on it.
+  const selection = nodes.filter((node) => node.selected).map((node) => node.id).join("\n");
+  const named = board ? boardName(board.name) : undefined;
+  useEffect(() => {
+    if (current && named) onFocus?.({ board: current, name: named, nodes: selection ? selection.split("\n") : [] });
+  }, [current, named, selection, onFocus]);
+  useEffect(() => () => onFocus?.(undefined), [onFocus]);
 
   return (
     <Actions.Provider value={actions}>
@@ -495,23 +508,9 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
           </Panel>
         </ReactFlow>
         {/* Always there, as OhMyGame's: it names the board even when there is one. */}
-        {data && board && (
+        {data && board && current && (
           <div className="canvas-board-picker">
-            <DropdownMenu
-              items={data.boards.map((option) => ({
-                label: option.name,
-                checked: option.id === current,
-                radio: true,
-                onSelect: () => ((fitted.current = false), setBoardId(option.id)),
-              }))}
-              trigger={(props) => (
-                <button {...props} type="button" className="canvas-board-button" aria-label={t("canvas.board")}>
-                  <Layers3 size="sm" aria-hidden="true" />
-                  <span>{board?.name}</span>
-                  <ChevronDown size="sm" aria-hidden="true" />
-                </button>
-              )}
-            />
+            <BoardMenu client={client} boards={data.boards} current={current} onPick={(id) => ((fitted.current = false), setBoardId(id))} onFailed={say} />
           </div>
         )}
         <input

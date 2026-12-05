@@ -47,6 +47,7 @@ import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, Med
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
+import type { CanvasFocus } from "./canvas.tsx";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
@@ -290,6 +291,13 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       return !hidden;
     });
 
+  // The canvas board open and what is selected on it, which the chat sends with a message while the canvas is in
+  // sight (as OhMyGame's). On a phone the chat takes the place of what was shown: the canvas just left still counts.
+  const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>();
+  const phoneBeside = useRef<PanelId>(phoneActive);
+  if (phoneActive !== "chat") phoneBeside.current = phoneActive;
+  const canvasShown = narrow ? phoneBeside.current === "canvas" : center === "canvas" && maximized !== "left";
+
   // Plugins with a panel, for the + menu.
   const [pluginPanels, setPluginPanels] = useState<PanelId[]>([]);
   useEffect(() => {
@@ -300,7 +308,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [client]);
 
   const views: Record<BuiltIn, () => ReactNode> = {
-    chat: () => <ChatPane state={chat} placeholder={kind && kindPlaceholder(kind)} start={kind && kindStart(kind)} onOpenFile={openFile} />,
+    chat: () => <ChatPane state={chat} placeholder={kind && kindPlaceholder(kind)} start={kind && kindStart(kind)} focus={canvasShown ? canvasFocus : undefined} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
         {tuning && tunable && (
@@ -319,7 +327,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     canvas: () => (
       <Suspense fallback={<Spinner size="md" />}>
-        <Canvas client={client} root={project.root} phone={narrow} />
+        <Canvas client={client} root={project.root} phone={narrow} onFocus={setCanvasFocus} />
       </Suspense>
     ),
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,

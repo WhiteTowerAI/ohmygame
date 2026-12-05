@@ -7,11 +7,13 @@ import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, ty
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, MessageSquarePlus, Pencil, Plus, Spinner, Stop, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Pencil, Plus, Spinner, Stop, Terminal, Trash2, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { Button, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
+import type { CanvasFocus } from "./canvas.tsx";
+import { boardName } from "./canvas-boards.tsx";
 
 interface Agent {
   name: string;
@@ -153,8 +155,8 @@ export function useChat(client: EngineClient, root: string) {
     );
   }, [client, agent, models]);
 
-  /** `images`: data: URLs; the engine keeps them in the chat's folder. */
-  const send = async (text: string, images: string[] = []) => {
+  /** `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about. */
+  const send = async (text: string, images: string[] = [], focus?: CanvasFocus) => {
     setFailed(undefined);
     try {
       let id = current;
@@ -166,7 +168,7 @@ export function useChat(client: EngineClient, root: string) {
       // A model changed in the menu goes with the message; the chat keeps it for the next ones.
       const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}) }, { wait: 0 });
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}) }, { wait: 0 });
       if (change) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, model: change } : candidate)));
       setPicked(undefined);
     } catch (cause) {
@@ -258,7 +260,7 @@ export function ChatActions({ state }: { state: ChatState }) {
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
 /** `placeholder`: the box's words in a project just made from Home, which also puts the cursor there; `start`: what the empty chat says. */
-export function ChatPane({ state, placeholder, start, onOpenFile }: { state: ChatState; placeholder?: string; start?: string; onOpenFile?: (file: string) => void }) {
+export function ChatPane({ state, placeholder, start, focus, onOpenFile }: { state: ChatState; placeholder?: string; start?: string; focus?: CanvasFocus; onOpenFile?: (file: string) => void }) {
   const { chats, agents, items, status, failed, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
   const body = useRef<HTMLDivElement>(null);
@@ -279,6 +281,14 @@ export function ChatPane({ state, placeholder, start, onOpenFile }: { state: Cha
         </div>
       ) : null}
       <div className="user-message">{item.text}</div>
+      {item.canvas ? (
+        <div className="user-message-contexts" aria-label={t("chat.context")}>
+          <div className="user-message-context" title={boardName(item.canvas.name)}>
+            <Layers3 size={12} />
+            <span>{focusLabel(boardName(item.canvas.name), item.canvas.selected)}</span>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
   const entry = (item: Entry) =>
@@ -364,7 +374,7 @@ export function ChatPane({ state, placeholder, start, onOpenFile }: { state: Cha
         </div>
         <div className="chat-input">
           {waiting && <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} />}
-          <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} />
+          <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} />
         </div>
       </div>
     </section>
@@ -794,7 +804,14 @@ const dataUrl = (file: File) =>
   });
 
 /** OhMyGame's prompt box: what to say, pictures to send with it, the agent and its model, Send or Stop. */
-function Composer({ state, busy, placeholder }: { state: ChatState; busy: boolean; placeholder?: string }) {
+/** "Levels (2 selected)": a canvas board a message is about, as OhMyGame's chips name it. */
+const focusLabel = (name: string, selected: number) => `${name}${selected ? t("chat.selectedCount", { count: selected }) : ""}`;
+
+function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy: boolean; placeholder?: string; focus?: CanvasFocus }) {
+  // As OhMyGame's: the open board goes with each message until taken off; a new board or selection brings it back.
+  const focusKey = focus ? `${focus.board}:${focus.nodes.join(",")}` : undefined;
+  const [dismissed, setDismissed] = useState<string>();
+  const carried = focus && focusKey !== dismissed ? focus : undefined;
   const [text, setText] = useState("");
   const [pictures, setPictures] = useState<Picture[]>([]);
   const [notice, setNotice] = useState<string>();
@@ -837,7 +854,7 @@ function Composer({ state, busy, placeholder }: { state: ChatState; busy: boolea
     if (!message || sending) return;
     setSending(true);
     try {
-      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))));
+      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried);
       setText("");
       pictures.forEach((picture) => URL.revokeObjectURL(picture.url));
       setPictures([]);
@@ -902,6 +919,17 @@ function Composer({ state, busy, placeholder }: { state: ChatState; busy: boolea
       />
       <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropPictures")}</div> : null}
+        {carried ? (
+          <div className="composer-contexts" aria-label={t("chat.contexts")}>
+            <div className="composer-context is-canvas-board" title={carried.name}>
+              <Layers3 size={12} />
+              <span>{focusLabel(carried.name, carried.nodes.length)}</span>
+              <button type="button" onClick={() => setDismissed(focusKey)} aria-label={t("chat.removeContext", { label: carried.name })}>
+                <X size="xs" />
+              </button>
+            </div>
+          </div>
+        ) : null}
         {pictures.length ? (
           <div className="composer-images" aria-label={t("chat.pictures")}>
             {pictures.map((picture, number) => (

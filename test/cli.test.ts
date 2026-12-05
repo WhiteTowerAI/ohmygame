@@ -280,6 +280,12 @@ describe("with the engine", () => {
     writeFileSync(path.join(game, "levels", "one.tmx"), "<map/>");
     writeFileSync(path.join(game, "manual.pdf"), "%PDF");
     expect(run({ home, cwd: game }, ["canvas", "import", "manual.pdf", "levels"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/Added file-\w+ \(file "manual\.pdf"\)\nAdded file-\w+ \(folder "levels"\)$/) });
+    // Boards, as the canvas's board menu changes them.
+    const added = run({ home, cwd: game }, ["canvas", "boards", "--add", "Bosses"]);
+    expect(added).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Added board \S+ "Bosses"\.$/) });
+    const id = /board (\S+)/.exec(added.stdout)![1]!;
+    expect(run({ home, cwd: game }, ["canvas", "boards", "--board", id, "--move", "up"]).stdout).toBe(`Moved board ${id} "Bosses" to 1 of 2.`);
+    expect(run({ home, cwd: game }, ["canvas", "boards", "--board", id, "--remove"]).stdout).toBe(`Removed board ${id} "Bosses".`);
   });
 
   test("omg multiplayer setup makes rooms the preview serves on this computer; omg multiplayer test exits 1 on a failure", async () => {

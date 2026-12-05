@@ -97,10 +97,52 @@ export async function ensureIndex(root: string): Promise<CanvasIndex> {
   if (current) return current;
   if (await lstat(path.join(root, "canvas")).catch(() => undefined)) throw new EngineError("conflict", "The canvas folder has no index.json. Restore it before changing the canvas.");
   const id = randomUUID();
-  await writeJson(boardFile(root, id), { id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
+  await writeJson(boardFile(root, id), emptyBoard(id));
   const index: CanvasIndex = { version: 1, boards: [{ id, name: "Untitled" }], documents: [] };
   await writeJson(indexFile(root), index);
   return index;
+}
+
+const emptyBoard = (id: string): Board => ({ id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
+
+/** The most boards a canvas holds, as OhMyGame's. */
+export const MAX_BOARDS = 100;
+
+export type BoardChange = { add: string } | { board: string; rename: string } | { board: string; move: "up" | "down" } | { board: string; remove: true };
+
+/**
+ * Adds, renames, moves or removes a board as OhMyGame's app does: an empty name is "Untitled", there are at most
+ * MAX_BOARDS and always one, and a removed board's documents, tables and files stay. Call inside the canvas lock.
+ * Returns the board changed (or added) and the index after.
+ */
+export async function changeBoards(root: string, change: BoardChange): Promise<{ board: string; index: CanvasIndex }> {
+  const index = await ensureIndex(root);
+  const name = (value: string) => value.trim() || "Untitled";
+  if ("add" in change) {
+    if (index.boards.length >= MAX_BOARDS) throw new EngineError("invalid_input", `The canvas holds up to ${MAX_BOARDS} boards.`);
+    const id = randomUUID();
+    await writeJson(boardFile(root, id), emptyBoard(id));
+    index.boards.push({ id, name: name(change.add) });
+    await writeJson(indexFile(root), index);
+    return { board: id, index };
+  }
+  const id = chooseBoard(index, change.board);
+  const position = index.boards.findIndex((board) => board.id === id);
+  if ("rename" in change) index.boards[position]!.name = name(change.rename);
+  else if ("move" in change) {
+    const target = Math.max(0, Math.min(index.boards.length - 1, position + (change.move === "up" ? -1 : 1)));
+    [index.boards[position], index.boards[target]] = [index.boards[target]!, index.boards[position]!];
+  } else {
+    if (index.boards.length === 1) throw new EngineError("invalid_input", "The canvas keeps at least one board.");
+    index.boards.splice(position, 1);
+  }
+  await writeJson(indexFile(root), index);
+  if ("remove" in change) {
+    await rm(boardFile(root, id), { force: true });
+    // A version 1 board kept its layout here (OhMyGame's app moves it into the board when it opens one).
+    await rm(path.join(root, "canvas", "editor", `${id}.json`), { force: true });
+  }
+  return { board: id, index };
 }
 
 /** The board `id`, or the first; the error names the boards there are. */

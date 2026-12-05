@@ -17,6 +17,7 @@ import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
 import { unified } from "../line-diff.ts";
 import { type AgentDriver, type AgentInstall, type DriverSession, IMAGE_TYPES } from "./driver.ts";
+import { readBoard, readIndex } from "../canvas/store.ts";
 import { appendItem, appendMeta, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta } from "./store.ts";
 
 export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
@@ -37,6 +38,15 @@ export interface ChatOptions {
 }
 
 /** A message waiting for the turn to end; `release` lets it go (true) or takes it out (false). */
+/** A message to send. `context`: told to the agent after the text, not shown; `canvas`: the board it was about, shown. */
+interface Outgoing {
+  text: string;
+  images?: string[];
+  model?: string;
+  context?: string;
+  canvas?: { name: string; selected: number };
+}
+
 interface Waiting extends ChatQueued {
   release(go: boolean): void;
 }
@@ -180,7 +190,7 @@ export class Chats {
 
   /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
   /** While the agent is busy, the message waits in the chat's queue and goes when the turns before it end. */
-  async send(chat: Chat, message: { text: string; images?: string[]; model?: string }, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
+  async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
     if (chat.turn || chat.settling || chat.handoff || chat.queue.length) await this.#wait(chat, message, progress, signal);
     try {
       return await this.#turn(chat, message, progress, signal);
@@ -190,7 +200,7 @@ export class Chats {
     }
   }
 
-  async #turn(chat: Chat, message: { text: string; images?: string[]; model?: string }, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
+  async #turn(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
     const { text } = message;
     const images = message.images ?? [];
     if (signal.aborted) throw new EngineError("failed", "Cancelled before it was sent.");
@@ -216,7 +226,7 @@ export class Chats {
         },
       };
     });
-    this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}) });
+    this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}) });
     this.#status(chat, "working");
     if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
@@ -224,7 +234,7 @@ export class Chats {
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     if (signal.aborted) this.stop(chat);
-    agent.session.send({ text, images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+    agent.session.send({ text: text + (message.context ?? ""), images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
     let result: { items: ChatItem[]; error?: string };
     try {
       result = await finished;
@@ -596,6 +606,31 @@ function localTime(iso: string): string {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
+/** Nodes named one by one in the agent's note; the rest are counted, as OhMyGame's app does. */
+const NAMED_NODES = 25;
+
+/**
+ * What the agent is told about the canvas board the person has open and the nodes selected on it, and what the chat
+ * shows. Undefined for a board the canvas doesn't have (removed meanwhile): the message goes without it.
+ */
+async function canvasContext(root: string, board: string, selected: string[]): Promise<Pick<Outgoing, "context" | "canvas"> | undefined> {
+  const listed = (await readIndex(root).catch(() => undefined))?.boards.find((option) => option.id === board);
+  if (!listed) return undefined;
+  const nodes = new Map((await readBoard(root, board).catch(() => undefined))?.nodes.map((node) => [String(node.id), node]) ?? []);
+  const chosen = selected.filter((id) => nodes.has(id));
+  const named = chosen.slice(0, NAMED_NODES).map((id) => {
+    const node = nodes.get(id)!;
+    const title = typeof node.title === "string" && node.title ? ` "${oneLine(node.title, 80)}"` : "";
+    return `${id}${title} (${String(node.type)})`;
+  });
+  const more = chosen.length > NAMED_NODES ? `, and ${chosen.length - NAMED_NODES} more` : "";
+  const nodesNote = chosen.length ? `, with ${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. The selection shows what the message is about; it doesn't limit the work` : "";
+  return {
+    context: `\n\n(The person has canvas board "${listed.name}" (${board}) open${nodesNote}. canvas_read (\`omg canvas read --board ${board}\`) reads it.)`,
+    canvas: { name: listed.name, selected: chosen.length },
+  };
+}
+
 function queuedOf({ id, text, images, at }: ChatQueued): ChatQueued {
   return { id, text, ...(images ? { images } : {}), at };
 }
@@ -609,7 +644,7 @@ function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSumm
 export function describeItem(item: ChatItem, agent: string): string {
   switch (item.kind) {
     case "user":
-      return `You: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}`;
+      return `You: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":
@@ -823,12 +858,15 @@ export function chatModule(options: ChatOptions): EngineModule {
           chat: chatInput,
           agent: agentInput,
           model: modelInput,
+          board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The canvas board the person has open: the agent is told which it is" })),
+          nodes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { maxItems: 500, description: "The nodes selected on that board, which the message is about" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
           const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent, "", input.model);
           const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
-          const turn = await chats.send(chat, { text: input.text, images, ...(input.model ? { model: input.model } : {}) }, (message) => call.progress(message), call.signal);
+          const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
+          const turn = await chats.send(chat, { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...canvas }, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;

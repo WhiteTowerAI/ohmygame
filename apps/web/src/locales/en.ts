@@ -415,6 +415,10 @@ export default {
     },
   },
   chat: {
+    contexts: "Context for the next message",
+    removeContext: "Remove {{label}} from the message",
+    context: "Editor context",
+    selectedCount: " ({{count}} selected)",
     queue: "Queued messages",
     queueEdit: "Edit queued message",
     queueEditPictures: "Remove it and send it again to change its pictures",
@@ -637,6 +641,17 @@ export default {
     likes: "{{count}} likes",
   },
   canvas: {
+    untitledBoard: "Untitled",
+    newBoard: "New board",
+    boardOptions: "Board options: {{name}}",
+    renameBoard: "Rename board",
+    deleteBoard: "Delete board",
+    confirmDeleteBoard: 'Delete "{{name}}"? Documents and project assets will be kept.',
+    boardName: "Name",
+    rename: "Rename",
+    delete: "Delete",
+    moveUp: "Move up",
+    moveDown: "Move down",
     none: {
       image: "No image yet",
       video: "No video yet",

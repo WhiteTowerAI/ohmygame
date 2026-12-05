@@ -9,7 +9,7 @@ import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
 import { defineEntry } from "../entry.ts";
 import { applyEdits, openSpot, RESIZABLE, sourceIds, type Edit } from "./edit.ts";
-import { chooseBoard, ensureIndex, readAssets, readBoard, readIndex, readJobs, readTable, registerAsset, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
+import { type BoardChange, changeBoards, chooseBoard, ensureIndex, MAX_BOARDS, readAssets, readBoard, readIndex, readJobs, readTable, registerAsset, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
@@ -433,6 +433,41 @@ export function canvasModule(): EngineModule {
           const count = input.edits.length;
           const lines = [`Board ${boardId}: ${count} edit${count === 1 ? "" : "s"} applied.`, ...added.map((id) => `Added ${id} (${String(nodes.get(id)?.type)}${nodes.get(id)?.title ? ` "${String(nodes.get(id)!.title)}"` : ""})`)];
           return { text: lines.join("\n"), data: { board: boardId, added } };
+        },
+      }),
+      defineEntry({
+        name: "canvas_boards",
+        command: ["canvas", "boards"],
+        summary: "Add, rename, move or remove a canvas board",
+        description: `One change a call. --add makes a board with that name (a canvas holds up to ${MAX_BOARDS}). The others change the board --board names: --rename names it, --move up or down moves it in the list, --remove deletes it and its nodes; the canvas keeps at least one board, and documents, tables and files stay.`,
+        risk: "write",
+        scope: "project",
+        input: Type.Object({
+          add: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Make a board with this name" })),
+          board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board to rename, move or remove" })),
+          rename: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Its new name" })),
+          move: Type.Optional(Type.Union([Type.Literal("up"), Type.Literal("down")], { description: "Move it up or down the list" })),
+          remove: Type.Optional(Type.Boolean({ description: "Delete it" })),
+        }),
+        async run(input, call) {
+          const root = await projectRoot(call.cwd ?? process.cwd());
+          const asked = [input.add !== undefined, input.rename !== undefined, input.move !== undefined, input.remove === true].filter(Boolean).length;
+          if (asked !== 1) throw new EngineError("invalid_input", "Give one of --add, --rename, --move or --remove.");
+          if (input.add !== undefined && input.board) throw new EngineError("invalid_input", "--add makes a new board: leave out --board.");
+          if (input.add === undefined && !input.board) throw new EngineError("invalid_input", "Say which board with --board.", { next: "omg canvas read" });
+          const board = input.board!;
+          const change: BoardChange =
+            input.add !== undefined ? { add: input.add } : input.rename !== undefined ? { board, rename: input.rename } : input.move ? { board, move: input.move } : { board, remove: true };
+          const before = (await readIndex(root))?.boards.find((option) => option.id === input.board)?.name;
+          const { board: id, index } = await withCanvasLock(root, () => changeBoards(root, change));
+          watching.watch(root);
+          const named = index.boards.find((option) => option.id === id)?.name ?? before;
+          const text =
+            "add" in change ? `Added board ${id} "${named}".`
+            : "rename" in change ? `Renamed board ${id} "${named}".`
+            : "move" in change ? `Moved board ${id} "${named}" to ${index.boards.findIndex((option) => option.id === id) + 1} of ${index.boards.length}.`
+            : `Removed board ${id} "${named}".`;
+          return { text, data: { board: id, boards: index.boards } };
         },
       }),
       defineEntry({

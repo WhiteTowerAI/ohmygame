@@ -416,6 +416,10 @@ const zhCN: typeof en = {
     },
   },
   chat: {
+    contexts: "下一条消息的上下文",
+    removeContext: "从消息中移除 {{label}}",
+    context: "编辑器上下文",
+    selectedCount: "（已选 {{count}} 个）",
     queue: "排队中的消息",
     queueEdit: "编辑排队中的消息",
     queueEditPictures: "带图片的消息需要移除后重新发送",
@@ -638,6 +642,17 @@ const zhCN: typeof en = {
     likes: "{{count}} 个赞",
   },
   canvas: {
+    untitledBoard: "未命名画板",
+    newBoard: "新建画板",
+    boardOptions: "画板选项：{{name}}",
+    renameBoard: "重命名画板",
+    deleteBoard: "删除画板",
+    confirmDeleteBoard: "要删除“{{name}}”吗？文档和项目素材会保留。",
+    boardName: "名称",
+    rename: "重命名",
+    delete: "删除",
+    moveUp: "上移",
+    moveDown: "下移",
     none: {
       image: "还没有图片",
       video: "还没有视频",
