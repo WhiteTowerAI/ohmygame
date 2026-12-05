@@ -3422,6 +3422,10 @@
   font-weight: var(--weight-medium);
 }
 
+.settings-pad {
+  padding: var(--space-4);
+}
+
 .settings-mono {
   font-family: var(--font-mono);
   font-size: var(--text-sm);

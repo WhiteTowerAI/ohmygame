@@ -88,6 +88,27 @@ export const CONFIG_KEYS = {
     description: "Where new projects go when no folder is given: Home and Projects in the web UI, and `omg import`; when unset, beside the newest project, else ~/Games",
     path: true,
   },
+  "search.enabled": {
+    description: "on (the default) lets `omg search` look things up on the web; off turns it off",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "search.enabled is on or off"),
+  },
+  "search.provider": {
+    description: "Who `omg search` asks: auto (the default: Exa or Parallel, chosen for each chat), exa, parallel or custom (search.customUrl's MCP server)",
+    check: (value: string) => (["auto", "exa", "parallel", "custom"].includes(value) ? undefined : "search.provider is auto, exa, parallel or custom"),
+  },
+  "search.fallback": {
+    description: "on (the default): with search.provider auto, a search that fails asks the other one; off doesn't",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "search.fallback is on or off"),
+  },
+  "search.customName": { description: "What to call search.customUrl's server; Custom MCP when unset" },
+  "search.customUrl": {
+    description: "A web search MCP server's address (streamable HTTP), for search.provider custom; its key is `omg search-key custom`",
+    check: (value: string) => (/^https?:\/\/\S+$/.test(value) ? undefined : "search.customUrl is an http(s) address"),
+  },
+  "search.customTool": {
+    description: "The search tool of search.customUrl's server; web_search when unset. It must take a string query",
+    check: (value: string) => (/^[A-Za-z0-9_.-]{1,64}$/.test(value) ? undefined : "search.customTool is a tool's name"),
+  },
   "power.keepAwake": {
     description: "on (the default) keeps a Mac from sleeping while an agent works (caffeinate; the display may still sleep); off lets it sleep. Other systems aren't kept awake",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "power.keepAwake is on or off"),

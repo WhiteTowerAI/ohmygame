@@ -17,7 +17,7 @@ import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice,
 import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
-import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
+import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, Search, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
 import { Alert, Avatar, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, notificationsAvailable } from "../run-alerts.ts";
@@ -29,6 +29,7 @@ import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { Providers } from "./providers.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
+import { WebSearch } from "./search-settings.tsx";
 
 export const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
@@ -63,11 +64,11 @@ export function Group({ title, description, actions, bare = false, label, childr
   );
 }
 
-export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "mcp" | "network" | "account" | "computer" | "about";
+export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "search" | "mcp" | "network" | "account" | "computer" | "about";
 
 export const SETTINGS_NAV: { heading?: () => string; items: { section: SettingsSection; icon: IconComponent }[] }[] = [
   { items: [{ section: "general", icon: SettingsMinimal }, { section: "appearance", icon: PaletteIcon }] },
-  { heading: () => t("settings.nav.ai"), items: [{ section: "agents", icon: Cpu }, { section: "providers", icon: Key }] },
+  { heading: () => t("settings.nav.ai"), items: [{ section: "agents", icon: Cpu }, { section: "providers", icon: Key }, { section: "search", icon: Search }] },
   { heading: () => t("settings.nav.connections"), items: [{ section: "mcp", icon: Plug }, { section: "network", icon: Routing }] },
   { heading: () => t("settings.nav.accountGroup"), items: [{ section: "account", icon: User }, { section: "computer", icon: Monitor }, { section: "about", icon: InfoCircle }] },
 ];
@@ -147,6 +148,7 @@ export function Settings({ section }: { section?: SettingsSection | PluginSectio
               {shown === "appearance" ? <Appearance /> : null}
               {shown === "agents" ? <Agents /> : null}
               {shown === "providers" ? <Providers /> : null}
+              {shown === "search" ? <WebSearch /> : null}
               {shown === "mcp" ? <McpConnections /> : null}
               {shown === "network" ? <Network /> : null}
               {shown === "account" ? <Account /> : null}
@@ -977,7 +979,7 @@ export function KeyControl({ plugin, name, set, local, onChanged }: { plugin: st
  * A setting typed in its row (the app's folder, the proxy), then saved; cleared to stop using it. `prefill` off starts
  * the field empty: the proxy's value comes with its password hidden, and saving that would lose the password.
  */
-function TextControl({ label, placeholder, value, prefill = true, onChange }: { label: string; placeholder: string; value?: string; prefill?: boolean; onChange: (next: string) => Promise<void> }) {
+export function TextControl({ label, placeholder, value, prefill = true, secret = false, onChange }: { label: string; placeholder: string; value?: string; prefill?: boolean; secret?: boolean; onChange: (next: string) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState("");
   if (!editing)
@@ -1001,7 +1003,7 @@ function TextControl({ label, placeholder, value, prefill = true, onChange }: { 
         void onChange(typed.trim()).then(() => setEditing(false));
       }}
     >
-      <Input size="sm" aria-label={label} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder={placeholder} spellCheck={false} autoFocus />
+      <Input size="sm" aria-label={label} type={secret ? "password" : undefined} autoComplete={secret ? "off" : undefined} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder={placeholder} spellCheck={false} autoFocus />
       <Button size="sm" type="submit" disabled={!typed.trim()}>
         {t("plugins.save")}
       </Button>

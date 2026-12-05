@@ -28,3 +28,4 @@ export { fakeDriver } from "./chat/fake.ts";
 export { claudeDriver, claudePath, describeTool, type ClaudeOptions } from "./chat/claude.ts";
 export { codexDriver, codexPath, type CodexOptions } from "./chat/codex.ts";
 export { piCommand, piDriver, piFolder, type PiOptions } from "./chat/pi.ts";
+export { searchModule, WebSearch } from "./search.ts";

@@ -1657,6 +1657,47 @@ try {
   await page.click(".ui-dialog button:has-text('Delete')");
   await page.waitForSelector(".settings-row:has-text('No connections yet')");
   step("Settings → MCP connections: adds a server by command, its variable kept as a secret; turned off and on, edited keeping the value, deleted (dark, light, phone)");
+
+  // Web search, as OhMyGame's: who answers, falling back, optional keys; a custom MCP server by its address and token.
+  await page.click(".settings-nav-item:has-text('Web search')");
+  await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
+  await page.locator(".settings-row:has-text('Exa API key'):has-text('Optional')").waitFor();
+  await page.locator(".settings-row:has-text('Parallel API key')").waitFor();
+  await page.screenshot({ path: path.join(out, "search.png") });
+  await page.click("label:has-text('Custom MCP')");
+  const endpointRow = page.locator(".settings-row:has-text('Endpoint')");
+  await endpointRow.locator("button:has-text('Set')").click();
+  await endpointRow.locator("input").fill("https://search.example.com/mcp");
+  await endpointRow.locator("button:has-text('Save')").click();
+  await endpointRow.locator("text=https://search.example.com/mcp").waitFor();
+  const tokenRow = page.locator(".settings-row:has-text('Bearer token')");
+  await tokenRow.locator("button:has-text('Set')").click();
+  if ((await tokenRow.locator("input").getAttribute("type")) !== "password") throw new Error("The search token is typed in the clear");
+  await tokenRow.locator("input").fill("team-token-7");
+  await tokenRow.locator("button:has-text('Save')").click();
+  await tokenRow.locator("text=Saved").waitFor();
+  if (omg(["config", "get", "search.provider"]) !== "custom" || omg(["config", "get", "search.customUrl"]) !== "https://search.example.com/mcp") throw new Error("The custom search server wasn't saved");
+  if (!omg(["search-key"]).includes("custom  set") || (await page.content()).includes("team-token-7")) throw new Error("The search token wasn't kept as a secret");
+  if (await page.locator(".settings-row:has-text('Use fallback provider')").count()) throw new Error("Fallback shows for a custom server");
+  await page.screenshot({ path: path.join(out, "search-custom.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "search-custom-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "search-phone.png") });
+  await page.setViewportSize(settingsSize);
+  await page.click("label:has-text('Auto')");
+  await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
+  await page.click("[role=switch][aria-label='Web search']");
+  await page.locator(".settings-row:has-text('Use fallback provider')").waitFor({ state: "detached" });
+  if (omg(["config", "get", "search.enabled"]) !== "off") throw new Error("Turning web search off didn't set search.enabled");
+  await page.click("[role=switch][aria-label='Web search']");
+  await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
+  omg(["search-key", "custom", "", "--yes"]);
+  omg(["config", "unset", "search.customUrl", "--yes"]);
+  step("Settings → Web search: Auto with fallback and optional keys; a custom MCP server's address and token (kept secret); off hides the rest (light, dark, phone)");
   await page.click(".settings-nav-item:has-text('General')");
 
   // General, as OhMyGame's: where the app opens and the send key stay in this browser; where new projects go and
