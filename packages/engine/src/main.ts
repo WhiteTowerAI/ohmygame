@@ -1,4 +1,5 @@
 // `omg serve` runs this: `node main.ts serve [--home dir] [--port n] [--idle-timeout minutes]`.
+import { mcpModule } from "./mcp-servers.ts";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -46,7 +47,7 @@ async function main(): Promise<void> {
       port: Number(values.port ?? 0),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
-      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver(), pi: piDriver() } })],
+      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver(), pi: piDriver() } })],
     });
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());

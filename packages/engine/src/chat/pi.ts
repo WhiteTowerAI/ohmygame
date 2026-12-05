@@ -4,9 +4,10 @@
 // It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call by itself:
 // OhMyGame's extension (`confirmExtension`) asks for the calls Codex would ask about, and they become questions in
 // the chat.
+import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -242,7 +243,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
     },
     answer(answer) {
       const [program, ...first] = command();
-      const args = [...first, "--print", "--no-session", "--no-tools", answer.prompt];
+      const args = [...first, "--print", "--no-session", "--no-tools", "--no-mcp", answer.prompt];
       return runOnce(program!, () => args, { ...answer, env: piEnv(answer.env), title: "Pi" }, (stdout) => stdout);
     },
     start(start, sink) {
@@ -252,16 +253,37 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       // Going back opens the old session, then forks it (PiSession).
       const from = start.fork?.session ?? start.resume;
       const resume = from ? sessionFile(sessions, from, start.cwd) : undefined;
+      const mcp = piMcp(env.PI_CODING_AGENT_DIR!, start.mcp ?? []);
       const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", INSTRUCTIONS];
-      const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
     },
   };
 }
 
+/**
+ * The person's MCP servers as Pi reads them: the mcp.json of its folder, which is the engine's (not ~/.pi/agent),
+ * written for each start, with values as `${VARIABLE}`s Pi expands; returns those variables for its environment.
+ * No servers, no file.
+ */
+export function piMcp(folder: string, servers: McpForAgent[]): Record<string, string> {
+  const file = path.join(folder, "mcp.json");
+  if (!servers.length) {
+    rmSync(file, { force: true });
+    return {};
+  }
+  const mcp = mcpVariables(servers);
+  mkdirSync(folder, { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify({ mcpServers: mcpServersObject(mcp.servers) }, null, 2)}\n`);
+  renameSync(temp, file);
+  return mcp.env;
+}
+
 /** Runs `ask` against a short-lived Pi that keeps no session: no model request is made. */
 async function asking<T>([program, ...first]: string[], start: Omit<StartOptions, "resume" | "model">, ask: (request: (command: Message) => Promise<Message>) => Promise<T>): Promise<T> {
-  const child = spawn(program!, [...first, "--mode", "rpc", "--no-session", ...skillArgs(start)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
+  // Only listing: the person's MCP servers aren't started for it.
+  const child = spawn(program!, [...first, "--mode", "rpc", "--no-session", "--no-mcp", ...skillArgs(start)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
   const session = new PiSession(child, program!, start, QUIET);
   try {
     return await ask((record) => session.request(record));

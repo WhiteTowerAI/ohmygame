@@ -3,6 +3,7 @@
 // chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
+import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -131,6 +132,14 @@ function resultText(content: unknown): string {
 
 /** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
 const STREAM_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"];
+
+/**
+ * The person's MCP servers for this process (`--mcp-config`, added to Claude Code's own): their values are
+ * `${VARIABLE}`s it expands from the environment. Their tools ask through the permission prompt like any other.
+ */
+function mcpConfig(servers: McpForAgent[]): string[] {
+  return servers.length ? ["--mcp-config", JSON.stringify({ mcpServers: mcpServersObject(servers) })] : [];
+}
 
 /** The plugin OhMyGame's Skills reach Claude Code in: they are `ohmygame:<name>` there. */
 const SKILLS_PLUGIN = "ohmygame";
@@ -264,6 +273,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     },
     start(start, sink) {
       const [program, ...first] = options.command ?? [claudePath()];
+      const mcp = mcpVariables(start.mcp ?? []);
       const args = [
         ...first,
         "-p",
@@ -281,8 +291,9 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         ...(start.fork ? ["--resume", start.fork.session, "--fork-session", ...(start.fork.through ? ["--resume-session-at", start.fork.through] : [])] : start.resume ? ["--resume", start.resume] : []),
         ...(start.model ? ["--model", relayModel(start.model)] : []),
         ...skillsPlugin(start),
+        ...mcpConfig(mcp.servers),
       ];
-      const child = spawn(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env, ...mcp.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new ClaudeSession(child, program!, start, sink);
     },
   };

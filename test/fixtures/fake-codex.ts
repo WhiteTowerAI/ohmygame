@@ -36,7 +36,8 @@ type History = Record<string, { text: string; turn: string }[]>;
 const histories = (): History => (historyFile && existsSync(historyFile) ? JSON.parse(readFileSync(historyFile, "utf8")) : {});
 const keep = (history: History) => historyFile && writeFileSync(historyFile, JSON.stringify(history));
 // And next to them, the key of a model provider the arguments add.
-if (process.env.FAKE_CODEX_ARGS) writeFileSync(`${process.env.FAKE_CODEX_ARGS}.env`, JSON.stringify(process.env.OMG_GATEWAY_KEY ? { OMG_GATEWAY_KEY: process.env.OMG_GATEWAY_KEY } : {}));
+// The gateway's key, and the variables carrying the person's MCP servers' values.
+if (process.env.FAKE_CODEX_ARGS) writeFileSync(`${process.env.FAKE_CODEX_ARGS}.env`, JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([name]) => name === "OMG_GATEWAY_KEY" || /^(OMG_MCP_|MCPTEST_)/.test(name)))));
 const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
 const threads = new Set<string>();
 const drawing = new Set<string>();

@@ -44,6 +44,7 @@
 | 文件树 | `project_files`（`omg project files`，跳过 `.git`、`node_modules`、`dist`、`.vite`、`.ohmygame`） | 有 |
 | 改文件 | `file_new`、`file_rename`、`file_delete`、`file_restore`、`file_open`（`omg file new|rename|delete|restore|open`）：只在项目里，不进 `.ohmygame`、`.git`，不动 `ohmygame.json`；删除进项目的 `.ohmygame/trash/`，7 天内 `file restore` 能恢复；`file open` 只在本机，`--with default|reveal|code|zed|text` | 有 |
 | Git 改动 | `file_changes`（`omg file changes`：项目是仓库的顶层时，和上次提交比改过、新加（含未跟踪）、删掉的文件，带行数；不含 `.ohmygame`）、`file_diff`（`omg file diff <file>`：一个文件和上次提交的逐行差异，超过 1 MB、二进制只给大小，链接、子模块不比）；只读，git 带 `--no-optional-locks -c core.fsmonitor=false`，不暂存不提交 | 有 |
+| MCP 连接 | `mcp_list`、`mcp_add`、`mcp_update`、`mcp_remove`（`omg mcp-server list|add|update|remove`）：名字、命令或地址在 `<home>/mcp-servers.json`，环境变量、请求头的值是机密（钥匙串）；开着的在对话的 Agent 每次启动时交给它（`StartOptions.mcp`），值只走环境变量；改了，空闲的 Agent 重开、在忙的这一轮完了重开 | 有 |
 | 素材 | `project_assets`（`omg project assets`：游戏里的图片、音频、视频、模型，再加 `.ohmygame/media/` 里生成的，标出 `inGame`）；`project_reveal`（`omg project reveal <file>`：在访达里显示） | 有 |
 | 生成中 | `GET /v1/jobs` 加事件流；任务带 `cwd`（项目条目）和 `subject`（第一个参数，比如提示词），界面据此只显示这个项目的 | 有 |
 | 生成 | `gen image` 等（桥接） | 有 |

@@ -3,6 +3,7 @@
 // command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
+import type { McpForAgent } from "../mcp-servers.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -64,6 +65,35 @@ function mcpSettings(start: StartOptions): string[] {
     'mcp_servers.ohmygame.default_tools_approval_mode="approve"',
     `mcp_servers.ohmygame.tool_timeout_sec=${TOOL_WAIT_S + 60}`,
   ].flatMap((setting) => ["-c", setting]);
+}
+
+/**
+ * The person's MCP servers for this process, as `-c mcp_servers.<name>.*` (config.toml is untouched), and the
+ * environment that carries their values: a command's variables under their own names, passed on by `env_vars`; an
+ * address's headers from OMG_MCP_* variables (`env_http_headers`). The person added them for their agents, so their
+ * tools run without Codex asking (it would ask in a way OhMyGame can't answer yet).
+ */
+export function codexMcp(servers: McpForAgent[]): { args: string[]; env: Record<string, string> } {
+  const env: Record<string, string> = {};
+  const settings = servers.flatMap((server, index) => {
+    const key = `mcp_servers.${server.name}`;
+    if (server.command) {
+      Object.assign(env, server.env);
+      return [
+        `${key}.command=${JSON.stringify(server.command)}`,
+        `${key}.args=${JSON.stringify(server.args ?? [])}`,
+        ...(Object.keys(server.env).length ? [`${key}.env_vars=${JSON.stringify(Object.keys(server.env))}`] : []),
+        `${key}.default_tools_approval_mode="approve"`,
+      ];
+    }
+    const headers = Object.entries(server.headers).map(([name, value], at) => {
+      const variable = `OMG_MCP_${index}_H${at}`;
+      env[variable] = value;
+      return `${JSON.stringify(name)} = ${JSON.stringify(variable)}`;
+    });
+    return [`${key}.url=${JSON.stringify(server.url)}`, ...(headers.length ? [`${key}.env_http_headers={ ${headers.join(", ")} }`] : []), `${key}.default_tools_approval_mode="approve"`];
+  });
+  return { args: settings.flatMap((setting) => ["-c", setting]), env };
 }
 
 /** A shell command as the person typed it: without the `zsh -lc '…'` Codex wraps it in. */
@@ -175,7 +205,8 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     start(start, sink) {
       const [program, ...first] = options.command ?? [codexPath()];
       const gateway = gatewaySettings(start);
-      const child = spawn(program!, [...first, "app-server", ...mcpSettings(start), ...gateway.args], { cwd: start.cwd, env: { ...process.env, ...start.env, ...gateway.env }, stdio: ["pipe", "pipe", "pipe"] });
+      const mcp = codexMcp(start.mcp ?? []);
+      const child = spawn(program!, [...first, "app-server", ...mcpSettings(start), ...mcp.args, ...gateway.args], { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env }, stdio: ["pipe", "pipe", "pipe"] });
       return new CodexSession(child, program!, start, sink);
     },
   };

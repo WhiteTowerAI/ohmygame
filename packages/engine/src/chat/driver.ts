@@ -1,6 +1,7 @@
 // How the chat module talks to one coding agent. A driver starts the agent's own process for a chat and
 // translates its protocol (Claude Code's stream-json, Codex's app-server) into these calls; it runs no model
 // and no tool loop of its own (H9).
+import type { McpForAgent } from "../mcp-servers.ts";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -85,6 +86,11 @@ export interface StartOptions {
    * into `staging`, a folder of its own made again each start.
    */
   skills?: { folders: string[]; staging: string };
+  /**
+   * The MCP servers the person added for agents (mcp-servers.ts), with their values: a driver hands them to its
+   * agent for this process only, the values through the environment, never its argument list.
+   */
+  mcp?: McpForAgent[];
 }
 
 export interface AgentDriver {

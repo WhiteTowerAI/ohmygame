@@ -15,6 +15,7 @@ import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { piHasKey, providerKeys } from "../providers.ts";
+import { mcpServers } from "../mcp-servers.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
 import { PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
@@ -142,7 +143,19 @@ export class Chats {
     this.#drivers = options.drivers;
     this.#idleMs = options.idleMs ?? IDLE_MS;
     this.#context = context;
-    this.#unwatch = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
+    const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
+    // Changed MCP connections reach every agent: its process starts over, now or after its turn.
+    const unwatchMcp = mcpServers(context.home).onChange(() => {
+      for (const chat of this.#chats.values()) {
+        if (!chat.agent) continue;
+        if (chat.turn) chat.restart = true;
+        else void this.#closeAgent(chat);
+      }
+    });
+    this.#unwatch = () => {
+      unwatchKeys();
+      unwatchMcp();
+    };
   }
 
   /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
@@ -703,6 +716,7 @@ export class Chats {
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
+        mcp: mcpServers(this.#context.home).forAgents(),
       },
       {
         session: (id) => {
@@ -803,8 +817,9 @@ export class Chats {
     chat.turn?.done("The agent was stopped.");
     this.#status(chat, "off");
     await agent.session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
-    // Its copies of the Skills go with it; the next start makes them again.
-    rmSync(stagingFolder(this.#context.home, chat.meta.id), { recursive: true, force: true });
+    // Its copies of the Skills go with it; the next start makes them again. Not when a message has started the next
+    // process meanwhile (a restart for changed settings): the folder is that one's now.
+    if (!chat.agent) rmSync(stagingFolder(this.#context.home, chat.meta.id), { recursive: true, force: true });
   }
 
   /** Saves the agent's replies still being written, so the record has them before anything after them. */

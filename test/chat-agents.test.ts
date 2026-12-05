@@ -1,14 +1,15 @@
 // The Claude Code and Codex drivers (M6 tasks 3 and 4) against test/fixtures/fake-claude.ts and fake-codex.ts,
 // which speak what Claude Code 2.1.336 and codex-cli 0.172.0 spoke in experiments/H9; and paid calls an agent
 // makes from a chat waiting for the person there.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 
-import { type AgentDriver, chatModule, claudeDriver, codexDriver, piDriver, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
+import { mcpServers } from "../packages/engine/src/mcp-servers.ts";
 import { claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexLimits } from "../packages/engine/src/chat/codex.ts";
 import type { ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
@@ -48,6 +49,15 @@ const AGENTS = [
     skill: (name: string) => `ohmygame:${name}`,
     ranCommand: () => "You said: /wave hi",
     pictures: (files: string[], sizes: number[]) => `(pictures: image/png ${sizes[0]} B, image/jpeg ${sizes[1]} B)`,
+    // The person's servers in --mcp-config, their values as variables Claude Code expands.
+    checkMcp(args: string[], env: Record<string, string>) {
+      const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]!) as { mcpServers: Record<string, unknown> };
+      expect(config.mcpServers).toEqual({
+        files: { type: "stdio", command: "files-server", args: ["--root", "."], env: { MCPTEST_TOKEN: "${OMG_MCP_0_E0}" } },
+        docs: { type: "http", url: "https://docs.example/mcp", headers: { Authorization: "${OMG_MCP_1_H0}" } },
+      });
+      expect(env).toMatchObject({ OMG_MCP_0_E0: "token-1", OMG_MCP_1_H0: "Bearer docs-2" });
+    },
     checkArgs(args: string[]) {
       expect(args.slice(0, 5)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
       expect(args).toEqual(expect.arrayContaining(["--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits", "Bash(omg:*)", "--append-system-prompt"]));
@@ -79,6 +89,20 @@ const AGENTS = [
     // As Codex's own app sends a Skill: `$name` in the text, the Skill attached.
     ranCommand: (project: string) => `You said: $wave hi (skills: wave at ${project}/.agents/skills/wave/SKILL.md)`,
     pictures: (files: string[]) => `(pictures: ${files.map((file) => path.basename(file)).join(", ")})`,
+    // The person's servers as -c settings: a command's variables under their own names, a header's from a variable.
+    checkMcp(args: string[], env: Record<string, string>) {
+      expect(args).toEqual(
+        expect.arrayContaining([
+          'mcp_servers.files.command="files-server"',
+          'mcp_servers.files.args=["--root","."]',
+          'mcp_servers.files.env_vars=["MCPTEST_TOKEN"]',
+          'mcp_servers.files.default_tools_approval_mode="approve"',
+          'mcp_servers.docs.url="https://docs.example/mcp"',
+          'mcp_servers.docs.env_http_headers={ "Authorization" = "OMG_MCP_1_H0" }',
+        ]),
+      );
+      expect(env).toMatchObject({ MCPTEST_TOKEN: "token-1", OMG_MCP_1_H0: "Bearer docs-2" });
+    },
     checkArgs(args: string[]) {
       expect(args[0]).toBe("app-server");
       // A generation answers in one tool call: Codex waits ten minutes, and the engine nine before it gives a job id.
@@ -336,6 +360,30 @@ describe.each(AGENTS)("$title", (agent) => {
     await start();
     expect(texts((await send("still there?")).items)).toEqual(["user:still there?", "agent:You said: still there?"]);
     expect(sessionOf(first.chat.id)).not.toBe("gone-1");
+  });
+
+  test("gets the person's MCP servers that are on, their values never in its arguments; a change starts it again", async () => {
+    const servers = mcpServers(path.join(temp, "home"));
+    servers.save(
+      [
+        { name: "files", enabled: true, command: "files-server", args: ["--root", "."], env: ["MCPTEST_TOKEN"], headers: [] },
+        { name: "docs", enabled: true, url: "https://docs.example/mcp", env: [], headers: ["Authorization"] },
+        { name: "off", enabled: false, command: "never", env: [], headers: [] },
+      ],
+      { files: { env: { MCPTEST_TOKEN: "token-1" } }, docs: { headers: { Authorization: "Bearer docs-2" } } },
+    );
+    await send("hello");
+    const args = JSON.parse(readFileSync(argsFile, "utf8")) as string[];
+    const env = JSON.parse(readFileSync(`${argsFile}.env`, "utf8")) as Record<string, string>;
+    agent.checkMcp(args, env);
+    expect(args.join(" ")).not.toMatch(/token-1|docs-2|never/);
+    // Turned off, it's gone from the next start, which the change brings about (the fake writes its arguments anew).
+    servers.save(
+      servers.list().map((server) => ({ ...server, enabled: false })),
+      servers.values,
+    );
+    await send("again");
+    expect(readFileSync(argsFile, "utf8")).not.toMatch(/files-server|docs\.example/);
   });
 
   test("its permission requests become questions in the chat", async () => {
@@ -683,6 +731,30 @@ describe("Pi", () => {
     // The extension is in Pi's folder, as OhMyGame wrote it.
     expect(readFileSync(path.join(temp, "home/pi/ohmygame-confirm.mjs"), "utf8")).toMatch(/^\/\/ Written by OhMyGame.*\nexport default function confirmExtension\(pi\)/s);
   });
+
+  test("gets the person's MCP servers in its own folder's mcp.json, values as variables, and connects to them", async () => {
+    const home = path.join(temp, "home");
+    // omg's own MCP server stands in for one the person added; where the engine is goes as a kept value.
+    mcpServers(home).save([{ name: "tools", enabled: true, command: omg, args: ["mcp"], env: ["OMG_HOME"], headers: [] }], { tools: { env: { OMG_HOME: home } } });
+    expect(texts((await send("hello")).items).at(-1)).toMatch(/^agent:/);
+    const file = path.join(piFolder(home), "mcp.json");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ mcpServers: { tools: { type: "stdio", command: omg, args: ["mcp"], env: { OMG_HOME: "${OMG_MCP_0_E0}" } } } });
+    // Pi itself reads it and reaches the server, the value coming from its environment.
+    const [program, ...first] = piCommand()!;
+    // Not spawnSync: the engine answering the server runs in this process.
+    const listed = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) =>
+      execFile(program!, [...first, "mcp", "list"], { cwd: project, env: { ...process.env, PI_CODING_AGENT_DIR: piFolder(home), OMG_MCP_0_E0: home }, encoding: "utf8", timeout: 60_000 }, (error, stdout, stderr) =>
+        resolve({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+      ),
+    );
+    expect(listed.status, listed.stdout + listed.stderr).toBe(0);
+    expect(listed.stdout).toMatch(/tools/);
+    expect(listed.stdout).toMatch(/project_files/);
+    // None on: no file.
+    mcpServers(home).save([], {});
+    await send("again");
+    expect(existsSync(file)).toBe(false);
+  }, 90_000);
 
   test("a provider added by its address gives Pi the models it lists; removing it takes them away", async () => {
     const added = await client.run("provider_add", { name: "Fake Co", url: model.url, key: "fakeco-key" });

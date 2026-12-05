@@ -15,7 +15,7 @@ import { type AppearanceChoice, appearanceChoice, type Palette, paletteChoice, s
 import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
-import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
+import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
 import { Alert, Avatar, Button, Empty, IconButton, Input, Select, Switch, useConfirm, useToast } from "../ui/index.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
@@ -24,6 +24,7 @@ import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { Providers } from "./providers.tsx";
+import { McpConnections } from "./mcp-settings.tsx";
 
 export const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
@@ -58,12 +59,12 @@ export function Group({ title, description, actions, bare = false, label, childr
   );
 }
 
-export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "network" | "account" | "computer" | "about";
+export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "mcp" | "network" | "account" | "computer" | "about";
 
 export const SETTINGS_NAV: { heading?: () => string; items: { section: SettingsSection; icon: IconComponent }[] }[] = [
   { items: [{ section: "general", icon: SettingsMinimal }, { section: "appearance", icon: PaletteIcon }] },
   { heading: () => t("settings.nav.ai"), items: [{ section: "agents", icon: Cpu }, { section: "providers", icon: Key }] },
-  { heading: () => t("settings.nav.connections"), items: [{ section: "network", icon: Routing }] },
+  { heading: () => t("settings.nav.connections"), items: [{ section: "mcp", icon: Plug }, { section: "network", icon: Routing }] },
   { heading: () => t("settings.nav.accountGroup"), items: [{ section: "account", icon: User }, { section: "computer", icon: Monitor }, { section: "about", icon: InfoCircle }] },
 ];
 const SECTIONS = SETTINGS_NAV.flatMap((group) => group.items.map((item) => item.section));
@@ -142,6 +143,7 @@ export function Settings({ section }: { section?: SettingsSection | PluginSectio
               {shown === "appearance" ? <Appearance /> : null}
               {shown === "agents" ? <Agents /> : null}
               {shown === "providers" ? <Providers /> : null}
+              {shown === "mcp" ? <McpConnections /> : null}
               {shown === "network" ? <Network /> : null}
               {shown === "account" ? <Account /> : null}
               {shown === "computer" ? <Computer /> : null}

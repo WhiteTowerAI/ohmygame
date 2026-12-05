@@ -913,6 +913,42 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg mcp-server adds, lists, changes and removes MCP servers for agents, keeping their values as secrets", () => {
+    const mcpHome = path.join(home, "mcp-home");
+    mkdirSync(mcpHome);
+    const there = (...args: string[]) => run({ home: mcpHome, cwd: mcpHome }, args);
+    try {
+      expect(there("mcp-server", "list").stdout).toBe("No MCP connections yet. `omg mcp-server add <name> -- <command>` adds one.");
+      expect(there("mcp-server", "add", "files", "--env", "FILES_TOKEN=secret-1", "--", "npx", "-y", "files-server", "--root", ".")).toMatchObject({ code: 0, stdout: "Added files  on  npx -y files-server --root .  (FILES_TOKEN set). Agents get it when they next start." });
+      expect(there("mcp-server", "add", "docs", "--url", "https://docs.example/mcp", "--header", "Authorization: Bearer secret-2")).toMatchObject({ code: 0 });
+      expect(there("mcp-server", "list").stdout).toBe("files  on  npx -y files-server --root .  (FILES_TOKEN set)\ndocs  on  https://docs.example/mcp  (Authorization header set)");
+      // Values are secrets: not in the list, its JSON or the connections' file.
+      const listed = there("mcp-server", "list", "--json").stdout;
+      expect(listed).not.toMatch(/secret-1|secret-2/);
+      expect(readFileSync(path.join(mcpHome, "mcp-servers.json"), "utf8")).not.toMatch(/secret-1|secret-2/);
+      // Names: not OhMyGame's own, not one taken (in any case, - or _), letters, digits, - and _ only.
+      expect(there("mcp-server", "add", "OhMyGame", "--", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("ohmygame is OhMyGame's own MCP server") });
+      expect(there("mcp-server", "add", "Files", "--", "x")).toMatchObject({ code: 1, stderr: expect.stringContaining("There is already an MCP connection called files.") });
+      expect(there("mcp-server", "add", "my tools", "--", "x").code).toBe(2);
+      expect(there("mcp-server", "add", "both", "--url", "https://x.example", "--", "x")).toMatchObject({ code: 2, stderr: expect.stringContaining("Give a command or an address, not both.") });
+      expect(there("mcp-server", "add", "none")).toMatchObject({ code: 2, stderr: expect.stringContaining("Give the command that runs the server") });
+      expect(there("mcp-server", "add", "wrong", "--url", "https://x.example", "--env", "A=1")).toMatchObject({ code: 2, stderr: expect.stringContaining("an address takes headers") });
+      // Changing keeps what isn't given: a variable named alone keeps its value; off and on again.
+      expect(there("mcp-server", "update", "files", "--env", "FILES_TOKEN", "--env", "MORE=2")).toMatchObject({ code: 0, stdout: "Changed files  on  npx -y files-server --root .  (FILES_TOKEN, MORE set)." });
+      expect(there("mcp-server", "update", "files", "--env", "NEW")).toMatchObject({ code: 2, stderr: expect.stringContaining("NEW has no value yet") });
+      expect(there("mcp-server", "update", "docs", "--no-enabled").stdout).toBe("Changed docs  off  https://docs.example/mcp  (Authorization header set).");
+      expect(there("mcp-server", "update", "missing", "--enabled")).toMatchObject({ code: 1, stderr: expect.stringContaining("There is no MCP connection called missing.") });
+      expect(there("mcp-server", "remove", "docs")).toMatchObject({ code: 0, stdout: "Removed docs." });
+      expect(there("mcp-server", "list").stdout).toBe("files  on  npx -y files-server --root .  (FILES_TOKEN, MORE set)");
+      // A file from another version is left as it is.
+      writeFileSync(path.join(mcpHome, "mcp-servers.json"), JSON.stringify({ version: 9, servers: [] }));
+      expect(there("mcp-server", "add", "later", "--", "x")).toMatchObject({ code: 1, stderr: expect.stringContaining("is from another version of OhMyGame") });
+      expect(JSON.parse(readFileSync(path.join(mcpHome, "mcp-servers.json"), "utf8")).version).toBe(9);
+    } finally {
+      run({ home: mcpHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("the Tiled plugin's template plays its map, and the map checks without Tiled", () => {
     // Its own engine, with no tiled on its PATH: a .tmj map needs none.
     const tiledHome = path.join(home, "tiled-home");

@@ -27,7 +27,9 @@ if (args.includes("--version")) {
 if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify([...args, `OMG_WAIT=${process.env.OMG_WAIT}`]));
 // And next to them, where its Anthropic API is and how it signs in there.
 const API_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"];
-if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(`${process.env.FAKE_CLAUDE_ARGS}.env`, JSON.stringify(Object.fromEntries(API_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])))));
+// And the variables carrying the person's MCP servers' values.
+const MCP_ENV = Object.keys(process.env).filter((name) => /^(OMG_MCP_|MCPTEST_)/.test(name));
+if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(`${process.env.FAKE_CLAUDE_ARGS}.env`, JSON.stringify(Object.fromEntries([...API_ENV, ...MCP_ENV].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])))));
 const resume = args.indexOf("--resume");
 const forked = args.includes("--fork-session");
 const session = resume >= 0 && !forked ? args[resume + 1]! : randomUUID();

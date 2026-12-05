@@ -1782,3 +1782,10 @@ a.project-row-open {
 .file-tree-git-added {
   color: var(--diff-added);
 }
+
+/* Settings › MCP connections: the add and edit form, a field under another. */
+.mcp-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}

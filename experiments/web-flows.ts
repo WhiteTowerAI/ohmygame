@@ -1536,6 +1536,47 @@ try {
   await page.click(".ui-dialog button:has-text('Remove provider')");
   await page.waitForSelector(".settings-provider-row:has-text('Local Llama')", { state: "detached" });
   step("Settings → Providers: Custom adds a provider by its address and models, listed under Added, and removes it (dark, light)");
+
+  // MCP connections, as OhMyGame's: by command with a variable kept as a secret, turned off and on, edited, deleted.
+  await page.click(".settings-nav-item:has-text('MCP connections')");
+  await page.waitForSelector(".settings-row:has-text('No connections yet')");
+  await page.click(".settings-group-actions button:has-text('Add connection')");
+  await page.click(".ui-dialog [role=radio]:has-text('Local command'), .ui-dialog button:has-text('Local command')");
+  await page.fill(".ui-dialog .mcp-form input >> nth=0", "files");
+  await page.fill(".ui-dialog .mcp-form input >> nth=1", "npx -y files-server .");
+  await page.fill(".ui-dialog .mcp-form textarea", "FILES_TOKEN=flow-secret-7");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(out, `mcp-add-${scheme}.png`) });
+  }
+  await page.click(".ui-dialog button:has-text('Save')");
+  await page.waitForSelector(".settings-row:has-text('files'):has-text('npx -y files-server .'):has-text('FILES_TOKEN saved')");
+  if (!/^files {2}on {2}npx -y files-server \. {2}\(FILES_TOKEN set\)$/m.test(omg(["mcp-server", "list"]))) throw new Error(`omg mcp-server list doesn't list files:\n${omg(["mcp-server", "list"])}`);
+  if ((await page.content()).includes("flow-secret-7")) throw new Error("The page shows the variable's value");
+  await page.click("button[role=switch][aria-label='Use files']");
+  for (let wait = 0; !/^files {2}off /m.test(omg(["mcp-server", "list"])) && wait < 30; wait++) await page.waitForTimeout(100);
+  if (!/^files {2}off /m.test(omg(["mcp-server", "list"]))) throw new Error("The switch didn't turn files off");
+  await page.click("button[role=switch][aria-label='Use files']");
+  await page.click("button[aria-label='Edit files']");
+  await page.waitForFunction('document.querySelector(".ui-dialog .mcp-form textarea")?.value === "FILES_TOKEN"');
+  await page.fill(".ui-dialog .mcp-form input", "npx -y files-server ./game");
+  await page.click(".ui-dialog button:has-text('Save')");
+  await page.waitForSelector(".settings-row:has-text('npx -y files-server ./game')");
+  if (!/^files {2}on {2}npx -y files-server \.\/game {2}\(FILES_TOKEN set\)$/m.test(omg(["mcp-server", "list"]))) throw new Error("Editing lost the variable or the switch");
+  await page.screenshot({ path: path.join(out, "mcp.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "mcp-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "mcp-phone.png") });
+  await page.setViewportSize(settingsSize);
+  await page.click("button[aria-label='Delete files']");
+  await page.click(".ui-dialog button:has-text('Delete')");
+  await page.waitForSelector(".settings-row:has-text('No connections yet')");
+  step("Settings → MCP connections: adds a server by command, its variable kept as a secret; turned off and on, edited keeping the value, deleted (dark, light, phone)");
   await page.click(".settings-nav-item:has-text('General')");
 
   // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.
