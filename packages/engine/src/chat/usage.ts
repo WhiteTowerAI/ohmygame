@@ -56,7 +56,7 @@ function turnTimes(items: ChatItem[]): Map<string, number> {
     if (item.kind === "user") {
       start = at;
       waited = 0;
-    } else if (item.kind === "confirm") {
+    } else if (item.kind === "confirm" || item.kind === "questions") {
       const next = items[index + 1];
       if (next) waited += Math.max(0, Date.parse(next.at) - at);
     } else if (item.kind === "usage" && start !== undefined) {

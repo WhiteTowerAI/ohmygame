@@ -2,6 +2,7 @@
 // depends on words in the message:
 //   tool   runs a pretend tool call
 //   ask    asks for a yes before going on, and says what it got
+//   choose asks two questions with choices (an art style, one or your own; levels, several) and says the answers
 //   slow   writes a line every 20 ms, up to 500, until stopped
 //   crash  quits mid-turn
 //   which model  says the model it is on
@@ -81,6 +82,14 @@ export const fakeDriver: AgentDriver = {
         const answer = await sink.confirm({ title: "Write notes.txt", detail: "notes.txt in the project", always: true, step: { action: "write", target: "notes.txt" } });
         if (stopped) return sink.ended({ stopped: true });
         sink.text(`${id}-answer`, `Got ${answer}.`);
+      }
+      if (text.includes("choose")) {
+        const answers = await sink.questions([
+          { id: "0", header: "Style", question: "Which art style?", options: [{ label: "Pixel art", description: "Small sprites, sharp edges" }, { label: "Hand-drawn" }], other: true },
+          { id: "1", header: "Levels", question: "Which levels first?", options: [{ label: "Forest" }, { label: "Cave" }, { label: "Sky" }], multiple: true, other: false },
+        ]);
+        if (stopped) return sink.ended({ stopped: true });
+        sink.text(`${id}-choices`, answers ? `Style: ${answers["0"]!.join(", ")}. Levels: ${answers["1"]!.join(", ")}.` : "Skipped.");
       }
       if (text.includes("slow")) {
         for (let line = 1; line <= 500 && !stopped && !closed; line++) {

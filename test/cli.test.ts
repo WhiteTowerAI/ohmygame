@@ -1011,6 +1011,17 @@ describe("with the engine", () => {
     // A tool's item says what it did for a page to word in its own language.
     expect(JSON.parse(run({ home, cwd: game }, ["chat", "show", "--json"]).stdout).result.data.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Ran omg status", step: { action: "command", target: "omg status" } }));
     expect(run({ home, cwd: game }, ["chat", "answer", "7", "yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no question 7") });
+    // The agent's questions with choices wait in the chat; --answers gives each question's picks or own words.
+    const choosing = runAsync({ home, cwd: game }, ["chat", "send", "choose for me"]);
+    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(waiting)"); tries++) execFileSync("sleep", ["0.05"]);
+    const shown = run({ home, cwd: game }, ["chat", "show"]).stdout;
+    expect(shown).toMatch(/\? \[\d+ 0\] Which art style\? \(Pixel art \/ Hand-drawn \/ your own\): waiting\n {2}\? \[\d+ 1\] Which levels first\? \(Forest \/ Cave \/ Sky; several\): waiting/);
+    const questions = /\? \[(\d+) 0\]/.exec(shown)![1]!;
+    expect(run({ home, cwd: game }, ["chat", "answer", questions, "yes"])).toMatchObject({ code: 2, stderr: expect.stringContaining("give --answers or --skip") });
+    expect(run({ home, cwd: game }, ["chat", "answer", questions, "--answers", '{"0":["Watercolour"],"1":["Moon"]}'])).toMatchObject({ code: 2, stderr: expect.stringContaining("Question 1's answers are Forest, Cave, Sky.") });
+    expect(run({ home, cwd: game }, ["chat", "answer", questions, "--answers", '{"0":["Watercolour"],"1":["Forest","Sky"]}'])).toMatchObject({ code: 0, stdout: "Answered the questions." });
+    expect(await choosing).toMatchObject({ code: 0, stdout: expect.stringContaining("Fake agent: Style: Watercolour. Levels: Forest, Sky.") });
+    expect(run({ home, cwd: game }, ["chat", "answer", questions, "--skip"])).toMatchObject({ code: 1, stderr: expect.stringContaining("were already answered") });
     const wrote = run({ home, cwd: game }, ["chat", "send", "write notes.txt hi"]);
     expect(wrote.stdout).toMatch(/~ \[(\d+)\] 1 file changed: \+notes\.txt$/);
     const item = /~ \[(\d+)\]/.exec(wrote.stdout)![1]!;

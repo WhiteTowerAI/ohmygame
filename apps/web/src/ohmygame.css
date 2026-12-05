@@ -3426,6 +3426,12 @@
   padding: var(--space-4);
 }
 
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
 .settings-mono {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
@@ -3729,9 +3735,151 @@
   text-decoration: none;
 }
 
+.usage-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.usage-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.usage-heatmap-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
 .usage {
   display: contents;
   --usage-color: var(--color-accent);
+}
+
+.usage-heatmap-head,
+.usage-heatmap-legend {
+  display: flex;
+  align-items: center;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.usage-heatmap-head {
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.usage-heatmap-facts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-heatmap {
+  display: flex;
+  gap: 3px;
+}
+
+.usage-heatmap-week {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.usage-heatmap-cell {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+}
+
+.usage-heatmap-cell.is-future { visibility: hidden; }
+
+.usage-heatmap:has(.is-in-range) .usage-heatmap-cell:not(.is-in-range) {
+  opacity: 0.45;
+}
+
+.usage-heatmap-legend {
+  justify-content: flex-end;
+  gap: 3px;
+  font-size: var(--text-xs);
+}
+
+.usage-heatmap-legend .usage-heatmap-cell {
+  width: 10px;
+}
+
+.usage-heatmap-legend > span:first-child {
+  margin-right: 3px;
+}
+
+.usage-heatmap-legend > span:last-child {
+  margin-left: 3px;
+}
+
+.usage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(60px, 140px) 64px 40px;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-row-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.usage-row-name strong {
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-row-name > span {
+  flex-shrink: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.usage-row-meter {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--color-border);
+}
+
+.usage-row-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--usage-color);
+}
+
+.usage-row-tokens {
+  text-align: right;
+}
+
+.usage-row-share {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  text-align: right;
 }
 
 .agent-instructions-editor {
@@ -6920,6 +7068,30 @@ summary.work-summary:hover {
   justify-self: center;
 }
 
+.timeline-event-expandable {
+  grid-template-columns: 14px minmax(0, 1fr) 14px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.questionnaire-outcome {
+  margin: 0;
+}
+
+.questionnaire-outcome > summary {
+  width: fit-content;
+  max-width: 100%;
+  grid-template-columns: 14px minmax(0, auto) 14px;
+}
+
+.questionnaire-outcome > summary::-webkit-details-marker {
+  display: none;
+}
+
+.questionnaire-outcome[open] .tool-detail-chevron {
+  transform: rotate(90deg);
+}
+
 .timeline-event-error {
   color: var(--color-danger);
 }
@@ -7304,7 +7476,9 @@ summary.work-summary:hover {
 }
 
 .questionnaire-card > header,
-.questionnaire-card > footer {
+.questionnaire-card > footer,
+.questionnaire-navigation,
+.questionnaire-option-copy strong {
   display: flex;
   align-items: center;
 }
@@ -7390,6 +7564,119 @@ summary.work-summary:hover {
   gap: var(--space-4);
 }
 
+.questionnaire-title {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.questionnaire-title > strong {
+  min-width: 0;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.questionnaire-navigation {
+  flex: 0 0 auto;
+  gap: 2px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.questionnaire-navigation button {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.questionnaire-navigation button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.questionnaire-navigation button:disabled {
+  opacity: 0.35;
+}
+
+.questionnaire-options {
+  display: grid;
+  gap: 2px;
+}
+
+.questionnaire-options > button {
+  display: grid;
+  width: 100%;
+  min-height: 36px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.questionnaire-options > button:hover:not(:disabled),
+.questionnaire-options > .questionnaire-option-selected {
+  background: var(--color-hover);
+}
+
+.questionnaire-option-mark {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.questionnaire-option-selected .questionnaire-option-mark {
+  background: var(--color-ink);
+  box-shadow: none;
+  color: var(--color-on-ink);
+}
+
+.questionnaire-option-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.questionnaire-option-copy strong {
+  gap: 6px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.questionnaire-option-copy small {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-selected);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+}
+
+.questionnaire-option-copy > span {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
 .agent-body > .chat-input > .questionnaire-card {
   margin-bottom: 18px;
 }
@@ -7397,6 +7684,24 @@ summary.work-summary:hover {
 .questionnaire-card > footer {
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+.questionnaire-skip {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.questionnaire-skip:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 
 .questionnaire-card button:not(.ui-button):focus-visible {
@@ -7416,8 +7721,56 @@ summary.work-summary:hover {
   overscroll-behavior: contain;
 }
 
+.questionnaire-title > strong,
+.questionnaire-option-copy {
+  overflow-wrap: anywhere;
+}
+
+.questionnaire-options[data-multiple] .questionnaire-option-mark {
+  border-radius: 4px;
+}
+
+.questionnaire-text {
+  width: 100%;
+  min-width: 0;
+  margin: 4px 0;
+}
+
 .questionnaire-card:not(.approval-card) > footer {
   flex-wrap: wrap;
+}
+
+.questionnaire-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+.questionnaire-hint {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.questionnaire-answers {
+  display: grid;
+  gap: var(--space-3);
+  margin: 4px 0 8px 21px;
+  overflow-wrap: anywhere;
+}
+
+.questionnaire-answers dt {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.questionnaire-answers dd {
+  margin: 4px 0 0;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
 }
 
 /*  styles/composer.css  */

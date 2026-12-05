@@ -12,7 +12,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -285,8 +285,6 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--permission-prompt-tool", "stdio",
         "--permission-mode", "acceptEdits",
         "--allowedTools", "Bash(omg:*)", "Bash(ohmygame:*)",
-        // Its multiple-choice questions need their own card; until then it asks in its reply.
-        "--disallowedTools", "AskUserQuestion",
         "--append-system-prompt", withInstructions(INSTRUCTIONS, start.instructions),
         // Going back: a new session from the old one, through the message `--resume-session-at` names.
         ...(start.fork ? ["--resume", start.fork.session, "--fork-session", ...(start.fork.through ? ["--resume-session-at", start.fork.through] : [])] : start.resume ? ["--resume", start.resume] : []),
@@ -299,6 +297,9 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     },
   };
 }
+
+/** Claude Code's tool for questions with choices, answered from the chat's card. */
+const QUESTION_TOOL = "AskUserQuestion";
 
 class ClaudeSession {
   readonly #child: ChildProcess;
@@ -412,7 +413,8 @@ class ClaudeSession {
         content.forEach((block, index) => {
           // Without partial messages, the whole text arrives here only.
           if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) this.#sink.text(`${message.message?.id}:${index}`, block.text);
-          if (block.type === "tool_use") {
+          // Its questions show as their own card (`#answer`), not as a tool call.
+          if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
             const title = describeTool(block.name, block.input ?? {}, this.#cwd);
             const step = toolStep(block.name, block.input ?? {}, this.#cwd);
             this.#tools.set(block.id, { title, step });
@@ -458,6 +460,14 @@ class ClaudeSession {
       return;
     }
     const input: Message = request.input ?? {};
+    if (request.tool_name === QUESTION_TOOL) {
+      // Questions with choices: the person's answers go back in the tool's input, by each question's words.
+      const questions = agentQuestions(input.questions, "claude");
+      if (!questions) return reply({ behavior: "deny", message: "OhMyGame couldn't show these questions as a card; ask them in your reply instead." });
+      const answers = await this.#sink.questions(questions);
+      if (!answers) return reply({ behavior: "deny", message: "The person skipped these questions, or the turn ended. No answer was given." });
+      return reply({ behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(questions.map((question) => [question.question, answers[question.id]!.join(", ")])) } });
+    }
     const suggestions: unknown[] = Array.isArray(request.permission_suggestions) ? request.permission_suggestions : [];
     const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
     const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;

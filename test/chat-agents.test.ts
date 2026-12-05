@@ -34,6 +34,15 @@ const AGENTS = [
     edited: "tool:Wrote notes.txt",
     allowedAlways: "  ? [2] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed always.",
     denied: /Claude Code: Denied: The person said no\.$/,
+    // AskUserQuestion: ids are the questions' places; every one takes the person's own words; answers by the question.
+    questions: {
+      ids: ["0", "1"],
+      multiple: [false, true],
+      other: [true, true],
+      answers: { "0": ["Hand-drawn"], "1": ["Forest", "Sky"] },
+      reply: 'Claude Code: Answers: {"Which art style?":"Hand-drawn","Which levels first?":"Forest, Sky"}',
+      skipped: "Claude Code: Denied: The person skipped these questions, or the turn ended. No answer was given.",
+    },
     spent: /Claude Code: omg said: Done after 10 ms$/,
     usage: { input: 120, cacheRead: 4000, cacheWrite: 300, output: 55, costUsd: 0.0123 },
     refusedSpend: "· Ran omg test slow 10 (failed)",
@@ -79,6 +88,15 @@ const AGENTS = [
     usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 50 },
     allowedAlways: "  · Ran rm -rf build\n  ? [3] Run rm -rf build (Remove the build folder): always\nCodex: Allowed for the session.",
     denied: /Codex: Declined \(decline\)\.$/,
+    // requestUserInput: its ids; its own words where isOther says, or there are no options; answers by id.
+    questions: {
+      ids: ["style", "name"],
+      multiple: [false, false],
+      other: [true, true],
+      answers: { style: ["Watercolour"], name: ["Mo"] },
+      reply: 'Codex: Answers: {"style":{"answers":["Watercolour"]},"name":{"answers":["Mo"]}}',
+      skipped: "Codex: Answers: {}",
+    },
     spent: /Codex: ohmygame said: Done after 10 ms$/,
     refusedSpend: "· Used OhMyGame: test_slow (failed)",
     models: ["gpt-6.2-sol", "gpt-6.2-astra"],
@@ -136,20 +154,24 @@ type Turn = { chat: ChatSummary; items: ChatItem[] };
 const send = async (text: string) => (await client.run("chat_send", { text })).data as Turn;
 /** The items as "kind:text", without the usage line that ends each turn (the usage test reads those). */
 const texts = (items: ChatItem[]) => items.filter((item) => item.kind !== "usage").map((item) => `${item.kind}:${"text" in item ? item.text : "title" in item ? item.title : ""}`);
+/** What a call that fails says. */
+const failure = (call: Promise<unknown>) => call.then(() => undefined, (cause: EngineCallError) => cause.body);
 /** A turn's text without its usage line. */
 const withoutUsage = (text: string) => text.replace(/\n {2}# .+$/, "");
 const usages = (items: ChatItem[]) => items.flatMap((item) => (item.kind === "usage" ? [item.usage] : []));
 const sessionOf = (chat: string) => [...readFileSync(path.join(project, ".ohmygame/chats", `${chat}.jsonl`), "utf8").matchAll(/"session":"([^"]+)"/g)].at(-1)?.[1];
 
 /** Sends without waiting; resolves with the question the turn stops on, and a way to finish the turn. */
-async function sendAndAsk(text: string): Promise<{ question: ChatItem & { kind: "confirm" }; job: JobState; finish(): Promise<string> }> {
+async function sendAndAsk(text: string): Promise<{ question: ChatItem & { kind: "confirm" }; job: JobState; finish(): Promise<string> }>;
+async function sendAndAsk(text: string, kind: "questions"): Promise<{ question: ChatItem & { kind: "questions" }; job: JobState; finish(): Promise<string> }>;
+async function sendAndAsk(text: string, kind: "confirm" | "questions" = "confirm"): Promise<{ question: ChatItem; job: JobState; finish(): Promise<string> }> {
   const response = await client.call("chat_send", { text }, { wait: 0 });
   if (!("job" in response)) throw new Error(`Expected a job, got ${JSON.stringify(response)}`);
   const job = response.job;
   for (let tries = 0; tries < 500; tries++) {
     const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
-    const question = items.findLast((item) => item.kind === "confirm" && !item.answer);
-    if (question?.kind === "confirm")
+    const question = items.findLast((item) => (item.kind === "confirm" && !item.answer) || (item.kind === "questions" && !item.answers && !item.skipped));
+    if (question?.kind === kind)
       return {
         question,
         job,
@@ -414,6 +436,40 @@ describe.each(AGENTS)("$title", (agent) => {
     const refused = await sendAndAsk("run it again");
     await client.run("chat_answer", { question: refused.question.id, answer: "no" });
     expect(await refused.finish()).toMatch(agent.denied);
+  });
+
+  test("its questions with choices become a card; the answers or a skip go back to it", async () => {
+    const asked = await sendAndAsk("choose a style", "questions");
+    const card = asked.question as ChatItem & { kind: "questions" };
+    expect(card.questions.map((question) => [question.id, question.header, Boolean(question.multiple), question.other])).toEqual(
+      agent.questions.ids.map((id, index) => [id, ["Style", agent.name === "claude" ? "Levels" : "Name"][index], agent.questions.multiple[index], agent.questions.other[index]]),
+    );
+    expect(card.questions[0]!.options[0]).toEqual({ label: "Pixel art", description: "Small sprites, sharp edges" });
+    expect((await client.run("chat_show")).data).toMatchObject({ chat: { status: "waiting" } });
+    // Every question needs an answer, from its options unless it takes the person's own.
+    expect(await failure(client.run("chat_answer", { question: card.id, answers: { [card.questions[0]!.id]: ["Hand-drawn"] } }))).toMatchObject({ code: "invalid_input" });
+    expect(await failure(client.run("chat_answer", { question: card.id, answer: "yes" }))).toMatchObject({ code: "invalid_input" });
+    await client.run("chat_answer", { question: card.id, answers: agent.questions.answers });
+    const said = await asked.finish();
+    expect(said.split("\n").at(-1)).toBe(agent.questions.reply);
+    // Claude Code's tool call is the card, not a tool line too.
+    expect(said).not.toContain("AskUserQuestion");
+    expect(said).toContain(`? [${card.id}${card.questions.length > 1 ? ` ${card.questions[0]!.id}` : ""}] Which art style? (Pixel art / Hand-drawn / your own): ${agent.questions.answers[card.questions[0]!.id as never]![0]}`);
+
+    const skipped = await sendAndAsk("choose again", "questions");
+    await client.run("chat_answer", { question: skipped.question.id, skip: true });
+    expect((await skipped.finish()).split("\n").at(-1)).toBe(agent.questions.skipped);
+    expect(((await client.run("chat_show")).data as { items: ChatItem[] }).items.find((item) => item.id === skipped.question.id)).toMatchObject({ skipped: true });
+
+    // Stopping skips them too.
+    const stopped = await sendAndAsk("choose once more", "questions");
+    await client.run("chat_stop");
+    await stopped.finish();
+    expect(((await client.run("chat_show")).data as { items: ChatItem[] }).items.find((item) => item.id === stopped.question.id)).toMatchObject({ skipped: true });
+    if (agent.name === "codex") {
+      // A secret isn't asked in the chat: Codex hears no answer.
+      expect(withoutUsage((await client.run("chat_send", { text: "choose a secret" })).text).split("\n").at(-1)).toBe("Codex: Answers: {}");
+    }
   });
 
   test("stopping interrupts the turn; a crash is told in the chat and the next message starts it again", async () => {

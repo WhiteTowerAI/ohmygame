@@ -333,6 +333,50 @@ try {
   await page.screenshot({ path: path.join(out, "chat-steps.png") });
   step("Chat: a question waits as a card above the composer and is answered there; a turn's work folds, its steps open for their output");
 
+  {
+    // The agent's questions with choices: one at a time, an own answer, several picks; Submit sends them all.
+    await page.fill(field, "choose the look");
+    await page.press(field, "Enter");
+    const card = page.locator(".questionnaire-card:not(.approval-card)");
+    await card.locator("strong:has-text('Which art style?')").waitFor();
+    await card.locator(".questionnaire-navigation:has-text('1 of 2')").waitFor();
+    const next = card.getByRole("button", { name: "Next question" }).last();
+    if (await next.isEnabled()) throw new Error("Next goes on before the question is answered");
+    await card.getByRole("button", { name: /Pixel art/ }).click();
+    await card.getByRole("button", { name: "Answer manually" }).click();
+    await card.getByRole("textbox", { name: "Answer manually" }).fill("Watercolour");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `chat-questions-${scheme}.png`) });
+    }
+    await next.click();
+    await card.locator("strong:has-text('Which levels first?')").waitFor();
+    await card.locator(".questionnaire-hint:has-text('Select one or more')").waitFor();
+    await card.getByRole("button", { name: "Forest" }).click();
+    await card.getByRole("button", { name: "Sky" }).click();
+    const wide = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-questions-phone.png") });
+    await page.setViewportSize(wide);
+    await card.getByRole("button", { name: "Submit answers" }).click();
+    await page.waitForSelector("text=Style: Watercolour. Levels: Forest, Sky.");
+    await card.waitFor({ state: "detached" });
+    const turn = page.locator(".agent-turn").last();
+    await turn.locator(".work-summary:has-text('Worked for')").click();
+    await turn.locator(".questionnaire-outcome > summary:has-text('Questions answered')").click();
+    await turn.locator(".questionnaire-answers dd:has-text('Forest, Sky')").waitFor();
+    // Skipped, the agent hears so and the chat says they weren't answered.
+    await page.fill(field, "choose again");
+    await page.press(field, "Enter");
+    await card.getByRole("button", { name: "Skip" }).click();
+    await page.waitForSelector("text=Skipped.");
+    await page.locator(".agent-turn").last().locator(".work-summary:has-text('Worked for')").click();
+    await page.locator(".agent-turn").last().locator(".questionnaire-outcome > summary:has-text('Questions not answered')").waitFor();
+  }
+  step("Chat: the agent's questions with choices wait as a card, one at a time with an own answer and several picks; submitted or skipped, they fold into the turn (dark, light, phone)");
+
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
   await page.waitForSelector("button[aria-label=Stop]", { timeout: 5000 });

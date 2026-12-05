@@ -3,6 +3,7 @@
 //   edit   writes notes.txt (no question: the chat runs in acceptEdits)
 //   as a Skill   writes the Skill level-tips in the project's .agents/skills
 //   run    asks to run a command (can_use_tool) and says what it was told
+//   choose asks two questions with AskUserQuestion (an art style; levels, several) and says the answers it got
 //   spend  runs `$OMG_BIN test slow 10`, a paid entry, as Claude's Bash tool would, and says what omg printed
 //   slow   streams a line every 20 ms until interrupted
 //   die    quits with an error
@@ -129,6 +130,22 @@ async function turn(text: string, pictures: string[]): Promise<void> {
     writeFileSync(path.join(process.cwd(), "notes.txt"), "notes\n");
     tool("Write", { file_path: path.join(process.cwd(), "notes.txt"), content: "notes\n" }, "File created");
     say("Wrote it.");
+    return done();
+  }
+  if (text.includes("choose")) {
+    const input = {
+      questions: [
+        { question: "Which art style?", header: "Style", multiSelect: false, options: [{ label: "Pixel art", description: "Small sprites, sharp edges" }, { label: "Hand-drawn", description: "Ink and paper" }] },
+        { question: "Which levels first?", header: "Levels", multiSelect: true, options: [{ label: "Forest", description: "Trees" }, { label: "Cave", description: "Dark" }, { label: "Sky", description: "Clouds" }] },
+      ],
+    };
+    // As Claude Code does: the tool call, then the permission request its answers come back in.
+    lastReply = randomUUID();
+    out({ type: "assistant", uuid: lastReply, session_id: session, message: { id: `msg_${++messages}`, role: "assistant", content: [{ type: "tool_use", id: "toolu_questions", name: "AskUserQuestion", input }] } });
+    const answer = await ask({ tool_name: "AskUserQuestion", display_name: "AskUserQuestion", input, tool_use_id: "toolu_questions" });
+    if (interrupted) return done("error_during_execution");
+    out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_questions", content: answer.behavior === "allow" ? "answered" : answer.message, is_error: answer.behavior !== "allow" }] } });
+    say(answer.behavior === "allow" ? `Answers: ${JSON.stringify(answer.updatedInput.answers)}` : `Denied: ${answer.message}`);
     return done();
   }
   if (text.includes("run")) {

@@ -293,7 +293,7 @@ async function asking<T>([program, ...first]: string[], start: Omit<StartOptions
   }
 }
 
-const QUIET: DriverSink = { session() {}, text() {}, tool() {}, confirm: async () => "no", ended() {}, exited() {} };
+const QUIET: DriverSink = { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended() {}, exited() {} };
 
 class PiSession {
   readonly #child: ChildProcess;

@@ -203,6 +203,23 @@ export type ChatStatus = "off" | "idle" | "working" | "waiting";
 export type ChatAnswer = "yes" | "always" | "no";
 
 /**
+ * A question an agent asks the person (Claude Code's `AskUserQuestion`, Codex's `requestUserInput`). `header`: a short
+ * label for it. `multiple`: several options may be picked. `other`: the person may write an answer of their own; a
+ * question without options takes only that.
+ */
+export interface ChatQuestion {
+  id: string;
+  question: string;
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiple?: boolean;
+  other: boolean;
+}
+
+/** The person's answers to a questions item, by question id: the options' labels picked, or what they wrote. */
+export type ChatQuestionAnswers = Record<string, string[]>;
+
+/**
  * What a tool call (or a question about one) does, for a page to say in its own language; `title` says it in English.
  * `target`: the command line for command; the file for read, edit, write and list; the pattern for search; the query
  * for web_search; the URL for web_fetch; the request for helper. mcp: `server` and its tool's `name` (one of the
@@ -228,6 +245,11 @@ export type ChatItem = { id: string; at: string } & (
   | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
   | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
+  /**
+   * The agent asks the person one or more questions with choices and waits; answer with `chat_answer` (`answers`, or
+   * `skip`). Once answered it has `answers`, or `skipped` when the person skipped them or the turn ended first.
+   */
+  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true }
   /** A Skill a turn asked to save one wrote in the project's .agents/skills, after it; `updated`: it was there before. */
   | { kind: "skill"; name: string; description: string; updated: boolean }
   /** Said by the engine: stopped, the agent quit, an error. */

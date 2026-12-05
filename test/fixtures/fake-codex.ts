@@ -3,6 +3,8 @@
 //   edit   changes notes.txt (a fileChange item)
 //   as a Skill   writes the Skill level-tips in the project's .agents/skills
 //   run    asks to run a command (item/commandExecution/requestApproval) and says what it was told
+//   choose asks two questions (item/tool/requestUserInput: a style, or its own; a name, its own only) and says the
+//          answers it got; "choose a secret" asks for one, as a sign-in would
 //   spend  runs `<ohmygame MCP command> test slow 10` with that server's env, as its MCP tool call would reach
 //          the engine, and says what came back
 //   slow   streams a line every 20 ms until turn/interrupt
@@ -135,6 +137,18 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     writeFileSync(path.join(cwd, "notes.txt"), "notes\n");
     notify("item/completed", { threadId, turnId, item: { ...item, status: "completed" } });
     say(threadId, turnId, "Wrote it.");
+    return done();
+  }
+  if (text.includes("choose")) {
+    const questions = text.includes("secret")
+      ? [{ id: "token", header: "Token", question: "Your API token?", isOther: false, isSecret: true, options: null }]
+      : [
+          { id: "style", header: "Style", question: "Which art style?", isOther: true, isSecret: false, options: [{ label: "Pixel art", description: "Small sprites, sharp edges" }, { label: "Hand-drawn", description: "Ink and paper" }] },
+          { id: "name", header: "Name", question: "What is the hero called?", isOther: false, isSecret: false, options: null },
+        ];
+    const answer = await ask("item/tool/requestUserInput", { threadId, turnId, itemId: `call_${++items}`, questions });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `Answers: ${JSON.stringify(answer.answers)}`);
     return done();
   }
   if (text.includes("run")) {

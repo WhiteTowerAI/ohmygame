@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -25,6 +25,8 @@ export interface DriverSink {
   tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
   /** Needs a person's yes; resolves with the answer, or "no" if the turn is stopped first. */
   confirm(request: { title: string; detail?: string; always: boolean; step?: ChatStep }): Promise<ChatAnswer>;
+  /** The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the turn stops first. */
+  questions(questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined>;
   /** Optional: the account's usage limits as the agent reported them; each by `id`, replacing what it said before. */
   limits?(limits: AgentLimit[]): void;
   /** The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said what it spent. */
@@ -211,4 +213,40 @@ export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file
 export function attachedNote(images: string[], cwd: string): string {
   if (!images.length) return "";
   return `\n\n(${images.length === 1 ? "A picture is" : `${images.length} pictures are`} attached, saved in the project at ${images.map((file) => path.relative(cwd, file)).join(", ")}.)`;
+}
+
+/**
+ * An agent's questions as a chat shows them, from Claude Code's `AskUserQuestion` input (`claude`: ids are their
+ * place, any question takes the person's own answer) or Codex's `requestUserInput` params (`codex`: its ids, its own
+ * answer only where `isOther` says or there are no options). Undefined when they can't be shown as they are: none or
+ * more than four, a question with no words, repeated ids or options, or one asking for a secret.
+ */
+export function agentQuestions(value: unknown, agent: "claude" | "codex"): ChatQuestion[] | undefined {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 4) return undefined;
+  const questions: ChatQuestion[] = [];
+  for (const [index, raw] of value.entries()) {
+    const question = raw as Record<string, unknown> | null;
+    if (!question || typeof question !== "object" || typeof question.question !== "string" || !question.question.trim() || question.isSecret === true) return undefined;
+    const id = agent === "claude" ? String(index) : question.id;
+    if (typeof id !== "string" || !id.trim() || id.length > 80) return undefined;
+    const rawOptions = question.options ?? [];
+    if (!Array.isArray(rawOptions) || rawOptions.length > 20) return undefined;
+    const options: ChatQuestion["options"] = [];
+    for (const option of rawOptions as Record<string, unknown>[]) {
+      if (typeof option?.label !== "string" || !option.label.trim() || option.label.length > 2000) return undefined;
+      options.push({ label: option.label, ...(typeof option.description === "string" && option.description ? { description: option.description } : {}) });
+    }
+    if (new Set(options.map((option) => option.label)).size !== options.length) return undefined;
+    questions.push({
+      id,
+      question: question.question,
+      ...(typeof question.header === "string" && question.header.trim() ? { header: question.header } : {}),
+      options,
+      ...(agent === "claude" && question.multiSelect === true ? { multiple: true } : {}),
+      other: agent === "claude" || !options.length || question.isOther === true,
+    });
+  }
+  // Claude Code takes the answers by the question's words, Codex by its id.
+  if (new Set(questions.map((question) => (agent === "claude" ? question.question : question.id))).size !== questions.length) return undefined;
+  return questions;
 }

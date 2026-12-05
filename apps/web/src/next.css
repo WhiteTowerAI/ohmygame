@@ -2079,3 +2079,19 @@ a.project-row-open {
     grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 }
+
+/*
+ * The question cards above the composer, as OhMyGame's `.agent-body > .chat-input > .questionnaire-card`: here the
+ * chat input sits in the panel's .dock-mount, so those rules miss it. The card keeps its height (scrolling inside past
+ * its cap) and stays at the bottom while the chat scrolls.
+ */
+.agent-pane .agent-body > .dock-mount > .chat-input > .questionnaire-card {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  flex: 0 0 auto;
+  width: min(calc(100% - 2 * var(--chat-inset)), var(--agent-content-column-width));
+  margin-right: auto;
+  margin-bottom: 18px;
+  margin-left: auto;
+}

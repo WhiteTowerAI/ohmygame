@@ -6,7 +6,7 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, use
 import { ChevronDown, Maximize, MessageCircle } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { IconButton } from "../ui/index.ts";
-import { type ChatState, Thread, turnCount } from "./chat.tsx";
+import { type ChatState, Thread, turnCount, waitsForAnswer } from "./chat.tsx";
 import { place } from "./panels.tsx";
 
 /** Turns the bar shows above its composer at most; the chat panel has the rest. */
@@ -21,7 +21,7 @@ export function FloatingChat({ state, input, onExpand, onOpenFile }: { state: Ch
   const turns = turnCount(state);
   const running = state.status === "working" || state.status === "waiting";
   // Something waits on an answer, such as an approval: the bar unfolds for it.
-  const attention = state.items.some((item) => item.kind === "confirm" && !item.answer);
+  const attention = state.items.some(waitsForAnswer);
   const [opened, setOpened] = useState(turns);
   const [folded, setFolded] = useState(false);
   const [offset, setOffset] = useState<Offset>({ x: 0, y: 0 });

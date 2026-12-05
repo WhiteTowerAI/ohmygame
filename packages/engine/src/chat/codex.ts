@@ -11,7 +11,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -133,7 +133,7 @@ async function asking<T>(program: string, first: string[], start: Omit<StartOpti
     child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its ${what}.`)));
   });
   failed.catch(() => {});
-  const session = new CodexSession(child, program, start, { session() {}, text() {}, tool() {}, confirm: async () => "no", ended() {}, exited() {} }, false);
+  const session = new CodexSession(child, program, start, { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended() {}, exited() {} }, false);
   try {
     return await ask((method, params) => Promise.race([session.request(method, params), failed]));
   } finally {
@@ -485,8 +485,14 @@ class CodexSession {
         return reply({ decision: await ask(`Run ${command(params.command)}`, commandStep(params.command)) });
       case "item/fileChange/requestApproval":
         return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
+      case "item/tool/requestUserInput": {
+        // Questions with choices: answered by each question's id; none when the person skips them.
+        const questions = agentQuestions(params.questions, "codex");
+        const answers = questions ? await this.#sink.questions(questions) : undefined;
+        return reply({ answers: Object.fromEntries(Object.entries(answers ?? {}).map(([id, given]) => [id, { answers: given }])) });
+      }
       default:
-        // Questions, sign-in forms and broader permissions need their own cards; until then Codex hears no.
+        // Sign-in forms and broader permissions need their own cards; until then Codex hears no.
         this.#write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
     }
   }

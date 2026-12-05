@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatChangedEvent, ChatCommand, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -103,6 +103,8 @@ class Chat {
   /** Noting what the last turn changed; the next turn waits for it. */
   settling?: Promise<unknown>;
   readonly confirms = new Map<string, (answer: ChatAnswer) => void>();
+  /** Questions items waiting for answers: item id → what takes them (undefined: skipped). */
+  readonly questions = new Map<string, (answers: ChatQuestionAnswers | undefined) => void>();
   /** Agent replies still being written: our item id → text so far. */
   readonly open = new Map<string, string>();
   idle?: NodeJS.Timeout;
@@ -762,8 +764,53 @@ export class Chats {
   stop(chat: Chat): boolean {
     if (!chat.turn || !chat.agent) return false;
     chat.agent.session.stop();
-    for (const [id, answer] of chat.confirms) this.#answer(chat, id, "no", answer);
+    this.#closeQuestions(chat);
     return true;
+  }
+
+  /** The agent's questions with choices, during a turn; undefined when there is no turn, or it ends first. */
+  askQuestions(chat: Chat, questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined> {
+    if (!chat.turn) return Promise.resolve(undefined);
+    this.#flush(chat);
+    const item = this.#add(chat, { kind: "questions", questions });
+    this.#status(chat, "waiting");
+    chat.turn.progress(`Waiting for answers: ${oneLine(questions[0]!.question, 80)} (omg chat answer ${item.id} --answers '{…}' --chat ${chat.meta.id})`);
+    return new Promise((resolve) => chat.questions.set(item.id, resolve));
+  }
+
+  /** Answers a questions item: every question, with its options' labels or (where it takes one) the person's own words. */
+  answerQuestions(chat: Chat, id: string, answers: ChatQuestionAnswers | undefined): ChatItem {
+    const item = chat.items.get(id);
+    if (item?.kind !== "questions") throw new EngineError("not_found", `Chat ${chat.meta.id} has no questions ${id}.`);
+    if (!chat.questions.has(id)) throw new EngineError("conflict", item.answers || item.skipped ? `Questions ${id} were already answered.` : `Questions ${id} are no longer waiting.`);
+    if (answers) {
+      const unknown = Object.keys(answers).find((key) => !item.questions.some((question) => question.id === key));
+      if (unknown !== undefined) throw new EngineError("invalid_input", `Questions ${id} have no question ${unknown}; they are ${item.questions.map((question) => question.id).join(", ")}.`);
+      for (const question of item.questions) {
+        const given = (answers[question.id] ?? []).map((answer) => answer.trim()).filter(Boolean);
+        if (!given.length) throw new EngineError("invalid_input", `Answer question ${question.id}: ${question.question}`);
+        if (given.length > 1 && !question.multiple) throw new EngineError("invalid_input", `Question ${question.id} takes one answer.`);
+        const own = given.filter((answer) => !question.options.some((option) => option.label === answer));
+        if (own.length > (question.other ? 1 : 0)) throw new EngineError("invalid_input", `Question ${question.id}'s answers are ${question.options.map((option) => option.label).join(", ")}${question.other ? ", or one of your own" : ""}.`);
+        answers[question.id] = given;
+      }
+    }
+    return this.#answerQuestions(chat, id, answers);
+  }
+
+  #answerQuestions(chat: Chat, id: string, answers: ChatQuestionAnswers | undefined): ChatItem {
+    const resolve = chat.questions.get(id)!;
+    chat.questions.delete(id);
+    const item = this.#change(chat, id, (item) => ({ ...item, ...(answers ? { answers } : { skipped: true }) }) as ChatItem);
+    if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
+    resolve(answers);
+    return item;
+  }
+
+  /** The turn ended or stopped: questions still open are answered no, and questions with choices skipped. */
+  #closeQuestions(chat: Chat): void {
+    for (const [id, answer] of chat.confirms) this.#answer(chat, id, "no", answer);
+    for (const id of chat.questions.keys()) this.#answerQuestions(chat, id, undefined);
   }
 
   answer(chat: Chat, id: string, answer: ChatAnswer): ChatItem {
@@ -798,7 +845,7 @@ export class Chats {
     const group = chat.groups.get(id);
     chat.groups.delete(id);
     const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
-    if (chat.turn && chat.confirms.size === 0) this.#status(chat, "working");
+    if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
     resolve(answer);
     // "Always" also answers the same entry's other open questions: an agent often starts several at once.
     if (answer === "always" && group) {
@@ -870,9 +917,11 @@ export class Chats {
           chat.turn?.progress(title);
         },
         confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
+        questions: (questions) => (live() ? this.askQuestions(chat, questions) : Promise.resolve(undefined)),
         ended: (outcome) => {
           if (!live()) return;
           this.#flush(chat);
+          this.#closeQuestions(chat);
           if (outcome.stopped) this.#add(chat, { kind: "note", text: "Stopped." });
           if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
@@ -887,7 +936,7 @@ export class Chats {
           if (!live()) return;
           this.#flush(chat);
           chat.agent = undefined;
-          for (const [id, resolve] of chat.confirms) this.#answer(chat, id, "no", resolve);
+          this.#closeQuestions(chat);
           if (error) this.#add(chat, { kind: "note", text: error });
           clearTimeout(chat.idle);
           this.#status(chat, "off");
@@ -1128,6 +1177,14 @@ export function describeItem(item: ChatItem, agent: string): string {
       return `  · ${item.title}${item.status === "running" ? " (running)" : item.status === "failed" ? " (failed)" : ""}`;
     case "confirm":
       return `  ? [${item.id}] ${item.title}${item.detail ? ` (${item.detail})` : ""}: ${item.answer ?? "waiting"}`;
+    case "questions":
+      return item.questions
+        .map((question) => {
+          const choices = question.options.map((option) => option.label).join(" / ");
+          const answer = item.skipped ? "skipped" : item.answers ? (item.answers[question.id] ?? []).join(", ") : "waiting";
+          return `  ? [${item.id}${item.questions.length > 1 ? ` ${question.id}` : ""}] ${question.question}${choices ? ` (${choices}${question.other ? " / your own" : ""}${question.multiple ? "; several" : ""})` : ""}: ${answer}`;
+        })
+        .join("\n");
     case "note":
       return `  — ${item.text}`;
     case "changes": {
@@ -1663,19 +1720,29 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_answer",
         command: ["chat", "answer"],
-        summary: "Answer a chat agent's question: yes, always or no",
+        summary: "Answer a chat agent's question: yes, always or no, or its questions with choices",
+        description:
+          "A yes-or-no question (`?` in `omg chat show`) takes yes, always (don't ask again for this) or no. Questions with choices take --answers, a JSON object from each question's id (as `omg chat show` lists them; 0 when there is one) to a list of its options' labels, or the person's own words where the question takes them, e.g. --answers '{\"0\":[\"Pixel art\"]}'; or --skip to tell the agent they weren't answered.",
         risk: "write",
         scope: "project",
         experimental: true,
         positional: ["question", "answer"],
         input: Type.Object({
           question: Type.String({ pattern: "^[0-9]+$", description: "The question's number, as `omg chat show` lists it" }),
-          answer: Type.Union([Type.Literal("yes"), Type.Literal("always"), Type.Literal("no")], { description: "yes, always (don't ask again for this), or no" }),
+          answer: Type.Optional(Type.Union([Type.Literal("yes"), Type.Literal("always"), Type.Literal("no")], { description: "For a yes-or-no question: yes, always (don't ask again for this), or no" })),
+          answers: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String({ maxLength: 4000 }), { maxItems: 20 }), { description: "For questions with choices: each question's id to the labels picked or the person's own words" })),
+          skip: Type.Boolean({ default: false, description: "For questions with choices: skip them" }),
           chat: chatInput,
         }),
         async run(input, call) {
           if (call.chat) throw new EngineError("unauthorized", "Only the person answers questions in a chat; an agent in one can't.");
           const chat = await named(call.cwd, input.chat);
+          if (chat.items.get(input.question)?.kind === "questions") {
+            if (input.answer || (input.answers ? input.skip : !input.skip)) throw new EngineError("invalid_input", `${input.question} is questions with choices: give --answers or --skip.`);
+            const item = chats.answerQuestions(chat, input.question, input.skip ? undefined : { ...input.answers });
+            return { text: input.skip ? "Skipped the questions." : "Answered the questions.", data: { item } };
+          }
+          if (!input.answer) throw new EngineError("invalid_input", "Answer yes, always or no.");
           const item = chats.answer(chat, input.question, input.answer);
           return { text: `Answered ${input.answer}: ${item.kind === "confirm" ? item.title : ""}`, data: { item } };
         },

@@ -3,18 +3,18 @@
 // entries and the event stream; `omg chat` sees the same chat.
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError, type EngineClient } from "@omg/client";
-import type { ChatAnswer, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
+import type { ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
-import { Button, DropdownMenu, Empty, IconButton, Kbd, type MenuEntry } from "../ui/index.ts";
+import { Button, DropdownMenu, Empty, IconButton, Input, Kbd, type MenuEntry } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { boardName } from "./canvas-boards.tsx";
 import { place } from "./panels.tsx";
@@ -270,6 +270,15 @@ export function useChat(client: EngineClient, root: string) {
     /** Stops the turn; the message goes next. */
     sendNow: (id: string) => void client.run("chat_send_now", { id, chat: current }).catch(fail),
     answer: (question: string, reply: ChatAnswer) => void client.run("chat_answer", { question, answer: reply, chat: current }).catch(fail),
+    /** Answers the agent's questions with choices, or skips them (undefined); false when the engine refused. */
+    answerQuestions: (item: string, answers: ChatQuestionAnswers | undefined) =>
+      client.run("chat_answer", { question: item, chat: current, ...(answers ? { answers } : { skip: true }) }).then(
+        () => true,
+        (cause: unknown) => {
+          fail(cause);
+          return false;
+        },
+      ),
     /** Undoes or redoes a turn's file changes; the item changes through the event stream. */
     undo: (item: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite") =>
       client.run(`chat_${direction}`, { item, chat: current, ...(conflicts ? { conflicts } : {}) }).then((result) => result.data as { changed: string[]; kept: string[] }),
@@ -383,9 +392,10 @@ export function ChatInput({ state, placeholder, focus, picks }: { state: ChatSta
   const { items, status, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
   const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
+  const asking = items.find((item): item is ChatItem & { kind: "questions" } => item.kind === "questions" && !item.answers && !item.skipped);
   return (
     <>
-      {waiting && <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} />}
+      {waiting ? <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} /> : asking ? <Questions key={asking.id} item={asking} onAnswer={state.answerQuestions} /> : null}
       <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} />
     </>
   );
@@ -394,8 +404,11 @@ export function ChatInput({ state, placeholder, focus, picks }: { state: ChatSta
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
 function chatTurns(items: ChatItem[]) {
   const folded = foldedItems(items);
-  return turnsOf(group(items.filter((item) => !folded.has(item.id) && (item.kind !== "confirm" || item.answer))));
+  return turnsOf(group(items.filter((item) => !folded.has(item.id) && !waitsForAnswer(item))));
 }
+
+/** A question still waiting: it shows above the composer, not in the chat. */
+export const waitsForAnswer = (item: ChatItem) => (item.kind === "confirm" && !item.answer) || (item.kind === "questions" && !item.answers && !item.skipped);
 
 /** The ids of the items a later `rewound` item folds, as the engine's `foldedItems`. */
 function foldedItems(items: ChatItem[]): Set<string> {
@@ -415,7 +428,7 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
   const { items, status } = state;
   const busy = status === "working" || status === "waiting";
   const turns = useMemo(() => chatTurns(items), [items]);
-  const waiting = items.some((item) => item.kind === "confirm" && !item.answer);
+  const waiting = items.some(waitsForAnswer);
   /** The message being changed, and what it says so far. */
   const [editing, setEditing] = useState<{ id: string; draft: string }>();
   /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
@@ -538,6 +551,8 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
       </div>
     ) : item.kind === "confirm" ? (
       <Event key={item.id} icon={Terminal} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
+    ) : item.kind === "questions" ? (
+      <QuestionsOutcome key={item.id} item={item} />
     ) : item.kind === "note" ? (
       <Event key={item.id} icon={InfoCircle} text={item.text} />
     ) : item.kind === "changes" ? (
@@ -1035,6 +1050,158 @@ function Question({ item, agentTitle, onAnswer }: { item: ChatItem & { kind: "co
         </Button>
       </footer>
     </section>
+  );
+}
+
+/** Where a questions card is, per item: kept while the card closes and opens again (the floating bar, a reload of the chat). */
+const drafts = new Map<string, { index: number; picked: ChatQuestionAnswers; own: Record<string, string>; writing: Record<string, boolean> }>();
+
+/**
+ * The agent's questions with choices, as OhMyGame's questionnaire card: one at a time with previous and next, options
+ * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
+ */
+function Questions({ item, onAnswer }: { item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean> }) {
+  const [draft, setDraft] = useState(() => drafts.get(item.id) ?? { index: 0, picked: {}, own: {}, writing: {} });
+  const [sending, setSending] = useState(false);
+  const update = (next: typeof draft) => {
+    drafts.set(item.id, next);
+    setDraft(next);
+  };
+  const question = item.questions[draft.index];
+  if (!question) return null;
+  const writing = (id: string) => draft.writing[id] || !item.questions.find((each) => each.id === id)!.options.length;
+  const answerOf = (id: string): string[] => {
+    const multiple = item.questions.find((each) => each.id === id)!.multiple;
+    const own = draft.own[id]?.trim();
+    if (!writing(id)) return draft.picked[id] ?? [];
+    return [...(multiple ? (draft.picked[id] ?? []) : []), ...(own ? [own] : [])];
+  };
+  const answered = (id: string) => answerOf(id).length > 0 && (!draft.writing[id] || Boolean(draft.own[id]?.trim()));
+  const last = draft.index === item.questions.length - 1;
+  const send = async (skip: boolean) => {
+    if (sending || (!skip && item.questions.some((each) => !answered(each.id)))) return;
+    setSending(true);
+    const ok = await onAnswer(item.id, skip ? undefined : Object.fromEntries(item.questions.map((each) => [each.id, answerOf(each.id)])));
+    if (ok) drafts.delete(item.id);
+    else setSending(false);
+  };
+  const picked = draft.picked[question.id] ?? [];
+  const own = writing(question.id);
+  return (
+    <section className="questionnaire-card" aria-label={t("questionnaire.label")}>
+      <header>
+        <div className="questionnaire-title">
+          <strong>{question.question}</strong>
+        </div>
+        {item.questions.length > 1 ? (
+          <div className="questionnaire-navigation">
+            <button type="button" disabled={sending || draft.index === 0} aria-label={t("questionnaire.previous")} onClick={() => update({ ...draft, index: draft.index - 1 })}>
+              <ArrowLeft size="sm" />
+            </button>
+            <span>{t("questionnaire.position", { current: draft.index + 1, total: item.questions.length })}</span>
+            <button type="button" disabled={sending || last} aria-label={t("questionnaire.next")} onClick={() => update({ ...draft, index: draft.index + 1 })}>
+              <ArrowRight size="sm" />
+            </button>
+          </div>
+        ) : null}
+      </header>
+      {question.multiple ? <span className="questionnaire-hint">{t("questionnaire.multiple")}</span> : null}
+      <div className="questionnaire-options" data-multiple={question.multiple || undefined}>
+        {question.options.map((option) => {
+          const checked = (!own || Boolean(question.multiple)) && picked.includes(option.label);
+          return (
+            <button
+              type="button"
+              key={option.label}
+              aria-pressed={checked}
+              disabled={sending}
+              className={checked ? "questionnaire-option-selected" : undefined}
+              onClick={() =>
+                update({
+                  ...draft,
+                  writing: { ...draft.writing, [question.id]: question.multiple ? Boolean(draft.writing[question.id]) : false },
+                  picked: { ...draft.picked, [question.id]: question.multiple ? (picked.includes(option.label) ? picked.filter((label) => label !== option.label) : [...picked, option.label]) : [option.label] },
+                })
+              }
+            >
+              <span className="questionnaire-option-mark" aria-hidden="true">
+                {checked ? <Check size="xs" /> : null}
+              </span>
+              <span className="questionnaire-option-copy">
+                <strong>{option.label}</strong>
+                {option.description ? <span>{option.description}</span> : null}
+              </span>
+            </button>
+          );
+        })}
+        {question.other && question.options.length > 0 ? (
+          <button
+            type="button"
+            aria-pressed={own}
+            aria-expanded={own}
+            disabled={sending}
+            className={own ? "questionnaire-option-selected" : undefined}
+            onClick={() => update({ ...draft, writing: { ...draft.writing, [question.id]: question.multiple ? !own : true } })}
+          >
+            <span className="questionnaire-option-mark" aria-hidden="true">
+              {own ? <Check size="xs" /> : null}
+            </span>
+            <span className="questionnaire-option-copy">
+              <strong>{t("questionnaire.answerManually")}</strong>
+            </span>
+          </button>
+        ) : null}
+        {question.other && own ? (
+          <Input
+            key={question.id}
+            className="questionnaire-text"
+            size="sm"
+            aria-label={question.options.length ? t("questionnaire.answerManually") : question.question}
+            autoFocus={question.options.length > 0}
+            placeholder={t("questionnaire.typeAnswer")}
+            disabled={sending}
+            maxLength={2000}
+            value={draft.own[question.id] ?? ""}
+            onChange={(event) => update({ ...draft, own: { ...draft.own, [question.id]: event.target.value } })}
+          />
+        ) : null}
+      </div>
+      <footer>
+        <div className="questionnaire-actions">
+          <button type="button" className="questionnaire-skip" disabled={sending} onClick={() => void send(true)}>
+            {t("questionnaire.skip")}
+          </button>
+          <Button
+            size="sm"
+            disabled={sending || (last ? item.questions.some((each) => !answered(each.id)) : !answered(question.id))}
+            onClick={() => (last ? void send(false) : update({ ...draft, index: draft.index + 1 }))}
+          >
+            {last ? t("questionnaire.submitAll") : t("questionnaire.next")}
+          </Button>
+        </div>
+      </footer>
+    </section>
+  );
+}
+
+/** Questions answered or skipped, in the chat: folded, opening to each question and its answer, as OhMyGame's. */
+function QuestionsOutcome({ item }: { item: ChatItem & { kind: "questions" } }) {
+  return (
+    <details className="questionnaire-outcome">
+      <summary className={`timeline-event timeline-event-expandable${item.answers ? "" : " timeline-event-muted"}`}>
+        <ChatSquare size="sm" aria-hidden="true" />
+        <span>{t(item.answers ? "questionnaire.answered" : "questionnaire.notAnswered")}</span>
+        <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
+      </summary>
+      <dl className="questionnaire-answers">
+        {item.questions.map((question) => (
+          <div key={question.id}>
+            <dt>{question.question}</dt>
+            {item.answers?.[question.id] ? <dd>{item.answers[question.id]!.join(", ")}</dd> : null}
+          </div>
+        ))}
+      </dl>
+    </details>
   );
 }
 
