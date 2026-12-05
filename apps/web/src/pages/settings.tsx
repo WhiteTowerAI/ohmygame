@@ -495,6 +495,19 @@ export interface Check {
   detail: string;
   fix?: string;
   commands?: { label?: string; command: string }[];
+  code?: string;
+  values?: Record<string, string>;
+}
+
+/** A check's sentence (and its fix) in the page's language, by its code; the engine's English for one this page doesn't know. */
+export function checkWords(check: Check): { detail: string; fix?: string } {
+  const word = (key: string) => {
+    const text = t(key, check.values);
+    return text === key ? undefined : text;
+  };
+  if (!check.code) return { detail: check.detail, ...(check.fix ? { fix: check.fix } : {}) };
+  const fix = check.fix ? (word(`settings.checkFix.${check.code}`) ?? check.fix) : undefined;
+  return { detail: word(`settings.checkSays.${check.code}`) ?? check.detail, ...(fix ? { fix } : {}) };
 }
 
 /** A check's name in the page's language; the engine's own words for one it doesn't know. */
@@ -600,6 +613,7 @@ function Computer() {
       >
         {(checks ?? []).map((item) => {
           const Mark = MARKS[item.status];
+          const words = checkWords(item);
           return (
             <Row
               key={item.name}
@@ -611,8 +625,8 @@ function Computer() {
               }
               description={
                 <>
-                  {item.detail}
-                  {item.fix ? <span className="settings-check-fix">{item.fix}</span> : null}
+                  {words.detail}
+                  {words.fix ? <span className="settings-check-fix">{words.fix}</span> : null}
                   {item.commands?.map((each) => (
                     <span key={each.command} className="settings-check-command">
                       {each.label ? <span>{each.label}</span> : null}

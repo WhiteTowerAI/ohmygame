@@ -196,6 +196,62 @@ export default {
     checkAgain: "Check again",
     diagnostics: "Diagnostics",
     status: { ok: "Fine", warn: "Worth a look", fail: "Missing" },
+    checkSays: {
+      engine: "{{version}} on {{platform}} (Node {{node}}); its data is in {{home}}",
+      agents: {
+        none: "Neither is on this computer, so chats can't start",
+        all: "{{found}}",
+        some: "{{found}} ({{missing}} isn't installed; one is enough)",
+      },
+      playtests: {
+        none: "No Chromium-based browser, so playtests can't run",
+        missing: "OMG_BROWSER is {{path}}, which isn't there",
+        ok: "The browser at {{path}}",
+      },
+      plugins: {
+        none: "None installed",
+      },
+      plugin: {
+        broken: "{{version}} didn't load: {{problems}}",
+        missing: "{{version}}; {{programs}} isn't on this computer, so the entries that start it fail",
+        ok: "{{version}}",
+        programs: "{{version}}; found {{programs}}",
+      },
+      lan: {
+        ok: "Phones on the same network reach this computer at {{address}}",
+        none: "No local network address, so phones can't pair",
+      },
+      account: {
+        named: "Signed in as {{name}}",
+        in: "Signed in",
+        out: "Not signed in; only publishing needs it",
+      },
+      app: {
+        bad: "{{path}} isn't an OhMyGame checkout",
+      },
+      updates: {
+        available: "omg {{version}} is available",
+        none: "This is the newest (looked for daily)",
+        source: "Running from a source checkout; updates are for installed copies",
+      },
+      check: {
+        failed: "Couldn't check: {{error}}",
+      },
+    },
+    checkFix: {
+      playtests: {
+        missing: "Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
+      },
+      plugin: {
+        broken: "Remove it and add it again.",
+      },
+      lan: {
+        none: "Join a Wi-Fi or wired network, then pair again.",
+      },
+      app: {
+        bad: "Clear it below, or set it to the checkout.",
+      },
+    },
     check: {
       engine: "Engine",
       agents: "Agents",

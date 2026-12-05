@@ -653,15 +653,21 @@ export function pluginsModule(): EngineModule {
       await busy;
       const state = await readState();
       const names = Object.keys(state.plugins).sort();
-      if (!names.length) return [{ name: "Plugins", status: "ok", detail: "none installed" }];
+      if (!names.length) return [{ name: "Plugins", status: "ok", detail: "none installed", code: "plugins.none" }];
       return names.map((name): Check => {
         const current = loaded.get(name);
         const version = state.plugins[name]!.version;
-        if (!current || current.problems.length) return { name: `Plugin ${name}`, status: "fail", detail: `${version} didn't load: ${(current?.problems ?? ["not loaded"]).join("; ")}`, fix: "Remove it and add it again.", commands: [{ command: `omg plugin remove ${name}` }] };
+        if (!current || current.problems.length) {
+          const problems = (current?.problems ?? ["not loaded"]).join("; ");
+          return { name: `Plugin ${name}`, status: "fail", detail: `${version} didn't load: ${problems}`, fix: "Remove it and add it again.", commands: [{ command: `omg plugin remove ${name}` }], code: "plugin.broken", values: { version, problems } };
+        }
         const programs = Object.entries(current.manifest.programs).map(([program, spec]) => ({ program, spec, found: findProgram(spec) }));
         const missing = programs.filter((each) => !each.found);
-        if (missing.length) return { name: `Plugin ${name}`, status: "warn", detail: `${version}; ${missing.map((each) => `${each.program} isn't on this computer`).join(", ")}, so the entries that start it fail`, fix: missing.map((each) => `${each.program}: ${each.spec.about}`).join("; ") };
-        return { name: `Plugin ${name}`, status: "ok", detail: `${version}${programs.length ? `; ${programs.map((each) => `${each.program} at ${each.found}`).join(", ")}` : ""}` };
+        // The fix is the plugin's own words for each program, so a page shows it as written.
+        if (missing.length)
+          return { name: `Plugin ${name}`, status: "warn", detail: `${version}; ${missing.map((each) => `${each.program} isn't on this computer`).join(", ")}, so the entries that start it fail`, fix: missing.map((each) => `${each.program}: ${each.spec.about}`).join("; "), code: "plugin.missing", values: { version, programs: missing.map((each) => each.program).join(", ") } };
+        if (!programs.length) return { name: `Plugin ${name}`, status: "ok", detail: version, code: "plugin.ok", values: { version } };
+        return { name: `Plugin ${name}`, status: "ok", detail: `${version}; ${programs.map((each) => `${each.program} at ${each.found}`).join(", ")}`, code: "plugin.programs", values: { version, programs: programs.map((each) => `${each.program} ${each.found}`).join(", ") } };
       });
     });
 

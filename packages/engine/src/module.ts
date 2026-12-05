@@ -14,6 +14,9 @@ export interface Check {
   fix?: string;
   /** Commands that fix it, to copy; `label` says which, when there are several. */
   commands?: { label?: string; command: string }[];
+  /** Which sentence `detail` is (and `fix`, when the check has one), with its parts: a page words it in its own language. */
+  code?: string;
+  values?: Record<string, string>;
 }
 
 /** What a module gets from the engine it extends. */

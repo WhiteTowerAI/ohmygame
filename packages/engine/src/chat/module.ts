@@ -734,10 +734,10 @@ export function chatModule(options: ChatOptions): EngineModule {
       const here = agents.filter((agent) => agent.here).map((agent) => agent.driver.title);
       const missing = agents.filter((agent) => !agent.here);
       if (!here.length)
-        return [{ name: "Agents", status: "fail", detail: "neither is on this computer, so chats can't start", commands: missing.flatMap((agent) => (agent.driver.install ? [{ label: agent.driver.title, command: agent.driver.install.command }] : [])) }];
-      return [
-        { name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (${missing.map((agent) => agent.driver.title).join(", ")} isn't installed; one is enough)` : ""}` },
-      ];
+        return [{ name: "Agents", status: "fail", detail: "neither is on this computer, so chats can't start", commands: missing.flatMap((agent) => (agent.driver.install ? [{ label: agent.driver.title, command: agent.driver.install.command }] : [])), code: "agents.none" }];
+      const absent = missing.map((agent) => agent.driver.title).join(", ");
+      const values: Record<string, string> = missing.length ? { found: here.join(", "), missing: absent } : { found: here.join(", ") };
+      return [{ name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (${absent} isn't installed; one is enough)` : ""}`, code: missing.length ? "agents.some" : "agents.all", values }];
     });
     const project = (cwd: string | undefined) => projectRoot(cwd ?? process.cwd());
     // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for

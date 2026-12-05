@@ -824,6 +824,18 @@ describe("with the engine", () => {
         "",
         "3 things to look at.",
       ]);
+      // Each check also says which sentence it is, for a page to word in its own language.
+      const checks = JSON.parse(there("doctor", "--json").stdout).result.data.checks as { name: string; code?: string; values?: Record<string, string> }[];
+      expect(checks.map((check) => [check.name, check.code])).toEqual([
+        ["Engine", "engine"],
+        ["Agents", "agents.none"],
+        ["Playtests", "playtests.missing"],
+        ["Plugin needs-tool", "plugin.missing"],
+        ["Local network", "lan.ok"],
+        ["Account", "account.out"],
+        ["Updates", "updates.source"],
+      ]);
+      expect(checks.find((check) => check.code === "plugin.missing")?.values).toEqual({ version: "0.1.0", programs: "omg-nothere" });
       // omg agents: the same two, with how to get each.
       expect(there("agents").stdout.split("\n")).toEqual([expect.stringMatching(/^claude  Claude Code  not installed: .+install/), expect.stringMatching(/^codex   Codex  not installed: .+codex/)]);
       // The bundle: the report, the log and the settings, with the engine's token and anything like a key taken out.

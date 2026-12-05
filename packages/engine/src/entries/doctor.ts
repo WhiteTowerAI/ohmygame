@@ -61,7 +61,10 @@ export async function runChecks(sources: CheckSource[]): Promise<{ checks: Check
     sources.map((source) =>
       Promise.resolve()
         .then(source)
-        .catch((cause: unknown): Check[] => [{ name: "Check", status: "fail", detail: `couldn't check: ${cause instanceof Error ? cause.message : String(cause)}` }]),
+        .catch((cause: unknown): Check[] => {
+          const error = cause instanceof Error ? cause.message : String(cause);
+          return [{ name: "Check", status: "fail", detail: `couldn't check: ${error}`, code: "check.failed", values: { error } }];
+        }),
     ),
   );
   const checks = results.flat().sort((one, other) => rank(one) - rank(other));

@@ -135,7 +135,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   catalog.register(...lanEntries(lan));
   const version = installedVersion(root);
   const checks: CheckSource[] = [
-    () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}` }],
+    () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
   ];
   try {
     await new Promise<void>((resolve, reject) => {
@@ -181,16 +181,23 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     const user = account.user();
     const legacy = config.get("legacy.root").value;
     const update = updates.available();
-    return [
+    const found: Check[] = [
       address
-        ? { name: "Local network", status: "ok", detail: `phones on the same network reach this computer at ${address}` }
-        : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg pair." },
-      { name: "Account", status: "ok", detail: user ? `signed in${user.name ? ` as ${user.name}` : ""}` : "not signed in; only sharing and publishing need it (omg login)" },
-      ...(legacy && !existsSync(path.join(legacy, "package.json")) ? [{ name: "Old app", status: "fail" as const, detail: `legacy.root is ${legacy}, which isn't an OhMyGame checkout`, fix: "Unset it, or set it to the checkout.", commands: [{ command: "omg config unset legacy.root" }] }] : []),
+        ? { name: "Local network", status: "ok", detail: `phones on the same network reach this computer at ${address}`, code: "lan.ok", values: { address } }
+        : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg pair.", code: "lan.none" },
+      user
+        ? { name: "Account", status: "ok", detail: `signed in${user.name ? ` as ${user.name}` : ""}`, ...(user.name ? { code: "account.named", values: { name: user.name } } : { code: "account.in" }) }
+        : { name: "Account", status: "ok", detail: "not signed in; only sharing and publishing need it (omg login)", code: "account.out" },
+      ...(legacy && !existsSync(path.join(legacy, "package.json"))
+        ? [{ name: "Old app", status: "fail" as const, detail: `legacy.root is ${legacy}, which isn't an OhMyGame checkout`, fix: "Unset it, or set it to the checkout.", commands: [{ command: "omg config unset legacy.root" }], code: "app.bad", values: { path: legacy } }]
+        : []),
       update
-        ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }] }
-        : { name: "Updates", status: "ok", detail: root ? "no newer version found (looked for daily)" : "running from a source checkout; updates are for installed copies" },
-    ] satisfies Check[];
+        ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }], code: "updates.available", values: { version: update } }
+        : root
+          ? { name: "Updates", status: "ok", detail: "no newer version found (looked for daily)", code: "updates.none" }
+          : { name: "Updates", status: "ok", detail: "running from a source checkout; updates are for installed copies", code: "updates.source" },
+    ];
+    return found;
   });
   const doctor = { checks, config, version, home };
   catalog.register(doctorEntry(doctor));

@@ -193,9 +193,9 @@ export function previewModule(): EngineModule {
     // omg doctor: playtests need a Chromium.
     check(() => {
       const found = findBrowser();
-      if (!found) return [{ name: "Playtests", status: "fail", detail: "no Chromium-based browser, so omg play can't run", commands: [{ command: BROWSER_HELP }] }];
-      if (!existsSync(found.path)) return [{ name: "Playtests", status: "fail", detail: `OMG_BROWSER is ${found.path}, which isn't there`, fix: "Point OMG_BROWSER at a Chrome or Chromium, or unset it." }];
-      return [{ name: "Playtests", status: "ok", detail: `the browser at ${found.path}` }];
+      if (!found) return [{ name: "Playtests", status: "fail", detail: "no Chromium-based browser, so omg play can't run", commands: [{ command: BROWSER_HELP }], code: "playtests.none" }];
+      if (!existsSync(found.path)) return [{ name: "Playtests", status: "fail", detail: `OMG_BROWSER is ${found.path}, which isn't there`, fix: "Point OMG_BROWSER at a Chrome or Chromium, or unset it.", code: "playtests.missing", values: { path: found.path } }];
+      return [{ name: "Playtests", status: "ok", detail: `the browser at ${found.path}`, code: "playtests.ok", values: { path: found.path } }];
     });
     const tuning = new Tuning((project, state) => publish("preview.tuning", { project, state } satisfies PreviewTuningEvent));
     const gameService = new LocalGameService();

@@ -203,6 +203,16 @@ Newest first. Each entry: the decision, why, and what it replaces.
   unlists. The CLI and MCP print a result's links and files after its text
   only when the text doesn't already give them, so the link shows once.
 
+- **Pages word `omg doctor` themselves, by each check's `code` (M24 task
+  14).** A check keeps its English `detail` and `fix` for the terminal and
+  agents, and adds `code` (`lan.ok`, `plugin.missing`, …) and `values` (the
+  address, version, programs) so a page can say it in the person's language;
+  a page falls back to `detail` for a code it doesn't know. A plugin's own
+  words (a program's `about`) stay as written. Engine error messages stay
+  English: there are close to three hundred, agents read the same ones, and
+  translating them would need a message catalog; the web says the frequent
+  structured ones itself (sign-in, page names, confirmations).
+
 - **A share's title and description go up with it, and its page name is
   `omg share-name` (M24 task 22).** As OhMyGame's publish dialog: `omg share
   --title --description` sets them on the first share (`POST /v1/games`) and,

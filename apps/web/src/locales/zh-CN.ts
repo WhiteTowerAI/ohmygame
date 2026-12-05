@@ -197,6 +197,62 @@ const zhCN: typeof en = {
     checkAgain: "再查一次",
     diagnostics: "诊断",
     status: { ok: "正常", warn: "值得看看", fail: "缺少" },
+    checkSays: {
+      engine: "{{version}}，{{platform}}（Node {{node}}）；数据在 {{home}}",
+      agents: {
+        none: "这台电脑上一个都没有，对话开不了",
+        all: "{{found}}",
+        some: "{{found}}（没装 {{missing}}，有一个就够）",
+      },
+      playtests: {
+        none: "没有 Chromium 内核的浏览器，试玩跑不了",
+        missing: "OMG_BROWSER 是 {{path}}，那里没有",
+        ok: "用 {{path}} 的浏览器",
+      },
+      plugins: {
+        none: "没装插件",
+      },
+      plugin: {
+        broken: "{{version}} 没能加载：{{problems}}",
+        missing: "{{version}}；这台电脑上没有 {{programs}}，要用它的功能会失败",
+        ok: "{{version}}",
+        programs: "{{version}}；找到 {{programs}}",
+      },
+      lan: {
+        ok: "同一网络的手机经 {{address}} 连到这台电脑",
+        none: "没有局域网地址，手机配不了对",
+      },
+      account: {
+        named: "已登录：{{name}}",
+        in: "已登录",
+        out: "没登录；只有发布要登录",
+      },
+      app: {
+        bad: "{{path}} 不是 OhMyGame 的仓库",
+      },
+      updates: {
+        available: "有新版本 omg {{version}}",
+        none: "已是最新（每天看一次）",
+        source: "从源码运行；更新只给装好的版本",
+      },
+      check: {
+        failed: "查不了：{{error}}",
+      },
+    },
+    checkFix: {
+      playtests: {
+        missing: "让 OMG_BROWSER 指向 Chrome 或 Chromium，或者去掉它。",
+      },
+      plugin: {
+        broken: "删掉再装一次。",
+      },
+      lan: {
+        none: "连上 Wi-Fi 或有线网络，再配对一次。",
+      },
+      app: {
+        bad: "在下面清掉，或者设成仓库的文件夹。",
+      },
+    },
     check: {
       engine: "引擎",
       agents: "Agent",
