@@ -27,7 +27,7 @@ import {
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Package, Pencil, Play, Plus, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Trash2, Type, Undo2, Upload } from "../icons.ts";
 import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { filesInEntry } from "../pick.ts";
@@ -74,6 +74,30 @@ function reads(node: CanvasNode): string[] {
   const inputs = node.type === "plugin" && data.inputs && typeof data.inputs === "object" ? Object.values(data.inputs).flatMap(list) : [];
   const references = [...list(data.images), ...list(data.references), data.promptSource, data.source, ...inputs] as { type?: string; nodeId?: unknown }[];
   return [...new Set(references.flatMap((reference) => (reference?.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId] : [])))];
+}
+
+/** Space held over the canvas pans it, as in OhMyGame and most canvases; not while typing. */
+function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    const typing = (element: EventTarget | null) => element instanceof HTMLElement && (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName));
+    const down = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || event.repeat || typing(event.target) || !target.current?.matches(":hover")) return;
+      event.preventDefault();
+      setHeld(true);
+    };
+    const up = (event: KeyboardEvent) => event.code === "Space" && setHeld(false);
+    const leave = () => setHeld(false);
+    addEventListener("keydown", down);
+    addEventListener("keyup", up);
+    addEventListener("blur", leave);
+    return () => {
+      removeEventListener("keydown", down);
+      removeEventListener("keyup", up);
+      removeEventListener("blur", leave);
+    };
+  }, [target]);
+  return held;
 }
 
 /** The lines a board shows, as OhMyGame draws them: what each node reads, and the board's own lines. */
@@ -289,6 +313,10 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
   // their nodes from where they were dropped. Undo takes the nodes off; the files stay in the project.
   const [importing, setImporting] = useState(false);
   const [dropping, setDropping] = useState(false);
+  // As OhMyGame's canvas: Select drags nodes and draws a selection box, Pan drags the board; holding Space pans too.
+  const [mode, setMode] = useState<"pointer" | "pan">("pointer");
+  const spacePanning = useSpacePan(surface);
+  const panning = mode === "pan" || spacePanning;
   const picker = useRef<HTMLInputElement>(null);
   const importFiles = async (files: Dropped[], at?: { x: number; y: number }) => {
     if (!files.length || importing) return;
@@ -358,7 +386,7 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
         }}
       >
         <ReactFlow<Shown, Edge>
-          className="canvas-flow canvas-flow-pointer"
+          className={`canvas-flow canvas-flow-${panning ? "pan" : "pointer"}`}
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
@@ -397,8 +425,18 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
                 left.map((line) => ({ op: "connect", from: line.source, to: line.target })),
               );
           }}
-          nodesDraggable={!phone}
-          nodesConnectable={!phone}
+          nodesDraggable={!phone && !panning}
+          nodesConnectable={!phone && !panning}
+          elementsSelectable={!panning}
+          selectionOnDrag={!phone && !panning}
+          selectionKeyCode={null}
+          multiSelectionKeyCode={["Shift", "Meta", "Control"]}
+          panActivationKeyCode={null}
+          panOnDrag={phone || panning ? [0, 1] : [1]}
+          panOnScroll={!phone}
+          zoomOnScroll={phone}
+          zoomOnPinch
+          zoomOnDoubleClick={false}
           deleteKeyCode={phone ? null : ["Backspace", "Delete"]}
           minZoom={0.1}
           maxZoom={2}
@@ -444,12 +482,20 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
                   <Undo2 size="md" />
                 </button>
                 <span className="canvas-toolbar-separator" aria-hidden="true" />
+                <button className={mode === "pointer" ? "is-active" : undefined} type="button" data-tooltip={t("canvas.select")} aria-label={t("canvas.select")} aria-pressed={mode === "pointer"} onClick={() => setMode("pointer")}>
+                  <MousePointer2 size="md" />
+                </button>
+                <button className={mode === "pan" ? "is-active" : undefined} type="button" data-tooltip={t("canvas.pan")} aria-label={t("canvas.pan")} aria-pressed={mode === "pan"} onClick={() => setMode("pan")}>
+                  <Hand size="md" />
+                </button>
+                <span className="canvas-toolbar-separator" aria-hidden="true" />
               </>
             )}
             <ZoomMenu />
           </Panel>
         </ReactFlow>
-        {data && data.boards.length > 1 && (
+        {/* Always there, as OhMyGame's: it names the board even when there is one. */}
+        {data && board && (
           <div className="canvas-board-picker">
             <DropdownMenu
               items={data.boards.map((option) => ({

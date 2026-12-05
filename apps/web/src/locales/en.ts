@@ -602,6 +602,8 @@ export default {
     image: "Image",
     text: "Text",
     board: "Board",
+    select: "Select",
+    pan: "Pan",
     zoom: "Zoom",
     zoomIn: "Zoom in",
     zoomOut: "Zoom out",

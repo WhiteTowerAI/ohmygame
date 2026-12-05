@@ -377,7 +377,12 @@ try {
   await image.locator("button[aria-label='Previous version']").click();
   await image.locator(".canvas-node-versions small:has-text('1/2')").waitFor();
   if (boardOf().board!.nodes[0]!.data.assetId !== firstVersion) throw new Error("The node didn't go back to its first version");
-  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
+  // Pan drags the board, Select its nodes, as OhMyGame's toolbar.
+  await page.click(".canvas-toolbar button[aria-label=Pan]");
+  await page.locator(".canvas-flow-pan").waitFor();
+  await page.click(".canvas-toolbar button[aria-label=Select]");
+  await page.locator(".canvas-flow-pointer").waitFor();
   await page.keyboard.press("ControlOrMeta+z");
   await image.locator(".canvas-node-versions small:has-text('2/2')").waitFor();
   if (boardOf().board!.nodes[0]!.data.assetId !== secondVersion) throw new Error("Undo didn't bring the second version back");
@@ -405,7 +410,7 @@ try {
   const noteText = () => boardOf().board!.nodes.find((node) => node.data.text !== undefined)!.data.text;
   await note.locator(".canvas-node-label").click();
   await note.locator("textarea:not([readonly])").fill("Slimes bounce three times");
-  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   for (let tries = 0; tries < 50 && noteText() !== "Slimes bounce three times"; tries++) await page.waitForTimeout(100);
   if (noteText() !== "Slimes bounce three times") throw new Error("The note's new text wasn't saved");
   await page.keyboard.press("ControlOrMeta+z");
@@ -471,7 +476,7 @@ try {
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "canvas-document-edit-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
-  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await until(() => designText().includes("**Five** lives"), "The document's Markdown wasn't saved");
   await design.locator("strong:has-text('Five')").waitFor();
   await page.keyboard.press("ControlOrMeta+z");
@@ -482,7 +487,7 @@ try {
   await page.keyboard.press("Enter");
   const designTitle = () => JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")).documents[0].title as string;
   await until(() => designTitle() === "Slime Hop design", "The document's title wasn't saved");
-  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await design.locator(".canvas-node-label span:has-text('Slime Hop design')").waitFor();
   step("Canvas: a document is written and renamed in place, saved on leaving, waits for the writer, and Undo takes it back");
 
@@ -517,7 +522,7 @@ try {
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "canvas-table-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
-  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await page.keyboard.press("ControlOrMeta+z");
   await until(() => JSON.stringify(cells()) === JSON.stringify([["Slime", 5], ["Bat", 2], ["", ""]]), "Undo didn't bring the column back");
   await tableNode.locator("td:has-text('Slime')").waitFor();
@@ -557,7 +562,7 @@ try {
   omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "image", id: "squashed", title: "Squashed", position: { x: slime.position.x + 320, y: slime.position.y }, data: { prompt: "the slime, squashed", model: { provider: "codex-cli", id: "codex-image" } } }, { op: "connect", from: slime.id, to: "squashed" }] })], second);
   const squashed = page.locator(".react-flow__node").filter({ hasText: "Squashed" });
   await squashed.waitFor();
-  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await image.locator(".canvas-media-node-label").click();
   await squashed.locator(".canvas-media-node-label").click({ modifiers: ["ControlOrMeta"] });
   await page.locator(".canvas-batch-button:has-text('Run 2')").waitFor();

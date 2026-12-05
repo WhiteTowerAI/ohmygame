@@ -3885,6 +3885,11 @@ summary.work-summary:hover {
   cursor: default;
 }
 
+.work-summary-stopped {
+  grid-template-columns: minmax(0, 1fr);
+  cursor: default;
+}
+
 .work-summary-active:not(.work-summary-thinking) {
   grid-template-columns: minmax(0, 1fr);
 }

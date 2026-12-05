@@ -603,6 +603,8 @@ const zhCN: typeof en = {
     image: "图片",
     text: "文本",
     board: "画板",
+    select: "选择",
+    pan: "平移",
     zoom: "缩放",
     zoomIn: "放大",
     zoomOut: "缩小",
