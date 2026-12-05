@@ -35,6 +35,7 @@ const SOURCES = [
   "model-selector.css",
   "plugins.css",
   "settings.css",
+  "theme-preview.css",
   "community.css",
   "home.css",
   "new-game.css",

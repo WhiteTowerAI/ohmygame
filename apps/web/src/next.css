@@ -567,10 +567,49 @@ textarea.prompt-editor {
   font-size: var(--text-sm);
 }
 
-/* Settings on a phone: the page's own edge, and a row's control goes under its name. */
+/* Settings' sections are links here (each has its address). */
+a.settings-nav-item {
+  text-decoration: none;
+}
+
+/* Settings on a phone: the section list is a page, a section another; the page's own edge, and a row's control goes
+   under its name. */
 @media (max-width: 720px) {
+  .page-sheet-with-aside {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .page-sheet-with-aside > *,
+  .page-sheet-with-aside > .page-aside {
+    grid-column: 1;
+  }
+
+  .page-sheet-with-aside > .page-aside {
+    padding: var(--space-4);
+  }
+
+  .page-sheet-with-aside.has-settings-section > .page-aside {
+    display: none;
+  }
+
+  /* The section list is the whole page too, as a section is. */
+  .page-frame.is-bare > .page-sheet:has(.settings-nav) {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .settings-nav-back,
+  .settings-nav-item {
+    height: 40px;
+  }
+
+  .theme-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
   .settings-body {
-    padding: var(--space-4) 0 var(--space-8);
+    padding: var(--space-4) var(--space-4) 80px;
   }
 
   .settings-group > header {

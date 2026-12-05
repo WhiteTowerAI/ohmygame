@@ -1,16 +1,35 @@
-// Light or dark: the system's (as it changes), or one picked in Settings and kept in this browser. index.html applies
-// the kept choice before the first paint, so a page never flashes the other one; OhMyGame's tokens read
-// data-appearance. In the desktop shell the window's own title bar follows too (apps/desktop: omg-appearance:).
+// Light or dark: the system's (as it changes), or one picked in Settings and kept in this browser, and the palette of
+// greys (OhMyGame's: neutral, warm, high contrast). index.html applies the kept choices before the first paint, so a
+// page never flashes the other one; OhMyGame's tokens read data-appearance and data-palette. In the desktop shell the window's own title bar follows too (apps/desktop: omg-appearance:).
 
 export type AppearanceChoice = "system" | "light" | "dark";
+export type Palette = "neutral" | "warm" | "contrast";
 
 /** Also read by index.html's first script. */
 const KEY = "omg.appearance";
+const PALETTE_KEY = "omg.palette";
 const scheme = matchMedia("(prefers-color-scheme: dark)");
 
 export function appearanceChoice(): AppearanceChoice {
   const kept = localStorage.getItem(KEY);
   return kept === "light" || kept === "dark" ? kept : "system";
+}
+
+export function paletteChoice(): Palette {
+  const kept = localStorage.getItem(PALETTE_KEY);
+  return kept === "warm" || kept === "contrast" ? kept : "neutral";
+}
+
+export function setPalette(palette: Palette): void {
+  if (palette === "neutral") localStorage.removeItem(PALETTE_KEY);
+  else localStorage.setItem(PALETTE_KEY, palette);
+  applyPalette();
+}
+
+function applyPalette(): void {
+  const palette = paletteChoice();
+  if (palette === "neutral") delete document.documentElement.dataset.palette;
+  else document.documentElement.dataset.palette = palette;
 }
 
 /** The page drawn in `dark` or not, at once: no colour fades through the switch. */
@@ -49,6 +68,6 @@ export function followAppearance(): void {
   scheme.addEventListener("change", apply);
   addEventListener("omg-shell", () => tellShell(appearanceChoice()));
   // Another tab of the page changed it.
-  addEventListener("storage", (event) => event.key === KEY && apply());
+  addEventListener("storage", (event) => (event.key === KEY ? apply() : event.key === PALETTE_KEY ? applyPalette() : undefined));
   apply();
 }

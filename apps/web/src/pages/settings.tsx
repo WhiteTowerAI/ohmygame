@@ -1,19 +1,22 @@
-// Settings (/settings), from the account menu as in OhMyGame: its groups and rows (settings-parts.tsx), on one page
-// because Next has few settings: the language, the version (and a newer one, when the engine found one), the
-// default model for each kind of media (`gen.<media>`), the model providers' keys (plugins' keys, as on their plugin
-// page) and where the OhMyGame app is (`legacy.root`). The rest of `omg config` (sign-in and cloud addresses) is for
-// development and stays on the command line. On a paired phone, keys and the app's folder only show: neither belongs
-// on the network. "This computer" is `omg doctor`: what Next needs here, how to fix what's missing, and the
-// diagnostics zip to send with a problem report. "Account" is who is signed in and the games they've shared
-// (`omg shares`), with each one's link and a way to take it down (`omg unshare --game`).
+// Settings (/settings/<section>), as OhMyGame's (settings-page.tsx, settings-sections.ts): a page of its own, its
+// sections in the side column under the way back, one section at a time. Next has fewer settings, so fewer sections:
+// General (the language), Appearance (theme and palette, OhMyGame's tiles), Agents (which chats use), Providers (the
+// default model for each kind of media, `gen.<media>`, and the providers' keys, as on their plugin page), Network
+// (the proxy), Account (who is signed in and the games they've shared: `omg shares`, `omg unshare --game`), This
+// computer (`omg doctor`, the diagnostics zip, and where the OhMyGame app is: `legacy.root`) and About (the version
+// and a newer one, when the engine found one). The rest of `omg config` (sign-in and cloud addresses) is for
+// development and stays on the command line. On a paired phone, keys and folders only show: neither belongs on the
+// network; there the section list is a page of its own, and a section opens from it.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
+import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, engine, isLocal } from "../engine.ts";
-import { type AppearanceChoice, appearanceChoice, setAppearance } from "../appearance.ts";
+import { type AppearanceChoice, appearanceChoice, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
-import { PageFrame } from "../shell.tsx";
-import { CircleCheck, CircleX, Copy, TriangleAlert } from "../icons.ts";
-import { Alert, Button, IconButton, Input, SegmentedControl, Select, useConfirm, useToast } from "../ui/index.ts";
+import { follow, useSidebarLayout } from "../shell.tsx";
+import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
+import { Alert, Avatar, Button, IconButton, Input, Select, useConfirm, useToast } from "../ui/index.ts";
+import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
 
@@ -47,46 +50,224 @@ function Row({ title, description, compact = false, children }: { title: ReactNo
   );
 }
 
-/** A titled card of rows (OhMyGame's SettingsGroup). */
-function Group({ title, description, actions, children }: { title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+/** A card of rows, maybe titled (OhMyGame's SettingsGroup); `bare` has no card, for what lays itself out. */
+function Group({ title, description, actions, bare = false, label, children }: { title?: string; description?: ReactNode; actions?: ReactNode; bare?: boolean; label?: string; children: ReactNode }) {
   return (
-    <section className="settings-group" aria-label={title}>
-      <header>
-        <div>
-          <h2>{title}</h2>
-          {description ? <p>{description}</p> : null}
-        </div>
-        {actions ? <div className="settings-group-actions">{actions}</div> : null}
-      </header>
-      <div className="settings-card">{children}</div>
+    <section className="settings-group" aria-label={label ?? title}>
+      {title || description || actions ? (
+        <header>
+          <div>
+            {title ? <h2>{title}</h2> : null}
+            {description ? <p>{description}</p> : null}
+          </div>
+          {actions ? <div className="settings-group-actions">{actions}</div> : null}
+        </header>
+      ) : null}
+      {bare ? children : <div className="settings-card">{children}</div>}
     </section>
   );
 }
 
-export function Settings() {
-  const local = isLocal();
-  const [models, setModels] = useState<Record<string, Listed[]>>();
-  const [chosen, setChosen] = useState<Record<string, string | undefined>>({});
-  const [providers, setProviders] = useState<Provider[]>();
-  const [app, setApp] = useState<string>();
-  const [proxy, setProxy] = useState<string>();
-  const [version, setVersion] = useState<{ current: string; latest?: string }>();
-  const [failed, setFailed] = useState<string>();
+export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "network" | "account" | "computer" | "about";
 
+const NAV: { heading?: () => string; items: { section: SettingsSection; icon: IconComponent }[] }[] = [
+  { items: [{ section: "general", icon: SettingsMinimal }, { section: "appearance", icon: PaletteIcon }] },
+  { heading: () => t("settings.nav.ai"), items: [{ section: "agents", icon: Cpu }, { section: "providers", icon: Key }] },
+  { heading: () => t("settings.nav.connections"), items: [{ section: "network", icon: Routing }] },
+  { heading: () => t("settings.nav.accountGroup"), items: [{ section: "account", icon: User }, { section: "computer", icon: Monitor }, { section: "about", icon: InfoCircle }] },
+];
+const SECTIONS = NAV.flatMap((group) => group.items.map((item) => item.section));
+export const isSettingsSection = (value: string | undefined): value is SettingsSection => SECTIONS.includes(value as SettingsSection);
+
+/** The page Settings was opened from, for the way back. */
+let before = "/";
+export function rememberOutsideSettings(path: string): void {
+  if (!path.startsWith("/settings")) before = path + location.search;
+}
+
+/** `section` absent: General, or on a phone the list of sections. */
+export function Settings({ section }: { section?: SettingsSection }) {
+  const { narrow } = useSidebarLayout();
+  const shown = section ?? (narrow ? undefined : "general");
+  return (
+    <div className="page-frame is-bare">
+      <div className={`page-sheet page-sheet-with-aside${shown ? " has-settings-section" : ""}`}>
+        <aside className="page-aside">
+          <nav className="settings-nav" aria-label={t("settings.nav.label")}>
+            <button type="button" className="settings-nav-back" onClick={() => navigate(before)}>
+              <ArrowLeft size="sm" />
+              <span>{t("settings.backToApp")}</span>
+            </button>
+            {NAV.map((group, index) => (
+              <div className="settings-nav-group" key={index}>
+                {group.heading ? <div className="settings-nav-heading">{group.heading()}</div> : null}
+                {group.items.map(({ section: item, icon: Icon }) => (
+                  <a
+                    key={item}
+                    href={`/settings/${item}`}
+                    className={`settings-nav-item${shown === item ? " is-current" : ""}`}
+                    aria-current={shown === item ? "page" : undefined}
+                    onClick={(event) => follow(event, `/settings/${item}`)}
+                  >
+                    <Icon size={16} />
+                    <span>{t(`settings.nav.${item}`)}</span>
+                  </a>
+                ))}
+              </div>
+            ))}
+          </nav>
+        </aside>
+        {shown ? (
+          <main className="settings-scroll">
+            <div className="settings-body">
+              <header className="settings-head">
+                {narrow ? (
+                  <IconButton label={t("settings.title")} onClick={() => navigate("/settings")}>
+                    <ChevronLeft size="md" />
+                  </IconButton>
+                ) : null}
+                <h1>{t(`settings.nav.${shown}`)}</h1>
+              </header>
+              {shown === "general" ? <General /> : null}
+              {shown === "appearance" ? <Appearance /> : null}
+              {shown === "agents" ? <Agents /> : null}
+              {shown === "providers" ? <Providers /> : null}
+              {shown === "network" ? <Network /> : null}
+              {shown === "account" ? <Account /> : null}
+              {shown === "computer" ? <Computer /> : null}
+              {shown === "about" ? <About /> : null}
+            </div>
+          </main>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** The settings `omg config` keeps: what they are set to here (not their defaults), and a way to change one. */
+function useConfig(): { value: (key: string) => string | undefined; change: (key: string, value: string) => Promise<void>; failed?: string } {
+  const [settings, setSettings] = useState<{ key: string; value?: string; from: string }[]>([]);
+  const [failed, setFailed] = useState<string>();
   const load = useCallback(async () => {
     try {
-      const [listed, config, plugins, catalog, status] = await Promise.all([engine.run("models", {}), engine.run("config_list", {}), engine.run("plugin_list", {}).catch(() => undefined), engine.catalog(), engine.run("status", {}).catch(() => undefined)]);
-      // The engine looks for a newer version once a day; the page only shows what it found.
-      const found = status?.data as { engineVersion?: string; updateAvailable?: string } | undefined;
-      setVersion(found?.engineVersion ? { current: found.engineVersion, ...(found.updateAvailable ? { latest: found.updateAvailable } : {}) } : undefined);
+      setSettings(((await engine.run("config_list", {})).data as { settings: { key: string; value?: string; from: string }[] }).settings);
+      setFailed(undefined);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, []);
+  useEffect(() => void load(), [load]);
+  return {
+    value: (key) => settings.find((setting) => setting.key === key && setting.from !== "default")?.value,
+    change: async (key, value) => {
+      try {
+        if (value) await engine.run("config_set", { key, value }, { yes: true });
+        else await engine.run("config_unset", { key }, { yes: true });
+        await load();
+      } catch (cause) {
+        setFailed(failure(cause));
+      }
+    },
+    ...(failed ? { failed } : {}),
+  };
+}
+
+function General() {
+  const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
+  const languages: { value: LanguageChoice; label: string }[] = [
+    { value: "system", label: t("account.system") },
+    { value: "en", label: LANGUAGE_NAMES.en },
+    { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
+  ];
+  return (
+    <Group>
+      <Row title={t("account.language")} compact>
+        <Select
+          size="sm"
+          label={t("account.language")}
+          value={language}
+          options={languages}
+          onChange={(next) => {
+            chooseLanguage(next);
+            setLanguage(next);
+          }}
+        />
+      </Row>
+    </Group>
+  );
+}
+
+/** A theme or palette to pick, drawn (OhMyGame's ThemeTile). */
+function ThemeTile({ selected, label, description, onSelect, children }: { selected: boolean; label: string; description?: string; onSelect: () => void; children: ReactNode }) {
+  return (
+    <button type="button" role="radio" aria-checked={selected} className={`theme-tile${selected ? " is-selected" : ""}`} onClick={onSelect}>
+      {children}
+      <span>
+        {label}
+        {description ? <small>{description}</small> : null}
+      </span>
+    </button>
+  );
+}
+
+function Appearance() {
+  const [appearance, chooseAppearance] = useState<AppearanceChoice>(appearanceChoice);
+  const [palette, choosePalette] = useState<Palette>(paletteChoice);
+  const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const shown = appearance === "system" ? system : appearance;
+  return (
+    <>
+      <Group title={t("settings.theme")} bare>
+        <div className="theme-tiles" role="radiogroup" aria-label={t("settings.theme")}>
+          {(["system", "light", "dark"] as const).map((value) => (
+            <ThemeTile
+              key={value}
+              selected={appearance === value}
+              label={t(`settings.appearances.${value}`)}
+              onSelect={() => {
+                chooseAppearance(value);
+                setAppearance(value);
+              }}
+            >
+              {value === "system" ? <SystemThemePreview palette={palette} /> : <ThemePreview appearance={value} palette={palette} />}
+            </ThemeTile>
+          ))}
+        </div>
+      </Group>
+      <Group title={t("settings.palette")} description={t("settings.paletteHint")} bare>
+        <div className="theme-tiles" role="radiogroup" aria-label={t("settings.palette")}>
+          {(["neutral", "warm", "contrast"] as const).map((value) => (
+            <ThemeTile
+              key={value}
+              selected={palette === value}
+              label={t(`settings.palettes.${value}`)}
+              description={t(`settings.palettes.${value}Hint`)}
+              onSelect={() => {
+                choosePalette(value);
+                setPalette(value);
+              }}
+            >
+              <ThemePreview appearance={shown} palette={value} />
+            </ThemeTile>
+          ))}
+        </div>
+      </Group>
+    </>
+  );
+}
+
+function Providers() {
+  const local = isLocal();
+  const config = useConfig();
+  const [models, setModels] = useState<Record<string, Listed[]>>();
+  const [providers, setProviders] = useState<Provider[]>();
+  const [failed, setFailed] = useState<string>();
+  const load = useCallback(async () => {
+    try {
+      const [listed, plugins, catalog] = await Promise.all([engine.run("models", {}), engine.run("plugin_list", {}).catch(() => undefined), engine.catalog()]);
       // A provider is a plugin with keys whose entries make media.
       const makers = new Set((catalog.entries as { name: string; provides?: string }[]).filter((entry) => entry.provides).map((entry) => entry.name));
       setModels(Object.fromEntries((listed.data as { media: { media: string; models: Listed[] }[] }).media.map((list) => [list.media, list.models])));
-      const settings = (config.data as { settings: { key: string; value?: string; from: string }[] }).settings;
-      const value = (key: string) => settings.find((setting) => setting.key === key && setting.from !== "default")?.value;
-      setChosen(Object.fromEntries(MEDIA.map((media) => [media, value(`gen.${media}`)])));
-      setApp(value("legacy.root"));
-      setProxy(value("network.proxy"));
       setProviders(((plugins?.data as { plugins?: Provider[] } | undefined)?.plugins ?? []).filter((plugin) => Object.keys(plugin.keys).length && plugin.entries.some((entry) => makers.has(entry))));
       setFailed(undefined);
     } catch (cause) {
@@ -94,118 +275,106 @@ export function Settings() {
     }
   }, []);
   useEffect(() => void load(), [load]);
-
-  const change = async (key: string, value: string) => {
-    try {
-      if (value) await engine.run("config_set", { key, value }, { yes: true });
-      else await engine.run("config_unset", { key }, { yes: true });
-      await load();
-    } catch (cause) {
-      setFailed(failure(cause));
-    }
-  };
-
-  const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
-  const [appearance, chooseAppearance] = useState<AppearanceChoice>(appearanceChoice);
-  const languages: { value: LanguageChoice; label: string }[] = [
-    { value: "system", label: t("account.system") },
-    { value: "en", label: LANGUAGE_NAMES.en },
-    { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
-  ];
-
+  const error = failed ?? config.failed;
   return (
-    <PageFrame active="settings">
-      <div className="settings-body">
-        <h1 className="visually-hidden">{t("settings.title")}</h1>
-        {failed ? <Alert tone="danger" title={failed} /> : null}
-        <Group title={t("settings.general")}>
-          <Row title={t("account.language")} compact>
-            <Select
-              label={t("account.language")}
-              value={language}
-              options={languages}
-              onChange={(next) => {
-                chooseLanguage(next);
-                setLanguage(next);
-              }}
-            />
-          </Row>
-          <Row title={t("settings.appearance")} compact>
-            <SegmentedControl
-              size="sm"
-              label={t("settings.appearance")}
-              value={appearance}
-              options={(["system", "light", "dark"] as const).map((value) => ({ value, label: t(`settings.appearances.${value}`) }))}
-              onChange={(next) => {
-                chooseAppearance(next);
-                setAppearance(next);
-              }}
-            />
-          </Row>
-          <Row title={t("settings.proxy")} description={proxy ?? t("settings.proxyNone")}>
-            {local ? <TextControl label={t("settings.proxy")} placeholder="http://127.0.0.1:7890" value={proxy} prefill={false} onChange={(next) => change("network.proxy", next)} /> : null}
-          </Row>
-          {version ? (
+    <>
+      {error ? <Alert tone="danger" title={error} /> : null}
+      <Group title={t("settings.models")} description={t("settings.modelsHint")}>
+        {MEDIA.map((media) => {
+          const list = models?.[media] ?? [];
+          const current = config.value(`gen.${media}`);
+          const automatic = list.find((model) => model.default);
+          const options = [
+            { value: "", label: t("settings.automatic") },
+            ...list.map((model) => ({ value: model.name, label: model.label ?? model.name })),
+            // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
+            ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
+          ];
+          return (
             <Row
-              title={t("settings.version")}
-              description={version.latest ? t("settings.updateAvailable", { latest: version.latest, version: version.current }) : t("settings.newest", { version: version.current })}
-            />
-          ) : null}
-        </Group>
-        <Agents />
-        <Account />
-        <Computer local={local} />
-        <Group title={t("settings.models")} description={t("settings.modelsHint")}>
-          {MEDIA.map((media) => {
-            const list = models?.[media] ?? [];
-            const current = chosen[media];
-            const automatic = list.find((model) => model.default);
-            const options = [
-              { value: "", label: t("settings.automatic") },
-              ...list.map((model) => ({ value: model.name, label: model.label ?? model.name })),
-              // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
-              ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
-            ];
-            return (
-              <Row
-                key={media}
-                compact
-                title={t(`settings.media.${media}`)}
-                description={current ? undefined : automatic ? t("settings.automaticIs", { model: automatic.label ?? automatic.name }) : list.length ? t("settings.appDefault") : t("settings.noModels")}
-              >
-                <Select label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void change(`gen.${media}`, next)} />
+              key={media}
+              compact
+              title={t(`settings.media.${media}`)}
+              description={current ? undefined : automatic ? t("settings.automaticIs", { model: automatic.label ?? automatic.name }) : list.length ? t("settings.appDefault") : t("settings.noModels")}
+            >
+              <Select size="sm" label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
+            </Row>
+          );
+        })}
+      </Group>
+      <Group
+        title={t("settings.providers")}
+        description={t("settings.providersHint")}
+        actions={
+          <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
+            {t("plugins.title")}
+          </Button>
+        }
+      >
+        {providers?.length ? (
+          providers.flatMap((provider) =>
+            Object.entries(provider.keys).map(([key, set]) => (
+              <Row key={`${provider.name}.${key}`} title={Object.keys(provider.keys).length > 1 ? `${provider.name} · ${key}` : provider.name} description={provider.keyNotes[key]}>
+                <KeyControl plugin={provider.name} name={key} set={set} local={local} onChanged={load} />
               </Row>
-            );
-          })}
-        </Group>
-        <Group
-          title={t("settings.providers")}
-          description={t("settings.providersHint")}
-          actions={
-            <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
-              {t("plugins.title")}
-            </Button>
-          }
-        >
-          {providers?.length ? (
-            providers.flatMap((provider) =>
-              Object.entries(provider.keys).map(([key, set]) => (
-                <Row key={`${provider.name}.${key}`} title={Object.keys(provider.keys).length > 1 ? `${provider.name} · ${key}` : provider.name} description={provider.keyNotes[key]}>
-                  <KeyControl plugin={provider.name} name={key} set={set} local={local} onChanged={load} />
-                </Row>
-              )),
-            )
-          ) : (
-            <Row title={t("settings.noProviders")} description={t("settings.noProvidersHint")} />
-          )}
-        </Group>
-        <Group title={t("settings.app")} description={t("settings.appHint")}>
-          <Row title={t("settings.appFolder")} description={app ?? t("settings.appNone")}>
-            {local ? <TextControl label={t("settings.appFolder")} placeholder="~/Git/ohmygame" value={app} onChange={(next) => change("legacy.root", next)} /> : null}
+            )),
+          )
+        ) : providers ? (
+          <Row title={t("settings.noProviders")} description={t("settings.noProvidersHint")} />
+        ) : null}
+      </Group>
+    </>
+  );
+}
+
+function Network() {
+  const config = useConfig();
+  const proxy = config.value("network.proxy");
+  return (
+    <>
+      {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+      <Group>
+        <Row title={t("settings.proxy")} description={proxy ?? t("settings.proxyNone")}>
+          {isLocal() ? <TextControl label={t("settings.proxy")} placeholder="http://127.0.0.1:7890" value={proxy} prefill={false} onChange={(next) => config.change("network.proxy", next)} /> : null}
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+function About() {
+  const [version, setVersion] = useState<{ current: string; latest?: string }>();
+  useEffect(() => {
+    // The engine looks for a newer version once a day; the page only shows what it found.
+    void engine.run("status", {}).then(
+      (status) => {
+        const found = status.data as { engineVersion?: string; updateAvailable?: string };
+        if (found.engineVersion) setVersion({ current: found.engineVersion, ...(found.updateAvailable ? { latest: found.updateAvailable } : {}) });
+      },
+      () => {},
+    );
+  }, []);
+  return (
+    <>
+      <Group label={t("settings.nav.about")}>
+        <div className="settings-identity">
+          <span className="settings-about-logo">
+            <BrandLogo size={44} />
+          </span>
+          <div className="settings-identity-text">
+            <strong>OhMyGame Next</strong>
+            {version ? <span className="settings-mono">v{version.current}</span> : null}
+          </div>
+        </div>
+      </Group>
+      {version ? (
+        <Group>
+          <Row title={t("settings.updates")} description={version.latest ? t("settings.updateAvailable", { latest: version.latest, version: version.current }) : t("settings.newest")}>
+            {version.latest && isLocal() ? <CopyCommand command="omg update" /> : null}
           </Row>
         </Group>
-      </div>
-    </PageFrame>
+      ) : null}
+    </>
   );
 }
 
@@ -261,19 +430,35 @@ function Account() {
   const name = user ? (user.name ?? user.email ?? t("account.you")) : undefined;
   return (
     <>
-      <Group title={t("settings.account")}>
+      <section className="settings-account-head" aria-label={t("settings.nav.account")}>
         {user ? (
-          <Row title={name} description={user.email && user.email !== name ? user.email : undefined}>
+          <>
+            <span className="settings-account-avatar">
+              <Avatar name={name!} size={56} />
+            </span>
+            <div className="settings-account-text">
+              <strong>{name}</strong>
+              {user.email && user.email !== name ? <span className="settings-account-detail">{user.email}</span> : null}
+            </div>
             <Button variant="ghost" onClick={() => void signOut()}>
               {t("account.signOut")}
             </Button>
-          </Row>
+          </>
         ) : (
-          <Row title={t("settings.signedOut")} description={t("settings.signedOutHint")}>
-            <Button onClick={openSignIn}>{t("sidebar.signIn")}</Button>
-          </Row>
+          <>
+            <span className="settings-account-avatar" aria-hidden="true">
+              <User size="lg" />
+            </span>
+            <div className="settings-account-text">
+              <strong>{t("settings.signedOut")}</strong>
+              <span className="settings-account-detail">{t("settings.signedOutHint")}</span>
+            </div>
+            <Button variant="primary" onClick={openSignIn}>
+              {t("sidebar.signIn")}
+            </Button>
+          </>
         )}
-      </Group>
+      </section>
       {user ? (
         <Group title={t("settings.shared")} description={t("settings.sharedHint")}>
           {failed ? <Row title={t("settings.sharesFailed")} description={failed} /> : null}
@@ -357,10 +542,10 @@ function Agents() {
   };
   if (!agents && !failed) return null;
   return (
-    <Group title={t("settings.agents")} description={t("settings.agentsHint")}>
+    <Group description={t("settings.agentsHint")}>
       {failed ? <Row title={failed} /> : null}
       {agents?.map((agent) => (
-        <Row key={agent.name} compact={agent.installed} title={agent.title} description={agent.installed ? (agent.version ?? t("settings.agentInstalled")) : agent.install ? <CopyCommand command={agent.install.command} /> : t("settings.agentMissing")}>
+        <Row key={agent.name} compact={agent.installed} title={agent.title} description={agent.installed ? [t("settings.agentInstalled"), agent.version].filter(Boolean).join(" · ") : agent.install ? <CopyCommand command={agent.install.command} /> : t("settings.agentMissing")}>
           {!agent.installed ? (
             <span className="settings-agent-state">{t("settings.agentMissing")}</span>
           ) : agent.default ? (
@@ -376,8 +561,11 @@ function Agents() {
   );
 }
 
-/** This computer: `omg doctor`'s checks, one row each, and its diagnostics zip (on this computer only). */
-function Computer({ local }: { local: boolean }) {
+/** This computer: `omg doctor`'s checks, one row each, its diagnostics zip, and where the OhMyGame app is (on this computer only). */
+function Computer() {
+  const local = isLocal();
+  const config = useConfig();
+  const app = config.value("legacy.root");
   const [checks, setChecks] = useState<Check[]>();
   const [checking, setChecking] = useState(false);
   const check = useCallback(async () => {
@@ -391,15 +579,11 @@ function Computer({ local }: { local: boolean }) {
     }
   }, []);
   useEffect(() => void check(), [check]);
-  // From the projects page's notice.
-  useEffect(() => {
-    if (checks && location.hash === "#computer") document.getElementById("computer")?.scrollIntoView({ block: "start" });
-  }, [checks]);
   return (
-    <div id="computer">
+    <>
       <Group
-        title={t("settings.computer")}
         description={t(local ? "settings.computerHintLocal" : "settings.computerHint")}
+        label={t("settings.nav.computer")}
         actions={
           <>
             <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check()}>
@@ -440,7 +624,12 @@ function Computer({ local }: { local: boolean }) {
           );
         })}
       </Group>
-    </div>
+      <Group title={t("settings.app")} description={t("settings.appHint")}>
+        <Row title={t("settings.appFolder")} description={app ?? t("settings.appNone")}>
+          {local ? <TextControl label={t("settings.appFolder")} placeholder="~/Git/ohmygame" value={app} onChange={(next) => config.change("legacy.root", next)} /> : null}
+        </Row>
+      </Group>
+    </>
   );
 }
 

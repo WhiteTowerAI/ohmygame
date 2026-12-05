@@ -8,11 +8,14 @@
       // Before first paint, so the page never flashes the other appearance: the one picked in Settings
       // (src/appearance.ts), else the system's.
       var kept = null;
+      var palette = null;
       try {
         kept = localStorage.getItem("omg.appearance");
+        palette = localStorage.getItem("omg.palette");
       } catch (error) {}
       var dark = kept === "dark" || (kept !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.dataset.appearance = dark ? "dark" : "light";
+      if (palette === "warm" || palette === "contrast") document.documentElement.dataset.palette = palette;
     </script>
   </head>
   <body>

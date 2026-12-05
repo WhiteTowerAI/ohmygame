@@ -100,7 +100,7 @@ try {
       const [route = "/", ...clicks] = shot.split(">");
       if (index > 0 || route !== "/") await page.goto(new URL(route, page.url()).href);
       // Not "networkidle": the page keeps the event stream open.
-      await page.waitForSelector("header, .gate-page");
+      await page.waitForSelector("header:visible, .gate-page:visible, .settings-nav:visible");
       await page.waitForTimeout(1500);
       for (const click of clicks) {
         const target = click.replace(/^[@!+]/, "");

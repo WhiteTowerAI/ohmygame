@@ -721,6 +721,8 @@ try {
   await page.click(".sidebar-account");
   await page.click("[role=menuitem]:has-text('Settings')");
   await page.waitForURL(/\/settings$/);
+  await page.click(".settings-nav-item:has-text('Providers')");
+  await page.waitForURL(/\/settings\/providers$/);
   await page.click("[role=combobox][aria-label=Image]");
   await page.click("[role=option]:has-text('Codex Image')");
   for (let tries = 0; tries < 50 && !omg(["config", "get", "gen.image"]).includes("codex/codex-image"); tries++) await page.waitForTimeout(100);
@@ -729,13 +731,14 @@ try {
   await page.click("[role=combobox][aria-label=Image]");
   await page.click("[role=option]:has-text('Automatic')");
   for (let tries = 0; tries < 50 && omg(["config", "list"]).includes("gen.image = codex"); tries++) await page.waitForTimeout(100);
-  step("Settings: the account menu opens them; a default model is picked and put back to Automatic");
+  step("Settings: the account menu opens them; Providers is a section of its own, where a default model is picked and put back to Automatic");
+  await page.click(".settings-nav-item:has-text('General')");
 
   // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.
   await page.click("[role=combobox][aria-label=Language]");
   await page.click("[role=option]:has-text('简体中文')");
-  await page.waitForSelector("html[lang=zh-CN] .sidebar-account:has-text('登录')");
-  await page.waitForSelector("text=默认模型");
+  await page.waitForSelector("html[lang=zh-CN] .settings-nav-back:has-text('返回应用')");
+  await page.waitForSelector(".settings-nav-item:has-text('服务商')");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);
@@ -751,6 +754,7 @@ try {
   await page.click(".project-rail .sidebar-brand");
   await page.waitForSelector("text=新建项目");
   await page.screenshot({ path: path.join(out, "zh-projects.png") });
+  const opened = new URL(page.url()).pathname;
   await page.click(".sidebar-account");
   await page.waitForSelector("[role=menuitem]:has-text('设置')");
   await page.waitForTimeout(300);
@@ -758,6 +762,10 @@ try {
   await page.click("[role=menuitem]:has-text('设置')");
   await page.click("[role=combobox][aria-label=语言]");
   await page.click("[role=option]:has-text('跟随系统')");
+  // Back to app: the page Settings was opened from.
+  await page.click(".settings-nav-back");
+  await page.waitForURL((url) => !url.pathname.startsWith("/settings"));
+  if (new URL(page.url()).pathname !== opened) throw new Error(`Back to app went to ${page.url()}, not ${opened}`);
   await page.waitForSelector("html[lang=en] .sidebar-account:has-text('Sign in')");
   const chinese = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN", isMobile: true, hasTouch: true });
   await chinese.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
@@ -826,7 +834,7 @@ try {
 
   // Settings list what was shared, from here and elsewhere, and take one down.
   cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
-  await page.goto(new URL("/settings", page.url()).href);
+  await page.goto(new URL("/settings/account", page.url()).href);
   await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
   await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('second'):has-text('Link only · Just now')");
   await page.locator("section[aria-label='Account']").scrollIntoViewIfNeeded();
@@ -857,6 +865,7 @@ try {
     { id: "game-42", title: "Meteor Run", author: "Ada", views: 980, likes: 41, cover: await coverOf("meteor", [64, 72, 160]) },
     { id: "game-43", title: "Tiny Dungeon", author: "Kim", views: 15, likes: 0 },
   );
+  await page.click(".settings-nav-back");
   await page.click(".sidebar a:has-text('Community')");
   await page.waitForURL(/\/community$/);
   const slimeCard = page.locator(".community-card:has-text('Slime Hop')");
@@ -873,11 +882,11 @@ try {
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "community-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(new URL("/settings", page.url()).href);
+  await page.goto(new URL("/settings/agents", page.url()).href);
   step("Community: the community's games with covers, makers, views and likes; a card opens the game's page (dark, light, phone)");
 
   // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
-  const codexRow = page.locator("section[aria-label='Agents'] .settings-row:has-text('Codex')");
+  const codexRow = page.locator(".settings-body .settings-row:has-text('Codex')");
   await codexRow.locator("text=codex-cli 0.130.0").waitFor();
   await codexRow.locator("button:has-text('Make default')").click();
   await codexRow.locator("text=Default").waitFor();

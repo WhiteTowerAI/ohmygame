@@ -312,7 +312,7 @@ export function Missing({ checks }: { checks: Check[] | undefined }) {
         tone="danger"
         title={t("projects.computerMissing")}
         action={
-          <Button size="sm" onClick={() => navigate("/settings#computer")}>
+          <Button size="sm" onClick={() => navigate("/settings/computer")}>
             {t("projects.computerMissingSee")}
           </Button>
         }

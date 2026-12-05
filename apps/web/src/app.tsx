@@ -1,4 +1,4 @@
-// The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community, /plugins[/<name>] and /settings.
+// The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community, /plugins[/<name>] and /settings[/<section>].
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { engine } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
@@ -8,7 +8,7 @@ import { Pair } from "./pages/pair.tsx";
 import { Project } from "./pages/project.tsx";
 import { Plugins } from "./pages/plugins.tsx";
 import { Projects } from "./pages/projects.tsx";
-import { Settings } from "./pages/settings.tsx";
+import { isSettingsSection, rememberOutsideSettings, Settings } from "./pages/settings.tsx";
 import { Community } from "./pages/community.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
 
@@ -52,14 +52,16 @@ export function App() {
   if (signedIn === false) return <SignedOut />;
   const project = /^\/p\/([^/]+)\/?$/.exec(path);
   const plugins = /^\/plugins(?:\/([^/]+))?\/?$/.exec(path);
+  const settings = /^\/settings(?:\/([^/]+))?\/?$/.exec(path);
+  rememberOutsideSettings(path);
   return (
     <>
       {project ? (
         <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />
       ) : path === "/projects" ? (
         <Projects paid={paid} />
-      ) : path === "/settings" ? (
-        <Settings />
+      ) : settings ? (
+        <Settings section={isSettingsSection(settings[1]) ? settings[1] : undefined} />
       ) : path === "/community" ? (
         <Community />
       ) : plugins ? (
