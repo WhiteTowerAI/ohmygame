@@ -25,8 +25,9 @@ export interface Project {
 }
 
 /** Sends a file to the engine (PUT /v1/uploads) and returns where it keeps it, for an entry such as `project_new --from`. */
-export async function upload(body: Blob): Promise<string> {
-  const response = await fetch("/v1/uploads", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body });
+export async function upload(body: Blob, name?: string): Promise<string> {
+  // The name keeps the file's kind (its extension) for the entry that takes it.
+  const response = await fetch(`/v1/uploads${name ? `?${new URLSearchParams({ name })}` : ""}`, { method: "PUT", headers: { [WEB_HEADER]: "1" }, body });
   const answer = (await response.json().catch(() => ({}))) as { ok?: boolean; path?: string; error?: { message?: string } };
   if (!response.ok || !answer.path) throw new Error(answer.error?.message ?? `${response.status}`);
   return answer.path;

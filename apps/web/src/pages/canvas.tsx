@@ -24,9 +24,9 @@ import {
   useViewport,
 } from "@xyflow/react";
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, onEvents, useNow } from "../engine.ts";
+import { fileUrl, onEvents, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Play, Plus, Type, Undo2 } from "../icons.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Play, Plus, Type, Undo2, Upload } from "../icons.ts";
 import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelView, viewable } from "./model-view.tsx";
@@ -83,6 +83,9 @@ function lines(board: CanvasBoardData["board"]): { id: string; source: string; t
 
 /** Node types by the kind `models` and `gen` know them as. */
 const GEN_MEDIA: Record<string, string> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
+
+/** What `canvas import` takes: pictures, videos, sounds, 3D models, Markdown and text. */
+const IMPORT_ACCEPT = ".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a,.glb,.gltf,.fbx,.obj,.md,.markdown,.txt";
 
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
 const WIDTH = 240;
@@ -275,6 +278,43 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
     if (id) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
   };
 
+  // Files dropped on the board or picked from Add: uploaded, then `canvas import` copies them into the project and adds
+  // their nodes from where they were dropped. Undo takes the nodes off; the files stay in the project.
+  const [importing, setImporting] = useState(false);
+  const [dropping, setDropping] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const importFiles = async (files: File[], at?: { x: number; y: number }) => {
+    if (!files.length || importing) return;
+    const box = surface.current?.getBoundingClientRect();
+    const where = at ?? flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
+    setImporting(true);
+    setFailed(undefined);
+    try {
+      const paths = await Promise.all(files.map((file) => upload(file, file.name)));
+      const result = await client.run("canvas_import", { files: paths, names: files.map((file) => file.name), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
+      const added = (result.data as { board: string; added: string[] }).added;
+      if (!current) setBoardId((result.data as { board: string }).board);
+      history.current.push(added.map((id) => ({ op: "remove", id })));
+      setUndoable(history.current.length);
+      await load();
+      setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
+      // Open space may be out of sight: then the view moves to show them, no closer than it is.
+      requestAnimationFrame(() => {
+        const box = surface.current?.getBoundingClientRect();
+        if (!box) return;
+        const from = flow.screenToFlowPosition({ x: box.left, y: box.top });
+        const to = flow.screenToFlowPosition({ x: box.right, y: box.bottom });
+        const shown = flow.getNodes().filter((node) => added.includes(node.id));
+        const hidden = shown.some((node) => node.position.x < from.x || node.position.y < from.y || node.position.x + (node.measured?.width ?? WIDTH) > to.x || node.position.y + (node.measured?.height ?? WIDTH) > to.y);
+        if (hidden) void flow.fitView({ nodes: shown.map((node) => ({ id: node.id })), maxZoom: flow.getZoom(), padding: 0.2 });
+      });
+    } catch (cause) {
+      say(cause);
+    }
+    setImporting(false);
+  };
+  const carriesFiles = (event: React.DragEvent) => !phone && event.dataTransfer.types.includes("Files");
+
   const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels }), [current, root, phone, change, run, models, loadModels]);
   // The board as its file has it, for working out how to undo a change.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
@@ -283,7 +323,25 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
 
   return (
     <Actions.Provider value={actions}>
-      <div ref={surface} className="canvas-surface">
+      <div
+        ref={surface}
+        className="canvas-surface"
+        onDragOver={(event) => {
+          if (!carriesFiles(event)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          setDropping(true);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as globalThis.Node | null)) setDropping(false);
+        }}
+        onDrop={(event) => {
+          if (!carriesFiles(event)) return;
+          event.preventDefault();
+          setDropping(false);
+          void importFiles([...event.dataTransfer.files], flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+        }}
+      >
         <ReactFlow<Shown, Edge>
           className="canvas-flow canvas-flow-pointer"
           nodes={nodes}
@@ -357,6 +415,8 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
                   items={[
                     { label: t("canvas.image"), icon: <Image size="sm" />, onSelect: () => void add("image") },
                     { label: t("canvas.text"), icon: <Type size="sm" />, onSelect: () => void add("text") },
+                    "separator",
+                    { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
                   ]}
                   trigger={(props) => (
                     <button {...props} type="button" aria-label={t("canvas.add")} data-tooltip={t("canvas.add")}>
@@ -390,6 +450,31 @@ function Board({ client, root, phone }: { client: EngineClient; root: string; ph
                 </button>
               )}
             />
+          </div>
+        )}
+        <input
+          ref={picker}
+          className="visually-hidden"
+          type="file"
+          multiple
+          accept={IMPORT_ACCEPT}
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(event) => {
+            void importFiles([...(event.target.files ?? [])]);
+            event.target.value = "";
+          }}
+        />
+        {dropping && (
+          <div className="canvas-file-drop-overlay">
+            <Upload size="md" />
+            <span>{t("canvas.dropFiles")}</span>
+          </div>
+        )}
+        {importing && (
+          <div className="canvas-file-import-status" role="status">
+            <Spinner size={14} />
+            <span>{t("canvas.importing")}</span>
           </div>
         )}
         {confirmDialog}

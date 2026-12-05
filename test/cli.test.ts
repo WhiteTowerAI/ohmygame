@@ -229,6 +229,9 @@ describe("with the engine", () => {
     expect(cut.stdout).toContain("ship-cutout.png, 8×8.");
     expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-cutout\.png {2}image/);
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
+    // Files onto the canvas: several, by their paths.
+    writeFileSync(path.join(game, "notes.md"), "# Ship");
+    expect(run({ home, cwd: game }, ["canvas", "import", "ship-cutout.png", "notes.md"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/added 2 nodes\.\nAdded image-\w+ \(image "ship-cutout\.png"\)\nAdded document-\w+ \(document "notes\.md"\)$/) });
   });
 
   test("omg templates lists the starts; omg new --template copies one with its library", () => {

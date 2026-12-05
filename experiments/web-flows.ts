@@ -383,6 +383,39 @@ try {
   await page.click("[role=tab]:has-text('Game')");
   step("Canvas: Run selected asks once for both, then runs the image and the one reading it");
 
+  // Files onto the canvas: a Markdown file dropped where the pointer is, a picture picked from Add → Upload.
+  await page.click("[role=tab]:has-text('Canvas')");
+  const nodesBefore = boardOf().board!.nodes.length;
+  const pane = await page.locator(".react-flow__pane").boundingBox();
+  // A string: these scripts have no DOM types.
+  const drop = await page.evaluateHandle(`(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["# Level one\\nThree slimes."], "level-one.md", { type: "text/markdown" }));
+    return transfer;
+  })()`);
+  const at = { clientX: pane!.x + 120, clientY: pane!.y + 120 };
+  await page.dispatchEvent(".canvas-surface", "dragover", { dataTransfer: drop, ...at });
+  await page.locator(".canvas-file-drop-overlay:has-text('Drop files')").waitFor();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-drop-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.dispatchEvent(".canvas-surface", "drop", { dataTransfer: drop, ...at });
+  await page.locator(".react-flow__node:has-text('Three slimes.')").waitFor();
+  await page.click(".canvas-toolbar button[aria-label=Add]");
+  const chooser = page.waitForEvent("filechooser");
+  await page.click("[role=menuitem]:has-text('Upload')");
+  await writePicture(path.join(work, "crate.png"), { width: 16, height: 16, data: new Uint8Array(16 * 16 * 4).fill(200) });
+  await (await chooser).setFiles(path.join(work, "crate.png"));
+  await page.locator(".react-flow__node:has-text('crate')").waitFor();
+  if (boardOf().board!.nodes.length !== nodesBefore + 2) throw new Error("The files didn't become two nodes");
+  if (!existsSync(path.join(work, "second/.ohmygame/media/imported/crate.png"))) throw new Error("The picture wasn't copied into the project");
+  await page.screenshot({ path: path.join(out, "canvas-import.png") });
+  await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
+  await page.locator(".react-flow__node:has-text('crate')").waitFor({ state: "detached" });
+  await page.click("[role=tab]:has-text('Game')");
+  step("Canvas: a dropped Markdown file becomes a document where it was dropped, Upload adds a picture, and Undo takes it off");
+
   // A sound beside the generated pictures, so there are kinds to pick between.
   writeFileSync(path.join(work, "second/jump.wav"), "RIFF");
   await page.click("[aria-label='Add panel']");

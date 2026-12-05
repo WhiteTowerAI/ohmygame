@@ -212,6 +212,51 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
   expect(existsSync(path.join(project, "canvas/documents"))).toBe(false);
 });
 
+test("canvas import puts files on a board: media as their nodes, Markdown as a document, all or none", async () => {
+  const outside = path.join(temp, "dropped");
+  mkdirSync(outside);
+  writeFileSync(path.join(outside, "hero.png"), "png");
+  writeFileSync(path.join(outside, "notes.md"), "# Plan\nA knight");
+  writeFileSync(path.join(project, "jump.wav"), "wav");
+  mkdirSync(path.join(project, ".ohmygame/media/imported"), { recursive: true });
+  writeFileSync(path.join(project, ".ohmygame/media/imported/hero.png"), "an older hero");
+  // A page's upload: kept under a made-up name, with its own name given.
+  mkdirSync(path.join(temp, "home/uploads"), { recursive: true });
+  const upload = path.join(temp, "home/uploads/0f1e.glb");
+  writeFileSync(upload, "glb");
+
+  const imported = await client.run("canvas_import", { files: [path.join(outside, "hero.png"), path.join(outside, "notes.md"), "jump.wav", upload], names: ["", "", "", "robot.glb"], x: 100, y: 50 });
+  expect(imported.text).toMatch(/^Board [\w-]+: added 4 nodes\.\nAdded image-\w+ \(image "hero\.png"\)\nAdded document-\w+ \(document "notes\.md"\)\nAdded audio-\w+ \(audio "jump\.wav"\)\nAdded model-3d-\w+ \(model-3d "robot\.glb"\)$/);
+  const { data } = await board();
+  const nodes = data.board!.nodes;
+  expect(nodes.map((node) => [node.type, node.title, node.position])).toEqual([
+    ["image", "hero", { x: 100, y: 50 }],
+    ["document", "notes", { x: 500, y: 50 }],
+    ["audio", "jump", { x: 900, y: 50 }],
+    ["model-3d", "robot", { x: 100, y: 530 }],
+  ]);
+  const path_ = (index: number) => data.assets[nodes[index]!.data.assetId as string]?.path;
+  // Copied beside what is there, the project's own file used where it is, the upload moved in.
+  expect([path_(0), path_(2), path_(3)]).toEqual([".ohmygame/media/imported/hero-2.png", "jump.wav", ".ohmygame/media/imported/robot.glb"]);
+  expect(readFileSync(path.join(project, ".ohmygame/media/imported/hero-2.png"), "utf8")).toBe("png");
+  expect(existsSync(upload)).toBe(false);
+  expect(Object.values(data.documents!)).toEqual([{ title: "notes", markdown: "# Plan\nA knight" }]);
+
+  // Dropped onto the others, it goes to the nearest open space.
+  const again = await client.run("canvas_import", { files: [path.join(outside, "hero.png")], x: 120, y: 60 });
+  const moved = (await board()).data.board!.nodes.find((node) => node.id === (again.data as { added: string[] }).added[0])!;
+  expect(moved.position).not.toEqual({ x: 120, y: 60 });
+  await client.run("canvas_edit", { edits: [{ op: "remove", id: moved.id }] });
+
+  writeFileSync(path.join(outside, "level.csv"), "a,b");
+  expect(await client.run("canvas_import", { files: [path.join(outside, "hero.png"), path.join(outside, "level.csv")] }).catch((cause: EngineCallError) => cause.body)).toMatchObject({
+    code: "invalid_input",
+    message: "level.csv isn't a picture, video, sound, 3D model, Markdown or text file.",
+  });
+  expect(readdirSync(path.join(project, ".ohmygame/media/imported")).sort()).toEqual(["hero-2.png", "hero-3.png", "hero.png", "robot.glb"]);
+  expect((await board()).data.board!.nodes).toHaveLength(4);
+});
+
 test("canvas read says what is on the canvas, for an agent to work on it", async () => {
   expect((await client.run("canvas_read", {})).text).toContain("This project has no canvas yet.");
   seed();

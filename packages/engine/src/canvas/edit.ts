@@ -121,6 +121,21 @@ export function nextPlace(nodes: Json[]): { x: number; y: number } {
   return { x: right + 560, y: 96 };
 }
 
+/**
+ * The free place nearest `point` for a node of `type`, on a 40-pixel grid: not over the board's other top-level nodes
+ * nor the `taken` boxes, with a gap. `point` itself when nothing is near.
+ */
+export function openSpot(nodes: Json[], point: { x: number; y: number }, type: string, taken: { x: number; y: number; width: number; height: number }[] = []): { x: number; y: number } {
+  const gap = 24;
+  const size = extent({ type });
+  const boxes = [...nodes.filter((node) => !node.parentId).map((node) => ({ x: Number(node.position?.x) || 0, y: Number(node.position?.y) || 0, ...extent(node) })), ...taken];
+  const free = (x: number, y: number) => boxes.every((box) => x + size.width + gap <= box.x || box.x + box.width + gap <= x || y + size.height + gap <= box.y || box.y + box.height + gap <= y);
+  const candidates: { x: number; y: number; distance: number }[] = [];
+  for (let dy = -40; dy <= 40; dy++) for (let dx = -40; dx <= 40; dx++) candidates.push({ x: point.x + dx * 40, y: point.y + dy * 40, distance: Math.hypot(dx, dy) });
+  const spot = candidates.sort((one, other) => one.distance - other.distance).find((candidate) => free(candidate.x, candidate.y));
+  return spot ? { x: spot.x, y: spot.y } : point;
+}
+
 const extent = (node: Json) => ({ width: node.width ?? RESIZABLE[node.type]?.width ?? 340, height: node.height ?? RESIZABLE[node.type]?.height ?? 420 });
 
 /** Why the board can't be saved, or undefined. The app's own rules for what ties nodes together. */

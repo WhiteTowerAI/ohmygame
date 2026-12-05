@@ -121,7 +121,7 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
       return sendJob(response, options.jobs.cancel(parts[2]!));
     if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
-    if (route === "PUT uploads" && parts.length === 2) return upload(request, response);
+    if (route === "PUT uploads" && parts.length === 2) return upload(request, response, url);
     const handler = request.method === "GET" && parts.length === 2 ? options.routes?.get(parts[1]!) : undefined;
     if (handler) return handler(url, response);
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
@@ -189,10 +189,12 @@ export function createEngineServer(options: ServerOptions): Server {
   }
 
   /** PUT /v1/uploads: a file from a page (a game's ZIP to start from), kept in <home>/uploads for an entry to take. */
-  async function upload(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async function upload(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
     const folder = path.join(options.home, UPLOADS);
     await mkdir(folder, { recursive: true, mode: 0o700 });
-    const file = path.join(folder, `${randomUUID()}.zip`);
+    // ?name= keeps the file's kind (canvas_import goes by it); a ZIP to start a project from needs none.
+    const extension = path.extname(url.searchParams.get("name") ?? "").toLowerCase();
+    const file = path.join(folder, `${randomUUID()}${/^\.[a-z0-9]{1,10}$/.test(extension) ? extension : ".zip"}`);
     let size = 0;
     const limit = new Transform({
       transform(chunk: Buffer, _encoding, done) {

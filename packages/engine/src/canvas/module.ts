@@ -3,16 +3,17 @@
 // gives a frontend one board whole, and `canvas.changed` says when the files changed, whoever changed them.
 // Running nodes is `canvas gen`, in the generate module.
 import { watch, type FSWatcher } from "node:fs";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
 import { defineEntry } from "../entry.ts";
-import { applyEdits, sourceIds, type Edit } from "./edit.ts";
+import { applyEdits, openSpot, RESIZABLE, sourceIds, type Edit } from "./edit.ts";
 import { chooseBoard, ensureIndex, readAssets, readBoard, readIndex, readJobs, registerAsset, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
+import { UPLOADS } from "../server.ts";
 
 const SETTLE_MS = 100;
 const MAX_WATCHED = 20;
@@ -222,6 +223,27 @@ const EDITS_HELP = [
 
 const MEDIA_TYPES: Record<string, string> = { ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".gif": "image", ".mp4": "video", ".webm": "video", ".mov": "video", ".mp3": "audio", ".wav": "audio", ".ogg": "audio", ".m4a": "audio", ".glb": "model", ".gltf": "model", ".fbx": "model", ".obj": "model" };
 
+/** Where files put on the canvas are kept in the project, beside the generated ones. */
+const IMPORTED = ".ohmygame/media/imported";
+const MAX_IMPORT = 50;
+const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES = 1024 * 1024;
+const TEXT_FILES = new Set([".md", ".markdown", ".txt"]);
+/** A media kind's node: running it later makes a new version, as for a generated one. */
+const IMPORT_TYPES: Record<string, string> = { image: "image", video: "video", audio: "audio", model: "model-3d" };
+/** How far apart imported nodes go, in rows of three. */
+const IMPORT_STEP = { x: 400, y: 480 };
+
+/** `name` in `folder`, or `name-2`, `name-3`… when it is taken. */
+async function freeName(folder: string, name: string): Promise<string> {
+  const extension = path.extname(name);
+  const stem = name.slice(0, name.length - extension.length).replace(/[\\/]/g, "-") || "file";
+  for (let count = 1; ; count++) {
+    const candidate = path.join(folder, `${stem}${count === 1 ? "" : `-${count}`}${extension}`);
+    if (!(await lstat(candidate).catch(() => undefined))) return candidate;
+  }
+}
+
 /** Watches projects' canvas files and says when they changed, a little after they settle. */
 class CanvasWatch {
   readonly #watchers = new Map<string, { watcher: FSWatcher; used: number }>();
@@ -286,7 +308,7 @@ class CanvasWatch {
 }
 
 export function canvasModule(): EngineModule {
-  return ({ catalog, publish, log }) => {
+  return ({ home, catalog, publish, log }) => {
     const watching = new CanvasWatch((data) => publish("canvas.changed", data), log);
     catalog.register(
       defineEntry({
@@ -344,6 +366,92 @@ export function canvasModule(): EngineModule {
           const count = input.edits.length;
           const lines = [`Board ${boardId}: ${count} edit${count === 1 ? "" : "s"} applied.`, ...added.map((id) => `Added ${id} (${String(nodes.get(id)?.type)}${nodes.get(id)?.title ? ` "${String(nodes.get(id)!.title)}"` : ""})`)];
           return { text: lines.join("\n"), data: { board: boardId, added } };
+        },
+      }),
+      defineEntry({
+        name: "canvas_import",
+        command: ["canvas", "import"],
+        summary: "Put files on a canvas board: pictures, videos, sounds and 3D models as their nodes, Markdown and text as documents",
+        description: `Copies each file into the project's ${IMPORTED}/ (one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node. Running such a node later makes a new version of it. All the files come in, or none.`,
+        risk: "write",
+        scope: "project",
+        positional: ["files"],
+        input: Type.Object({
+          files: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: MAX_IMPORT, description: "The files" }),
+          names: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), { maxItems: MAX_IMPORT, description: "The files' own names, in the same order, for files a page uploaded (\"\" for the others)" })),
+          board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board; the first when left out" })),
+          x: Type.Optional(Type.Number({ description: "Where the first node goes on the board" })),
+          y: Type.Optional(Type.Number()),
+        }),
+        async run(input, call) {
+          const cwd = call.cwd ?? process.cwd();
+          const root = await projectRoot(cwd);
+          const uploads = path.join(home, UPLOADS);
+          // What each file is, before anything is copied: one that can't come in stops them all.
+          const files = await Promise.all(
+            input.files.map(async (given, index) => {
+              const source = path.resolve(cwd, given);
+              const uploaded = path.dirname(source) === uploads;
+              const name = path.basename(uploaded ? input.names?.[index] || source : source);
+              const info = await stat(source).catch(() => undefined);
+              if (!info?.isFile()) throw new EngineError("invalid_input", `There is no file ${uploaded ? name : given}.`);
+              const extension = path.extname(name).toLowerCase();
+              const type = IMPORT_TYPES[MEDIA_TYPES[extension] ?? ""] ?? (TEXT_FILES.has(extension) ? "document" : undefined);
+              if (!type) throw new EngineError("invalid_input", `${name} isn't a picture, video, sound, 3D model, Markdown or text file.`);
+              if (type === "document" && info.size > MAX_DOCUMENT_BYTES) throw new EngineError("invalid_input", `${name} is larger than 1 MB, too large for a document.`);
+              if (info.size > MAX_IMPORT_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_IMPORT_BYTES / 1024 ** 2} MB.`);
+              return { source, uploaded, name, type };
+            }),
+          );
+          const placed = (index: number) =>
+            input.x === undefined || input.y === undefined ? {} : { position: { x: Math.round(input.x + (index % 3) * IMPORT_STEP.x), y: Math.round(input.y + Math.floor(index / 3) * IMPORT_STEP.y) } };
+          const copied: string[] = [];
+          try {
+            const { boardId, added } = await withCanvasLock(root, async () => {
+              const edits: Edit[] = [];
+              for (const [index, file] of files.entries()) {
+                const title = file.name.replace(/\.[^.]+$/, "").slice(0, 200) || file.name;
+                if (file.type === "document") {
+                  edits.push({ op: "add", type: "document", title, markdown: await readFile(file.source, "utf8"), ...placed(index) } as Edit);
+                  continue;
+                }
+                const inside = path.relative(root, file.source);
+                let relative = !file.uploaded && !inside.startsWith("..") && !path.isAbsolute(inside) ? inside : undefined;
+                if (!relative) {
+                  const target = await freeName(path.join(root, IMPORTED), file.name);
+                  await mkdir(path.dirname(target), { recursive: true });
+                  await copyFile(file.source, target);
+                  copied.push(target);
+                  relative = path.relative(root, target);
+                }
+                const assetId = await registerAsset(root, { name: file.name, path: relative.split(path.sep).join("/"), origin: "uploaded" });
+                edits.push({ op: "add", type: file.type, title, data: { assetId }, ...placed(index) } as Edit);
+              }
+              const index = await ensureIndex(root);
+              const boardId = chooseBoard(index, input.board);
+              const current = await readBoard(root, boardId);
+              // From where they were dropped, each in the nearest open space.
+              const taken: { x: number; y: number; width: number; height: number }[] = [];
+              for (const edit of edits) {
+                if (!edit.position) continue;
+                edit.position = openSpot(current.nodes, edit.position, edit.type, taken);
+                taken.push({ ...edit.position, ...(RESIZABLE[edit.type] ?? { width: 340, height: 420 }) });
+              }
+              const prepared = await applyEdits(current, edits, () => Promise.reject(new Error("unused")));
+              await writeDocuments(root, index, prepared.documents);
+              await writeBoard(root, boardId, prepared.board);
+              return { boardId, added: prepared.added };
+            });
+            for (const file of files) if (file.uploaded) await rm(file.source, { force: true });
+            watching.watch(root);
+            return {
+              text: [`Board ${boardId}: added ${added.length} node${added.length === 1 ? "" : "s"}.`, ...added.map((id, index) => `Added ${id} (${files[index]!.type} "${files[index]!.name}")`)].join("\n"),
+              data: { board: boardId, added },
+            };
+          } catch (cause) {
+            for (const file of copied) await rm(file, { force: true });
+            throw cause;
+          }
         },
       }),
       defineEntry({
