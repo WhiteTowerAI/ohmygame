@@ -2,6 +2,25 @@
 
 每个里程碑做完时按 [evolution](evolution.zh-CN.md) 第 2 节回顾一次，最新的在上面。
 
+## M28（2026-12-05）
+
+- **做成的**：在 Next 里让 Agent 做出一个插件并发布。清单的密钥写成 `{ about, hosts }`，不带密钥的 `host.fetch` 能去任意 https；`uses` 和 `host.call` 让插件代码和页面调别的条目（只读直接跑，写的只在这个项目里，花钱和对外的问人）；在项目里跑的插件进程能读写这个项目的文件夹；插件页面用 npm 上的 `@ohmygame/plugin-ui` 的样式和组件，不自己写样式也像 OhMyGame。照旧版 v2 的形状读插件索引（验签、镜像、读不到用存的），插件页「发现」列出索引里的插件。`omg plugin new|check|dev|publish`：搭、查（例子真跑）、链接着改了就重载、用 M27 的 GitHub 登录发 Release。插件项目（首页第四张卡）打开就是「对话 + 插件」面板：检查、试跑（表单从 schema 生成）、页面预览、使用、发布。TapTap Maker 重写成自带插件，包着 Maker 自己的命令行；为它引擎补了 `@node`、`@data/`、`host.mcp`、分开的 `stdout`/`stderr`、`public` 的插件条目。验收：真 Claude Code 一句话做出配色插件，`check`、`dev`、发布到假 GitHub 再装回来都过，127 秒、0.66 美元。`web-flows.ts` 64 步，深浅色、手机都看过。
+- **自己的失误**：
+  - 验收脚本跑了五次，前四次都停在脚本自己：`chat send` 默认 45 秒就转成任务、同步的 `execFileSync` 堵住了同进程的假 GitHub、`plugin ui` 的 HTML 只在 `--json` 里、登录没等完就跳页。每次都要等真 Agent 跑完才撞上。下次先拿一个写好的插件把 Agent 之后的步骤跑通，再花钱跑 Agent。
+  - TapTap Maker 面板的徽标、横幅和步骤状态写的是猜的值（`success`、`danger`、`upcoming`），组件不认就退回默认，截图看着也不算错，到任务 11 对照 `custom-elements.json` 才看出来。用组件的属性先查它的清单。
+  - 写插件的 Skill 只说了「用 OhMyGame 的组件」，没列组件和属性；真 Agent 只好去翻 Next 的源码和 `node_modules`，问了 13 次、花了 1.04 美元。Skill 要自己够用：Agent 照着它写，不该需要别的文件。测试现在核对 Skill 提到的组件都在组件库里。
+  - 面板的按钮第一次截图是整行宽：`omg-stack` 默认竖排。手机那张截在「对话」标签上，没切到 TapTap Maker。截图前先想好要看的是哪一屏。
+  - 条目名 `sign-in` 不合法（条目名不能带 `-`），测试一跑就报；起名前看条目名的规则，命令的名字用 `command` 另给。
+- **好的发现**：
+  - 拿一个真的复杂插件（Maker）来写，最能看出插件接口缺什么：起 Next 自己的 Node、跑插件下载的程序、和 MCP 服务器对话、输出里有令牌不能显示、条目本身是对外的。这些都是任务 2–4 设计时没想到的。
+  - 组件库不用重写：依赖旧版发到 npm 的包，Vite 打成一个约 100 KB 的模块，只有写了那两行的页面才加载；桥换成 Next 的就行。
+  - Node 的权限模型按进程定，所以每个项目一个插件进程；项目里已有的、指向外面的链接会被跟过去，是 Node 的限制，写进了文档和测试。
+  - 引擎在 `catalog.changed` 之后才登记插件，页面偶尔说「没有页面」：插件项目的测试撞出来的竞争。
+  - 真 Agent 五次都把插件本身做对了；挡着它的是说明，不是能力。
+- **没验证的**：真 Maker（账号、下载、Runtime、构建；[真机清单](real-device.zh-CN.md)第 20 行）；真 GitHub 发布插件；真索引（要维护者在 `ohmygame-plugins` 起 Next 的索引任务、生成市场钥匙，`KEYS` 现在是空的）；桌面壳里的插件项目；设置分区和首页卡片的插件框高度固定，长页面要在框里滚。
+- **决定**：已记进 [decisions](decisions.md)（插件生态）；对照表里插件构建器改成「有」。
+- **下一步**：M29（订阅）：本机网关接云端已有的模型中转（`/api/credential` 换出地址和 key），Pi、Claude Code、Codex 和 `omg gen` 用账号额度；先补 M28 留下的给插件页面截图的命令。
+
 ## M27（2026-12-05）
 
 - **做成的**：不开终端能找到、装上、存下、发布 Skill。Skill 库分四处（自带的 `ohmygame`、插件带的、给所有项目的、项目自己的 `.agents/skills`），同名时项目的盖住其余，项目能在 `ohmygame.json` 里关掉别处的；每个对话起 Agent 时交给它（Claude Code 用对话自己的插件，Codex 用 `skills/extraRoots/set`，Pi 用 `--skill`）。`omg skill list|show|add|remove|move|market|publish`：从文件夹、ZIP、市场（直接读旧版的 v2 索引，同一个公钥验签）、GitHub 装。Aseprite、Tiled、Blender 插件各带一个。侧边栏「技能」页照旧版：发现（分类、合集、装到所有项目或一个项目）、添加、已安装（介绍、文件、删除、给所有项目用、发布到发现）。对话 `/` 菜单的「存成技能」，这一轮写出的 Skill 在对话里一行，能查看、给所有项目用。Next 有了 GitHub 登录（设备码），发布一个或一个合集到自己的公开仓库。量了 token，定下说明 300 字符内。`web-flows.ts` 61 步（用假市场），深浅色、手机都看过。

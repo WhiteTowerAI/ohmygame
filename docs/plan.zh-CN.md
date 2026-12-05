@@ -166,7 +166,7 @@ docs/              本计划、decisions.md（记决定和原因）
 | M26 | 面板和位置 | 照旧版的四个区、拖面板、最大化时浮着的对话、点选游戏里的元素；插件图标；插件页面的位置（侧边栏、设置、项目、首页），侧边栏能自定义 | 旧版能摆的布局 Next 都能摆；插件能放一整页 |
 | M27 | Skill | 侧边栏「技能」：已安装、发现（市场和 GitHub 社区）、装到全局或项目、从对话存成、发布；插件带 Skill | 不开终端能找到、装上、存下 Skill |
 | M28 | 插件生态 | 插件声明用到的条目（`uses`、`host.call`，花钱和对外的走确认卡）、项目文件夹直接读写、页面组件、域名只绑在密钥上；GitHub 索引和镜像、「发现」读索引；`omg plugin new`/`check`/`dev`/`publish`；插件项目（构建器）；重写 TapTap Maker（M24 任务 16） | 在 Next 里让 Agent 做出一个插件并发布 |
-| M29 | 订阅 | 本机网关接云端的模型中转，三个 Agent 和 `omg gen` 用账号额度 | 只登录 OhMyGame 就能用（等云端的中转） |
+| M29 | 订阅 | 本机网关接云端的模型中转，三个 Agent 和 `omg gen` 用账号额度 | 只登录 OhMyGame 就能用（云端的中转已有，花真额度的待维护者） |
 | M30 | 对话和代码 | 对照表剩下的：编辑已发的消息、从某条重来、定时发（旧版 `/later`）；代码面板的高亮、Git 改动、新建改名删除文件、在编辑器里打开；Pi 的 MCP 连接（自带 Agent 以后旧版的「MCP 连接」又有用了） | 天天写代码、聊天的人不觉得比旧版少 |
 | M31 | 设置和素材 | 设置的小项（打开时去哪、项目位置、发送键、通知和提示音、对话字体、文件历史清理）；联网搜索；素材的来源浏览、视频裁剪、媒体选择器；文件历史 | 对照表里旧版有的设置和素材功能 Next 都有 |
 | M32 | 替换评估 | 对照表从头再过一遍（计划第 7 节第 1 条），没有「部分」挡着日常的事；按维护者长期用的记录补；写评估报告给维护者定替换 | 维护者能决定替换的时间 |
@@ -228,8 +228,10 @@ docs/              本计划、decisions.md（记决定和原因）
 | M24 | 完成（2026-12-05）：界面照 OhMyGame 复刻、分享即上架、发布对话框、画板、token、桌面壳给维护者长期用 |
 | M25 | 完成（2026-12-05），真模型待维护者：Pi 随安装包默认装上（RPC、确认扩展、`/` 命令、中途插话），服务商页（16 家、同一家一份 key、自定义服务商），干净目录只填一个 key 就做出能玩的游戏 |
 | M26 | 完成（2026-12-05）：四个区和拖面板、浮着的对话、点选游戏元素、插件图标、插件页面的位置（`pages`）、侧边栏自定义 |
-| M27 | 进行中：Skill（任务见下） |
-| M28–M32 | 未开始：见[大块的设计](foundation.zh-CN.md)，前一个做完再拆任务 |
+| M27 | 完成（2026-12-05）：Skill 库、`omg skill`、侧边栏「技能」页（发现、添加、已安装）、插件带 Skill、对话里存成技能、GitHub 登录和发布 |
+| M28 | 完成（2026-12-05），真 Maker 和真索引待维护者：密钥绑主机、`uses` 和 `host.call`、项目文件夹、页面组件、索引和发现、`omg plugin new/check/dev/publish`、插件项目、TapTap Maker；真 Agent 在插件项目里做出插件并发布 |
+| M29 | 进行中：订阅（任务见下） |
+| M30–M32 | 未开始：见[大块的设计](foundation.zh-CN.md)，前一个做完再拆任务 |
 
 每次开工先看这里：做完一项就勾上，并在同一个提交里更新。下一项永远是第一个没勾的；写明「交给维护者」的跳过。
 
@@ -657,4 +659,18 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **9. 插件项目**：一种项目，打开就是插件构建器：左边对话（Agent 带着写插件的 Skill），右边清单表单、条目试跑（表单从 schema 生成）、页面预览、发布。照旧版构建器的布局，先出草图再做。 2026-12-05 完成：`omg new --kind plugin`（首页第四张卡）建插件项目，`ohmygame.json` 记 `"plugin": "plugin"`，插件搭在 `plugin/`，带 `ohmygame-plugin` Skill（`pluginSkill()`，例子就是 `new` 写的文件）和 AGENTS.md 说明；`project_plugin` 说插件在哪、装上没有。网页的「插件」面板（`plugin-builder.tsx`）：布局照插件页（草图在代码里定：头上检查、使用、发布；命令带从 schema 生成的试跑表；页面预览；旁边权限、密钥、来源），保存后跟着 `plugin.changed` 刷新；第一次打开换成「对话 + 插件」的布局，不继承别的项目，不显示分享。清单不做表单：Agent 改文件比表单直接，头上只显示。顺手修了 `load()` 在 `catalog.changed` 之后才登记插件、页面偶尔说「没有页面」的竞争。测试：引擎测试建插件项目、检查、链接、读页面；`web-flows.ts` 从首页建插件项目、试跑命令、检查、发布要登录（深色、浅色、手机）。
 - [x] **10. TapTap Maker**：M24 任务 16 定的，M28 做完再重写：条目包 Maker 的工具、带 Skill、外部预览。先看任务 2–4 之后还缺什么；要 Maker 账号、跑 Maker 的程序的部分交给维护者真机验，Next 这边用假的测。 2026-12-05 完成：自带插件 [`plugins/taptap-maker/`](../plugins/taptap-maker/)（[说明](plugins.zh-CN.md#起程序)）。照旧版用 Maker 自己的命令行 `@taptap/maker` 0.0.39：`prepare` 从 npm 下载并核对 sha512、建 Python 环境装 Lua 检查；`sign-in`、`projects`、`create`、`connect`（Maker 的 `init`，中途停了再跑接着做）、`preview`（Maker Runtime 自己的窗口）、`tools`/`tool`/`publish`（Maker 的 MCP 工具，构建等三个拿给别人看的走 `public`）；面板三步加预览，两个 Skill。「游戏」标签对 Maker 游戏说在单独窗口里跑、按钮打开面板，标题栏不显示发布。任务 2–4 之后还缺的，引擎补了：`programs` 的 `@node`（跑 Next 的 Node）和 `@data/`（插件下载的程序），`host.run` 的 `progress: false` 和分开的 `stdout`、`stderr`（Maker 的输出可能带令牌），`host.mcp`（插件和 stdio 的 MCP 服务器对话，引擎管起停），插件条目能是 `public`（引擎替它写确认文字）；插件页面拿到 `<html lang>`。测试：假的 Maker 命令行（`test/fixtures/fake-maker.mjs`）走准备好之后的全程，失败和登录的输出里的令牌不出现；下载包的核对；`@node`、`@data/`、分开的输出；`web-flows.ts` 走面板的步骤、预览和「游戏」标签（深色、浅色、手机）。真 Maker（账号、下载、Runtime、构建）交给维护者：[真机清单](real-device.zh-CN.md)第 20 行。没做：新建项目时选「Maker 游戏」（先建通用项目再在面板里连）、发消息前检查连没连上。
 - [x] **11. 验收**：真 Agent（临时目录里的 Claude Code）在插件项目里做出一个插件（一个条目加一个页面），`check` 过、`dev` 装上能用、发布到假 GitHub；`web-flows.ts` 走插件项目和发现（深色、浅色、手机）。 2026-12-05 完成：新脚本 `experiments/plugin-project.ts`：临时引擎目录、这台电脑的 Claude Code（2.1.337）、假 GitHub；`omg new --kind plugin`，一句话要一个配色插件（`palette` 条目，3–8 个颜色、同一个 seed 同样的颜色，带例子；页面画色块、换一组的按钮），它问的都答是。之后脚本自己查：`check` 过（Agent 写了两个例子都跑过），`dev` 装上，同一个 seed 两次一样，页面调这个条目；发到假 GitHub 再 `plugin add Octo/swatches` 装回来答得一样；插件面板里试跑、页面预览（深色、浅色、手机）。最后一次 127 秒、0.66 美元、35 步、3 个确认。走了五次，前四次停在脚本自己（`chat send` 默认 45 秒就转成任务；同步调用堵住了同进程的假 GitHub；`plugin ui` 的 HTML 在 `--json` 里；登录没等完就跳页），插件本身每次都做对了。验收里看出并改了：Agent 不知道页面组件怎么用，跑去翻 Next 的源码和 `node_modules`（13 个确认、1.04 美元），写插件的 Skill 的「页面」一节重写成组件和属性的清单、事件、调用、怎么试页面，测试核对它提到的组件都在 `@ohmygame/plugin-ui` 里，之后降到 3 个确认；插件项目以后再打开，对话的提示也是插件的；TapTap Maker 面板的颜色和步骤状态写错了值（`success`/`danger`/`upcoming`）。留给 M29：Agent 还会找一次 Next 的源码；它看不到页面在 OhMyGame 组件下画出来的样子（自己的无头浏览器载不了组件），要一个给插件页面截图的命令。`web-flows.ts` 64 步全过。
-- [ ] **12. 回顾**。
+- [x] **12. 回顾**。 2026-12-05 完成：[回顾](retros.zh-CN.md#m282026-12-05)，插件生态记进决定，对照表里插件构建器改成「有」；M29 的任务见下。
+
+### M29 任务
+
+照[大块的设计](foundation.zh-CN.md)「订阅」一节。目标：只登录 OhMyGame 就能用。云端的中转已经有了（2026-12-05 读 `ohmygame-cloud`）：带账号令牌 `POST /api/credential` 换出 NewAPI 中转的地址（`https://api.ohmygame.ai/v1`）和一个 `sk-` key，余额和 30 天用量在 `GET /api/usage`，免费的 3D 额度在 `/v1/cloud/*`。先读它们再定写法；只对假中转测，花真额度的交给维护者。
+
+- [ ] **1. 插件页面截图**（M28 留下的）：一个条目把插件的页面在 OhMyGame 的组件和颜色下画出来存成 PNG（深色、浅色，能给尺寸），Agent 能看到自己写的页面长什么样；写插件的 Skill 说怎么用，也说清楚不用读 Next 的源码。测试。
+- [ ] **2. 读中转**：云端（只读）的 `/api/credential`、`/api/usage`、免费云端模型的接口，NewAPI 中转提供的格式（Chat Completions、Responses、Anthropic Messages、模型列表、图片），旧版怎么用它们。写进 `docs/research/subscription.zh-CN.md`，定网关的地址、本机怎么认、换出的 key 存哪、模型列表从哪来、三个 Agent 各怎么指过来。
+- [ ] **3. 网关**：引擎上的网关（只认本机和引擎发的本机 key），转发时换上账号换出的 key（存在机密里，中转不认时重换一次），流式原样转；账号令牌和中转的 key 不进 Agent、配置文件、日志。假中转测三种格式、流式、换 key、没登录。
+- [ ] **4. Pi 用账号额度**：服务商页有「OhMyGame」一项（登录了就能用，显示余额）；Pi 的配置里一个 `ohmygame` 服务商指向网关，模型照中转的列表；没别的 key 时默认它。真 Pi 对假中转测。
+- [ ] **5. Claude Code 和 Codex 用账号额度**：对话的 Agent 菜单能选用 OhMyGame 额度（Claude Code 用自定义地址，Codex 用自定义服务商指向网关），不改人自己的配置；`omg setup` 能把终端里的 Agent 配过来（先说改哪个文件，能撤销）。假 Agent 测环境和配置，真 Claude Code、Codex 对假中转各跑一句。
+- [ ] **6. `omg gen` 用账号额度**：「OhMyGame」媒体服务商：中转能出的图片，云端免费额度的 3D（照旧版的 `cloud-models.ts`）；确认里说花的是账号额度。假云端测。
+- [ ] **7. 余额和用量**：设置「账户」里显示余额和 30 天用量（照旧版的用量页），`omg account usage`；额度用完时对话和生成说清楚，给充值的链接。
+- [ ] **8. 验收**：干净的目录、只登录 OhMyGame（假云端加假中转）、不填任何 key，从首页做出能玩的游戏（照 `first-game.ts`）；`web-flows.ts` 走登录后的服务商页、对话用额度、用量（深色、浅色、手机）。
+- [ ] **9. 回顾**。

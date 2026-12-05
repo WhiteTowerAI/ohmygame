@@ -595,3 +595,16 @@ M27 任务 9 量的（`node experiments/skill-tokens.ts`：真 Claude Code 2.1.3
 ## 2026-12-05 GitHub 登录：引擎自己的，设备码，用旧版的 OAuth App
 
 发布 Skill（M27 任务 8）要 GitHub 账号，Next 原来没有。照旧版插件构建器的做法：GitHub 的设备码登录，用同一个 OAuth App（WhiteTowerAI 的「OhMyGame Plugin Publisher」，设备码不要密钥），只要 `public_repo`；令牌和账号名是引擎目录的一份机密（钥匙串或只有自己能读的文件），条目的输出里没有它；GitHub 不认这个令牌时自动退出。`omg github login|status|logout` 是条目，网页、命令行、Agent 同一套；`login` 默认等人输完码（`--wait` 是 CLI 自己的参数），`--background` 立刻给码，网页用这个再轮询 `status`。M28 的插件发布也用它。测试和截图用本机端口上的假 GitHub（`test/fixtures/fake-github.ts`，`OMG_GITHUB_API`、`OMG_GITHUB_LOGIN`）。
+
+## 2026-12-05 插件生态：自己的索引，GitHub 发布，插件项目，插件能起程序和 MCP 服务器
+
+M28 定的（研究见 [plugin-ecosystem](research/plugin-ecosystem.zh-CN.md)，写法见[插件](plugins.zh-CN.md)）：
+
+- **索引照旧版 v2 的形状，但是 Next 自己的**：topic `ohmygame-next-plugin`、单独的公钥，`plugins.url` 默认关着，等维护者在 `ohmygame-plugins` 起 Next 的索引任务。下载照旧版先镜像或先 GitHub，大小和 sha256 对上签名才装。不做多索引、打分、锁文件。
+- **发布到作者自己的 GitHub 仓库**：`v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一个版本再发拒绝；不发 npm。
+- **密钥绑主机，插件不绑**：`secrets: { 名: { about, hosts } }`，密钥只进发往这些主机的请求；不带密钥能去任意 https。
+- **`uses` 和 `host.call`**：插件代码和页面同一套规则，只能调自己的和声明过的；只读直接跑，写的只在这次调用的项目里，比插件自己的条目说的更多的（花钱、对外、要确认的）问人。
+- **项目文件夹**：在项目里跑时插件进程能读写这个项目（每个项目一个进程，Node 的权限模型）。
+- **页面组件用旧版发到 npm 的 `@ohmygame/plugin-ui`**，页面写法和旧版一样两行，桥换成 Next 的。
+- **作者工具是条目**：`omg plugin new|check|dev|publish`；插件项目是一种项目（`ohmygame.json` 的 `plugin`），打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。
+- **插件能起自己的程序**：`programs` 的 `@node`（跑 Next 的 Node）和 `@data/<路径>`（插件下载到自己数据目录的），`host.run` 分开给 `stdout`、`stderr`、能不报进度；`host.mcp` 让插件和 stdio 的 MCP 服务器说 `tools/list`、`tools/call`，引擎管起停（闲 10 分钟停），服务器的 stderr 不出引擎。插件条目能是 `public`，确认文字引擎替它写。TapTap Maker 就这样包着 Maker 自己的命令行。
