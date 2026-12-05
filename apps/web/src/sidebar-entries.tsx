@@ -4,7 +4,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { engine } from "./engine.ts";
 import { t } from "./i18n.ts";
-import { FolderWithFiles, FolderWithFilesBold, House, HouseBold, Plug, PlugBold, UsersGroupRounded, UsersGroupRoundedBold } from "./icons.ts";
+import { FolderWithFiles, FolderWithFilesBold, House, HouseBold, Plug, PlugBold, Skill, SkillBold, UsersGroupRounded, UsersGroupRoundedBold } from "./icons.ts";
 import { PluginPageIcon, pluginPagePath, usePluginPages } from "./plugin-pages.tsx";
 
 export interface SidebarEntry {
@@ -36,6 +36,12 @@ const builtIns = (): Omit<SidebarEntry, "hidden">[] => [
     label: t("sidebar.community"),
     href: "/community",
     icon: (active) => (active ? <UsersGroupRoundedBold size="md" /> : <UsersGroupRounded size="md" />),
+  },
+  {
+    id: "skills",
+    label: t("sidebar.skills"),
+    href: "/skills",
+    icon: (active) => (active ? <SkillBold size="md" /> : <Skill size="md" />),
   },
   {
     id: "plugins",

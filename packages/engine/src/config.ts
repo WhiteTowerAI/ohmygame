@@ -73,7 +73,7 @@ export const CONFIG_KEYS = {
     env: "OMG_SKILLS_URL",
   },
   "ui.sidebar": {
-    description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
+    description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, skills, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
     check: sidebarProblem,
   },
 } satisfies Record<string, KeySpec>;
@@ -81,7 +81,7 @@ export const CONFIG_KEYS = {
 /** Why a sidebar order can't be used: each entry once, as words the web UI names its entries with. */
 function sidebarProblem(value: string): string | undefined {
   const ids = value.split(",").map((each) => each.trim().replace(/^-/, ""));
-  if (ids.length > 64 || ids.some((id) => !/^(home|projects|community|plugins|plugin:[a-z0-9-]+:[a-z0-9-]+)$/.test(id))) return "ui.sidebar lists home, projects, community, plugins or plugin:<name>:<page>, comma-separated, each maybe after a -";
+  if (ids.length > 64 || ids.some((id) => !/^(home|projects|community|skills|plugins|plugin:[a-z0-9-]+:[a-z0-9-]+)$/.test(id))) return "ui.sidebar lists home, projects, community, skills, plugins or plugin:<name>:<page>, comma-separated, each maybe after a -";
   if (new Set(ids).size !== ids.length) return "ui.sidebar names each entry once";
   return undefined;
 }

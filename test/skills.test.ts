@@ -87,6 +87,36 @@ test("lists OhMyGame's own, the ones for every project and the project's, and wh
   expect(outside.skills.map((each) => `${each.name}:${each.on}`)).toEqual(["ohmygame:true", "hit-feel:true", "muted:true", "pixel:true"]);
 });
 
+test("every known project's own, for the Skills page, and one Skill's SKILL.md and files", async () => {
+  skill(path.join(home, "skills"), "glow", "name: glow\ndescription: Glows");
+  mkdirSync(path.join(home, "skills/glow/assets"));
+  writeFileSync(path.join(home, "skills/glow/assets/ref.png"), "png");
+  writeFileSync(path.join(home, "skills/glow/.hidden"), "x");
+  await client(game).run("project_init", {}, { yes: true });
+  skill(path.join(game, ".agents/skills"), "glow", "name: glow\ndescription: This game's glow");
+  const other = path.join(temp, "other");
+  mkdirSync(other);
+  await client(other).run("project_init", {}, { yes: true });
+
+  const listed = (await client(temp).run("skill_list", { everywhere: true })).data as { skills: { name: string; scope: string }[]; projects: { name: string; root: string; skills: { name: string; scope: string }[] }[] };
+  expect(listed.skills.map((each) => `${each.scope}:${each.name}`)).toEqual(["builtin:ohmygame", "global:glow"]);
+  expect(listed.projects.map((each) => ({ name: each.name, root: each.root, skills: each.skills.map((one) => `${one.scope}:${one.name}`) }))).toEqual([{ name: "game", root: game, skills: ["project:glow"] }]);
+
+  const shown = async (input: Record<string, unknown>, cwd = game) => (await client(cwd).run("skill_show", input)).data as { skill: { scope: string; folder: string }; text: string; files: string[] };
+  // The one in effect here is the project's; --scope picks the other.
+  expect(await shown({ name: "glow" })).toMatchObject({ skill: { scope: "project" }, text: expect.stringContaining("This game's glow"), files: ["SKILL.md"] });
+  expect(await shown({ name: "glow", scope: "global" })).toMatchObject({ skill: { scope: "global" }, files: ["SKILL.md", "assets/ref.png"] });
+  expect((await shown({ name: "glow" }, temp)).skill.scope).toBe("global");
+  await expect(client().run("skill_show", { name: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  // One of its files: text as text, anything else by its size; only what it lists.
+  writeFileSync(path.join(home, "skills/glow/assets/notes.md"), "# Notes");
+  expect(await shown({ name: "glow", scope: "global", file: "assets/notes.md" }, temp)).toMatchObject({ text: "# Notes" });
+  writeFileSync(path.join(home, "skills/glow/assets/ref.png"), Buffer.from([137, 80, 0, 71]));
+  expect(await shown({ name: "glow", scope: "global", file: "assets/ref.png" }, temp)).not.toHaveProperty("text");
+  await expect(client(temp).run("skill_show", { name: "glow", file: ".hidden" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  await expect(client(temp).run("skill_show", { name: "glow", file: "../../plugins.json" })).rejects.toMatchObject({ body: { code: "not_found" } });
+});
+
 describe("installing", () => {
   beforeEach(() => writeFileSync(path.join(game, "ohmygame.json"), "{}\n"));
 

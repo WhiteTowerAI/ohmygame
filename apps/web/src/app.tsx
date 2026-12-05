@@ -1,5 +1,5 @@
 // The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community,
-// /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (a plugin's section is
+// /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (a plugin's section is
 // plugin:<name>:<page>).
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
@@ -11,6 +11,7 @@ import { Pair } from "./pages/pair.tsx";
 import { Project } from "./pages/project.tsx";
 import { PluginPage } from "./pages/plugin-page.tsx";
 import { Plugins } from "./pages/plugins.tsx";
+import { Skills } from "./pages/skills.tsx";
 import { Projects } from "./pages/projects.tsx";
 import { isPluginSection, isSettingsSection, rememberOutsideSettings, Settings } from "./pages/settings.tsx";
 import { Community } from "./pages/community.tsx";
@@ -70,6 +71,8 @@ export function App() {
         <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} />
       ) : path === "/community" ? (
         <Community />
+      ) : path === "/skills" || path === "/skills/" ? (
+        <Skills />
       ) : pluginPage ? (
         <PluginPage key={path} plugin={decodeURIComponent(pluginPage[1]!)} page={decodeURIComponent(pluginPage[2]!)} />
       ) : plugins ? (

@@ -35,6 +35,7 @@ const SOURCES = [
   "floating-chat.css",
   "model-selector.css",
   "plugins.css",
+  "skills.css",
   "discover-dialog.css",
   "game-icon.css",
   "settings.css",

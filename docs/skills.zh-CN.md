@@ -31,6 +31,11 @@ Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SK
   - 市场的 `发布者/名字`，连同它链接的 Skill 一起装；
   - GitHub：`owner/repo[@tag]`（市场里没有这个 id 时）、`github:owner/repo`，取最新的 Release，没有就取仓库现在的样子；或者 `https://github.com/owner/repo/tree/<分支>/<文件夹>`。
 - `omg skill remove <名> [--project]`。
+- `omg skill show <名> [--scope …] [--file <文件>]`：这里起作用的那个的 `SKILL.md`（或它的另一个文本文件）和文件列表。
+
+## 技能页
+
+侧边栏「技能」（在「插件」前面）：左边按「所有项目」、每个项目分组列出装上的 Skill，最下面折叠着插件带的和 OhMyGame 自带的；右边是选中那个的介绍（`SKILL.md`）和文件，在这台电脑上可以删除。插件带的跟着插件走，页面上只能看，「打开插件」去插件页。
 
 不收带符号链接的 Skill；一个来源最多 50 MB、5,000 个文件。装过的来源记在引擎目录的 `skills.json` 里，读不懂时不覆盖。
 

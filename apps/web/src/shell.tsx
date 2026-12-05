@@ -109,7 +109,7 @@ export function follow(event: React.MouseEvent, to: string): void {
 
 /** `bare`: the page brings its own scrolling area, as Home does. */
 /** `active`: the sidebar's item for this page; a plugin's page is `plugin:<name>:<page>`. */
-export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
+export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
   const { collapsed, narrow } = useSidebarLayout();
   const list = useProjects();
   return (

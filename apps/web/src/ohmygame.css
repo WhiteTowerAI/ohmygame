@@ -2230,6 +2230,203 @@
   }
 }
 
+/*  skills.css  */
+
+.skills-toolbar {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.skills-toolbar > .ui-input {
+  width: min(280px, 100%);
+}
+
+.skills-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-md);
+}
+
+.skills-from-plugins-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.skills-from-plugins-toggle:hover {
+  color: var(--color-text-secondary);
+}
+
+.skills-from-plugins-toggle:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--color-focus);
+}
+
+.skills-from-plugins-toggle > span {
+  font-weight: var(--weight-regular);
+}
+
+.skills-from-plugins-caret {
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.skills-from-plugins-toggle[aria-expanded="true"] .skills-from-plugins-caret {
+  transform: rotate(90deg);
+}
+
+.skills-from-plugins-hint {
+  margin: var(--space-1) 0 var(--space-2);
+  padding-inline-start: calc(var(--space-1) + 12px);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.skills-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.skill-icon > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.skill-icon {
+  color: var(--color-text-secondary);
+}
+
+.skill-icon.plugin-tile-large svg {
+  width: 28px;
+  height: 28px;
+  stroke-width: 1.5;
+}
+
+.skill-markdown {
+  font-size: var(--text-md);
+  line-height: 1.65;
+}
+
+.skill-markdown :is(h1, h2, h3, h4) {
+  color: var(--color-text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.skill-markdown h1 {
+  font-size: var(--text-xl);
+}
+
+.skill-files {
+  display: grid;
+  grid-template-columns: minmax(160px, 220px) minmax(0, 1fr);
+  min-height: 320px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.skill-files-tree {
+  margin: 0;
+  padding: var(--space-2) 0;
+  overflow: auto;
+  border-inline-end: 1px solid var(--color-border);
+  list-style: none;
+}
+
+.skill-files-tree li {
+  padding-inline-start: calc(var(--space-2) + var(--skill-file-depth, 0) * var(--space-3));
+}
+
+.skill-files-tree button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+}
+
+.skill-files-tree button {
+  cursor: pointer;
+}
+
+.skill-files-tree button:hover {
+  background: var(--color-hover);
+}
+
+.skill-files-tree button[aria-current] {
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+.skill-files-tree button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-files-none {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.skill-files-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  overflow: auto;
+}
+
+.skill-files-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.skill-files-head strong {
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-weight: var(--weight-regular);
+}
+
+.skill-files-text {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /*  discover-dialog.css  */
 
 .discover-dialog-backdrop {

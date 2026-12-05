@@ -1,15 +1,39 @@
 // The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts and
 // docs/research/skills.zh-CN.md.
-import { rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import type { EngineModule } from "../module.ts";
 import { findProject } from "../project/paths.ts";
+import { ProjectRegistry } from "../project/registry.ts";
 import { EngineError } from "../errors.ts";
 import { choose, install, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
 import { listSkills, type Skill } from "./library.ts";
 import { marketUrl, readMarket } from "./market.ts";
+
+/** The largest file `skill_show` gives as text. */
+const MAX_SHOWN = 512 * 1024;
+
+/** A Skill's files, relative to its folder, without hidden ones; at most `max`. */
+function filesOf(folder: string, max = 200): string[] {
+  const found: string[] = [];
+  const walk = (relative: string) => {
+    let names: string[];
+    try {
+      names = readdirSync(path.join(folder, relative), { withFileTypes: true }).filter((each) => !each.name.startsWith(".")).map((each) => (each.isDirectory() ? `${each.name}/` : each.name)).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (found.length >= max) return;
+      if (name.endsWith("/")) walk(path.join(relative, name));
+      else found.push(path.join(relative, name).split(path.sep).join("/"));
+    }
+  };
+  walk("");
+  return found;
+}
 
 /** Where each chat's agent gets its Skills copied: one folder per chat, made again each time its agent starts. */
 export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
@@ -24,6 +48,11 @@ export function skillsModule(): EngineModule {
       const root = cwd ? await findProject(cwd) : undefined;
       if (!root) throw new EngineError("invalid_input", "--project needs a folder inside a project", { next: "omg skill add <source> (for every project)" });
       return { scope: "project", root };
+    };
+    /** A Skill with where it was installed from, when Next installed it. */
+    const withRecords = (root: string | undefined) => (skill: Skill) => {
+      const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : skill.scope === "project" && root ? recordOf(home, { scope: "project", root }, skill.name) : undefined;
+      return record ? { ...skill, source: record.source, ...(record.id ? { id: record.id, version: record.version } : {}) } : skill;
     };
     const where = (place: Place) => (place.scope === "global" ? "for every project" : `in ${path.basename(place.root)}`);
     /** The market's index, when it is on and can be read; for telling a market id from a GitHub repository. */
@@ -47,13 +76,18 @@ export function skillsModule(): EngineModule {
         description: "A project's own Skills are in .agents/skills; one of the same name hides the one for every project, which hides a plugin's, and the project's ohmygame.json can turn any but its own off. Outside a project, all but a project's own.",
         risk: "read",
         scope: "global",
-        input: Type.Object({}),
-        run: async (_input, context) => {
+        input: Type.Object({ everywhere: Type.Optional(Type.Boolean({ description: "Also each known project's own Skills, by project" })) }),
+        run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const skills = listSkills(home, project).map((skill) => {
-            const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : skill.scope === "project" && project ? recordOf(home, { scope: "project", root: project }, skill.name) : undefined;
-            return record ? { ...skill, source: record.source, ...(record.id ? { id: record.id, version: record.version } : {}) } : skill;
-          });
+          const skills = listSkills(home, project).map(withRecords(project));
+          // The Skills page: every known project's own, beside the ones for all of them.
+          const projects = input.everywhere
+            ? (await ProjectRegistry.for(home).list()).flatMap(({ name, root, missing }) => {
+                if (missing) return [];
+                const own = listSkills(home, root).filter((skill) => skill.scope === "project").map(withRecords(root));
+                return own.length ? [{ name, root, skills: own }] : [];
+              })
+            : undefined;
           const text = skills.length
             ? skills
                 .map((skill) => {
@@ -63,7 +97,35 @@ export function skillsModule(): EngineModule {
                 })
                 .join("\n")
             : "No Skills.";
-          return { text, data: { skills, ...(project ? { project } : {}) } };
+          const elsewhere = projects?.length ? `\n\n${projects.map((each) => `${each.name}: ${each.skills.map((skill) => skill.name).join(", ")}`).join("\n")}` : "";
+          return { text: text + elsewhere, data: { skills, ...(project ? { project } : {}), ...(projects ? { projects } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "skill_show",
+        command: ["skill", "show"],
+        summary: "Show a Skill's SKILL.md and its files",
+        description: "The Skill of that name here: the one in effect, or with --scope the one from there (builtin, plugin, global or project).",
+        risk: "read",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          scope: Type.Optional(Type.Union([Type.Literal("builtin"), Type.Literal("plugin"), Type.Literal("global"), Type.Literal("project")], { description: "Where it comes from, when there are several of the name" })),
+          file: Type.Optional(Type.String({ minLength: 1, description: "One of its text files instead of SKILL.md, as listed" })),
+        }),
+        run: async (input, context) => {
+          const project = context.cwd ? await findProject(context.cwd) : undefined;
+          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope));
+          const skill = named.find((each) => each.on) ?? named[0];
+          if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
+          const files = filesOf(skill.folder);
+          const file = input.file ?? "SKILL.md";
+          if (!files.includes(file)) throw new EngineError("not_found", `${skill.name} has no ${file}`, { next: `omg skill show ${skill.name}` });
+          const bytes = readFileSync(path.join(skill.folder, file));
+          // Text a page can show: not too large, and no NUL byte (a picture, an archive).
+          const text = bytes.length <= MAX_SHOWN && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+          return { text: text ?? `${file}: ${bytes.length} bytes, not text`, data: { skill: withRecords(project)(skill), file, size: bytes.length, ...(text !== undefined ? { text } : {}), files } };
         },
       }),
       defineEntry({

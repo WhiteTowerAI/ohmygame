@@ -62,6 +62,17 @@ try {
     }
     omg(["plugin", "config", "fal", "apiKey", "not-a-real-key"]);
     const game = path.join(work, "meteor-run");
+    // Skills, for /skills: two for every project, one of meteor-run's own, and Tiled's (a plugin's).
+    const skill = (folder: string, name: string, description: string, text: string) => {
+      mkdirSync(path.join(folder, name), { recursive: true });
+      writeFileSync(path.join(folder, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n\n${text}\n`);
+    };
+    skill(path.join(work, "home/skills"), "hit-feel", "Makes hits feel heavy: a short pause, a shake and a flash on every hit.", "# Hit feel\n\nOn every hit:\n\n- pause the game for 60 ms\n- shake the camera 4 px for 120 ms\n- flash the hit sprite white for one frame\n\nKeep the pause shorter for small enemies.");
+    mkdirSync(path.join(work, "home/skills/hit-feel/assets"), { recursive: true });
+    writeFileSync(path.join(work, "home/skills/hit-feel/assets/curve.json"), "{}");
+    skill(path.join(work, "home/skills"), "pixel-style", "Draws sprites in a 16-colour palette with 1 px outlines.", "Use the palette in palette.png and outline every sprite.");
+    skill(path.join(game, ".agents/skills"), "meteor-waves", "How meteor-run's waves get harder.", "Each wave adds one meteor and 5% speed.");
+    omg(["plugin", "add", "tiled", "--yes"]);
     for (const [file, color] of [
       ["assets/ship.png", [79, 91, 213]],
       ["assets/meteor.png", [180, 120, 60]],
