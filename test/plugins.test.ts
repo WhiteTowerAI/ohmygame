@@ -443,6 +443,26 @@ describe("running", () => {
     await expect(client().run("tools_start", { at: "/bin/sh" })).rejects.toMatchObject({ body: { message: expect.stringContaining("/bin/sh isn't one of the places editor was found") } });
   });
 
+  test("@node is the Node that runs Next and @data/ a program the plugin put in its own folder; stdout and stderr come apart", async () => {
+    const own = path.join(home, "own");
+    writePlugin(
+      own,
+      { name: "own", version: "0.1.0", description: "Runs what it downloaded", programs: { self: { about: "Next's Node", find: ["@node"] }, tool: { about: "Its tool", find: ["@data/bin/tool"] }, away: { about: "Outside", find: ["@data/../away"] } }, entries: "./entries.mjs" },
+      `import { mkdirSync, writeFileSync } from "node:fs";
+      export default [
+        { name: "split", summary: "Prints on both", risk: "read", input: { type: "object", properties: {} },
+          run: async (_, host) => { const ran = await host.run("self", ["-e", "process.stdout.write('out'); process.stderr.write('err')"], { progress: false }); return { text: ran.stdout + "|" + ran.stderr, data: ran.output }; } },
+        { name: "fetch", summary: "Puts its tool in place and runs it", risk: "write", input: { type: "object", properties: {} },
+          run: async (_, host) => { mkdirSync(host.data + "/bin", { recursive: true }); writeFileSync(host.data + "/bin/tool", "#!/bin/sh\\necho tool ran\\n", { mode: 0o755 }); return (await host.run("tool")).stdout.trim(); } },
+        { name: "away", summary: "Looks outside", risk: "read", input: { type: "object", properties: {} }, run: async (_, host) => String(await host.which("away")) },
+      ];`,
+    );
+    await client().run("plugin_add", { source: own }, { yes: true });
+    expect(await client().run("own_split", {})).toMatchObject({ text: "out|err", data: expect.stringMatching(/^(outerr|errout)$/) });
+    await expect(client().run("own_away", {})).resolves.toMatchObject({ text: "null" });
+    expect((await client().run("own_fetch", {})).text).toBe("tool ran");
+  });
+
   test("a run in a project reads and writes its folder with node:fs; nothing outside it, and not from outside the project", async () => {
     writeFileSync(path.join(game, "note.txt"), "from the project");
     writeFileSync(path.join(home, "private.txt"), "private");

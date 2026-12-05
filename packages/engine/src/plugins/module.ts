@@ -21,7 +21,7 @@ import { providerKeys, sharedProvider } from "../providers.ts";
 import { Secret } from "../secrets.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { allowedHost, checkEntry, entryPrefix, iconOf, type Manifest, MANIFEST, MAX_ICON_BYTES, PLUGIN_NAME, readManifest } from "./manifest.ts";
-import { findProgram, findPrograms, runProgram } from "./programs.ts";
+import { DATA, environment, findProgram, findPrograms, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcesses, toResult } from "./runner.ts";
 import { netFetch } from "../network.ts";
 import { newer } from "../update.ts";
@@ -228,6 +228,9 @@ export function pluginsModule(): EngineModule {
       return entry.run(input, inner);
     };
 
+    /** A plugin's own folder for downloads and caches (`host.data`). */
+    const dataOf = (name: string) => path.join(home, "plugin-data", name);
+
     /** The entries a plugin calls, with their commands where this engine has them. */
     const usesOf = (manifest: { uses?: string[] } | undefined) =>
       (manifest?.uses ?? []).map((wanted) => {
@@ -259,9 +262,22 @@ export function pluginsModule(): EngineModule {
             input: spec.input as never,
             ...(spec.positional ? { positional: spec.positional as never[] } : {}),
             ...(spec.provides ? { provides: spec.provides } : {}),
+            // What the person says yes to before a public entry runs: what it does, and with what.
+            ...(spec.risk === "public"
+              ? { preview: async (input: Record<string, unknown>) => ({ text: `${manifest.displayName ?? name}: ${spec.summary}${Object.keys(input).length ? ` (${JSON.stringify(input)})` : ""}.`, data: { plugin: name, entry: spec.name, input } }) as never }
+              : {}),
             run: async (input, context) => {
               const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
               const saved: string[] = [];
+              const data = dataOf(name);
+              /** Where one of its programs is, for `how` (host.run, host.mcp). */
+              const programPlaces = (how: string, wanted: string) => {
+                const program = manifest.programs[wanted];
+                if (!program) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
+                const found = findPrograms(program, data);
+                if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${program.about}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
+                return found;
+              };
               // Its process may read and write the project's folder, by its real path as Node checks it.
               const value = await runner.for(project ? await realpath(project) : undefined).run(spec.name, withDefaults(spec.input, input), {
                 signal: context.signal,
@@ -279,10 +295,7 @@ export function pluginsModule(): EngineModule {
                   return target;
                 },
                 exec: async (request, signal) => {
-                  const program = manifest.programs[request.program];
-                  if (!program) throw new Error(`host.run: ${request.program} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
-                  const found = findPrograms(program);
-                  if (!found.length) throw new EngineError("unavailable", `${name} needs ${request.program} (${program.about}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
+                  const found = programPlaces("host.run", request.program);
                   // `at` picks one of the places found (a version of an editor), never anything else.
                   const at = request.options.at;
                   if (at !== undefined && !found.includes(at)) throw new Error(`host.run: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
@@ -290,6 +303,7 @@ export function pluginsModule(): EngineModule {
                   // In the project, or (outside one: `godot --version`) the temp folder.
                   return runProgram(executable, request, project ?? os.tmpdir(), signal, (line) => context.progress(line));
                 },
+                mcp: async (request, signal) => runner.servers.ask(name, programPlaces("host.mcp", request.program)[0]!, request, project ?? os.tmpdir(), environment(request.env), signal),
                 call: async (wanted, given) => {
                   const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project);
                   saved.push(...(result.files ?? []));
@@ -298,7 +312,7 @@ export function pluginsModule(): EngineModule {
                 which: async (program, all) => {
                   const known = manifest.programs[program];
                   if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                  return all ? findPrograms(known) : (findProgram(known) ?? null);
+                  return all ? findPrograms(known, data) : (findProgram(known, data) ?? null);
                 },
                 read: async (file) => {
                   const root = inProject(project, "host.read", file);
@@ -338,7 +352,7 @@ export function pluginsModule(): EngineModule {
       const manifest = await readManifest(pluginFolder);
       let state: Loaded = { manifest, entries: [], problems: [] };
       if (manifest.entries) {
-        const data = path.join(home, "plugin-data", name);
+        const data = dataOf(name);
         await mkdir(data, { recursive: true });
         const runner = new PluginProcesses(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data));
         state = { ...state, process: runner };
@@ -1068,7 +1082,7 @@ export function pluginsModule(): EngineModule {
                   description: manifest.description,
                   ...keyFacts(manifest),
                   uses: usesOf(manifest),
-                  programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(about)) })),
+                  programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(about, dataOf(manifest.name))) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   skills: skillsOf(folder, manifest.skills),
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
@@ -1166,7 +1180,7 @@ export function pluginsModule(): EngineModule {
           delete state.plugins[input.name];
           await writeState(state);
           await rm(path.join(folder, input.name), { recursive: true, force: true });
-          await rm(path.join(home, "plugin-data", input.name), { recursive: true, force: true });
+          await rm(dataOf(input.name), { recursive: true, force: true });
           const all = ownKeys();
           if (all[input.name]) {
             delete all[input.name];
@@ -1229,7 +1243,10 @@ export function pluginsModule(): EngineModule {
           const problems = (current?.problems ?? ["not loaded"]).join("; ");
           return { name: `Plugin ${name}`, status: "fail", detail: `${version} didn't load: ${problems}`, fix: "Remove it and add it again.", commands: [{ command: `omg plugin remove ${name}` }], code: "plugin.broken", values: { version, problems } };
         }
-        const programs = Object.entries(current.manifest.programs).map(([program, spec]) => ({ program, spec, found: findProgram(spec) }));
+        // A program the plugin downloads into its own folder is its business until then.
+        const programs = Object.entries(current.manifest.programs)
+          .filter(([, spec]) => !spec.find.every((place) => place.startsWith(DATA)))
+          .map(([program, spec]) => ({ program, spec, found: findProgram(spec, dataOf(name)) }));
         const missing = programs.filter((each) => !each.found);
         // The fix is the plugin's own words for each program, so a page shows it as written.
         if (missing.length)

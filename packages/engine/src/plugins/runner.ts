@@ -8,6 +8,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import type { CallResult } from "@omg/protocol";
 import { EngineError } from "../errors.ts";
 import type { EntrySpec } from "./manifest.ts";
+import { McpServers, type McpRequest } from "./mcp.ts";
 
 const IDLE_MS = 60_000;
 const START_MS = 15_000;
@@ -74,6 +75,7 @@ process.on("message", async (message) => {
     write: (file, body) => ask({ type: "write", run, file: String(file), body: bytes(body) }),
     run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
     which: (program, options = {}) => ask({ type: "which", run, program: String(program), all: options.all === true }),
+    mcp: (server, method, params = {}) => ask({ type: "mcp", run, program: String(server?.program), args: (server?.args ?? []).map(String), ...(server?.env ? { env: server.env } : {}), ...(server?.timeoutMs ? { timeoutMs: Number(server.timeoutMs) } : {}), method: String(method), params }),
     call: (entry, input = {}) => ask({ type: "call", run, entry: String(entry), input }),
   };
   try {
@@ -117,11 +119,15 @@ export interface FetchAnswer {
 export interface ExecRequest {
   program: string;
   args: string[];
-  options: { timeoutMs?: number; background?: boolean; env?: Record<string, string>; at?: string };
+  /** `progress: false` keeps its output from showing as the run's progress (a program that prints tokens). */
+  options: { timeoutMs?: number; background?: boolean; env?: Record<string, string>; at?: string; progress?: boolean };
 }
 
-/** A program's run: its exit code and the end of what it printed; or, started in the background, its pid. */
-export type ExecAnswer = { exitCode: number | null; output: string } | { started: true; pid: number };
+/**
+ * A program's run: its exit code and the end of what it printed (`output`, both streams as they came; `stdout` and
+ * `stderr` each on their own); or, started in the background, its pid.
+ */
+export type ExecAnswer = { exitCode: number | null; output: string; stdout: string; stderr: string } | { started: true; pid: number };
 
 /** What a run may ask the engine for. */
 export interface RunHooks {
@@ -136,6 +142,8 @@ export interface RunHooks {
   write(file: string, body: Uint8Array): Promise<string>;
   exec(request: ExecRequest, signal: AbortSignal): Promise<ExecAnswer>;
   which(program: string, all: boolean): Promise<string | string[] | null>;
+  /** Asks one of its programs that is an MCP server (plugins/mcp.ts). */
+  mcp(request: McpRequest, signal: AbortSignal): Promise<unknown>;
   /** Runs another entry (one the manifest's "uses" lists, or the plugin's own) and answers its result. */
   call(entry: string, input: unknown): Promise<CallResult>;
 }
@@ -153,6 +161,7 @@ type Message =
   | { type: "write"; run: number; id: number; file: string; body?: Uint8Array }
   | ({ type: "exec"; run: number; id: number } & ExecRequest)
   | { type: "which"; run: number; id: number; program: string; all?: boolean }
+  | ({ type: "mcp"; run: number; id: number } & McpRequest)
   | { type: "call"; run: number; id: number; entry: string; input?: unknown };
 
 interface Running {
@@ -292,6 +301,10 @@ export class PluginProcess {
     else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array()));
     else if (message.type === "exec") void answer(running.hooks.exec({ program: message.program, args: Array.isArray(message.args) ? message.args.map(String) : [], options: message.options ?? {} }, running.hooks.signal));
     else if (message.type === "which") void answer(running.hooks.which(message.program, message.all === true));
+    else if (message.type === "mcp") {
+      const { program, args, env, timeoutMs, method, params } = message;
+      void answer(running.hooks.mcp({ program, args: Array.isArray(args) ? args.map(String) : [], ...(env ? { env } : {}), ...(timeoutMs ? { timeoutMs } : {}), method, ...(params ? { params } : {}) }, running.hooks.signal));
+    }
     else if (message.type === "call") void answer(running.hooks.call(String(message.entry), message.input ?? {}));
   }
 }
@@ -299,6 +312,8 @@ export class PluginProcess {
 /** A plugin's processes: one outside any project, one for each project it runs in, each stopping when idle. */
 export class PluginProcesses {
   readonly #all = new Map<string, PluginProcess>();
+  /** The MCP servers its code talks to (`host.mcp`), which go when it does. */
+  readonly servers = new McpServers();
   readonly #make: (project?: string) => PluginProcess;
 
   constructor(name: string, folder: string, entriesFile: string, data: string) {
@@ -321,6 +336,7 @@ export class PluginProcesses {
   stop(): void {
     for (const each of this.#all.values()) each.stop();
     this.#all.clear();
+    this.servers.stop();
   }
 }
 

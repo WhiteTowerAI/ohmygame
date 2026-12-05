@@ -12,7 +12,8 @@ const SECRET_NAME = /^[a-zA-Z][a-zA-Z0-9]*$/;
 const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 const ENTRY_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 const WORD = /^(?![0-9]+$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const RISKS = ["read", "write", "paid"] as const;
+/** What a plugin entry may be: `public` puts something in front of people (a build, a release), and asks first. */
+const RISKS = ["read", "write", "paid", "public"] as const;
 export const MEDIA = ["image", "video", "audio", "3d", "assets"] as const;
 
 export interface Manifest {

@@ -785,8 +785,11 @@ export default {
     openInBrowser: "Open in browser",
     more: "More game actions",
     emptyTitle: "Preview will appear here",
-    makerTitle: "A TapTap Maker project",
-    makerDescription: "Next can't preview or publish TapTap Maker games yet. Open this project in OhMyGame.",
+    makerTitle: "Runs in its own window",
+    makerDescription: "TapTap Maker games run in Maker Runtime. Start it from the TapTap Maker panel.",
+    makerAdd: "TapTap Maker games run in Maker Runtime. Add the TapTap Maker plugin to run and build this one.",
+    makerOpen: "Open TapTap Maker",
+    makerPlugins: "Go to Plugins",
     emptyDescription: "Describe your game in the chat to create a playable build.",
   },
   gameTuning: {

@@ -41,7 +41,7 @@ export default [
     name: "speak",                 // snake_case；完整名字是 elevenlabs_speak
     command: ["speak"],            // 可省，默认按 _ 拆开
     summary: "Read text aloud …",  // 一句话
-    risk: "paid",                  // read、write、paid
+    risk: "paid",                  // read、write、paid、public（拿给别人看的：发布、构建上架，先问人）
     scope: "project",              // 要在项目里跑时写；默认 global
     provides: "audio",             // 可选：image、video、audio、3d、assets
     positional: ["text"],
@@ -65,10 +65,11 @@ export default [
 - `host.progress(message, fraction?)`：任务进度，各个界面实时看到。
 - `host.signal`：任务取消时中止。
 - `host.project`：项目的路径，不在项目里时没有。它下面能直接用 `node:fs`（和要文件路径的库）读写，见下面「运行」；这样写的文件不自动列进结果的 `files`，要列就在返回值里写上，或用 `host.write`。
-- `host.run(program, args, { timeoutMs?, background?, env? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output }`（输出最后 4 万字）；输出的最后一行自动当进度。在项目文件夹里跑（不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。`at` 见下一条。
+- `host.run(program, args, { timeoutMs?, background?, env?, progress? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output, stdout, stderr }`（各取最后 4 万字；`output` 是两路按到达顺序合在一起）；输出的最后一行自动当进度，`progress: false` 不当（程序会打出令牌时用）。在项目文件夹里跑（不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。`at` 见下一条。
 - `host.which(program, { all? })`：程序在哪，没有是 `null`；`all: true` 给出找到的每一个（按 `find` 的顺序，`*` 那段新的在前），插件按项目要的版本挑。
 - `host.call(entry, input)`：调 `uses` 里的条目或本插件自己的，返回 `{ text, data?, files? }`，它的 `files` 也算进这次结果。只读的直接跑；写的只能是 `scope: "project"` 的，在这次调用的项目里跑，改项目以外东西的（装插件、改设置）拒绝。比插件自己的条目说的更多的（`read` 或 `write` 的条目去调花钱的，任何公开发布的，要先确认的比如装东西）要人点头：调用来自对话时，在那个对话里弹确认卡（和 Agent 自己调时一样）；不在对话里就拒绝，说让人自己跑。`risk: "paid"` 的条目调花钱的不再问，人已经同意过它花钱。没在 `uses` 里的拒绝。
 - `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
+- `host.mcp({ program, args?, env?, timeoutMs? }, method, params?)`：和 `programs` 里一个说 MCP（stdio）的程序对话，`method` 是 `tools/list` 或 `tools/call`，返回 MCP 的原样结果。引擎在项目文件夹里起它、初始化（问根目录时答项目文件夹），同一个项目、同一条命令行的接着用，闲 10 分钟、插件卸载或引擎停时关掉。一次调用默认最多 10 分钟，`timeoutMs` 最多一小时；任务取消时发 `notifications/cancelled`。它的 stderr 不出引擎。
 
 ## 页面
 
@@ -94,7 +95,7 @@ const call = (entry, input = {}) =>
 // call("palette_make", { color: "#336699" })
 ```
 
-页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时页面重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
+界面的语言写在 `<html lang>` 上（`en` 或 `zh-CN`），页面自己的文字按它选；换语言时页面重新加载。页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时页面重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
 
 ### OhMyGame 的组件
 
@@ -182,7 +183,7 @@ const call = (entry, input = {}) =>
 
 ## 起程序
 
-插件自己的进程起不了子进程，要用这台电脑上的程序（Godot、Aseprite、Blender）就在 `programs` 里写出来，由引擎替它起。装的时候预览里有一行「Runs: godot (…), in the project's folder」。程序是这个人自己装的，能做的事不受插件的限制：所以只列真要用的。
+插件自己的进程起不了子进程，要用这台电脑上的程序（Godot、Aseprite、Blender）就在 `programs` 里写出来，由引擎替它起。装的时候预览里有一行「Runs: godot (…), in the project's folder」。程序是这个人自己装的，能做的事不受插件的限制：所以只列真要用的。`find` 里还能写两种：`@node` 是跑 Next 的那个 Node（用 JavaScript 写的工具不用这个人装 Node），`@data/<路径>` 是插件下载到自己文件夹（`host.data`）里的程序（出不了这个文件夹）。这样起的程序同样不受限制：插件下载什么就跑什么，所以装的时候也列出来。`omg doctor` 不把只在 `@data/` 里的程序算作缺：那要插件自己先下载。
 
 [`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去。导出发现没有模板时自己调它，不用人去终端）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；Next 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot、设置里选 Godot 的路径（按 PATH 和常见位置找）。
 
@@ -195,6 +196,8 @@ const call = (entry, input = {}) =>
 [`plugins/unity/`](../plugins/unity/)：用项目自己的 Unity 版本（读 `ProjectSettings/ProjectVersion.txt`，在 Unity Hub 的 `Hub/Editor/*/` 里找；版本不对的不用，那会升级项目，只给出 Unity Hub 的安装链接 `unityhub://版本/修订`）。`omg unity check` 不开窗口编译，报 C# 错误（`文件:行:列`）；`test` 跑 Test Framework 的测试（`--platform EditMode|PlayMode`、`--filter`），报每个失败和消息；`export` 构建不压缩的 WebGL 到 `.ohmygame/build/web/`，`web` 用它给预览、`omg play`、`omg share`；`open`、`status`。构建脚本放在项目里一个嵌入包 `Packages/ai.ohmygame.webbuild/`（只在编辑器里编译，不和项目自己的程序集定义混），缺了 `export` 就写。编辑器开着项目时批量模式用不了，没许可证、没装 WebGL 模块都直说怎么办。引擎扫描项目文件（预览要不要重建、对话的撤销）时跳过 Unity 的 `Library/`、`Temp/` 等。和旧版比：旧版是一份 Skill（教 Agent 用 Unity 的实验命令行）加「在编辑器里开始」的按钮；Next 把找版本、编译、测试、构建做进条目。没搬：Windows 上找 Unity、Unity Hub 装在别处时的路径、新建 Unity 项目（用 Unity Hub）。真 Unity 还没跑过（见[真机清单](real-device.zh-CN.md)）。
 
 [`plugins/unreal/`](../plugins/unreal/)：用 `.uproject` 的 `EngineAssociation` 那个版本的引擎（Epic Games Launcher 装在 `UE_<版本>/`；别的版本不用，会转换项目；从源码编译的引擎找不到，直说）。`omg unreal build` 用引擎自带的 `Build.sh` 编译 `<项目>Editor`，C++ 错误按 `文件:行:列`；`check` 不开窗口跑 `CompileAllBlueprints`，报每个编译不过或加载不了的蓝图（C++ 没编译时说先 `build`）；`open`、`status`；`mcp` 看 Unreal 编辑器（5.8 起）的 MCP 服务在不在 `127.0.0.1`，给出加到 Claude Code、Codex 的命令，Agent 之后直接用它的工具（Next 的插件还没有 MCP 形式的条目，所以不经插件转）。没有网页版（Unreal 不出网页），预览和分享用不了。和旧版比：旧版是一份 Skill 加经插件转的编辑器 MCP；Next 把找版本、编译做进条目，MCP 交给 Agent CLI 自己接。没搬：Windows、源码编译的引擎、打包（`BuildCookRun`）。真 Unreal 还没跑过。
+
+[`plugins/taptap-maker/`](../plugins/taptap-maker/)：TapTap Maker 游戏（UrhoX 和 Lua），用 Maker 自己的命令行 `@taptap/maker`（钉在旧版验过的 0.0.39）。`omg taptap-maker prepare` 从 npm 下载它（核对 registry 的 sha512），放进插件自己的文件夹，再用这个人的 Python 3.8+ 在那里建一个虚拟环境装 Maker 的 Lua 检查（`maker-lua-lsp`），都只做一次、所有项目共用；它用 `@node` 跑，下载的 Python 用 `@data/python/bin/python`。`sign-in`（Maker 自己在浏览器里登，登录留在 `~/.taptap-maker`）、`projects`、`create <名字>`（`public`，先问）、`connect <id>`：Maker 的 `init` 把项目文件夹变成那个 Maker 项目的 Git 仓库，写 `.maker-mcp/config.json`；已经是 Git 仓库的文件夹不动；`init` 中途停了，记着的 id 让再跑一次接着做，不会多建一个。连上后把 `ohmygame.json`、`.ohmygame/`、`canvas/` 写进仓库的 `info/exclude`，Maker 构建时不带上。`preview start|refresh|stop|status|logs|install`：游戏在 Maker Runtime 自己的窗口里跑，「游戏」标签说在那里跑，按钮打开插件面板。`tools` 列出 Maker MCP 服务器的工具（生图、音效、配音、3D、视频……）和它们的输入，`tool <名字> --arguments '{…}'` 在这个项目里跑一个（`target_dir` 自动填项目），把游戏拿给别人看的三个（构建、测试二维码、测试白名单）只能走 `publish`（`public`，先问）。Maker 的输出可能带令牌（带令牌的 Git 地址），所以失败时只说哪条命令失败、退出码，不转它的输出。面板（项目里的「TapTap Maker」）：没准备好时是三步（准备、登录、新建或连接），连上后是预览（状态、启动、带上改动重启、停止、日志）和连接。两个 Skill：`taptap-maker`（怎么在 Maker 项目里干活）、`taptap-release`（用 `taptap-cli` 上 TapTap 商店）。和旧版比：旧版 1650 行，靠宿主的项目类型、MCP 服务器、原生命令；Next 是一个条目模块加页面，引擎多了 `@node`、`@data/`、`host.mcp`、分开的 stdout 和 stderr、`public` 的插件条目。没搬：新建项目时选「Maker 游戏」（先建通用项目再在面板里连）、发消息前检查连没连上（Skill 让 Agent 先 `status`）、Windows。测试用假的 Maker 命令行（`test/fixtures/fake-maker.mjs`）；真 Maker（账号、下载、Runtime 窗口、构建）要维护者真机验（[真机清单](real-device.zh-CN.md)）。
 
 ## 生成（M8）
 
@@ -212,5 +215,5 @@ const call = (entry, input = {}) =>
 
 ## 还没做
 
-- `skills` 和 MCP 形式的 `entries`（H10 草案里的）还没实现；要教 Agent 的先写进模板的 `AGENTS.md`（Godot 这样做）。
+- MCP 形式的 `entries`（H10 草案里的：服务器的每个工具直接成为一个条目）还没做：条目的 schema 要在装的时候就有，而服务器的工具要跑起来才知道。现在用 `host.mcp` 在条目里转（TapTap Maker 的 `tools`、`tool`、`publish`）。
 - 程序的路径不能手动指定：找不到就装到常见位置或放进 PATH。

@@ -786,8 +786,11 @@ const zhCN: typeof en = {
     openInBrowser: "在浏览器中打开",
     more: "更多游戏操作",
     emptyTitle: "预览会显示在这里",
-    makerTitle: "TapTap Maker 项目",
-    makerDescription: "Next 还不能预览和发布 TapTap Maker 游戏，请在 OhMyGame 里打开这个项目。",
+    makerTitle: "在单独的窗口里运行",
+    makerDescription: "TapTap Maker 游戏在 Maker Runtime 里运行，从 TapTap Maker 面板启动。",
+    makerAdd: "TapTap Maker 游戏在 Maker Runtime 里运行。添加 TapTap Maker 插件后就能运行和构建。",
+    makerOpen: "打开 TapTap Maker",
+    makerPlugins: "去插件页",
     emptyDescription: "在对话里描述你的游戏，就能生成可试玩的版本。",
   },
   gameTuning: {

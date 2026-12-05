@@ -55,6 +55,8 @@ const env: Record<string, string | undefined> = {
   // The fake old daemon, whose models the canvas also runs, and a fake Codex for Codex Image.
   OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, path.join(root, "test/fixtures/fake-legacy.ts")]),
   OMG_CODEX: path.join(work, "codex"),
+  // The fake TapTap Maker CLI's state (test/fixtures/fake-maker.mjs).
+  FAKE_MAKER_STATE: path.join(work, "maker-state"),
   // Show in Finder runs this open (xdg-open elsewhere), which writes down what it was given instead.
   PATH: `${path.join(work, "bin")}${path.delimiter}${process.env.PATH}`,
 };
@@ -1047,6 +1049,59 @@ try {
   omg(["plugin", "remove", pluginName, "--yes"]);
   await page.goto(beforePluginProject);
   step("A plugin project from Home opens on its Plugin panel: in use, its command runs from a form and its page shows; Check passes; Publish asks to sign in (dark, light, phone)");
+  // A TapTap Maker game: the TapTap Maker panel's steps (Maker's fake CLI where prepare puts the real one, signed in),
+  // connecting, the preview in Maker Runtime's window; the Game tab says it runs there and opens the panel.
+  const beforeMaker = page.url();
+  omg(["plugin", "add", "taptap-maker", "--yes"]);
+  const makerCli = path.join(work, "home", "plugin-data", "taptap-maker", "tools", "node_modules", "@taptap", "maker");
+  mkdirSync(path.join(makerCli, "bin"), { recursive: true });
+  writeFileSync(path.join(makerCli, "package.json"), JSON.stringify({ name: "@taptap/maker", version: "0.0.39", type: "module" }));
+  writeFileSync(path.join(makerCli, "bin", "taptap-maker"), readFileSync(path.join(root, "test/fixtures/fake-maker.mjs")));
+  mkdirSync(path.join(work, "home", "plugin-data", "taptap-maker", "python", "bin"), { recursive: true });
+  writeFileSync(path.join(work, "home", "plugin-data", "taptap-maker", "python", "bin", "python"), "#!/bin/sh\n", { mode: 0o755 });
+  mkdirSync(env.FAKE_MAKER_STATE!, { recursive: true });
+  writeFileSync(path.join(env.FAKE_MAKER_STATE!, "signed-in"), "");
+  omg(["new", "lantern", "--kind", "general"]);
+  await page.goto(new URL("/p/lantern", page.url()).href);
+  await openPanel(page, "TapTap Maker");
+  const makerPanel = page.frameLocator("iframe.plugin-panel[title=taptap-maker]");
+  await makerPanel.locator("omg-step[state=current]:has-text('Create or connect a Maker project')").waitFor();
+  await makerPanel.locator("omg-select option:has-text('Lantern')").first().waitFor({ state: "attached" });
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await makerPanel.locator("omg-step[state=current]").waitFor();
+    await page.screenshot({ path: path.join(out, `maker-setup-${scheme}.png`) });
+  }
+  await makerPanel.locator("omg-button[data-key=connect]").click();
+  await makerPanel.locator("omg-badge:has-text('Stopped')").waitFor();
+  await makerPanel.locator("omg-button[data-key=start]").click();
+  await makerPanel.locator("omg-badge:has-text('Running')").waitFor();
+  await makerPanel.locator("omg-button[data-key=logs]").click();
+  await makerPanel.locator("omg-log:has-text('main.lua loaded')").waitFor();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await makerPanel.locator("omg-badge:has-text('Running')").waitFor();
+    await page.screenshot({ path: path.join(out, `maker-panel-${scheme}.png`) });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("tab", { name: "TapTap Maker", exact: true }).click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(out, "maker-panel-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Opened again, it is a Maker game: the Game tab says where it runs.
+  await page.reload();
+  await openPanel(page, "Game");
+  await page.waitForSelector(".viewer-pane :text('Runs in its own window')");
+  if (await page.locator("header button:has-text('Publish')").count()) throw new Error("A TapTap Maker game offers Next's Publish");
+  await page.screenshot({ path: path.join(out, "maker-game.png") });
+  await page.click(".viewer-pane button:has-text('Open TapTap Maker')");
+  await page.frameLocator("iframe.plugin-panel[title=taptap-maker]").locator("omg-badge:has-text('Running')").waitFor();
+  omg(["taptap-maker", "preview", "stop"], path.join(work, "lantern"));
+  omg(["plugin", "remove", "taptap-maker", "--yes"]);
+  await page.goto(beforeMaker);
+  step("TapTap Maker: its panel goes through its steps to connect a Maker project, then starts the game in Maker Runtime and shows its logs; the Game tab says it runs there and opens the panel (dark, light, phone)");
   // Its other pages show where they say: in the sidebar, in Settings and on Home.
   await page.click(".project-rail .sidebar-brand");
   await page.click(".sidebar a:has-text('Notes board')");

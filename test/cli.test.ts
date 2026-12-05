@@ -529,14 +529,14 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "tiled", "tripo", "unity", "unreal", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "taptap-maker", "tiled", "tripo", "unity", "unreal", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
     // What each is for groups them on the plugins page; one that says nothing has no categories.
     expect(available.find((plugin) => plugin.name === "godot")).toMatchObject({ displayName: "Godot", categories: ["engine"] });
     expect(available.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }], skills: ["tiled-maps"] });
-    expect(available.filter((plugin) => plugin.skills.length).map((plugin) => `${plugin.name}:${plugin.skills.join(",")}`)).toEqual(["aseprite:aseprite-assets", "blender:blender-assets", "tiled:tiled-maps"]);
+    expect(available.filter((plugin) => plugin.skills.length).map((plugin) => `${plugin.name}:${plugin.skills.join(",")}`)).toEqual(["aseprite:aseprite-assets", "blender:blender-assets", "taptap-maker:taptap-maker,taptap-release", "tiled:tiled-maps"]);
     expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with Next \(omg plugin add <name>\):\n {2}aseprite {2}/);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "pixel-sprites"));
@@ -622,6 +622,95 @@ describe("with the engine", () => {
     expect(check.code).not.toBe(0);
     expect(check.stderr).toContain("This project needs Unity 6000.9.99f1");
     expect(omg("plugin", "remove", "unity", "--yes").code).toBe(0);
+  });
+
+  test("the TapTap Maker plugin runs Maker's CLI from its own folder: sign in, connect, preview, Maker's tools through MCP, never a token", async () => {
+    // Its own engine with a fake Maker CLI where prepare puts the real one; the fake keeps its state in `state`.
+    const makerHome = path.join(home, "maker-home");
+    const state = path.join(makerHome, "maker-state");
+    mkdirSync(state, { recursive: true });
+    const env = { FAKE_MAKER_STATE: state };
+    const maker = (...args: string[]) => run({ home: makerHome, env }, args);
+    const game = path.join(makerHome, "lantern");
+    const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
+    const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
+    try {
+      expect(maker("plugin", "add", "taptap-maker", "--yes").stdout).toContain("Installed taptap-maker 0.1.0: 10 entries");
+      expect(maker("new", "lantern", "--kind", "general").code).toBe(0);
+      expect(inGame("taptap-maker", "status").stdout).toContain("Maker's tools aren't prepared yet");
+      expect(inGame("taptap-maker", "tools").stderr).toContain("omg taptap-maker prepare");
+
+      const data = path.join(makerHome, "plugin-data/taptap-maker");
+      const cli = path.join(data, "tools/node_modules/@taptap/maker");
+      mkdirSync(path.join(cli, "bin"), { recursive: true });
+      writeFileSync(path.join(cli, "package.json"), JSON.stringify({ name: "@taptap/maker", version: "0.0.39", type: "module" }));
+      copyFileSync(path.join(root, "test/fixtures/fake-maker.mjs"), path.join(cli, "bin/taptap-maker"));
+      mkdirSync(path.join(data, "python/bin"), { recursive: true });
+      writeFileSync(path.join(data, "python/bin/python"), "#!/bin/sh\n", { mode: 0o755 });
+
+      expect(inGame("taptap-maker", "status").stdout).toContain("Not signed in to Maker");
+      const signedIn = maker("taptap-maker", "sign-in");
+      expect(signedIn.stdout).toContain("Signed in to Maker.");
+      tokenless(signedIn);
+      expect(maker("taptap-maker", "projects").stdout).toBe("app-1  Lantern");
+      expect(inGame("taptap-maker", "status").stdout).toContain("isn't connected to a Maker project yet");
+      expect(inGame("taptap-maker", "connect", "app-9").stderr).toContain("Your Maker account has no project app-9");
+
+      expect(inGame("taptap-maker", "connect", "app-1").stdout).toBe('Maker is ready. This project is the Maker project "Lantern" (app-1).');
+      expect(readFileSync(path.join(game, ".git/info/exclude"), "utf8")).toContain("/ohmygame.json\n/.ohmygame/\n/canvas/\n");
+      expect(existsSync(path.join(game, "scripts/main.lua"))).toBe(true);
+      expect(inGame("preview").stdout).toContain("a TapTap Maker game, which runs in Maker Runtime's window: omg taptap-maker preview start");
+
+      expect(inGame("taptap-maker", "preview", "start").stdout).toBe("The game is running in Maker Runtime's window.");
+      expect(inGame("taptap-maker", "preview", "logs").stdout).toContain("[Lua] main.lua loaded\n[Lua] tick");
+      expect(inGame("taptap-maker", "preview", "stop").stdout).toBe("The preview isn't running.");
+
+      // Maker's tools come from its MCP server, one for the project, kept between calls.
+      const listed = JSON.parse(inGame("taptap-maker", "tools", "--json").stdout).result.data.tools;
+      expect(listed.map((tool: { name: string; public: boolean }) => [tool.name, tool.public])).toEqual([["generate_image", false], ["maker_status_lite", false], ["maker_build_current_directory", true]]);
+      expect(inGame("taptap-maker", "tool", "generate_image", "--arguments", '{"prompt":"a lamp"}').stdout).toBe(`Saved assets/lamp.png for "a lamp" in ${game}`);
+      expect(inGame("taptap-maker", "tool", "maker_status_lite").stderr).toContain("Maker's maker_status_lite failed: Nothing to do");
+      expect(inGame("taptap-maker", "tool", "maker_build_current_directory").stderr).toContain("run it with omg taptap-maker publish maker_build_current_directory");
+      expect(inGame("taptap-maker", "publish", "maker_build_current_directory", "--yes").stdout).toBe("Build 7 is ready: https://maker.taptap.cn/app/app-1/build/7");
+      expect(readFileSync(path.join(state, "servers"), "utf8").trim().split("\n")).toEqual([realpathSync(game)]);
+
+      // What Maker prints when it fails isn't shown: it can hold a token.
+      writeFileSync(path.join(state, "broken"), "");
+      const broken = inGame("taptap-maker", "status");
+      expect(broken.stderr).toContain("Maker's `apps --json` failed (exit 2)");
+      tokenless(broken);
+      rmSync(path.join(state, "broken"));
+
+      // A folder that is a Git repository already isn't Maker's to take over.
+      const other = path.join(makerHome, "other");
+      expect(maker("new", "other", "--kind", "general").code).toBe(0);
+      mkdirSync(path.join(other, ".git"));
+      expect(run({ home: makerHome, cwd: other, env }, ["taptap-maker", "create", "Moth", "--yes"]).stderr).toContain("already a Git repository");
+    } finally {
+      maker("stop", "--no-start");
+    }
+  }, 60_000);
+
+  test("the TapTap Maker plugin unpacks only the Maker CLI it checks for", async () => {
+    // Plain JavaScript, as plugins are: imported by its path.
+    const entries = path.join(root, "plugins/taptap-maker/entries.mjs");
+    const { unpack, MAKER_INTEGRITY } = (await import(entries)) as { unpack(tgz: Buffer, integrity: string, folder: string): Promise<void>; MAKER_INTEGRITY: string };
+    expect(MAKER_INTEGRITY).toMatch(/^sha512-/);
+    const work = mkdtempSync(path.join(os.tmpdir(), "omg-maker-pack-"));
+    try {
+      mkdirSync(path.join(work, "package/bin"), { recursive: true });
+      writeFileSync(path.join(work, "package/package.json"), '{"version":"0.0.39"}');
+      writeFileSync(path.join(work, "package/bin/taptap-maker"), "// the CLI");
+      execFileSync("tar", ["-czf", path.join(work, "maker.tgz"), "-C", work, "package"]);
+      const tgz = readFileSync(path.join(work, "maker.tgz"));
+      const integrity = `sha512-${(await import("node:crypto")).createHash("sha512").update(tgz).digest("base64")}`;
+      await unpack(tgz, integrity, path.join(work, "out"));
+      expect(readFileSync(path.join(work, "out/bin/taptap-maker"), "utf8")).toBe("// the CLI");
+      await expect(unpack(tgz, MAKER_INTEGRITY, path.join(work, "other"))).rejects.toThrow("its hash differs");
+      expect(existsSync(path.join(work, "other"))).toBe(false);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   });
 
   test("the Unreal plugin finds the project by its .uproject and says what it needs: omg unreal status, mcp", () => {

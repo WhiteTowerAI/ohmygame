@@ -248,9 +248,12 @@ export function previewModule(): EngineModule {
           // No page to open yet (an assets project, a game not made yet): a page says so instead of showing Not found.
           const page = existsSync(path.join(build?.folder ?? root, "index.html"));
           if (page) return { text: preview.url, data: { ...preview, page } };
-          // A TapTap Maker project (UrhoX and Lua) never gets one: Next has no Maker plugin yet, OhMyGame does.
+          // A TapTap Maker project (UrhoX and Lua) never gets one: it runs in Maker Runtime's window, from its plugin.
           if (existsSync(path.join(root, ".maker-mcp", "config.json")))
-            return { text: `${preview.url} (a TapTap Maker project: Next can't preview it yet; open it in OhMyGame)`, data: { ...preview, page, kind: "taptap-maker" } };
+            return {
+              text: `${preview.url} (a TapTap Maker game, which runs in Maker Runtime's window: ${catalog.get("taptap_maker_preview") ? "omg taptap-maker preview start" : "add the TapTap Maker plugin (omg plugin add taptap-maker) to run it"})`,
+              data: { ...preview, page, kind: "taptap-maker" },
+            };
           return { text: `${preview.url} (there is no index.html yet)`, data: { ...preview, page } };
         },
       }),

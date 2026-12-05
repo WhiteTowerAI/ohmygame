@@ -10,6 +10,9 @@ import type { Program } from "./manifest.ts";
 import type { ExecAnswer, ExecRequest } from "./runner.ts";
 
 const OUTPUT_MAX = 40_000;
+/** The places in "find" that aren't on this computer before Next or the plugin put them there. */
+export const NODE = "@node";
+export const DATA = "@data/";
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 30 * 60_000;
 
@@ -49,12 +52,23 @@ function expand(pattern: string): string[] {
 /**
  * Every one of the program's places that is there, in the order `find` lists them: names on the PATH, then paths.
  * A `*` in a path's part matches any name there (`/Applications/Unity/Hub/Editor/*\/Unity.app/…`), newest first, so
- * a plugin can pick the version a project needs.
+ * a plugin can pick the version a project needs. `@node` is the Node that runs Next (for a tool written in
+ * JavaScript, which needs no Node of the person's), and `@data/<path>` a program the plugin downloaded into its own
+ * folder `data`.
  */
-export function findPrograms(program: Program, env: NodeJS.ProcessEnv = process.env): string[] {
+export function findPrograms(program: Program, data?: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const folders = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
   const found: string[] = [];
   for (const place of program.find) {
+    if (place === NODE) {
+      found.push(process.execPath);
+      continue;
+    }
+    if (place.startsWith(DATA)) {
+      const file = data && path.join(data, place.slice(DATA.length));
+      if (file?.startsWith(`${data}${path.sep}`) && runnable(file)) found.push(file);
+      continue;
+    }
     if (!place.includes("/")) {
       const first = folders.map((folder) => path.join(folder, place)).find(runnable);
       if (first) found.push(first);
@@ -67,12 +81,12 @@ export function findPrograms(program: Program, env: NodeJS.ProcessEnv = process.
 }
 
 /** The first of the program's places that is there. */
-export function findProgram(program: Program, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return findPrograms(program, env)[0];
+export function findProgram(program: Program, data?: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return findPrograms(program, data, env)[0];
 }
 
 /** This person's environment without the engine's own variables, plus the run's. */
-function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   for (const name of Object.keys(extra)) if (!name || /[=\0]/.test(name) || name.startsWith("OMG_")) throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
   const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OMG_")));
   return { ...own, ...extra };
@@ -97,15 +111,17 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
     signal.throwIfAborted();
     const child = spawn(executable, request.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
+    const streams = { stdout: "", stderr: "" };
     let timedOut = false;
-    const take = (chunk: Buffer) => {
+    const take = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       output = (output + text).slice(-OUTPUT_MAX);
+      streams[stream] = (streams[stream] + text).slice(-OUTPUT_MAX);
       const line = text.trim().split("\n").pop()?.trim();
-      if (line) progress(line.slice(0, 300));
+      if (line && request.options.progress !== false) progress(line.slice(0, 300));
     };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
+    child.stdout.on("data", take("stdout"));
+    child.stderr.on("data", take("stderr"));
     const stop = () => child.kill();
     const timer = setTimeout(() => {
       timedOut = true;
@@ -123,7 +139,7 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
     child.once("close", (exitCode) => {
       done();
       if (signal.aborted) reject(new EngineError("cancelled", "Cancelled."));
-      else resolve({ exitCode, output: timedOut ? `${output}\n(stopped after ${Math.round(timeout / 1000)} s)` : output });
+      else resolve({ exitCode, output: timedOut ? `${output}\n(stopped after ${Math.round(timeout / 1000)} s)` : output, ...streams });
     });
   });
 }

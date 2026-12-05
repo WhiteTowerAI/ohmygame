@@ -4,6 +4,7 @@
 // the game first.
 import { type CSSProperties, lazy, type ReactNode, type RefObject, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -287,6 +288,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
+  const makerPage = pluginPages?.find((page) => page.plugin === "taptap-maker");
 
   // Picking an element in the game, as OhMyGame's: the preview's bridge (preview/tuning.ts) says it is there, takes
   // the next click as a pick while asked to, and posts it back. Only a pick asked of the game shown here is taken;
@@ -335,7 +337,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     plugin: () => <PluginBuilder client={client} />,
     chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={kind && kindStart(kind)} onOpenFile={openFile} />,
     game: () => (
-      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking}>
+      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})}>
         {tuning && tunable && (
           <TuningPanel
             client={client}
@@ -450,8 +452,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 </a>
               </span>
             )}
-            {/* A plugin project publishes its plugin from the Plugin panel; there is no game to share. */}
-            {pluginProject ? null : (
+            {/* A plugin project publishes its plugin from the Plugin panel, a TapTap Maker game on Maker: there is no web game to share. */}
+            {pluginProject || noPage === "taptap-maker" ? null : (
               <Suspense
                 fallback={
                   <Button variant="primary" size="sm" icon={<Share2 size="sm" />} onClick={() => (setShareWanted(true), shareClicked())}>
@@ -558,13 +560,23 @@ function pickedElement(value: unknown): PickedElement | undefined {
   return { tag, ...(typeof text === "string" && text.trim() ? { text: text.replace(/\s+/g, " ").trim().slice(0, 120) } : {}), selector: selector.slice(0, 500), box: { x: x!, y: y!, width: width!, height: height! }, page: page.slice(0, 2000) };
 }
 
-function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, picking, children }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; children?: ReactNode }) {
-  // As OhMyGame's empty preview: where the game will be, and how to get one.
+function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, picking, onMaker, children }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; onMaker?: () => void; children?: ReactNode }) {
+  // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
+  // window, from the TapTap Maker plugin's panel; without the plugin, the Plugins page adds it.
   if (empty && !error)
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
-          {empty === "taptap-maker" ? <Empty fill title={t("game.makerTitle")} description={t("game.makerDescription")} /> : <Empty fill title={t("game.emptyTitle")} description={t("game.emptyDescription")} />}
+          {empty === "taptap-maker" ? (
+            <Empty
+              fill
+              title={t("game.makerTitle")}
+              description={t(onMaker ? "game.makerDescription" : "game.makerAdd")}
+              action={onMaker ? <Button onClick={onMaker}>{t("game.makerOpen")}</Button> : <Button onClick={() => navigate("/plugins")}>{t("game.makerPlugins")}</Button>}
+            />
+          ) : (
+            <Empty fill title={t("game.emptyTitle")} description={t("game.emptyDescription")} />
+          )}
         </div>
       </section>
     );

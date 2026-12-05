@@ -3,12 +3,12 @@
 // plugin's own entries, or one its manifest "uses", in the project and answers `{ omg: "result", id, result }` or
 // `{ omg: "error", id, message }`. As with host.call, a used entry may change only the project, and the person says
 // yes here first to anything that spends, publishes or asks before it runs.
-// The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest. A page that
+// The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest, and the language as `<html lang>`. A page that
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { useEffect, useRef, useState } from "react";
 import { onNewEvents } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { language, t } from "../i18n.ts";
 import { Spinner } from "../icons.ts";
 import { Empty, useConfirm } from "../ui/index.ts";
 
@@ -40,12 +40,12 @@ const TOKENS = [
   "--radius-lg",
 ];
 
-/** The page's tokens as a stylesheet for the frame, as they are now (light or dark), and its appearance for the kit's own. */
+/** The page's tokens as a stylesheet for the frame, as they are now (light or dark), its appearance for the kit's own, and the language (`<html lang>`) for its words. */
 function tokens(): string {
   const style = getComputedStyle(document.documentElement);
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
   const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
-  return `<script>document.documentElement.dataset.appearance="${appearance}"</script><style>:root{${values}color-scheme:${appearance}}</style>`;
+  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}"</script><style>:root{${values}color-scheme:${appearance}}</style>`;
 }
 
 /**
