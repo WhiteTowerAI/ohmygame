@@ -154,6 +154,21 @@ export default {
   },
   settings: {
     backToApp: "Back to app",
+    general: {
+      openTo: "Open to",
+      openToHome: "Home",
+      openToLast: "Last project",
+      browserHint: "Kept in this browser.",
+      conversation: "Conversation",
+      sendKey: "Send messages with",
+      sendEnterHint: "Enter sends, Shift + Enter starts a new line.",
+      sendModEnterHint: "{{mod}} + Enter sends, Enter starts a new line.",
+      projects: "Projects",
+      projectLocation: "Project location",
+      projectLocationDefault: "Beside the newest project, or ~/Games",
+      keepAwake: "Keep the computer awake",
+      keepAwakeHint: "While an agent is working, the computer does not go to sleep.",
+    },
     mcp: {
       description: "Agents in every project can use these MCP servers.",
       applies: "Changes apply from each chat's next turn.",

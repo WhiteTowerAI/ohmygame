@@ -391,9 +391,9 @@ interface CoreOptions {
 }
 
 /** The app's folder and where copies go, from the input or the defaults. */
-function appFolders(input: { from?: string; into?: string }, cwd: string | undefined): [string, string] {
+function appFolders(input: { from?: string; into?: string }, cwd: string | undefined, config: Config): [string, string] {
   const resolve = (value: string) => path.resolve(cwd ?? process.cwd(), value.replace(/^~(?=$|\/)/, os.homedir()));
-  return [input.from ? resolve(input.from) : defaultAppFolder(), resolve(input.into ?? "~/Games")];
+  return [input.from ? resolve(input.from) : defaultAppFolder(), resolve(input.into ?? config.get("projects.folder").value ?? "~/Games")];
 }
 
 /** Entries the bridge adds besides the old tools. */
@@ -432,14 +432,14 @@ function coreEntries(options: CoreOptions): Entry[] {
       scope: "global",
       input: Type.Object({
         from: Type.Optional(Type.String({ minLength: 1, description: "The app's user data folder; found automatically when left out" })),
-        into: Type.Optional(Type.String({ minLength: 1, description: "Where copied projects go; ~/Games when left out" })),
+        into: Type.Optional(Type.String({ minLength: 1, description: "Where copied projects go; the projects.folder setting, else ~/Games, when left out" })),
       }),
       preview: async (input, context) => {
-        const plan = await planImport(...appFolders(input, context.cwd), options.home);
+        const plan = await planImport(...appFolders(input, context.cwd, options.config), options.home);
         return { text: describePlan(plan), data: plan };
       },
       async run(input, context) {
-        const [from, into] = appFolders(input, context.cwd);
+        const [from, into] = appFolders(input, context.cwd, options.config);
         if (!existsSync(path.join(from, "data"))) throw new EngineError("not_found", `No OhMyGame data at ${from}.`, { next: "omg import --from <the app's user data folder>" });
         const plan = await planImport(from, into, options.home);
         // The daemon must not hold the settings while they change.

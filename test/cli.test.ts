@@ -556,6 +556,15 @@ describe("with the engine", () => {
     expect(readFileSync(projectFile, "utf8")).toBe("{ not json");
   });
 
+  test("omg config set projects.folder takes ~ and relative folders; power.keepAwake is on or off", () => {
+    expect(omg("config", "set", "projects.folder", "~/Made/games")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^projects\.folder = \/.+\/Made\/games$/) });
+    expect(omg("config", "get", "projects.folder").stdout).not.toContain("~");
+    expect(omg("config", "set", "power.keepAwake", "sometimes")).toMatchObject({ code: 2, stderr: expect.stringContaining("power.keepAwake is on or off") });
+    expect(omg("config", "set", "power.keepAwake", "off")).toMatchObject({ code: 0, stdout: "power.keepAwake = off" });
+    omg("config", "unset", "projects.folder");
+    omg("config", "unset", "power.keepAwake");
+  });
+
   test("omg config set network.proxy: requests out go through it, its password stays out of output", async () => {
     const proxy = await fakeProxy({ [`/omg/${packageName()}.version`]: "99.0.0\n" });
     try {

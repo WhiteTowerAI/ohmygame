@@ -1600,6 +1600,58 @@ try {
   step("Settings → MCP connections: adds a server by command, its variable kept as a secret; turned off and on, edited keeping the value, deleted (dark, light, phone)");
   await page.click(".settings-nav-item:has-text('General')");
 
+  // General, as OhMyGame's: where the app opens and the send key stay in this browser; where new projects go and
+  // keeping a Mac awake are the engine's (`projects.folder`, `power.keepAwake`).
+  await page.click("[role=combobox][aria-label='Open to']");
+  await page.click("[role=option]:has-text('Last project')");
+  await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('+ Enter')");
+  await page.waitForSelector(".settings-row:has-text('Enter starts a new line')");
+  const made = path.join(work, "made");
+  await page.click(".settings-row:has-text('Project location') button:has-text('Set')");
+  await page.fill("input[aria-label='Project location']", made);
+  await page.click(".settings-row:has-text('Project location') button:has-text('Save')");
+  await page.waitForSelector(`.settings-row:has-text('${made}')`);
+  if (omg(["config", "get", "projects.folder"]) !== made) throw new Error("Project location isn't projects.folder");
+  if (process.platform === "darwin") {
+    await page.click("button[role=switch][aria-label='Keep the computer awake']");
+    for (let wait = 0; omg(["config", "list"]).match(/^power\.keepAwake = (\S+)/m)?.[1] !== "off" && wait < 50; wait++) await page.waitForTimeout(100);
+    if (omg(["config", "get", "power.keepAwake"]) !== "off") throw new Error("Keep the computer awake didn't turn off");
+    await page.click("button[role=switch][aria-label='Keep the computer awake']");
+  }
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `general-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "general-phone.png"), fullPage: true });
+  await page.setViewportSize(settingsSize);
+  // Opened at Home, the app goes to the last project; there Enter breaks the line and ⌘/Ctrl+Enter sends.
+  await page.goto(new URL("/", page.url()).href);
+  await page.waitForURL(/\/p\/[^/]+$/);
+  const composerBox = page.locator(".composer textarea >> visible=true").first();
+  await composerBox.fill("one line");
+  await composerBox.press("Enter");
+  if ((await composerBox.inputValue()) !== "one line\n") throw new Error(`Enter sent the message or did nothing: ${JSON.stringify(await composerBox.inputValue())}`);
+  await composerBox.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+  await page.waitForSelector(".user-message:has-text('one line') >> visible=true");
+  // A new project is offered the folder Settings names.
+  await page.goto(new URL("/projects", page.url()).href);
+  await page.click("button:has-text('New project')");
+  await page.click("[role=menuitem]:has-text('ZIP or folder')");
+  const offered = await page.getByRole("textbox", { name: "Folder" }).inputValue();
+  if (path.dirname(offered) !== made) throw new Error(`New project offers ${offered}, not a folder in ${made}`);
+  await page.keyboard.press("Escape");
+  await page.goto(new URL("/settings/general", page.url()).href);
+  await page.click("[role=combobox][aria-label='Open to']");
+  await page.click("[role=option]:has-text('Home')");
+  await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('Enter') >> nth=0");
+  await page.click(".settings-row:has-text('Project location') button:has-text('Clear')");
+  await page.waitForSelector(".settings-row:has-text('Beside the newest project')");
+  step("Settings → General: Open to the last project and ⌘/Ctrl+Enter to send, kept in the browser; Project location is projects.folder, where a new project is offered; Keep the computer awake turns off and on (light, dark, phone)");
+
   // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.
   await page.click("[role=combobox][aria-label=Language]");
   await page.click("[role=option]:has-text('简体中文')");

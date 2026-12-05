@@ -2,6 +2,7 @@
 // project's name and Share, and the panels in four areas that tabs drag between (panels.tsx): the chat on the left,
 // the game, the canvas and whatever else is open in the middle until moved. On a phone the panels share one area,
 // the game first.
+import { forgetProject, rememberProject } from "../preferences.ts";
 import { type CSSProperties, lazy, type ReactNode, type RefObject, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
@@ -99,17 +100,21 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const projects = useProjects();
   if (!projects) return null;
   const project = projects.find((candidate) => candidate.name === name && !candidate.missing);
-  if (!project)
+  if (!project) {
+    // Not opened at the start again: it's gone, or moved.
+    forgetProject(name);
     return (
       <PageFrame active="projects">
         <Empty title={t("project.notFound", { name })} />
       </PageFrame>
     );
+  }
   return <Workspace key={project.root} project={project} projects={projects} paid={paid} />;
 }
 
 function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
+  useEffect(() => rememberProject(project.name), [project.name]);
   const projectMenu = useProjectMenu(project);
   const { narrow } = useSidebarLayout();
   // A phone has no room for the rail: hidden until the title bar's button shows it.

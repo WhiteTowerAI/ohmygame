@@ -1,6 +1,7 @@
 // Settings (/settings/<section>), as OhMyGame's (settings-page.tsx, settings-sections.ts): a page of its own, its
 // sections in the side column under the way back, one section at a time. Next has fewer settings, so fewer sections:
-// General (the language), Appearance (theme and palette, OhMyGame's tiles), Agents (which chats use), Providers (the
+// General (the language, where the app opens and the send key, kept in the browser; where new projects go and keeping
+// a Mac awake, `projects.folder` and `power.keepAwake`), Appearance (theme and palette, OhMyGame's tiles), Agents (which chats use), Providers (the
 // default model for each kind of media, `gen.<media>`, and the providers' keys, as on their plugin page), Network
 // (the proxy), Account (who is signed in and the games they've shared: `omg shares`, `omg unshare --game`), This
 // computer (`omg doctor`, the diagnostics zip, and where the OhMyGame app is: `legacy.root`) and About (the version
@@ -16,7 +17,8 @@ import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
 import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
-import { Alert, Avatar, Button, Empty, IconButton, Input, Select, Switch, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Avatar, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, useConfirm, useToast } from "../ui/index.ts";
+import { IS_MAC, type OpenTo, openTo, type SendKey, sendKey, setOpenTo, setSendKey } from "../preferences.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
@@ -195,26 +197,81 @@ export function useConfig(): { value: (key: string) => string | undefined; chang
 
 function General() {
   const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
+  const [opening, chooseOpening] = useState<OpenTo>(openTo);
+  const [sending, chooseSending] = useState<SendKey>(sendKey);
+  const config = useConfig();
+  const [platform, setPlatform] = useState<string>();
+  useEffect(() => {
+    void engine.run("status", {}).then(
+      (status) => setPlatform((status.data as { platform?: string }).platform),
+      () => {},
+    );
+  }, []);
   const languages: { value: LanguageChoice; label: string }[] = [
     { value: "system", label: t("account.system") },
     { value: "en", label: LANGUAGE_NAMES.en },
     { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
   ];
+  const folder = config.value("projects.folder");
   return (
-    <Group>
-      <Row title={t("account.language")} compact>
-        <Select
-          size="sm"
-          label={t("account.language")}
-          value={language}
-          options={languages}
-          onChange={(next) => {
-            chooseLanguage(next);
-            setLanguage(next);
-          }}
-        />
-      </Row>
-    </Group>
+    <>
+      {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+      <Group>
+        <Row title={t("account.language")} compact>
+          <Select
+            size="sm"
+            label={t("account.language")}
+            value={language}
+            options={languages}
+            onChange={(next) => {
+              chooseLanguage(next);
+              setLanguage(next);
+            }}
+          />
+        </Row>
+        <Row title={t("settings.general.openTo")} description={t("settings.general.browserHint")}>
+          <Select
+            size="sm"
+            label={t("settings.general.openTo")}
+            value={opening}
+            options={[
+              { value: "home", label: t("settings.general.openToHome") },
+              { value: "last", label: t("settings.general.openToLast") },
+            ]}
+            onChange={(next) => {
+              chooseOpening(next);
+              setOpenTo(next);
+            }}
+          />
+        </Row>
+      </Group>
+      <Group title={t("settings.general.conversation")}>
+        <Row title={t("settings.general.sendKey")} description={sending === "enter" ? t("settings.general.sendEnterHint") : t("settings.general.sendModEnterHint", { mod: IS_MAC ? "⌘" : "Ctrl" })}>
+          <SegmentedControl
+            label={t("settings.general.sendKey")}
+            value={sending}
+            options={[
+              { value: "enter", label: "Enter" },
+              { value: "mod-enter", label: `${IS_MAC ? "⌘" : "Ctrl"} + Enter` },
+            ]}
+            onChange={(next) => {
+              chooseSending(next);
+              setSendKey(next);
+            }}
+          />
+        </Row>
+      </Group>
+      <Group title={t("settings.general.projects")}>
+        <Row title={t("settings.general.projectLocation")} description={folder ?? t("settings.general.projectLocationDefault")}>
+          {isLocal() ? <TextControl label={t("settings.general.projectLocation")} placeholder="~/Games" value={folder} onChange={(next) => config.change("projects.folder", next)} /> : null}
+        </Row>
+        {platform === "darwin" ? (
+          <Row title={t("settings.general.keepAwake")} description={t("settings.general.keepAwakeHint")}>
+            <Switch checked={config.value("power.keepAwake") !== "off"} label={t("settings.general.keepAwake")} onChange={(on) => void config.change("power.keepAwake", on ? "" : "off")} />
+          </Row>
+        ) : null}
+      </Group>
+    </>
   );
 }
 

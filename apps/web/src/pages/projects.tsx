@@ -18,6 +18,7 @@ import { type Check, checkTitle } from "./settings.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
+  const projectsFolder = useProjectsFolder();
   const [query, setQuery] = useState("");
   // The from-file dialog, open with what was dropped on the page when that is how it opened.
   const [importing, setImporting] = useState<{ source?: Source } | false>(false);
@@ -147,7 +148,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
           </div>
         ) : null}
       </div>
-      {importing && projects && <NewProject suggested={suggestFolder(projects)} dropped={importing.source} onClose={() => setImporting(false)} />}
+      {importing && projects && <NewProject suggested={suggestFolder(projects, projectsFolder)} dropped={importing.source} onClose={() => setImporting(false)} />}
     </PageFrame>
   );
 }
@@ -268,10 +269,29 @@ function ProjectRow({ project }: { project: Project }) {
   );
 }
 
-/** Beside the newest project, else ~/Games. */
-export function suggestFolder(projects: Project[]): string {
+/** Settings › General's folder for new projects (`projects.folder`), when set. */
+export const readProjectsFolder = () =>
+  engine.run("config_get", { key: "projects.folder" }).then(
+    (result) => (result.data as { value?: string }).value,
+    () => undefined,
+  );
+
+export function useProjectsFolder(): string | undefined {
+  const [folder, setFolder] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    void readProjectsFolder().then((value) => live && setFolder(value));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return folder;
+}
+
+/** In the folder Settings names, else beside the newest project, else ~/Games. */
+export function suggestFolder(projects: Project[], folder?: string): string {
   const latest = projects.find((project) => !project.missing);
-  const parent = latest ? latest.root.slice(0, latest.root.lastIndexOf("/")) : "~/Games";
+  const parent = folder ?? (latest ? latest.root.slice(0, latest.root.lastIndexOf("/")) : "~/Games");
   const taken = new Set(projects.map((project) => project.name));
   let name = "my-game";
   for (let number = 2; taken.has(name); number++) name = `my-game-${number}`;

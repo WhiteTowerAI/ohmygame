@@ -1,6 +1,7 @@
 // The project page's chat with a coding agent (M6): what it says streams in, its tool calls fold into one line,
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
+import { sendsMessage } from "../preferences.ts";
 import { EngineCallError, type EngineClient } from "@omg/client";
 import type { ChatAnswer, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -440,7 +441,7 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
             onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
             onKeyDown={(event) => {
               if (event.key === "Escape") setEditing(undefined);
-              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+              if (!sendsMessage(event)) return;
               event.preventDefault();
               if (editing.draft.trim() && !busy) goBack(item.id, editing.draft.trim());
             }}
@@ -1165,7 +1166,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (slash.onKeyDown(event, pick)) return;
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (sendsMessage(event)) {
       event.preventDefault();
       void submit();
     }

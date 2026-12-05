@@ -41,6 +41,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
           engineVersion: options.version,
           ...(update ? { updateAvailable: update } : {}),
           pid: process.pid,
+          platform: process.platform,
           uptimeMs: Date.now() - options.startedAt,
           jobsRunning: running,
           home: context.home,

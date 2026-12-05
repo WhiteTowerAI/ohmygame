@@ -247,7 +247,9 @@ describe("importing the app's settings", () => {
     const into = path.join(home, "Games");
     const before = snapshot(app);
 
-    const preview = await client().run("app_import", { from: app, into }).catch((cause: unknown) => cause as ConfirmRequired);
+    // Without --into, where Settings › General puts new projects.
+    await client().run("config_set", { key: "projects.folder", value: into });
+    const preview = await client().run("app_import", { from: app }).catch((cause: unknown) => cause as ConfirmRequired);
     expect(preview).toBeInstanceOf(ConfirmRequired);
     const text = (preview as ConfirmRequired).confirm.text;
     expect(text).toContain(`Copy 1 project the app kept in its own folder into ${into}`);

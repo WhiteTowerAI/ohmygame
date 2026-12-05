@@ -155,6 +155,21 @@ const zhCN: typeof en = {
   },
   settings: {
     backToApp: "返回应用",
+    general: {
+      openTo: "打开时",
+      openToHome: "首页",
+      openToLast: "上次的项目",
+      browserHint: "记在这个浏览器里。",
+      conversation: "对话",
+      sendKey: "发送消息",
+      sendEnterHint: "Enter 发送，Shift + Enter 换行。",
+      sendModEnterHint: "{{mod}} + Enter 发送，Enter 换行。",
+      projects: "项目",
+      projectLocation: "项目位置",
+      projectLocationDefault: "最新项目的旁边，没有就是 ~/Games",
+      keepAwake: "运行时保持唤醒",
+      keepAwakeHint: "有 agent 在运行时不让电脑休眠。",
+    },
     mcp: {
       description: "所有项目的 agent 都能用这些 MCP 服务器。",
       applies: "更改从对话的下一轮起生效。",

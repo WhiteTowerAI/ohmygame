@@ -80,6 +80,14 @@ export const CONFIG_KEYS = {
     description: "Where plugins from the index download from first: auto (the mirror in mainland China's time zones, else GitHub), mirror or github; the other is tried next",
     check: (value: string) => (["auto", "mirror", "github"].includes(value) ? undefined : "plugins.download is auto, mirror or github"),
   },
+  "projects.folder": {
+    description: "Where new projects go when no folder is given: Home and Projects in the web UI, and `omg import`; when unset, beside the newest project, else ~/Games",
+    path: true,
+  },
+  "power.keepAwake": {
+    description: "on (the default) keeps a Mac from sleeping while an agent works (caffeinate; the display may still sleep); off lets it sleep. Other systems aren't kept awake",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "power.keepAwake is on or off"),
+  },
   "ui.sidebar": {
     description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, skills, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
     check: sidebarProblem,

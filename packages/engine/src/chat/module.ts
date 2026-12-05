@@ -15,6 +15,7 @@ import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { piHasKey, providerKeys } from "../providers.ts";
+import { KeepAwake } from "../keep-awake.ts";
 import { mcpServers } from "../mcp-servers.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
 import { PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
@@ -138,11 +139,13 @@ export class Chats {
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
   readonly #limits = new Map<string, AgentLimit[]>();
   readonly #unwatch: () => void;
+  readonly #awake: KeepAwake;
 
   constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
     this.#drivers = options.drivers;
     this.#idleMs = options.idleMs ?? IDLE_MS;
     this.#context = context;
+    this.#awake = new KeepAwake(() => context.config.get("power.keepAwake").value !== "off");
     const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
     // Changed MCP connections reach every agent: its process starts over, now or after its turn.
     const unwatchMcp = mcpServers(context.home).onChange(() => {
@@ -665,6 +668,7 @@ export class Chats {
 
   async close(): Promise<void> {
     this.#unwatch();
+    this.#awake.set(false);
     await Promise.allSettled([...this.#chats.values()].map((chat) => this.#closeAgent(chat)));
   }
 
@@ -864,6 +868,7 @@ export class Chats {
   #status(chat: Chat, status: ChatStatus): void {
     if (chat.status === status) return;
     chat.status = status;
+    this.#awake.set([...this.#chats.values()].some((each) => each.status === "working"));
     this.#context.publish("chat.status", { chat: chat.meta.id, project: chat.project, status } satisfies ChatStatusEvent);
   }
 }

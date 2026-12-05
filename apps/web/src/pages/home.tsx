@@ -9,7 +9,7 @@ import { t } from "../i18n.ts";
 import { FolderOpen, GalleryWide, Gamepad2, Globe2, Plug, Spinner } from "../icons.ts";
 import { PageFrame, projectPath, useProjects } from "../shell.tsx";
 import { Button } from "../ui/index.ts";
-import { Missing, NewProject, ProjectCard, suggestFolder, useChecks } from "./projects.tsx";
+import { Missing, NewProject, ProjectCard, readProjectsFolder, suggestFolder, useChecks, useProjectsFolder } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import webGame from "../project-types/web-game.webp";
@@ -36,12 +36,13 @@ export const isKind = (value: string | null): value is Kind => value === "web" |
 
 /** Makes a project of `kind` beside the latest one and opens it; the project page reads `?kind=` once, for its first panel and the chat's words. */
 export async function startProject(kind: Kind, projects: Project[]): Promise<void> {
-  const made = (await engine.run("project_new", { folder: suggestFolder(projects), kind, autoName: true })).data as { root: string };
+  const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder()), kind, autoName: true })).data as { root: string };
   navigate(`${projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) })}?kind=${kind}`);
 }
 
 export function Home() {
   const projects = useProjects();
+  const projectsFolder = useProjectsFolder();
   const checks = useChecks();
   const [importing, setImporting] = useState(false);
   const [starting, setStarting] = useState<Kind>();
@@ -135,7 +136,7 @@ export function Home() {
           ))}
         </div>
       </main>
-      {importing && projects ? <NewProject suggested={suggestFolder(projects)} onClose={() => setImporting(false)} /> : null}
+      {importing && projects ? <NewProject suggested={suggestFolder(projects, projectsFolder)} onClose={() => setImporting(false)} /> : null}
     </PageFrame>
   );
 }

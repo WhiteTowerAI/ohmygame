@@ -189,6 +189,36 @@ describe("chats", () => {
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
   });
 
+  test("while an agent works the computer is kept awake, unless power.keepAwake is off", async () => {
+    const log = path.join(temp, "awake.log");
+    const fake = path.join(temp, "caffeinate");
+    writeFileSync(fake, `#!/bin/sh\ntrap 'echo stopped >> "${log}"; exit 0' TERM\necho "$@" >> "${log}"\nwhile :; do sleep 0.05; done\n`, { mode: 0o755 });
+    process.env.OMG_CAFFEINATE = fake;
+    const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+    const until = async (count: number) => {
+      for (let tries = 0; tries < 200 && lines().length < count; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+      return lines();
+    };
+    try {
+      const slow = await sendLater("slow please");
+      expect(await until(1)).toEqual([`-i -w ${process.pid}`]);
+      await eventsUntil((event) => event.type === "chat.delta");
+      await client.run("chat_stop");
+      await finished(slow);
+      expect(await until(2)).toEqual([`-i -w ${process.pid}`, "stopped"]);
+      await client.run("config_set", { key: "power.keepAwake", value: "off" });
+      const again = await sendLater("slow again");
+      // Events come again from the start: the second reply's first delta is the second that starts a reply.
+      let starts = 0;
+      await eventsUntil((event) => event.type === "chat.delta" && (event.data as { offset: number }).offset === 0 && ++starts > 1);
+      await client.run("chat_stop");
+      await finished(again);
+      expect(lines()).toHaveLength(2);
+    } finally {
+      delete process.env.OMG_CAFFEINATE;
+    }
+  });
+
   test("a message sent while the agent works waits in the queue, goes after the turn, and can be taken out or sent now", async () => {
     const slow = await sendLater("slow please");
     await eventsUntil((event) => event.type === "chat.delta");
