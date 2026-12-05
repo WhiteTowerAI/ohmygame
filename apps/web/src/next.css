@@ -207,14 +207,6 @@ a:is(.sidebar-item, .sidebar-brand, .sidebar-app, .project-card-open, .ui-icon-b
   background: #fff;
 }
 
-.share-cover-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: var(--space-3);
-  max-height: 60vh;
-  overflow: auto;
-}
-
 /* A phone's one area holds every panel: its tabs take what the front panel's controls leave, and scroll. OhMyGame
    keeps 40% for the toolbar, whose controls then run under the tabs. */
 @media (max-width: 720px) {
@@ -1833,3 +1825,17 @@ a.project-row-open {
 
 .canvas-node-trim:hover { background: var(--color-hover); color: var(--color-text); }
 
+
+/* The media picker (media-picker.tsx): kinds, project and search on one row, then the files. */
+.media-picker { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; }
+.media-picker-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.media-picker-toolbar .assets-search { width: 220px; max-width: 100%; }
+.media-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: var(--space-3);
+  max-height: 56vh;
+  overflow: auto;
+}
+.media-picker-empty { margin: var(--space-6) 0; color: var(--color-text-secondary); text-align: center; }
+.media-picker-count { color: var(--color-text-secondary); font-size: var(--text-sm); }

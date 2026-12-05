@@ -8,13 +8,16 @@ import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
-import { Copy, Download, Duplicate, FolderOpen, History, Pencil, Play, Trash2 } from "../icons.ts";
+import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Trash2 } from "../icons.ts";
 import { FileHistoryDialog } from "./file-history.tsx";
+import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
 import { projectPath, publishProjects } from "../shell.tsx";
 import { Button, Dialog, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const refresh = () => listProjects().then(publishProjects, () => {});
+/** The pictures `omg project icon` takes. */
+const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
 const parentOf = (root: string) => root.slice(0, root.lastIndexOf("/"));
 const nameOf = (root: string) => root.slice(root.lastIndexOf("/") + 1);
 
@@ -22,6 +25,17 @@ const nameOf = (root: string) => root.slice(root.lastIndexOf("/") + 1);
 export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode } {
   const [renaming, setRenaming] = useState(false);
   const [history, setHistory] = useState(false);
+  const [choosingIcon, setChoosingIcon] = useState(false);
+  // From this project, another (copied in) or this computer, as OhMyGame's appearance settings.
+  const setIcon = async (item: Picked | File) => {
+    setChoosingIcon(false);
+    try {
+      await projectClient(project.root).run("project_icon", { image: await intoProject(project.root, item) });
+      await refresh();
+    } catch (cause) {
+      toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" });
+    }
+  };
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const here = () => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
@@ -84,6 +98,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
     { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: exportZip },
+    { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
     { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
     "separator",
     forgetItem,
@@ -103,6 +118,9 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
         />
       ) : null}
       {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
+      {choosingIcon ? (
+        <MediaPicker title={t("mediaPicker.chooseIcon")} root={project.root} kinds={["image"]} accept={(file) => ICON_FILE.test(file)} upload="image/png,image/jpeg,image/webp,image/gif" onClose={() => setChoosingIcon(false)} onPick={([item]) => void setIcon(item!)} />
+      ) : null}
       {confirmDialog}
     </>
   );

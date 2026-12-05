@@ -10,7 +10,7 @@ import { fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts"
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -19,6 +19,7 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { boardName } from "./canvas-boards.tsx";
 import { place } from "./panels.tsx";
 import { ChatHistory } from "./chat-history.tsx";
+import { MediaPicker, type Picked } from "./media-picker.tsx";
 
 interface Agent {
   name: string;
@@ -1060,6 +1061,17 @@ function Working({ since }: { since?: string }) {
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const MAX_PICTURES = 4;
 const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
+const PICTURE_FILE = /\.(png|jpe?g|webp|gif)$/i;
+const PICTURE_TYPE: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
+
+/** A picture picked from a project, as a file to send like one from this computer. */
+async function pictureOf(item: Picked | File): Promise<File> {
+  if (item instanceof File) return item;
+  const response = await fetch(fileUrl(item.root, item.path));
+  if (!response.ok) throw new Error(t("chat.pictureFailed"));
+  const name = item.path.slice(item.path.lastIndexOf("/") + 1);
+  return new File([await response.blob()], name, { type: PICTURE_TYPE[name.slice(name.lastIndexOf(".") + 1).toLowerCase()] ?? "" });
+}
 
 interface Picture {
   id: string;
@@ -1100,6 +1112,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
   const [savingSkill, setSavingSkill] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const [picking, setPicking] = useState(false);
   const depth = useRef(0);
   const slash = useSlashMenu(text, state);
   // Grows with what is written; the editor's own max-height caps it.
@@ -1309,10 +1322,34 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
         )}
         <div className="prompt-box-toolbar">
           <div className="prompt-box-leading">
-            {/* One thing to add, so the + picks pictures at once; OhMyGame's opens a menu of several. */}
-            <button className="icon-button composer-attach-button" type="button" onClick={() => picker.current?.click()} disabled={pictures.length >= MAX_PICTURES} aria-label={t("chat.addPictures")} title={t("chat.addPictures")}>
-              <Plus size="md" />
-            </button>
+            <DropdownMenu
+              placement="top-start"
+              items={[
+                { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, onSelect: () => setPicking(true) },
+                { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, onSelect: () => picker.current?.click() },
+              ]}
+              trigger={(props) => (
+                <button {...props} className="icon-button composer-attach-button" type="button" disabled={pictures.length >= MAX_PICTURES} aria-label={t("chat.addPictures")} title={t("chat.addPictures")}>
+                  <Plus size="md" />
+                </button>
+              )}
+            />
+            {picking && (
+              <MediaPicker
+                title={t("chat.addPictures")}
+                root={state.root}
+                kinds={["image"]}
+                accept={(path) => PICTURE_FILE.test(path)}
+                multiple={{ max: MAX_PICTURES - pictures.length, action: (count) => t("mediaPicker.add", { count }) }}
+                upload={PICTURE_TYPES.join(",")}
+                onClose={() => setPicking(false)}
+                onPick={(items) => {
+                  setPicking(false);
+                  void Promise.all(items.map(pictureOf)).then(add, (cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)));
+                  field.current?.focus();
+                }}
+              />
+            )}
             <input
               ref={picker}
               className="visually-hidden"

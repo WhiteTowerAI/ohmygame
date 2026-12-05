@@ -31,7 +31,7 @@ import {
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, Trash2, Type, Undo2, Upload } from "../icons.ts";
 import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Markdown } from "../markdown.tsx";
@@ -39,6 +39,10 @@ import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { ModelView, viewable } from "./model-view.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
+import { MediaPicker } from "./media-picker.tsx";
+
+/** What "From assets" puts on the board at once, as many as canvas import takes. */
+const MAX_PICKED = 20;
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
 type Shown = Node<{ node: CanvasNode; file?: string; stats?: CanvasBoardData["files"][string]; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable }>;
@@ -121,7 +125,8 @@ const GEN_MEDIA: Record<string, string> = { image: "image", video: "video", audi
 
 const IS_MAC = /Mac/.test(navigator.platform);
 /** What a drop brings: files, and folders as entries to read. */
-type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry };
+/** A file dropped or uploaded, a folder dropped, or a file on this computer by its path (one picked from a project). */
+type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry } | { path: string };
 const sizeOf = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
 
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
@@ -323,6 +328,7 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
   const spacePanning = useSpacePan(surface);
   const panning = mode === "pan" || spacePanning;
   const picker = useRef<HTMLInputElement>(null);
+  const [picking, setPicking] = useState(false);
   const importFiles = async (files: Dropped[], at?: { x: number; y: number }) => {
     if (!files.length || importing) return;
     const box = surface.current?.getBoundingClientRect();
@@ -331,8 +337,8 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
     setFailed(undefined);
     try {
       // A folder goes packed as a ZIP, its name ending in / (canvas import unpacks it).
-      const paths = await Promise.all(files.map(async (file) => (file instanceof File ? upload(file, file.name) : upload(await zipFiles(await filesInEntry(file.entry)), `${file.folder}.zip`))));
-      const result = await client.run("canvas_import", { files: paths, names: files.map((file) => (file instanceof File ? file.name : `${file.folder}/`)), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
+      const paths = await Promise.all(files.map(async (file) => (file instanceof File ? upload(file, file.name) : "path" in file ? file.path : upload(await zipFiles(await filesInEntry(file.entry)), `${file.folder}.zip`))));
+      const result = await client.run("canvas_import", { files: paths, names: files.map((file) => (file instanceof File ? file.name : "path" in file ? "" : `${file.folder}/`)), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
       const added = (result.data as { board: string; added: string[] }).added;
       if (!current) setBoardId((result.data as { board: string }).board);
       history.current.push(added.map((id) => ({ op: "remove", id })));
@@ -499,6 +505,7 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
                     { label: t("canvas.text"), icon: <Type size="sm" />, onSelect: () => void add("text") },
                     { label: t("canvas.kind.table"), icon: <Columns2 size="sm" />, onSelect: () => void add("table") },
                     "separator",
+                    { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
                     { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
                   ]}
                   trigger={(props) => (
@@ -529,6 +536,19 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
           <div className="canvas-board-picker">
             <BoardMenu client={client} boards={data.boards} current={current} onPick={setBoardId} onFailed={say} />
           </div>
+        )}
+        {picking && (
+          <MediaPicker
+            title={t("mediaPicker.fromAssets")}
+            root={root}
+            multiple={{ max: MAX_PICKED, action: (count) => t("mediaPicker.add", { count }) }}
+            onClose={() => setPicking(false)}
+            onPick={(items) => {
+              setPicking(false);
+              // This project's files stay where they are; another project's are copied in by canvas import.
+              void importFiles(items.map((item) => (item instanceof File ? item : { path: `${item.root}/${item.path}` })));
+            }}
+          />
         )}
         <input
           ref={picker}

@@ -9,8 +9,9 @@ import { fileUrl } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { Check, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, X } from "../icons.ts";
-import { Button, Dialog, Field, IconButton, Input, MediaTile, Switch, Textarea } from "../ui/index.ts";
+import { Button, Dialog, Field, IconButton, Input, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
+import { intoProject, MediaPicker } from "./media-picker.tsx";
 
 interface Preview {
   title: string;
@@ -184,6 +185,9 @@ function PublishDialog({ client, root, onClose }: { client: EngineClient; root: 
   );
 }
 
+/** The pictures a cover can be. */
+const COVER_FILE = /\.(png|jpe?g|webp)$/i;
+
 /** As OhMyGame's: the cover with Replace, and Automatic for the latest playtest's last screenshot. */
 function CoverField({ client, root, preview, disabled, onChanged, onFailed }: { client: EngineClient; root: string; preview: Preview; disabled: boolean; onChanged: () => void; onFailed: (cause: unknown) => void }) {
   const [choosing, setChoosing] = useState(false);
@@ -222,47 +226,24 @@ function CoverField({ client, root, preview, disabled, onChanged, onFailed }: { 
       </button>
       {preview.url ? <p className="publish-cover-status">{t("share.localCover")}</p> : null}
       {choosing && (
-        <CoverPicker
-          client={client}
+        <MediaPicker
+          title={t("share.chooseCover")}
           root={root}
-          current={preview.coverFrom === "chosen" ? preview.cover : undefined}
+          kinds={["image"]}
+          accept={(file) => COVER_FILE.test(file)}
+          upload="image/png,image/jpeg,image/webp"
           onClose={() => {
             setChoosing(false);
             button.current?.focus();
           }}
-          onPick={(image) => {
+          onPick={([item]) => {
             setChoosing(false);
-            void choose({ image });
+            // One from another project or this computer is copied in first.
+            void intoProject(root, item!).then((image) => choose({ image }), onFailed);
           }}
         />
       )}
     </div>
-  );
-}
-
-/** The project's pictures, to pick the cover from. */
-function CoverPicker({ client, root, current, onClose, onPick }: { client: EngineClient; root: string; current?: string; onClose: () => void; onPick: (image: string) => void }) {
-  const [pictures, setPictures] = useState<{ path: string; size: number }[]>();
-  useEffect(() => {
-    client.run("project_assets", {}).then(
-      (result) => setPictures((result.data as { assets: { path: string; kind: string; size: number }[] }).assets.filter((asset) => asset.kind === "image")),
-      () => setPictures([]),
-    );
-  }, [client]);
-  return (
-    <Dialog open onClose={onClose} size="lg" title={t("share.chooseCover")}>
-      {!pictures ? (
-        <p className="publish-cover-status">{t("share.looking")}</p>
-      ) : pictures.length ? (
-        <div className="share-cover-grid">
-          {pictures.map((picture) => (
-            <MediaTile key={picture.path} src={fileUrl(root, picture.path)} category="image" name={picture.path.slice(picture.path.lastIndexOf("/") + 1)} meta={size(picture.size)} ratio="16 / 9" selected={picture.path === current} onClick={() => onPick(picture.path)} />
-          ))}
-        </div>
-      ) : (
-        <p className="publish-cover-status">{t("share.noPictures")}</p>
-      )}
-    </Dialog>
   );
 }
 

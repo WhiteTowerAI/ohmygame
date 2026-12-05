@@ -2080,6 +2080,69 @@ try {
   await page.waitForSelector(".publish-dialog", { state: "detached" });
   step("Publish signs in where it is, takes a description and a chosen cover, lists the game with a link, QR code and cover, renames its page and publishes an update (dark and light)");
 
+  // The media picker: the icon from another project (copied in), the canvas's From assets, and pictures for the chat.
+  mkdirSync(path.join(work, "first", "art"), { recursive: true });
+  await writePicture(path.join(work, "first", "art", "hero.png"), { width: 32, height: 32, data: new Uint8Array(32 * 32 * 4).map((_, index) => [79, 160, 120, 255][index % 4]!) });
+  await page.click(".project-title-name button.project-name");
+  await page.click("[role=menuitem]:has-text('Change icon')");
+  const picker = page.locator(".ui-dialog:has-text('Choose an icon')");
+  await picker.locator("button:has-text('title.png')").waitFor();
+  await picker.locator("[role=combobox][aria-label=Project]").click();
+  await page.getByRole("option", { name: "first", exact: true }).click();
+  await picker.locator("button:has-text('hero.png')").waitFor();
+  if (await picker.locator("button:has-text('title.png')").count()) throw new Error("Another project's picker still lists this one's pictures");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `media-picker-${scheme}.png`) });
+  }
+  await picker.locator("button:has-text('hero.png')").click();
+  await picker.waitFor({ state: "detached" });
+  const iconOf = () => (JSON.parse(omg(["project", "icon", "--json"], second)).result.data as { icon?: string }).icon;
+  for (let tries = 0; iconOf() !== ".ohmygame/media/imported/hero.png"; tries++) {
+    if (tries > 20) throw new Error(`The icon is ${iconOf()}, not the copied hero.png`);
+    await page.waitForTimeout(100);
+  }
+  if (!existsSync(path.join(work, "first", "art", "hero.png"))) throw new Error("Copying moved the other project's picture");
+  // Canvas → + → From assets: several at once, this project's files placed where they are.
+  await page.click("[role=tab]:has-text('Canvas')");
+  const pickedBefore = boardOf().board?.nodes.length ?? 0;
+  await page.click(".canvas-toolbar button[aria-label=Add]");
+  await page.click("[role=menuitem]:has-text('From assets')");
+  const fromAssets = page.locator(".ui-dialog:has-text('From assets')");
+  await fromAssets.locator("button:has-text('title.png')").click();
+  await fromAssets.locator("button:has-text('hero.png')").click();
+  await fromAssets.locator(".media-picker-count:has-text('2 of 20 picked')").waitFor();
+  await page.screenshot({ path: path.join(out, "media-picker-multiple.png") });
+  await fromAssets.locator("button:has-text('Add 2')").click();
+  await fromAssets.waitFor({ state: "detached" });
+  for (let tries = 0; (boardOf().board?.nodes.length ?? 0) !== pickedBefore + 2; tries++) {
+    if (tries > 30) throw new Error("From assets didn't put two pictures on the canvas");
+    await page.waitForTimeout(100);
+  }
+  const placed = boardOf().board!.nodes.slice(-2).map((node) => node.title).sort();
+  if (placed.join() !== "hero,title") throw new Error(`From assets placed ${placed.join(", ")}`);
+  if (existsSync(path.join(second, ".ohmygame", "media", "imported", "title.png"))) throw new Error("A picture already in the project was copied");
+  // The chat's + → From assets: a project picture goes with the message as one from this computer would.
+  await page.click(".composer-attach-button");
+  await page.click("[role=menuitem]:has-text('From assets')");
+  const attach = page.locator(".ui-dialog:has-text('Add pictures')");
+  await attach.locator("button:has-text('title.png')").click();
+  await attach.locator("button:has-text('Add 1')").click();
+  await page.waitForSelector(".composer-image img");
+  await page.locator(".composer-image button").first().click();
+  await page.waitForSelector(".composer-image", { state: "detached" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click(".dock-tab-button:has-text('Chat')");
+  await page.click(".composer-attach-button");
+  await page.click("[role=menuitem]:has-text('From assets')");
+  await page.locator(".ui-dialog:has-text('Add pictures') button:has-text('title.png')").waitFor();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "media-picker-phone.png") });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  step("Media picker: the icon from another project is copied in; the canvas's From assets places several; the chat attaches a project picture (dark, light, phone)");
+
   // Settings list what was shared, from here and elsewhere, and take one down.
   cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
   await page.goto(new URL("/settings/account", page.url()).href);
