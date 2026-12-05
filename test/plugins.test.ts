@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
 import { fakePluginIndex, type FakePluginIndex } from "./fakes.ts";
-import { defineEntry, type EngineModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { startFakeGitHub } from "./fixtures/fake-github.ts";
+import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let source: string;
@@ -616,6 +617,59 @@ describe("working on a plugin", () => {
     const inGame = (await client(game).run("plugin_check", { folder }).catch((cause: unknown) => cause)) as { body: { message: string } };
     expect(inGame.body.message).toContain(`ok  rough_here {}: in ${game}`);
     expect(readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-plugin-check-"))).toEqual([]);
+  });
+
+  test("publish puts a checked plugin on GitHub as a release with its archive, once a version; add installs it from there", async () => {
+    const fake = await startFakeGitHub("Octo");
+    process.env.OMG_GITHUB_API = fake.origin;
+    process.env.OMG_GITHUB_LOGIN = fake.origin;
+    try {
+      engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), githubModule()] });
+      await client(home).run("plugin_new", { folder: "tinter", page: true }, { yes: true });
+      const folder = path.join(home, "tinter");
+      writeFileSync(path.join(folder, ".env"), "SECRET=1");
+      await expect(client(home).run("plugin_publish", { folder: "tinter" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg github login" } });
+      await client().run("github_login", {});
+
+      const preview = await client(home).call("plugin_publish", { folder: "tinter" });
+      expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 4 } } });
+      const published = await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
+      expect(published.data).toEqual({ id: "octo/tinter", repository: "https://github.com/Octo/tinter", tag: "v0.1.0", release: "https://github.com/Octo/tinter/releases/tag/v0.1.0", asset: "tinter-0.1.0.tar.gz" });
+      const repo = fake.repos.get("octo/tinter")!;
+      expect(repo.topics).toEqual(["ohmygame-next-plugin"]);
+      expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json", "pages/panel.html"]);
+      expect(repo.releases.map((release) => [release.tag, release.assets.map((asset) => asset.name)])).toEqual([["v0.1.0", ["tinter-0.1.0.tar.gz"]]]);
+
+      // The same version again changes nothing.
+      await expect(client(home).run("plugin_publish", { folder: "tinter" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict", message: expect.stringContaining("tinter 0.1.0 is already published") } });
+      expect(repo.releases).toHaveLength(1);
+      // A problem stops it before GitHub.
+      rmSync(path.join(folder, "pages/panel.html"));
+      await expect(client(home).run("plugin_publish", { folder: "tinter" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("Page panel's file pages/panel.html isn't there") } });
+      // A new version: what went is taken out of the repository too.
+      const manifestFile = path.join(folder, "omg-plugin.json");
+      writeFileSync(manifestFile, JSON.stringify({ ...JSON.parse(readFileSync(manifestFile, "utf8")), version: "0.2.0", pages: undefined }));
+      await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
+      expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json"]);
+      expect(repo.releases.map((release) => release.tag)).toEqual(["v0.1.0", "v0.2.0"]);
+      // One stopped before its archive was on the release gets it the next time.
+      repo.releases[1]!.assets = [];
+      await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
+      expect(repo.releases.map((release) => release.assets.map((asset) => asset.name))).toEqual([["tinter-0.1.0.tar.gz"], ["tinter-0.2.0.tar.gz"]]);
+
+      // Installed from GitHub: the release's archive.
+      await client().run("plugin_add", { source: "Octo/tinter" }, { yes: true });
+      expect((await client().run("tinter_hello", { name: "Bo" })).text).toBe("Hello, Bo!");
+      expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.tinter).toMatchObject({ source: "Octo/tinter", version: "0.2.0" });
+
+      // A repository of the name that isn't this plugin is left alone.
+      writePlugin(path.join(home, "other"), { name: "other", version: "1.0.0", description: "Other", entries: "./entries.mjs" }, "export default [];");
+      fake.repos.set("octo/other", { ...repo, full_name: "Octo/other", html_url: "https://github.com/Octo/other", files: new Map([["README.md", Buffer.from("hi")]]), releases: [] });
+      await expect(client(home).run("plugin_publish", { folder: "other" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict", message: expect.stringContaining("already has a repository named other") } });
+    } finally {
+      delete process.env.OMG_GITHUB_LOGIN;
+      await fake.close();
+    }
   });
 
   test("every plugin that comes with Next checks", async () => {

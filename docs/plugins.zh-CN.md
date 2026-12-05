@@ -132,6 +132,7 @@ const call = (entry, input = {}) =>
 - `omg plugin new <文件夹> [--name] [--page] [--skill]`：搭一个最小的插件。文件夹要不存在或是空的，名字默认是文件夹名。有 `omg-plugin.json`、`entries.mjs`（一个只读的条目，带一个例子）、`README.md`、`.gitignore`；`--page` 加一个用 OhMyGame 组件的项目面板，`--skill` 加一个 Skill。
 - `omg plugin check <文件夹>`：照安装时的规矩查：清单、它写到的文件（条目模块、页面、图标、模板、Skill）、模块导出的条目（名字、命令不重）、`uses` 里的条目这个引擎有没有、`web.build` 是不是它的条目、大小（隐藏文件和 `node_modules` 不算，最多 50 MB）。再跑例子：对不上 schema 的、跑出错的算问题；写的、花钱的不跑；`scope: "project"` 的在当前项目里跑，不在项目里就不跑。有问题时列出全部、退出码非 0。什么都不装。
 - `omg plugin dev <文件夹>`：把文件夹链接进已装的插件（不复制），存一下文件（隐藏文件和 `node_modules` 除外）过一会儿就重新加载：条目、页面、Skill 都跟着文件夹，版本号也跟着清单。开着的页面收到 `plugin.changed` 事件后重新读。和 `add` 一样先显示密钥和主机，带 `--yes` 才链接；同名的已装插件被替换。引擎重启后照样盯着。`omg plugin remove <名字>` 只拆链接，文件夹留着；`omg plugin update` 对它只说「改文件就行」。
+- `omg plugin publish <文件夹> [--repository]`：先照 `check` 查（有问题就停），再用 `omg github login` 登的账号发到公开仓库 `<login>/<名字>`（`--repository` 换个仓库名）：文件（隐藏文件和 `node_modules` 不算）提交到默认分支，上次发过、这次没有的文件删掉（隐藏文件和 LICENSE 留着），加 topic `ohmygame-next-plugin`，发 Release `v<版本>`，附上打好的 `<名字>-<版本>.tar.gz`（顶上一个 `<名字>/` 文件夹）。同一个版本只发一次，要再发就改 `version`；上次停在 Release 建好、包没传上的，再跑一次补上。同名仓库不是这个插件（顶上没有名字相同的 `omg-plugin.json`）就不动。发完 `omg plugin add <login>/<仓库>` 就能装；Next 的插件索引跑起来后以 `<login>/<名字>` 列出。
 
 ## 模板
 

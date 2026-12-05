@@ -27,6 +27,8 @@ import { netFetch } from "../network.ts";
 import { newer } from "../update.ts";
 import { downloadPlugin, indexUrl, keptIndex, MAX_ARCHIVE_BYTES, type MarketPlugin, readIndex } from "./market.ts";
 import { pluginFiles, scaffold } from "./scaffold.ts";
+import { publishPlugin } from "./publish.ts";
+import { GitHubAccount } from "../github/account.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
@@ -690,6 +692,19 @@ export function pluginsModule(): EngineModule {
       return { manifest, problems, examples, entries: entries.map((entry) => entry.descriptor.name), files, bytes };
     };
 
+    /** A plugin's folder, checked: what `checkFolder` found, or an error listing every problem. */
+    const checked = async (given: string, context: CallContext) => {
+      const root = folderOf(given, context.cwd);
+      if (!existsSync(root)) throw new EngineError("not_found", `No folder ${root}`);
+      const found = await checkFolder(root, context);
+      const { manifest, problems, examples, files, bytes } = found;
+      const tried = examples.map((run) => `  ${run.ok === true ? "ok" : run.ok === false ? "failed" : "skipped"}  ${run.entry} ${JSON.stringify(run.input)}${run.text ? `: ${run.text.split("\n")[0]}` : ""}`);
+      const size = `${files.length} file${files.length === 1 ? "" : "s"}, ${bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`}`;
+      if (problems.length)
+        throw new EngineError("invalid_input", [`${manifest.name} ${manifest.version} has ${problems.length} problem${problems.length === 1 ? "" : "s"}:`, ...problems.map((problem) => `- ${problem}`), ...(tried.length ? ["Examples:", ...tried] : [])].join("\n"), { next: `omg plugin check ${given}` });
+      return { ...found, root, tried, size };
+    };
+
     /** Puts a staged plugin in place of any with its name and loads it. */
     const install = async (staged: { root: string; manifest: Manifest; source: string }) => {
       const { manifest } = staged;
@@ -855,17 +870,40 @@ export function pluginsModule(): EngineModule {
         positional: ["folder"],
         input: Type.Object({ folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }) }),
         run: async (input, context) => {
-          const root = folderOf(input.folder, context.cwd);
-          if (!existsSync(root)) throw new EngineError("not_found", `No folder ${root}`);
-          const { manifest, problems, examples, entries, files, bytes } = await checkFolder(root, context);
-          const tried = examples.map((run) => `  ${run.ok === true ? "ok" : run.ok === false ? "failed" : "skipped"}  ${run.entry} ${JSON.stringify(run.input)}${run.text ? `: ${run.text.split("\n")[0]}` : ""}`);
-          const size = `${files.length} file${files.length === 1 ? "" : "s"}, ${bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`}`;
-          if (problems.length)
-            throw new EngineError("invalid_input", [`${manifest.name} ${manifest.version} has ${problems.length} problem${problems.length === 1 ? "" : "s"}:`, ...problems.map((problem) => `- ${problem}`), ...(tried.length ? ["Examples:", ...tried] : [])].join("\n"));
+          const { manifest, examples, entries, files, bytes, tried, size } = await checked(input.folder, context);
           return {
             text: [`${manifest.name} ${manifest.version} is ready: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}, ${manifest.pages?.length ?? 0} page${manifest.pages?.length === 1 ? "" : "s"}, ${size}.`, ...(tried.length ? ["Examples:", ...tried] : ["No entry has examples; add some for check to run."]), `Next: omg plugin dev ${input.folder} to use it as you work on it.`].join("\n"),
             data: { name: manifest.name, version: manifest.version, entries, examples, files: files.length, bytes },
           };
+        },
+      }),
+      defineEntry({
+        name: "plugin_publish",
+        command: ["plugin", "publish"],
+        summary: "Publish a plugin's folder to GitHub from your account, as a release Next's plugin index can list",
+        description:
+          "Checks the folder as omg plugin check does (and stops at any problem), then puts its files (hidden ones and node_modules aside) in the public repository <your GitHub login>/<name> (--repository for another name), adds the ohmygame-next-plugin topic, and makes the release v<version> with the plugin packed as <name>-<version>.tar.gz. omg plugin add <login>/<repository> installs it from there; Next's plugin index, once it runs, lists it as <login>/<name>. A version is published once: raise \"version\" to publish again. A repository of that name that isn't this plugin is left alone. Needs omg github login.",
+        risk: "public",
+        scope: "global",
+        positional: ["folder"],
+        input: Type.Object({
+          folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }),
+          repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: "^(?!\\.\\.?$)[A-Za-z0-9._-]+$", description: "The repository's name; the plugin's by default" })),
+        }),
+        preview: async (input, context) => {
+          const login = GitHubAccount.for(home).view().login;
+          if (!login) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
+          const { manifest, files, size } = await checked(input.folder, context);
+          const repository = `github.com/${login}/${input.repository ?? manifest.name}`;
+          return {
+            text: `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and Next's plugin index lists it as ${login.toLowerCase()}/${manifest.name} once it runs.`,
+            data: { login, repository: `https://${repository}`, id: `${login.toLowerCase()}/${manifest.name}`, name: manifest.name, version: manifest.version, files: files.length },
+          };
+        },
+        run: async (input, context) => {
+          const { root, manifest, files } = await checked(input.folder, context);
+          const published = await GitHubAccount.for(home).session((github) => publishPlugin(github, root, manifest, files, input.repository));
+          return { text: `Published ${manifest.name} ${manifest.version}: ${published.release} (${published.asset}).`, data: published };
         },
       }),
       defineEntry({

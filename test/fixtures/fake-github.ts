@@ -1,5 +1,6 @@
-// GitHub's device sign-in and the parts of its REST API `omg skill publish` uses, in memory, on a local port. Point
-// OMG_GITHUB_API and OMG_GITHUB_LOGIN at `origin`. As OhMyGame's test/fake-github.ts.
+// GitHub's device sign-in and the parts of its REST API `omg skill publish` and `omg plugin publish` use, in memory,
+// on a local port, with release assets that download without signing in, as `omg plugin add owner/repo` reads
+// them. Point OMG_GITHUB_API and OMG_GITHUB_LOGIN at `origin`. As OhMyGame's test/fake-github.ts.
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -13,7 +14,7 @@ export interface FakeRepo {
   html_url: string;
   head?: string;
   files: Map<string, Buffer>;
-  releases: { tag: string; commit?: string }[];
+  releases: { tag: string; commit?: string; assets: { name: string; type: string; bytes: Buffer }[] }[];
 }
 
 /**
@@ -31,7 +32,19 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
   const requests: string[] = [];
   const json = (status: number, data: unknown) => ({ status, data });
 
-  const answer = (method: string, url: URL, body: any, authorization: string | undefined): { status: number; data: unknown } => {
+  const answer = (method: string, url: URL, body: any, authorization: string | undefined, raw: Buffer, type: string): { status: number; data: unknown } => {
+    // Public: a release, and its assets, as anyone downloads them.
+    const download = /^\/download\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+    if (method === "GET" && download) {
+      const asset = repos.get(`${download[1]}/${download[2]}`.toLowerCase())?.releases.find((each) => each.tag === download[3])?.assets.find((each) => each.name === download[4]);
+      return asset ? { status: 200, data: asset.bytes } : json(404, { message: "Not Found" });
+    }
+    const latest = /^\/repos\/([^/]+)\/([^/]+)\/releases\/(?:latest|tags\/(.+))$/.exec(url.pathname);
+    if (method === "GET" && latest && !authorization) {
+      const repo = repos.get(`${latest[1]}/${latest[2]}`.toLowerCase());
+      const at = repo && !repo.private ? (latest[3] ? repo.releases.findIndex((each) => each.tag === decodeURIComponent(latest[3]!)) : repo.releases.length - 1) : -1;
+      return repo && at >= 0 ? json(200, release(repo, at)) : json(404, { message: "Not Found" });
+    }
     if (url.pathname === "/login/device/code") return json(200, { device_code: "device", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in: 900, interval });
     if (url.pathname === "/login/oauth/access_token") return json(200, (answers.length > 1 ? answers.shift() : answers[0]) ?? { error: "expired_token" });
     if (authorization !== `Bearer ${token}`) return json(401, { message: "Bad credentials" });
@@ -42,6 +55,15 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       if (repos.has(key)) return json(422, { message: "Repository creation failed.", errors: [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }] });
       repos.set(key, { full_name: `${login}/${body.name}`, default_branch: "main", topics: [], fork: false, private: body.private, html_url: `https://github.com/${login}/${body.name}`, files: new Map(), releases: [] });
       return json(201, view(repos.get(key)!));
+    }
+    const uploading = /^\/uploads\/repos\/([^/]+)\/([^/]+)\/releases\/(\d+)\/assets$/.exec(url.pathname);
+    if (method === "POST" && uploading) {
+      const target = repos.get(`${uploading[1]}/${uploading[2]}`.toLowerCase())?.releases[Number(uploading[3])];
+      const name = url.searchParams.get("name");
+      if (!target || !name) return json(404, { message: "Not Found" });
+      if (target.assets.some((asset) => asset.name === name)) return json(422, { message: "Validation Failed", errors: [{ resource: "ReleaseAsset", code: "already_exists", field: "name" }] });
+      target.assets.push({ name, type, bytes: raw });
+      return json(201, { name, size: raw.length, content_type: type });
     }
     const [, owner, name, ...rest] = url.pathname.split("/").slice(1);
     const repo = repos.get(`${owner}/${name}`.toLowerCase());
@@ -100,6 +122,10 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       repo.head = body.sha;
       return json(200, {});
     }
+    if (method === "GET" && part.startsWith("releases/tags/")) {
+      const at = repo.releases.findIndex((each) => each.tag === decodeURIComponent(part.slice("releases/tags/".length)));
+      return at >= 0 ? json(200, release(repo, at)) : json(404, { message: "Not Found" });
+    }
     if (method === "GET" && part === "releases/latest") return repo.releases.length ? json(200, release(repo, repo.releases.length - 1)) : json(404, { message: "Not Found" });
     if (method === "PUT" && part === "topics") {
       repo.topics = body.names;
@@ -107,7 +133,7 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     }
     if (method === "POST" && part === "releases") {
       if (repo.releases.some((each) => each.tag === body.tag_name)) return json(422, { message: "Validation Failed", errors: [{ resource: "Release", code: "already_exists", field: "tag_name" }] });
-      repo.releases.push({ tag: body.tag_name, commit: body.target_commitish });
+      repo.releases.push({ tag: body.tag_name, commit: body.target_commitish, assets: [] });
       return json(201, release(repo, repo.releases.length - 1));
     }
     return json(500, { message: `Unexpected request: ${route}` });
@@ -122,17 +148,26 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     objects.set(commit, tree);
     return commit;
   }
-  const release = (repo: FakeRepo, id: number) => ({ tag_name: repo.releases[id]!.tag, html_url: `${repo.html_url}/releases/tag/${repo.releases[id]!.tag}` });
+  const release = (repo: FakeRepo, id: number) => ({
+    id,
+    tag_name: repo.releases[id]!.tag,
+    html_url: `${repo.html_url}/releases/tag/${repo.releases[id]!.tag}`,
+    upload_url: `${origin}/uploads/repos/${repo.full_name}/releases/${id}/assets{?name,label}`,
+    assets: repo.releases[id]!.assets.map((asset) => ({ name: asset.name, size: asset.bytes.length, browser_download_url: `${origin}/download/${repo.full_name}/${repo.releases[id]!.tag}/${encodeURIComponent(asset.name)}` })),
+  });
 
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       const url = new URL(request.url!, "http://github.test");
-      const text = Buffer.concat(chunks).toString("utf8");
-      const body = request.headers["content-type"]?.startsWith("application/json") && text ? JSON.parse(text) : Object.fromEntries(new URLSearchParams(text));
+      const raw = Buffer.concat(chunks);
+      const type = request.headers["content-type"] ?? "";
+      const text = raw.toString("utf8");
+      const body = type.startsWith("application/json") && text ? JSON.parse(text) : type.startsWith("application/x-www-form-urlencoded") || !type ? Object.fromEntries(new URLSearchParams(text)) : {};
       requests.push(`${request.method} ${url.pathname}`);
-      const { status, data } = answer(request.method!, url, body, request.headers.authorization);
+      const { status, data } = answer(request.method!, url, body, request.headers.authorization, raw, type);
+      if (Buffer.isBuffer(data)) return void response.writeHead(status, { "content-type": "application/octet-stream" }).end(data);
       response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
     });
   });

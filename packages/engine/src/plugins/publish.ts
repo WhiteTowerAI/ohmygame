@@ -1,0 +1,107 @@
+// Publishing a plugin from its folder (`omg plugin publish`), as OhMyGame's Plugin Builder "Publish to GitHub": from
+// the person's GitHub account (github/account.ts), to the public repository `<login>/<name>` with the plugin's files
+// at the top, the topic Next's plugin index searches for, and a release `v<version>` carrying the plugin packed as
+// `<name>-<version>.tar.gz`, which `omg plugin add <login>/<repository>` and the index's mirror take. A version is
+// published once; a repository of that name that isn't this plugin is left alone. All through GitHub's REST API.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { cp, mkdir } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { EngineError } from "../errors.ts";
+import type { GitHubApi } from "../github/account.ts";
+import { alreadyExists, commitFiles, type RepositoryFile } from "../github/commit.ts";
+import { type Manifest, MANIFEST } from "./manifest.ts";
+import { TOPIC } from "./market.ts";
+
+export interface PublishedPlugin {
+  /** What Next's plugin index calls it: `<login>/<name>`. */
+  id: string;
+  repository: string;
+  tag: string;
+  release: string;
+  /** The packed plugin on the release. */
+  asset: string;
+}
+
+/** Packs `files` of the plugin at `root` as `<name>/…` in a .tar.gz, as installing unpacks it. */
+export async function packPlugin(root: string, name: string, files: readonly string[]): Promise<Buffer> {
+  const work = mkdtempSync(path.join(os.tmpdir(), "omg-plugin-pack-"));
+  try {
+    for (const file of files) {
+      await mkdir(path.dirname(path.join(work, name, file)), { recursive: true });
+      await cp(path.join(root, file), path.join(work, name, file));
+    }
+    const archive = path.join(work, "plugin.tar.gz");
+    const packed = spawnSync("tar", ["-czf", archive, "-C", work, name], { encoding: "utf8" });
+    if (packed.status !== 0) throw new EngineError("failed", `Packing the plugin failed: ${packed.stderr.trim()}`);
+    return readFileSync(archive);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Publishes the plugin at `root` (checked: `files` are what it is made of) to `<login>/<repository>`. Refuses a
+ * version that is already released there, before changing anything.
+ */
+export async function publishPlugin(github: GitHubApi, root: string, manifest: Manifest, files: readonly string[], repository = manifest.name, wait?: (ms: number) => Promise<unknown>): Promise<PublishedPlugin> {
+  const login = String((await github.ok("GET", "/user")).login);
+  const id = `${login.toLowerCase()}/${manifest.name}`;
+  const tag = `v${manifest.version}`;
+  const taken = () => new EngineError("conflict", `Your GitHub account already has a repository named ${repository} that isn't the plugin ${manifest.name}. Pick another (--repository), or rename it on GitHub.`);
+
+  const repo = `/repos/${login}/${repository}`;
+  let found = await github.request("GET", repo);
+  const created = found.status === 404;
+  if (created) {
+    found = await github.request("POST", "/user/repos", { name: repository, description: manifest.description.slice(0, 350), private: false });
+    if (found.status === 422 && alreadyExists(found.data)) throw taken();
+  }
+  const view = created ? github.check("POST", "/user/repos", found) : github.check("GET", repo, found);
+  if (view.fork || view.private || String(view.full_name).toLowerCase() !== `${login}/${repository}`.toLowerCase()) throw taken();
+  const branch = String(view.default_branch);
+  const topics: string[] = Array.isArray(view.topics) ? view.topics : [];
+  const head = await github.request("GET", `${repo}/git/ref/heads/${branch}`);
+  let parent: string | undefined;
+  if (head.status === 200) {
+    parent = String(head.data.object.sha);
+    // The repository is this plugin's when its manifest at the top names it.
+    const top = await github.request("GET", `${repo}/contents/${MANIFEST}?ref=${parent}`);
+    if (top.status !== 404) github.check("GET", `${repo}/contents/${MANIFEST}`, top);
+    if (manifestName(top.data?.content) !== manifest.name) throw taken();
+  } else if (head.status !== 404 && head.status !== 409) github.check("GET", `${repo}/git/ref/heads/${branch}`, head);
+  const asset = `${manifest.name}-${manifest.version}.tar.gz`;
+  const attach = async (release: any) => {
+    const upload = `${String(release.upload_url).replace(/\{.*\}$/, "")}?name=${encodeURIComponent(asset)}`;
+    await github.upload(upload, await packPlugin(root, manifest.name, files), "application/gzip");
+    return { id, repository: String(view.html_url), tag, release: String(release.html_url), asset };
+  };
+  const released = await github.request("GET", `${repo}/git/ref/tags/${encodeURIComponent(tag)}`);
+  if (released.status === 200) {
+    // A publish stopped after making the release gets its archive now.
+    const stopped = await github.request("GET", `${repo}/releases/tags/${encodeURIComponent(tag)}`);
+    if (stopped.status === 200 && !(stopped.data.assets ?? []).some((each: { name?: string }) => each.name === asset)) return attach(stopped.data);
+    throw new EngineError("conflict", `${manifest.name} ${manifest.version} is already published (${view.html_url}/releases/tag/${tag}). Raise "version" in ${MANIFEST} to publish again.`);
+  }
+  if (released.status !== 404) github.check("GET", `${repo}/git/ref/tags/${tag}`, released);
+  if (!topics.includes(TOPIC)) await github.ok("PUT", `${repo}/topics`, { names: [...topics, TOPIC] });
+
+  const committed: RepositoryFile[] = files.map((file) => ({ path: file, bytes: readFileSync(path.join(root, file)), mode: statSync(path.join(root, file)).mode & 0o111 ? "100755" : "100644" }));
+  // What was published before and isn't now goes; hidden files (a workflow) and a license added on GitHub stay.
+  const ours = (file: string) => !file.split("/").some((part) => part.startsWith(".")) && !/^(?:LICEN[CS]E|COPYING)(?:\.[^/]*)?$/i.test(file);
+  // The manifest goes first, so a publish stopped after it finds the repository the plugin's.
+  const first = committed.find((file) => file.path === MANIFEST)!;
+  const commit = await commitFiles(github, repo, branch, parent, committed, `${manifest.name} ${manifest.version}`, ours, first, wait);
+  const release = await github.ok("POST", `${repo}/releases`, { tag_name: tag, target_commitish: commit, name: `${manifest.displayName ?? manifest.name} ${manifest.version}`, body: manifest.description });
+  return attach(release);
+}
+
+function manifestName(content: unknown): string | undefined {
+  try {
+    const name = (JSON.parse(Buffer.from(String(content), "base64").toString("utf8")) as { name?: unknown }).name;
+    return typeof name === "string" ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}

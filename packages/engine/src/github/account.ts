@@ -38,6 +38,8 @@ export interface GitHubApi {
   /** Throws unless `answer` is a success; returns its data. */
   check(method: string, url: string, answer: { status: number; data: any }): any;
   ok(method: string, url: string, body?: unknown): Promise<any>;
+  /** Uploads a release's asset: `url` is the release's `upload_url` with `{?name,label}` filled in. */
+  upload(url: string, bytes: Buffer, type: string): Promise<any>;
 }
 
 /** A token GitHub no longer takes. */
@@ -206,7 +208,17 @@ function client(token: string): GitHubApi {
     if (status >= 300) throw new EngineError(status === 403 || status === 422 ? "conflict" : "unavailable", `GitHub refused ${method} ${url.replace(/\?.*$/, "")}: ${data?.message ?? `HTTP ${status}`}`);
     return data;
   };
-  return { request, check, ok: async (method, url, body) => check(method, url, await request(method, url, body)) };
+  const upload = async (url: string, bytes: Buffer, type: string) => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", authorization: `Bearer ${token}`, "content-type": type },
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(5 * 60_000),
+    }).catch(unreachable);
+    if (response.status === 401) throw new SignedOut("auth_required", "Your GitHub sign-in has expired or was revoked. Sign in to GitHub again.", { next: "omg github login" });
+    return check("POST", new URL(url).pathname, { status: response.status, data: await response.json().catch(() => undefined) });
+  };
+  return { request, check, ok: async (method, url, body) => check(method, url, await request(method, url, body)), upload };
 }
 
 function unreachable(cause: unknown): never {
