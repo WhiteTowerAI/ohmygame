@@ -932,6 +932,16 @@ try {
   if ((await slimeCard.locator("a.community-card-open").getAttribute("href")) !== "https://ohmygame.example/g/game-41" || (await slimeCard.locator("a.community-card-open").getAttribute("target")) !== "_blank") throw new Error("A card doesn't open the game's page in a new tab");
   await page.waitForFunction("[...document.querySelectorAll('.community-card img.community-card-cover')].filter((image) => image.complete && image.naturalWidth > 0).length === 2");
   await page.locator(".community-card:has-text('Tiny Dungeon') .community-card-cover.is-empty").waitFor();
+  // OhMyGame's filters: a sort, the time, and a search over games and makers.
+  await page.click(".community-filters button:has-text('Most viewed')");
+  const titles = () => page.locator(".community-card-title").allTextContents();
+  if ((await titles()).slice(0, 3).join() !== "Slime Hop,Meteor Run,Tiny Dungeon") throw new Error(`Most viewed isn't by views: ${await titles()}`);
+  await page.fill(".community-filters input[type=search]", "kim");
+  await page.waitForFunction("document.querySelectorAll('.community-card').length === 1");
+  await page.fill(".community-filters input[type=search]", "nothing like it");
+  await page.click(".community-state button:has-text('Clear filters')");
+  await page.locator(".community-card:has-text('Slime Hop')").waitFor();
+  await page.click(".community-filters button:has-text('Latest listed')");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);
@@ -942,7 +952,7 @@ try {
   await page.screenshot({ path: path.join(out, "community-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(new URL("/settings/agents", page.url()).href);
-  step("Community: the community's games with covers, makers, views and likes; a card opens the game's page (dark, light, phone)");
+  step("Community: the community's games with covers, makers, views and likes, sorted and searched as OhMyGame's; a card opens the game's page (dark, light, phone)");
 
   // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
   const codexRow = page.locator(".settings-body .settings-row:has-text('Codex')");

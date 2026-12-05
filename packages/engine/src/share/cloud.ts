@@ -46,6 +46,8 @@ export interface CommunityGame {
   pageUrl?: string;
   coverUrl?: string;
   publishedAt: string;
+  /** When it first went on the community; a new version keeps it. */
+  firstListedAt?: string;
   author: { id: string; displayName: string; avatarUrl?: string };
   stats?: { viewCount: number; likeCount: number };
 }

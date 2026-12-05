@@ -104,6 +104,8 @@ describe("before the engine runs", () => {
       // The community, which anyone can look at.
       cloud.others.push({ id: "game-42", title: "Slime Hop", author: "Sam", views: 12, likes: 3 });
       expect(await runAsync({ home: other, env }, ["community", "--limit", "5"])).toMatchObject({ code: 0, stdout: "Slime Hop  by Sam  12 views, 3 likes  https://ohmygame.example/g/game-42" });
+      // What the page filters and searches by.
+      expect(JSON.parse((await runAsync({ home: other, env }, ["community", "--json"])).stdout).result.data.games[0]).toMatchObject({ firstListedAt: "2026-11-01T00:00:00.000Z", description: "Slime Hop, a game by Sam" });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();

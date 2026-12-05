@@ -354,6 +354,9 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
             ...(game.author?.avatarUrl ? { avatarUrl: game.author.avatarUrl } : {}),
             ...(game.stats ? { views: game.stats.viewCount, likes: game.stats.likeCount } : {}),
             publishedAt: game.publishedAt,
+            // The page filters by when a game was first listed and finds it by its description, as OhMyGame's does.
+            ...(game.firstListedAt ? { firstListedAt: game.firstListedAt } : {}),
+            ...(game.description ? { description: game.description } : {}),
           }));
           const text = games.length
             ? games.map((game) => `${game.title}  by ${game.author}${game.views === undefined ? "" : `  ${game.views} views, ${game.likes} likes`}  ${game.url}`).join("\n")

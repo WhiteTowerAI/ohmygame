@@ -2021,6 +2021,30 @@
   }
 }
 
+/*  game-icon.css  */
+
+.game-icon {
+  --game-icon-hue: var(--color-text-secondary);
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  border-radius: 28%;
+  background: color-mix(in srgb, var(--game-icon-hue) 16%, transparent);
+  color: var(--game-icon-hue);
+}
+
+.game-icon > span {
+  /* Small tiles keep the icon legible. */
+  width: max(50%, 12px);
+  height: max(50%, 12px);
+  background: currentColor;
+  mask: center / contain no-repeat;
+}
+
+.game-icon.is-neutral {
+  background: var(--color-hover);
+}
+
 /*  settings.css  */
 
 .settings-nav {
@@ -2581,9 +2605,69 @@
   font-size: var(--text-md);
 }
 
+.community-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.community-filters-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.community-filters-end > * {
+  flex: none;
+}
+
+.community-filters .ui-input {
+  width: 200px;
+}
+
 .community-state {
   display: flex;
   min-height: min(420px, 60vh);
+}
+
+.community-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.community-section > h2,
+.community-section-head > h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+}
+
+.community-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.community-section-head > .community-filters {
+  flex: 1;
+  min-width: 0;
+}
+
+.community-list {
+  padding-top: calc(var(--space-6) + var(--space-2));
+}
+
+.community-section-head.is-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 calc(var(--space-2) * -1);
+  padding: var(--space-2);
+  background: var(--color-surface);
 }
 
 .community-grid {
@@ -2753,6 +2837,15 @@
 @container community (max-width: 520px) {
   .community-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .community-filters-end {
+    width: 100%;
+  }
+
+  .community-filters-end .ui-input {
+    flex: 1;
+    min-width: 0;
   }
 }
 

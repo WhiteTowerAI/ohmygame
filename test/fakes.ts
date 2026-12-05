@@ -108,12 +108,13 @@ export async function fakeCloud(): Promise<FakeCloud> {
       const others = fake.others.map((game, index) => ({
         id: game.id,
         title: game.title,
-        description: "",
+        description: `${game.title}, a game by ${game.author}`,
         deploymentId: "deployment-1",
         playUrl: `${fake.url}/play/${game.id}/`,
         pageUrl: `https://ohmygame.example/g/${game.id}`,
         ...(game.cover ? { coverUrl: `${fake.url}/covers/${game.id}.png` } : {}),
         publishedAt: new Date(Date.UTC(2026, 11, 1) - index * 86_400_000).toISOString(),
+        firstListedAt: new Date(Date.UTC(2026, 10, 1) - index * 86_400_000).toISOString(),
         author: { id: `author-${index}`, displayName: game.author },
         ...(url.searchParams.get("metrics") === "true" ? { stats: { viewCount: game.views, likeCount: game.likes } } : {}),
       }));
