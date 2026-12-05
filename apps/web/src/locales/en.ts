@@ -426,6 +426,14 @@ export default {
     codeWarning: "Its code runs on this computer. Add plugins you trust.",
     noCode: "It has no code.",
   },
+  floatingChat: {
+    label: "Agent",
+    grip: "Drag to move, double-click to put back",
+    expand: "Open in the chat panel",
+    fold: "Fold",
+    ask: "Ask the agent",
+    working: "Working…",
+  },
   panels: {
     chat: "Chat",
     game: "Game",

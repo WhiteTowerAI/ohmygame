@@ -32,6 +32,7 @@ const SOURCES = [
   "project-card.css",
   "project-frame.css",
   "panel-layout.css",
+  "floating-chat.css",
   "model-selector.css",
   "plugins.css",
   "discover-dialog.css",

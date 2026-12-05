@@ -168,6 +168,27 @@ try {
   await page.locator(".dock-area-center .dock-tab:has-text('Game')").waitFor();
   if (await page.locator(".dock-area-right").isVisible()) throw new Error("The right area stayed after the default came back");
   step("The Game tab drags to the right side without reloading the game; the project keeps it; the tab's menu restores the default");
+  // The game maximized: the chat floats over it, as OhMyGame's command bar, with the same composer; a message sent
+  // there shows above it; it folds to a pill and opens back into the chat panel.
+  await page.click(".dock-area-center button[aria-label=Maximize]");
+  await page.locator(".dock-area-left").waitFor({ state: "hidden" });
+  await page.fill(".floating-chat textarea[aria-label=Message]", "hello from the bar");
+  await page.press(".floating-chat textarea[aria-label=Message]", "Enter");
+  await page.locator(".floating-chat-thread :text('You said: hello from the bar')").waitFor();
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `floating-chat-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.fill(".floating-chat textarea[aria-label=Message]", "half written");
+  await page.click(".floating-chat button[aria-label=Fold]");
+  await page.click(".floating-chat-pill");
+  await page.click(".floating-chat button[aria-label='Open in the chat panel']");
+  await page.locator(".floating-chat").waitFor({ state: "detached" });
+  if ((await page.inputValue(".dock-area-left textarea[aria-label=Message]")) !== "half written") throw new Error("The chat panel's composer lost what was typed in the bar");
+  await page.fill(".dock-area-left textarea[aria-label=Message]", "");
+  step("Maximizing the game floats the chat over it: a message sent there shows above it, it folds, and opens back into the chat panel with what was typed");
 
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });

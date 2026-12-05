@@ -3,6 +3,7 @@
 // the game, the canvas and whatever else is open in the middle until moved. On a phone the panels share one area,
 // the game first.
 import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -38,7 +39,8 @@ import { useProjectMenu } from "./project-menu.tsx";
 import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, Tooltip, useToast } from "../ui/index.ts";
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
-import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
+import { ChatActions, ChatInput, ChatPane, chatTitle, useChat } from "./chat.tsx";
+import { FloatingChat } from "./floating-chat.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { Markdown } from "../markdown.tsx";
@@ -272,8 +274,13 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       .catch(() => setPluginPanels([]));
   }, [client]);
 
+  // The question waiting for an answer and the composer: in the chat panel, or in the floating bar over the area in
+  // front while the chat panel is out of sight (not on a phone, where the chat is a tab like the rest).
+  const [chatInput] = useState(() => Object.assign(document.createElement("div"), { className: "chat-input" }));
+  const floating = !narrow && chat.chats !== undefined && (chat.ready.length > 0 || chat.chats.length > 0) && !visiblePanels(layout, maximized).includes("chat");
+
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
-    chat: () => <ChatPane state={chat} placeholder={kind && kindPlaceholder(kind)} start={kind && kindStart(kind)} focus={canvasShown ? canvasFocus : undefined} onOpenFile={openFile} />,
+    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={kind && kindStart(kind)} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
         {tuning && tunable && (
@@ -411,7 +418,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           phone={narrow}
           phoneActive={phoneActive}
           onPhoneSelect={setPhoneActive}
+          overlay={floating ? <FloatingChat key={chat.current} state={chat} input={chatInput} onExpand={() => show("chat")} onOpenFile={openFile} /> : undefined}
         />
+        {createPortal(<ChatInput state={chat} placeholder={kind && kindPlaceholder(kind)} focus={canvasShown ? canvasFocus : undefined} />, chatInput)}
       </div>
     </div>
   );

@@ -427,6 +427,14 @@ const zhCN: typeof en = {
     codeWarning: "它的代码会在这台电脑上运行。只添加你信任的插件。",
     noCode: "它没有代码。",
   },
+  floatingChat: {
+    label: "Agent",
+    grip: "拖动移动，双击放回原处",
+    expand: "在对话面板中打开",
+    fold: "收起",
+    ask: "让 agent 做点什么",
+    working: "正在处理…",
+  },
   panels: {
     chat: "对话",
     game: "游戏",

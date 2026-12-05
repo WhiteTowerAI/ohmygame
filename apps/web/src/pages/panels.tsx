@@ -170,7 +170,7 @@ export function saveLayout(project: string, layout: Layout): void {
 
 type MovingParent = Element & { moveBefore?: (node: Node, child: Node | null) => void };
 
-function place(parent: Element, node: Element): void {
+export function place(parent: Element, node: Element): void {
   if (node.parentNode === parent) return;
   const { moveBefore } = parent as MovingParent;
   if (moveBefore && node.isConnected && parent.isConnected) {
@@ -227,6 +227,7 @@ export function Dock({
   phone,
   phoneActive,
   onPhoneSelect,
+  overlay,
 }: {
   layout: Layout;
   /** Every panel there is; ids in the layout without one are skipped. */
@@ -240,6 +241,8 @@ export function Dock({
   phone: boolean;
   phoneActive: PanelId;
   onPhoneSelect: (id: PanelId) => void;
+  /** Floats over the area in front (the maximized one, else the middle), as the chat's bar. */
+  overlay?: ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const parking = useParking();
@@ -411,13 +414,14 @@ export function Dock({
             </IconButton>
           ) : null}
         </div>
-        <div className="dock-body" onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
+        <div className={`dock-body${overlay && area === (max ?? "center") ? " has-float" : ""}`} onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
           {ids.map((id) => (
             <div key={id} role="tabpanel" aria-label={byId.get(id)!.title} className="dock-panel" hidden={id !== active}>
               {mounted.current.has(id) ? <PanelMount node={nodeOf(id)} parking={parking} /> : null}
             </div>
           ))}
           {ids.length ? null : <Empty title={t("panels.empty")} />}
+          {!phone && area === (max ?? "center") ? overlay : null}
         </div>
         {area === "center" || phone || max ? null : (
           <div

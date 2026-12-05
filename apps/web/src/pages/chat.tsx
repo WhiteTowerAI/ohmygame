@@ -14,6 +14,7 @@ import { CopyCommand } from "./parts.tsx";
 import { Button, DropdownMenu, Empty, IconButton, Kbd, type MenuEntry } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { boardName } from "./canvas-boards.tsx";
+import { place } from "./panels.tsx";
 
 interface Agent {
   name: string;
@@ -275,18 +276,78 @@ export function ChatActions({ state }: { state: ChatState }) {
 }
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
-/** `placeholder`: the box's words in a project just made from Home, which also puts the cursor there; `start`: what the empty chat says. */
-export function ChatPane({ state, placeholder, start, focus, onOpenFile }: { state: ChatState; placeholder?: string; start?: string; focus?: CanvasFocus; onOpenFile?: (file: string) => void }) {
-  const { chats, agents, items, status, failed, agentTitle } = state;
-  const busy = status === "working" || status === "waiting";
+/**
+ * `input` holds the question and the composer (ChatInput), rendered elsewhere so they keep what is typed as they
+ * move between this panel and the floating bar; `floating` says they are in the bar now.
+ */
+export function ChatPane({ state, input, floating, start, onOpenFile }: { state: ChatState; input: HTMLElement; floating: boolean; start?: string; onOpenFile?: (file: string) => void }) {
+  const { chats, agents, items, failed } = state;
   const body = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   useLayoutEffect(() => {
     if (following.current && body.current) body.current.scrollTop = body.current.scrollHeight;
   });
-  const groups = useMemo(() => group(items.filter((item) => item.kind !== "confirm" || item.answer)), [items]);
-  const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
 
+  if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
+  if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
+  return (
+    <section className="agent-pane" aria-label={t("panels.chat")}>
+      <div
+        ref={body}
+        className="agent-body scroll-on-hover"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+        }}
+      >
+        <div className="timeline" aria-live="polite">
+          {!items.length ? (
+            <div className="chat-start">
+              <Empty fill title={t("chat.startTitle")} description={start ?? t("chat.start.other")} />
+            </div>
+          ) : (
+            <Thread state={state} onOpenFile={onOpenFile} />
+          )}
+          {failed && <Event icon={DangerCircle} error text={failed} />}
+        </div>
+        <div
+          className="dock-mount"
+          ref={(slot) => {
+            if (slot && !floating) place(slot, input);
+          }}
+        />
+      </div>
+    </section>
+  );
+}
+
+/** The question waiting for an answer and the composer, which the chat panel and the floating bar take turns to hold. */
+export function ChatInput({ state, placeholder, focus }: { state: ChatState; placeholder?: string; focus?: CanvasFocus }) {
+  const { items, status, agentTitle } = state;
+  const busy = status === "working" || status === "waiting";
+  const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
+  return (
+    <>
+      {waiting && <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} />}
+      <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} />
+    </>
+  );
+}
+
+/** The chat's turns, from turn `since` on. */
+function chatTurns(items: ChatItem[]) {
+  return turnsOf(group(items.filter((item) => item.kind !== "confirm" || item.answer)));
+}
+
+/** How many turns the chat has. */
+export const turnCount = (state: ChatState) => chatTurns(state.items).length;
+
+/** The chat's turns from `since` on, as the chat panel and the floating bar show them. */
+export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatState; since?: number; onOpenFile?: (file: string) => void }) {
+  const { items, status } = state;
+  const busy = status === "working" || status === "waiting";
+  const turns = useMemo(() => chatTurns(items), [items]);
+  const waiting = items.some((item) => item.kind === "confirm" && !item.answer);
   const userMessage = (item: ChatItem & { kind: "user" }) => (
     <div key={item.id} className="user-input">
       {item.images?.length ? (
@@ -326,27 +387,11 @@ export function ChatPane({ state, placeholder, start, focus, onOpenFile }: { sta
       </p>
     ) : null;
 
-  if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
-  if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
   return (
-    <section className="agent-pane" aria-label={t("panels.chat")}>
-      <div
-        ref={body}
-        className="agent-body scroll-on-hover"
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
-        }}
-      >
-        <div className="timeline" aria-live="polite">
-          {!items.length ? (
-            <div className="chat-start">
-              <Empty fill title={t("chat.startTitle")} description={start ?? t("chat.start.other")} />
-            </div>
-          ) : (
-            turnsOf(groups).map((turn, index, turns) => {
-              const last = index === turns.length - 1;
-              const key = turn.user?.id ?? `turn-${index}`;
+    <>
+      {turns.slice(from).map((turn, index) => {
+              const last = from + index === turns.length - 1;
+              const key = turn.user?.id ?? `turn-${from + index}`;
               const since = turn.user?.at ?? firstAt(turn.entries[0]);
               // The turn running: what it does so far, under how long it has worked.
               if (last && busy)
@@ -384,16 +429,8 @@ export function ChatPane({ state, placeholder, start, focus, onOpenFile }: { sta
                   {final.length > 0 ? <FinalResponse items={final as (ChatItem & { kind: "agent" })[]} root={state.root} onFile={onOpenFile}>{footer.map(entry)}</FinalResponse> : footer.map(entry)}
                 </article>
               );
-            })
-          )}
-          {failed && <Event icon={DangerCircle} error text={failed} />}
-        </div>
-        <div className="chat-input">
-          {waiting && <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} />}
-          <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} />
-        </div>
-      </div>
-    </section>
+            })}
+    </>
   );
 }
 
