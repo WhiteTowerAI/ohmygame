@@ -517,7 +517,8 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 还在等维护者自用；记录一来就排到最前。旧版的多人：Agent 调 `multiplayer_setup`（内置玩法 gomoku、stones、arena、roam，或游戏自己的 `server/rules.ts`，或 owner），应用起一个本机的 Colyseus 服务（端口 43139），往游戏里写 SDK、`public/manifest.json`、`multiplayer.json`；分享后房间在云端。旧版的房间服务 `@ohmygame/server`、玩法 `@ohmygame/games` 是仓库里的私有包，不在 npm 上；SDK `@ohmygame/game-sdk` 在 npm 上但版本旧。只读旧版，不改它。
 
-- [ ] **1. 定怎么搬**：读旧版 `docs/multiplayer.md`、`packages/server`、`packages/games`、`packages/game-sdk` 的多人部分、`src/daemon/local-multiplayer.ts`、`multiplayer-workspace.ts`，和云端怎么起房间（`~/Git/ohmygame-cloud`，只读）。写 `docs/research/multiplayer.zh-CN.md`：哪些照搬（协议必须和云端一致）、哪些重做（Next 没有守护进程的地方由引擎管）、搬进来的代码放哪（`packages/` 下，注明来源和许可）、要哪些依赖。不写代码。
+- [x] **1. 定怎么搬**：读旧版 `docs/multiplayer.md`、`packages/server`、`packages/games`、`packages/game-sdk` 的多人部分、`src/daemon/local-multiplayer.ts`、`multiplayer-workspace.ts`，和云端怎么起房间（`~/Git/ohmygame-cloud`，只读）。写 `docs/research/multiplayer.zh-CN.md`：哪些照搬（协议必须和云端一致）、哪些重做（Next 没有守护进程的地方由引擎管）、搬进来的代码放哪（`packages/` 下，注明来源和许可）、要哪些依赖。不写代码。
+  - 完成：[`docs/research/multiplayer.zh-CN.md`](research/multiplayer.zh-CN.md)。决定：游戏服务照搬旧版 `packages/server`、`packages/games` 的代码（分享后的房间在 `games.ohmygame.ai`，就是这份代码，本机要一模一样），由脚本从固定提交复制到 `packages/game-server/`，不手改，不要 Postgres 和独立命令行；接线在引擎里重做：服务跟着引擎，预览服务器把 `/__ohmygame/game-service/` 转发过去（不用回头改 `serverUrl`，手机也连得上），规则检查用 Node 24 直接读 TS 不带 esbuild，分享前的存档、排行榜、登录也走本机服务。SDK 0.0.1 之后服务端协议没变。要先验证：Colyseus 在 Bun 打包里能不能跑、SDK 认不认相对地址。
 - [ ] **2. 本机服务**：引擎起本机的房间服务（只听 127.0.0.1，引擎停了它也停；预览、试玩前确保在），加本机的账号、存档、排行榜，让分享前的 SDK 调用也有地方去。engine 测试、cli 测试覆盖。
 - [ ] **3. `omg multiplayer setup`**：照旧版写进游戏的文件（SDK、`manifest.json`、`multiplayer.json`、说明），内置玩法和游戏自己的规则（加载检查规则文件）；`omg sdk setup` 和它的关系理清。Skill 和模板里告诉 Agent 什么时候用。engine 测试、cli 测试覆盖。
 - [ ] **4. 多人试玩**：`omg play --players N` 开 N 个页面进同一个房间，截图和日志按玩家分开，Agent 能看到两边是不是同步。cli 测试覆盖。
