@@ -128,6 +128,54 @@ describe("before the engine runs", () => {
     }
   }, 60_000);
 
+  test("omg claude and omg codex run the agent on OhMyGame's models through the engine's gateway", async () => {
+    const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-agents-")));
+    const cloud = await fakeCloud();
+    try {
+      const out = path.join(other, "agent.json");
+      const fake = path.join(other, "fake-agent");
+      writeFileSync(fake, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-terminal-agent.ts"))} "$@"\n`, { mode: 0o755 });
+      const env = { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key", OMG_CLAUDE: fake, OMG_CODEX: fake, FAKE_AGENT_OUT: out, ANTHROPIC_API_KEY: "sk-ant-mine" };
+      // Signed out: it says so, and runs nothing.
+      const signedOut = await runAsync({ home: other, env }, ["claude"]);
+      expect(signedOut.code).not.toBe(0);
+      expect(signedOut.stderr).toContain("Using OhMyGame's models needs you signed in to OhMyGame.");
+      expect(signedOut.stderr).toContain("omg login");
+      expect(existsSync(out)).toBe(false);
+
+      run({ home: other }, ["stop", "--no-start"]);
+      const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
+      writeFileSync(path.join(other, "account.json"), JSON.stringify(account), { mode: 0o600 });
+      const endpoint = () => JSON.parse(readFileSync(path.join(other, "run/endpoint.json"), "utf8")) as { url: string; token: string };
+      // Claude Code: the gateway, the engine's token and the first Claude model in its environment, not its own key;
+      // its arguments go through as they are, and its exit code comes back.
+      const claude = await runAsync({ home: other, env }, ["claude", "-p", "--help"]);
+      expect(claude).toMatchObject({ code: 3, stdout: expect.stringContaining('200 {"id":"msg-1"'), stderr: "Claude Code on OhMyGame's claude-sonnet-4-5, paid from your OhMyGame account." });
+      const { url, token } = endpoint();
+      expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({
+        args: ["-p", "--help"],
+        env: { ANTHROPIC_BASE_URL: `${url}/gateway`, ANTHROPIC_AUTH_TOKEN: token, ANTHROPIC_MODEL: "claude-sonnet-4-5", ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-sonnet-4-5", ANTHROPIC_SMALL_FAST_MODEL: "claude-sonnet-4-5" },
+      });
+      // Codex: a provider for this run only, before its own arguments; the key in the environment.
+      expect(await runAsync({ home: other, env }, ["codex", "--model", "ohmygame/gpt-5.1", "exec", "hi"])).toMatchObject({ code: 3, stdout: expect.stringContaining('200 {"id":"resp-1"') });
+      expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({
+        args: ["-c", `model_providers.ohmygame={ name = "OhMyGame", base_url = "${url}/gateway/v1", env_key = "OMG_GATEWAY_KEY", wire_api = "responses" }`, "-c", 'model_provider="ohmygame"', "-c", 'model="gpt-5.1"', "exec", "hi"],
+        env: { OMG_GATEWAY_KEY: token, ANTHROPIC_API_KEY: "sk-ant-mine" },
+      });
+      // The relay saw the account's key for both, never the engine's token.
+      const asked = cloud.relay.seen.filter((seen) => seen.path === "/messages" || seen.path === "/responses");
+      expect(asked.map((seen) => [seen.path, seen.key, seen.body?.model])).toEqual([["/messages", "sk-relay-1", "claude-sonnet-4-5"], ["/responses", "sk-relay-1", "gpt-5.1"]]);
+      expect(JSON.stringify(cloud.relay.seen)).not.toContain(token);
+      // A model the account doesn't have, or of the other kind.
+      expect(await runAsync({ home: other, env }, ["claude", "--model", "gpt-5.1"])).toMatchObject({ code: 2, stderr: expect.stringContaining("gpt-5.1 isn't one of OhMyGame's models for Claude Code: claude-sonnet-4-5") });
+      expect(run({ home: other }, ["help"]).stdout).toContain("claude|codex [--model <id>] [args]");
+    } finally {
+      run({ home: other }, ["stop", "--no-start"]);
+      await cloud.close();
+      rmSync(other, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("without Claude Code it says how to install it, and once it is there it works without a restart", () => {
     const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-agent-")));
     try {

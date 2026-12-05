@@ -6,6 +6,7 @@ mod client;
 mod complete;
 mod engine;
 mod help;
+mod launch;
 mod mcp;
 mod output;
 mod protocol;
@@ -55,6 +56,13 @@ fn run(args: Vec<String>) -> Exit {
             println!("{candidate}");
         }
         return Exit::Ok;
+    }
+    // Everything after `omg claude` or `omg codex` is the agent's, `--help` and `--json` too.
+    if let Some(agent @ ("claude" | "codex")) = args.first().map(String::as_str) {
+        return match launch::run(agent, &args[1..]) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => Output::new(false).error(&error),
+        };
     }
     let json = args.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--json");
     let out = Output::new(json);
@@ -214,7 +222,7 @@ fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -
             })
         }
         Match::None => {
-            let words_known = catalog.entries.iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "setup", "completion", "help"]);
+            let words_known = catalog.entries.iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "setup", "claude", "codex", "completion", "help"]);
             let error = CliError::usage(format!("Unknown command {}", words[0]));
             Err(match args::closest(&words[0], words_known) {
                 Some(suggestion) => error.next(format!("did you mean `omg {suggestion}`?")),

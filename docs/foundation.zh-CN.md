@@ -19,7 +19,7 @@
 - 云端做一个模型中转，像 OpenRouter 和 Zed：用 OhMyGame 账号和订阅额度调各家模型。
 - 中转对外同时提供 OpenAI（Chat Completions、Responses）和 Anthropic（Messages）两种格式：Codex 只说前一种，Claude Code 只说后一种，Pi 都会。
 - 本机引擎开一个小网关，把账号的令牌加进请求转给中转。Agent、配置文件里都不出现令牌。M29 做成：引擎地址上的 `/gateway/v1/*`（只在本机的端口上），认引擎自己的令牌（`Authorization: Bearer` 或 `x-api-key`，引擎起的 Agent 和 `omg` 本来就有，随引擎重启一起换），转发时换上中转的 key；这个 key 用账号在云端 `POST /api/credential` 换来，存成引擎目录的机密，中转不认时重换一次，退出登录就删。`omg gateway` 说网关的地址和这个账号能用的模型。详见[研究](research/subscription.zh-CN.md)。
-- Pi 配一个「OhMyGame」服务商指向这个网关；Codex、Claude Code 用它们的自定义地址指过来；`omg gen` 加一个按额度扣费的「OhMyGame」服务商；`omg setup` 把它配进终端里的 Agent。
+- Pi 配一个「OhMyGame」服务商指向这个网关；Codex、Claude Code 用它们的自定义地址指过来；`omg gen` 加一个按额度扣费的「OhMyGame」服务商；终端里用 `omg claude`、`omg codex` 启动它们（只改这一次的环境和 `-c`，不写人的配置）。
 
 ## 服务商
 

@@ -1,0 +1,30 @@
+// Claude Code or Codex as `omg claude` and `omg codex` start it in a terminal: writes its arguments and the
+// environment that points it at a model API to FAKE_AGENT_OUT, asks that API once (Anthropic's Messages with
+// ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN; else Responses at the `-c` provider's base_url with its env_key),
+// prints the answer and exits 3.
+import { writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const API_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "OMG_GATEWAY_KEY"];
+writeFileSync(process.env.FAKE_AGENT_OUT!, JSON.stringify({ args, env: Object.fromEntries(API_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))) }));
+
+let answer: Response;
+if (process.env.ANTHROPIC_BASE_URL) {
+  answer = await fetch(`${process.env.ANTHROPIC_BASE_URL}/v1/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${process.env.ANTHROPIC_AUTH_TOKEN}`, "anthropic-version": "2023-06-01" },
+    body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL, max_tokens: 100, messages: [{ role: "user", content: "hi" }] }),
+  });
+} else {
+  const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
+  const provider = settings.get("model_providers.ohmygame") ?? "";
+  const base = /base_url = "([^"]+)"/.exec(provider)?.[1];
+  const key = process.env[/env_key = "([^"]+)"/.exec(provider)?.[1] ?? ""];
+  answer = await fetch(`${base}/responses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model: JSON.parse(settings.get("model") ?? '""'), input: "hi" }),
+  });
+}
+console.log(`${answer.status} ${JSON.stringify(await answer.json())}`);
+process.exit(3);

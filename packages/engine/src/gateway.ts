@@ -6,6 +6,9 @@
 // engine: callers prove themselves with the engine's own token (as a bearer or `x-api-key`), which agents the engine
 // starts already hold, and which lasts exactly as long as this engine's address.
 import { timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { type ChatModel, ENDPOINT_FILE } from "@omg/protocol";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { Type } from "typebox";
@@ -21,6 +24,37 @@ import { OHMYGAME_PROVIDER, piProvider, setPiProvider } from "./custom-providers
 export const GATEWAY_PATH = "/gateway";
 /** The variable an agent the engine starts reads the gateway's key (the engine's token) from. */
 export const GATEWAY_KEY_VARIABLE = "OMG_GATEWAY_KEY";
+/** A chat model through the gateway, as agents' model lists name it: `ohmygame/<relay id>`. */
+export const OWN_MODEL_PREFIX = "ohmygame/";
+export const isOwnModel = (model: string | undefined) => Boolean(model?.startsWith(OWN_MODEL_PREFIX));
+/** The relay's id of an `ohmygame/` model; any other as it is. */
+export const relayModel = (model: string) => (isOwnModel(model) ? model.slice(OWN_MODEL_PREFIX.length) : model);
+
+/** The engine running for `home`: its address and token, from its endpoint file; undefined when none runs there. */
+export function gatewayAccess(home: string): { url: string; token: string } | undefined {
+  try {
+    const { url, token } = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as { url?: unknown; token?: unknown };
+    return typeof url === "string" && url && typeof token === "string" && token ? { url: `${url}${GATEWAY_PATH}`, token } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The account's chat models an agent speaks, from Pi's OhMyGame provider (which the engine keeps as the account is),
+ * as entries of its model list: Claude Code takes Anthropic's (the Messages API), Codex the others (Responses).
+ */
+export function ownModels(home: string | undefined, family: "anthropic" | "openai"): ChatModel[] {
+  if (!home) return [];
+  const models = piProvider(home, OHMYGAME_PROVIDER)?.models;
+  if (!Array.isArray(models)) return [];
+  return (models as { id?: unknown }[]).flatMap((model) => {
+    if (typeof model.id !== "string") return [];
+    const anthropic = /^claude/i.test(model.id);
+    return anthropic === (family === "anthropic") ? [{ id: `${OWN_MODEL_PREFIX}${model.id}`, title: model.id, description: "OhMyGame" }] : [];
+  });
+}
+
 /** Relay models that aren't for chatting: pictures, video, sound, embeddings. */
 const NOT_CHAT = /image|dall-e|embed|tts|whisper|moderation|sora|seedance|video|rerank|audio|speech|3d/i;
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
@@ -279,7 +313,8 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string): Entry
         const models = await gateway.models(context.signal);
         return {
           text: [`OhMyGame's models at ${address}:`, ...(models.length ? models.map((model) => `  ${model.id}`) : ["  (none for this account)"])].join("\n"),
-          data: { url: address, models },
+          // `chat`: the ones an agent can talk to (`omg claude` and `omg codex` pick from them).
+          data: { url: address, models, chat: models.filter((model) => !NOT_CHAT.test(model.id)).map((model) => model.id) },
         };
       },
     }),

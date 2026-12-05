@@ -3,6 +3,7 @@
 // command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
+import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -35,6 +36,20 @@ export const codexPath = (env: NodeJS.ProcessEnv = process.env) => findProgram("
 const TOOL_WAIT_S = 540;
 
 /** `-c` settings for this process: the engine as an MCP server that may run its tools without asking Codex's own approval. */
+/**
+ * For an `ohmygame/` model: a model provider of this process only (`-c`, the person's config.toml is untouched) at
+ * the engine's gateway, speaking Responses, its key (the engine's token) read from GATEWAY_KEY_VARIABLE.
+ */
+export function gatewaySettings(start: Pick<StartOptions, "env" | "model">): { args: string[]; env: Record<string, string> } {
+  if (!isOwnModel(start.model)) return { args: [], env: {} };
+  const access = gatewayAccess(start.env.OMG_HOME ?? "");
+  if (!access) throw new Error("OhMyGame's models need the engine running: run `omg`, then try again.");
+  return {
+    args: ["-c", `model_providers.ohmygame={ name = "OhMyGame", base_url = ${JSON.stringify(`${access.url}/v1`)}, env_key = "${GATEWAY_KEY_VARIABLE}", wire_api = "responses" }`, "-c", 'model_provider="ohmygame"'],
+    env: { [GATEWAY_KEY_VARIABLE]: access.token },
+  };
+}
+
 function mcpSettings(start: StartOptions): string[] {
   const omg = start.env.OMG_CLI ?? process.env.OMG_CLI ?? "omg";
   const env = Object.entries({ OMG_HOME: start.env.OMG_HOME, OMG_CHAT: start.env.OMG_CHAT, OMG_WAIT: String(TOOL_WAIT_S) })
@@ -142,9 +157,10 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [codexPath()];
       return programVersion(program!, [...first, "--version"]);
     },
-    models(start) {
+    async models(start) {
       const [program, ...first] = options.command ?? [codexPath()];
-      return listModels(program!, first, start);
+      // OhMyGame's OpenAI models after its own: paid from the OhMyGame account, through the engine's gateway.
+      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "openai")];
     },
     commands(start) {
       const [program, ...first] = options.command ?? [codexPath()];
@@ -157,7 +173,8 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     },
     start(start, sink) {
       const [program, ...first] = options.command ?? [codexPath()];
-      const child = spawn(program!, [...first, "app-server", ...mcpSettings(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+      const gateway = gatewaySettings(start);
+      const child = spawn(program!, [...first, "app-server", ...mcpSettings(start), ...gateway.args], { cwd: start.cwd, env: { ...process.env, ...start.env, ...gateway.env }, stdio: ["pipe", "pipe", "pipe"] });
       return new CodexSession(child, program!, start, sink);
     },
   };
@@ -255,7 +272,7 @@ class CodexSession {
 
   async #open(start: StartOptions): Promise<string> {
     await this.#handshake();
-    const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: INSTRUCTIONS, ...(start.model ? { model: start.model } : {}) };
+    const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: INSTRUCTIONS, ...(start.model ? { model: relayModel(start.model) } : {}) };
     let thread: Message | undefined;
     if (start.resume) thread = await this.#request("thread/resume", { threadId: start.resume, ...settings, excludeTurns: true }).catch(() => undefined);
     // A thread Codex no longer has starts over; the chat's record keeps what was said.
@@ -287,7 +304,7 @@ class CodexSession {
         const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
         this.#base = this.#total;
         // A model given for a turn stays the thread's from then on.
-        const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: message.model } : {}) });
+        const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: relayModel(message.model) } : {}) });
         this.#turn = started.turn?.id;
         if (this.#stopWanted) this.stop();
       } catch (cause) {

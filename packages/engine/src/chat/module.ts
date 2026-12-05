@@ -2,6 +2,8 @@
 // say and do on the event stream, so the web UI, a phone and `omg chat` all follow the same chat and any of them
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
+import { isOwnModel } from "../gateway.ts";
+import { OHMYGAME_PROVIDER } from "../custom-providers.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -129,12 +131,13 @@ export class Chats {
     this.#drivers = options.drivers;
     this.#idleMs = options.idleMs ?? IDLE_MS;
     this.#context = context;
-    this.#unwatch = providerKeys(context.home).onChange(() => this.#keysChanged());
+    this.#unwatch = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
   }
 
   /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
-  #keysChanged(): void {
-    for (const [agent, driver] of Object.entries(this.#drivers)) if (driver.providerKeys) this.#models.delete(agent);
+  #keysChanged(id: string): void {
+    // OhMyGame's models are in every agent's list.
+    for (const [agent, driver] of Object.entries(this.#drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
     for (const chat of this.#chats.values()) {
       if (!chat.agent || !this.#drivers[chat.meta.agent]?.providerKeys) continue;
       if (chat.turn) chat.restart = true;
@@ -257,6 +260,8 @@ export class Chats {
     const { text } = message;
     if (signal.aborted) throw new EngineError("failed", "Cancelled before it was sent.");
     if (message.model && message.model !== chat.meta.model) {
+      // From the person's own sign-in to OhMyGame's models or back: the agent starts again, set up for the other.
+      if (chat.agent && !chat.turn && !this.#drivers[chat.meta.agent]?.providerKeys && isOwnModel(message.model) !== isOwnModel(chat.meta.model)) this.#letGo(chat);
       chat.meta.model = message.model;
       appendMeta(chat.project, chat.meta.id, { model: message.model });
     }

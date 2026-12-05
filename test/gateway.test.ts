@@ -66,7 +66,8 @@ describe("the gateway to OhMyGame's models", () => {
     signIn();
     engine = await startEngine({ home, modules: [] });
     const status = await client().run("gateway_status", {});
-    expect(status.data).toEqual({ url: `${engine.url}/gateway/v1`, models: RELAY_MODELS });
+    // `chat`: the ones an agent talks to, without the picture model.
+    expect(status.data).toEqual({ url: `${engine.url}/gateway/v1`, models: RELAY_MODELS, chat: ["gpt-5.1", "claude-sonnet-4-5"] });
     expect(cloud.relay.credentials).toBe(1);
 
     // OpenAI's Chat Completions, streamed: the words come as the relay sends them, more than one read.

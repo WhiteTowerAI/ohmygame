@@ -10,9 +10,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-import { ENDPOINT_FILE, type ChatCommand, type ChatModel, type ChatStep, type ChatUsage } from "@omg/protocol";
+import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { providerKeys } from "../providers.ts";
-import { GATEWAY_KEY_VARIABLE } from "../gateway.ts";
+import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
 import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, imageType, isFound, programVersion, runOnce } from "./driver.ts";
@@ -53,14 +53,10 @@ export function piCommand(env: NodeJS.ProcessEnv = process.env): string[] | unde
 /** Pi's settings folder: the engine's, so the person's own Pi isn't touched. */
 export const piFolder = (home: string) => path.join(home, "pi");
 
-/** The running engine's token as GATEWAY_KEY_VARIABLE, read from its endpoint file; none when no engine runs there. */
+/** The running engine's token as GATEWAY_KEY_VARIABLE; none when no engine runs there. */
 function gatewayKey(home: string): Record<string, string> {
-  try {
-    const { token } = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as { token?: unknown };
-    return typeof token === "string" && token ? { [GATEWAY_KEY_VARIABLE]: token } : {};
-  } catch {
-    return {};
-  }
+  const access = gatewayAccess(home);
+  return access ? { [GATEWAY_KEY_VARIABLE]: access.token } : {};
 }
 
 /** What every Pi we run gets in its environment. */

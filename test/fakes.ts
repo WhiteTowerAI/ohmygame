@@ -151,17 +151,34 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
   }
   if (request.method === "POST" && rest === "/responses") {
     if (!stream) return json(200, { id: "resp-1", object: "response", model, status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: words.join("") }] }] });
+    // Every event, as real Codex reads a stream.
+    const event = (data: Record<string, unknown>) => `event: ${String(data.type)}\ndata: ${JSON.stringify(data)}\n\n`;
+    const item = (text: string, status: string) => ({ type: "message", id: "item-1", role: "assistant", status, content: text ? [{ type: "output_text", text, annotations: [] }] : [] });
+    const at = { item_id: "item-1", output_index: 0, content_index: 0 };
+    const usage = { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: words.length, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 10 + words.length };
     return events([
-      ...words.map((word) => `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: word })}\n\n`),
-      `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { id: "resp-1", status: "completed", model } })}\n\n`,
+      event({ type: "response.created", response: { id: "resp-1", status: "in_progress", model, output: [] } }),
+      event({ type: "response.output_item.added", output_index: 0, item: item("", "in_progress") }),
+      event({ type: "response.content_part.added", ...at, part: { type: "output_text", text: "", annotations: [] } }),
+      ...words.map((word) => event({ type: "response.output_text.delta", ...at, delta: word })),
+      event({ type: "response.output_text.done", ...at, text: words.join("") }),
+      event({ type: "response.content_part.done", ...at, part: { type: "output_text", text: words.join(""), annotations: [] } }),
+      event({ type: "response.output_item.done", output_index: 0, item: item(words.join(""), "completed") }),
+      event({ type: "response.completed", response: { id: "resp-1", status: "completed", model, output: [item(words.join(""), "completed")], usage } }),
     ]);
   }
   if (request.method === "POST" && rest === "/messages") {
-    if (!stream) return json(200, { id: "msg-1", type: "message", role: "assistant", model, content: [{ type: "text", text: words.join("") }], stop_reason: "end_turn" });
+    // Whole, as real Claude Code reads them (it checks the usage, and every event of a stream).
+    const usage = { input_tokens: 10, output_tokens: words.length, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    if (!stream) return json(200, { id: "msg-1", type: "message", role: "assistant", model, content: [{ type: "text", text: words.join("") }], stop_reason: "end_turn", stop_sequence: null, usage });
+    const event = (data: Record<string, unknown>) => `event: ${String(data.type)}\ndata: ${JSON.stringify(data)}\n\n`;
     return events([
-      `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg-1", type: "message", role: "assistant", model, content: [] } })}\n\n`,
-      ...words.map((word) => `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: word } })}\n\n`),
-      `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+      event({ type: "message_start", message: { id: "msg-1", type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } } }),
+      event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+      ...words.map((word) => event({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: word } })),
+      event({ type: "content_block_stop", index: 0 }),
+      event({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: words.length } }),
+      event({ type: "message_stop" }),
     ]);
   }
   json(404, { error: { message: `Invalid URL (${request.method} ${url.pathname})`, type: "invalid_request_error" } });

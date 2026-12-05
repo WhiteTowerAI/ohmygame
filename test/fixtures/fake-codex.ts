@@ -28,6 +28,8 @@ if (args.includes("--version")) {
   process.exit(0);
 }
 if (process.env.FAKE_CODEX_ARGS) writeFileSync(process.env.FAKE_CODEX_ARGS, JSON.stringify(args));
+// And next to them, the key of a model provider the arguments add.
+if (process.env.FAKE_CODEX_ARGS) writeFileSync(`${process.env.FAKE_CODEX_ARGS}.env`, JSON.stringify(process.env.OMG_GATEWAY_KEY ? { OMG_GATEWAY_KEY: process.env.OMG_GATEWAY_KEY } : {}));
 const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
 const threads = new Set<string>();
 const drawing = new Set<string>();

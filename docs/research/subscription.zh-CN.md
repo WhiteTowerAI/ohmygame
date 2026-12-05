@@ -28,7 +28,7 @@ M29 任务 2（2026-12-06）。读的是 `ohmygame-cloud` 的 `origin/main`（`a
 5. **Pi**：Pi 的 `models.json` 里一个 `ohmygame` 服务商，`baseUrl` 指网关，key 用 `$变量` 从环境里读本机 key（M25 的做法，不落盘）。接口照旧版用 `openai-responses`；模型照旧版只留 Pi 认得的 id、价格记 0。登录了、又没有别家的 key 时，Pi 默认用它。
 6. **Claude Code**：起它时给 `ANTHROPIC_BASE_URL=<网关>`（它自己加 `/v1/messages`）、`ANTHROPIC_AUTH_TOKEN=<本机 key>`，模型用中转里的 Claude 模型。只在对话选了「用 OhMyGame 额度」时给：不选时不碰它自己的订阅（M25 的教训：给了 key 就会换成按量付费）。
 7. **Codex**：起 `codex app-server` 时用 `-c` 加一个 `model_providers.ohmygame`（`base_url` 指网关、`env_key` 是放本机 key 的环境变量、`wire_api = "responses"`）和 `model_provider = "ohmygame"`，只在这个进程里，不写人的 `~/.codex/config.toml`。
-8. **终端里的 Agent**：引擎的端口每次启动都不一样，写进人的配置文件会过期。所以 `omg setup` 不改它们的配置，而是给一个启动器（例如 `omg agent claude|codex|pi [参数]`）：先确保引擎在跑，带上上面的环境和参数，再把终端交给 Agent。具体名字在任务 5 定。
+8. **终端里的 Agent**：引擎的端口每次启动都不一样，写进人的配置文件会过期。所以 `omg setup` 不改它们的配置，而是给一个启动器：先确保引擎在跑，带上上面的环境和参数，再把终端交给 Agent。任务 5 定成 `omg claude` 和 `omg codex`（Pi 不用：对话里它已经用上了）。
 9. **`omg gen`**：「OhMyGame」媒体服务商：图片走中转的 `/v1/images/generations`（模型照中转的列表，`gpt-image`、名字带 `image` 的）；3D 走云端的免费额度（`/v1/cloud/3d/jobs`，照旧版的 `cloud-models.ts`）。视频要先传参考图、接口是分支自己的，先不做，写进对照表。
 10. **余额和用量**：一个条目读 `/api/usage`，设置「账户」显示余额和 30 天用量，充值链接到 `account.ohmygame.ai`；中转说额度不足时，对话和生成说「OhMyGame 额度用完了」加链接。
 11. **测试**：`test/fakes.ts` 加假中转（`/api/credential`、`/api/usage`、`/v1/models`、三种格式、流式、401 和额度不足）和假的免费 3D；真 Pi、真 Claude Code、真 Codex 对着假中转各跑一句（它们能改地址）。真中转、真额度交给维护者（真机清单加一行）。

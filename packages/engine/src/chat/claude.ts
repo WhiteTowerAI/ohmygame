@@ -3,6 +3,7 @@
 // chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
+import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -210,6 +211,20 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
   });
 }
 
+/**
+ * Claude Code's environment for an `ohmygame/` model: the engine's gateway as its Anthropic address, the engine's
+ * token as its bearer, and no key of the person's (it would win). Its small background model is the same one: the
+ * relay may have no Haiku. Any other model: the environment as it is, on the person's own sign-in.
+ */
+export function withGateway(env: NodeJS.ProcessEnv, model: string | undefined): NodeJS.ProcessEnv {
+  if (!isOwnModel(model)) return env;
+  const access = gatewayAccess(env.OMG_HOME ?? "");
+  if (!access) throw new Error("OhMyGame's models need the engine running: run `omg`, then try again.");
+  const { ANTHROPIC_API_KEY: _key, ...rest } = env;
+  const id = relayModel(model!);
+  return { ...rest, ANTHROPIC_BASE_URL: access.url, ANTHROPIC_AUTH_TOKEN: access.token, ANTHROPIC_DEFAULT_HAIKU_MODEL: id, ANTHROPIC_SMALL_FAST_MODEL: id };
+}
+
 /** From code.claude.com/docs/en/setup: the native installer. */
 export const CLAUDE_INSTALL: AgentInstall = {
   command: process.platform === "win32" ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash",
@@ -226,9 +241,10 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [claudePath()];
       return programVersion(program!, [...first, "--version"]);
     },
-    models(start) {
+    async models(start) {
       const [program, ...first] = options.command ?? [claudePath()];
-      return listModels(program!, first, start);
+      // OhMyGame's Claude models after its own: paid from the OhMyGame account, through the engine's gateway.
+      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "anthropic")];
     },
     commands(start) {
       const [program, ...first] = options.command ?? [claudePath()];
@@ -260,10 +276,10 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--disallowedTools", "AskUserQuestion",
         "--append-system-prompt", INSTRUCTIONS,
         ...(start.resume ? ["--resume", start.resume] : []),
-        ...(start.model ? ["--model", start.model] : []),
+        ...(start.model ? ["--model", relayModel(start.model)] : []),
         ...skillsPlugin(start),
       ];
-      const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new ClaudeSession(child, program!, start, sink);
     },
   };
@@ -330,7 +346,7 @@ class ClaudeSession {
     // Claude Code takes requests in order, so the turn runs on the new model.
     if (message.model && message.model !== this.#model) {
       this.#model = message.model;
-      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: message.model } });
+      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: relayModel(message.model) } });
     }
     const text = message.text + attachedNote(message.images, this.#cwd);
     const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));

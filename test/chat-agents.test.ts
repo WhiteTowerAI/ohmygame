@@ -203,6 +203,54 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(refused).toMatchObject({ code: "invalid_input", message: expect.stringContaining("isn't a PNG, JPEG, WebP or GIF picture") });
   });
 
+  test("signed in to OhMyGame, lists the account's models too, and one of them runs through the engine's gateway", async () => {
+    const cloud = await fakeCloud();
+    const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
+    try {
+      await engine.close();
+      Object.assign(process.env, { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" });
+      const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
+      mkdirSync(path.join(temp, "home"), { recursive: true });
+      writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
+      await start();
+      // Claude Code gets the relay's Claude models (Messages), Codex the others (Responses), after its own.
+      const own = agent.name === "claude" ? "claude-sonnet-4-5" : "gpt-5.1";
+      let ids: string[] = [];
+      for (let tries = 0; !ids.includes(`ohmygame/${own}`) && tries < 100; tries++) {
+        ids = ((await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] }).models.map((model) => model.id);
+        if (!ids.includes(`ohmygame/${own}`)) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(ids).toEqual([...agent.models, `ohmygame/${own}`]);
+
+      await client.run("chat_start", { agent: agent.name, model: `ohmygame/${own}` });
+      expect(texts((await send("which model")).items).at(-1)).toBe(`agent:Model: ${own}`);
+      const args = JSON.parse(readFileSync(argsFile, "utf8")) as string[];
+      const env = JSON.parse(readFileSync(`${argsFile}.env`, "utf8")) as Record<string, string>;
+      if (agent.name === "claude") {
+        expect(args).toEqual(expect.arrayContaining(["--model", own]));
+        // The engine's gateway with its token; no key of the person's.
+        expect(env).toEqual({ ANTHROPIC_BASE_URL: `${engine.url}/gateway`, ANTHROPIC_AUTH_TOKEN: engine.token, ANTHROPIC_DEFAULT_HAIKU_MODEL: own, ANTHROPIC_SMALL_FAST_MODEL: own });
+      } else {
+        // A provider for this process only, its key in the environment, not in the arguments.
+        expect(args).toEqual(expect.arrayContaining([`model_providers.ohmygame={ name = "OhMyGame", base_url = "${engine.url}/gateway/v1", env_key = "OMG_GATEWAY_KEY", wire_api = "responses" }`, 'model_provider="ohmygame"']));
+        expect(env).toEqual({ OMG_GATEWAY_KEY: engine.token });
+      }
+      expect(args.join(" ")).not.toContain(engine.token);
+
+      // Back to the person's own: the agent starts again, on their own sign-in.
+      const switched = (await client.run("chat_send", { text: "which model now", model: agent.models[0] })).data as Turn;
+      expect(texts(switched.items).at(-1)).toBe(`agent:Model: ${agent.models[0]}`);
+      expect(readFileSync(`${argsFile}.env`, "utf8")).not.toContain(engine.token);
+      expect(readFileSync(argsFile, "utf8")).not.toContain("ohmygame/");
+      expect(readFileSync(argsFile, "utf8")).not.toContain("model_providers");
+    } finally {
+      for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      await cloud.close();
+    }
+  });
+
   test("lists its / commands, and a message starting with one runs it", async () => {
     const listed = await client.run("chat_commands", { agent: agent.name });
     expect((listed.data as { commands: unknown[] }).commands).toEqual(agent.commands);

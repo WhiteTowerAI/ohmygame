@@ -18,6 +18,7 @@ const BUILTINS: &str = "Built in:
   job wait|get|cancel <id>...  Wait for, show or cancel jobs (one shared wait)
   serve                  Run the engine in this terminal
   setup [claude|codex|pi]  Teach an agent to use omg (installs a Skill; Codex also gets MCP)
+  claude|codex [--model <id>] [args]  Run the agent here on OhMyGame's models, paid from your account
   mcp                    Serve the commands as MCP tools over stdio (for Codex)
   completion zsh|bash|fish
   help [command]";
