@@ -57,8 +57,14 @@ fn run(args: Vec<String>) -> Exit {
         }
         return Exit::Ok;
     }
-    // Everything after `omg claude` or `omg codex` is the agent's, `--help` and `--json` too.
-    if let Some(agent @ ("claude" | "codex")) = args.first().map(String::as_str) {
+    // Everything after `omg claude` or `omg codex` is the agent's, `--help` and `--json` too; but for the engine's own
+    // commands under those words (`omg codex image`).
+    let engine_command = |agent: &str| {
+        let next = args.get(1).map(String::as_str).unwrap_or("");
+        let known = load_cached(&engine::home()).map(|catalog| catalog.entries.iter().any(|entry| entry.command.len() > 1 && entry.command[0] == agent && entry.command[1] == next));
+        known.unwrap_or(agent == "codex" && next == "image")
+    };
+    if let Some(agent @ ("claude" | "codex")) = args.first().map(String::as_str).filter(|agent| !engine_command(agent)) {
         return match launch::run(agent, &args[1..]) {
             Ok(code) => std::process::exit(code),
             Err(error) => Output::new(false).error(&error),

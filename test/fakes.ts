@@ -105,6 +105,11 @@ export interface FakeCloud {
    * real agent needs them.
    */
   relay: { key: string; credentials: number; broke: boolean; seen: { method: string; path: string; key?: string; body?: Record<string, any> }[]; model?: string };
+  /**
+   * The free cloud 3D (`/v1/cloud/*`, `/v1/me/quotas`): Hyper3D's two tiers, today's quota left of 20, and each job
+   * asked for, by its Idempotency-Key, done on the second look. `fail`: jobs fail with this message.
+   */
+  free3d: { remaining: number; jobs: { id: string; key: string; body: Record<string, any>; polls: number }[]; fail?: string };
   close(): Promise<void>;
 }
 
@@ -167,6 +172,8 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
       event({ type: "response.completed", response: { id: "resp-1", status: "completed", model, output: [item(words.join(""), "completed")], usage } }),
     ]);
   }
+  // Pictures: a pixel, as base64.
+  if (request.method === "POST" && (rest === "/images/generations" || rest === "/images/edits")) return json(200, { created: 1, data: [{ b64_json: PIXEL }] });
   if (request.method === "POST" && rest === "/messages") {
     // Whole, as real Claude Code reads them (it checks the usage, and every event of a stream).
     const usage = { input_tokens: 10, output_tokens: words.length, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
@@ -194,7 +201,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
     // The relay and its key are the model gateway's (fake.relay); `seen` is the publish API's.
-    if (url.pathname !== "/api/credential" && !url.pathname.startsWith("/relay/"))
+    if (url.pathname !== "/api/credential" && !url.pathname.startsWith("/relay/") && !url.pathname.startsWith("/v1/cloud/") && url.pathname !== "/v1/me/quotas")
       fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
     const json = reply(response);
     // The community: anyone may look. FAKE_USER's listed games, newest first, then the others.
@@ -224,8 +231,49 @@ export async function fakeCloud(): Promise<FakeCloud> {
       response.writeHead(200, { "content-type": "image/png", "content-length": bytes.length });
       return void response.end(bytes);
     }
-    if (url.pathname.startsWith("/relay/v1/")) return relayAnswer(fake, request, response, url, received.length ? JSON.parse(received.toString()) : undefined);
+    if (url.pathname.startsWith("/relay/v1/")) {
+      // The Images API's edits come as a form: its fields, and how many pictures.
+      const form = (request.headers["content-type"] ?? "").startsWith("multipart/form-data");
+      const sent = !received.length ? undefined : form ? { ...Object.fromEntries([...received.toString("latin1").matchAll(/name="(\w+)"\r\n\r\n([^\r]*)/g)].map((field) => [field[1], field[2]])), images: received.toString("latin1").split('name="image[]"').length - 1 } : JSON.parse(received.toString());
+      return relayAnswer(fake, request, response, url, sent);
+    }
+    // The free cloud models' catalog: anyone may look.
+    if (request.method === "GET" && url.pathname === "/v1/cloud/catalog")
+      return json(200, {
+        providers: [{ id: "cloud-hyper3d", upstreamProvider: "hyper3d", name: "Hyper3D", capabilities: ["3d"] }],
+        models: ["Gen-2.5-Medium", "Gen-2.5-High"].map((id) => ({ provider: "cloud-hyper3d", id, name: `Rodin ${id.replace("Gen-", "Gen ").replaceAll("-", " ")}`, capability: "3d", maxReferenceImages: 5, polycount: { min: 500, max: 1_000_000, default: 4_000, presets: [4_000] } })),
+      });
     if (!/^Bearer access-\d+$/.test(request.headers.authorization ?? "")) return json(401, { error: { code: "unauthorized", message: "Sign in again" } });
+    if (request.method === "GET" && url.pathname === "/v1/me/quotas")
+      return json(200, {
+        userId: FAKE_USER.id,
+        fetchedAt: new Date().toISOString(),
+        quotas: [{ key: "hyper3d-3d", provider: "cloud-hyper3d", capability: "3d", unit: "credits", availability: fake.free3d.remaining > 0 ? "ready" : "personal_exhausted", ...(fake.free3d.remaining > 0 ? {} : { message: "Your daily free quota is exhausted" }), personal: { limit: 20, used: 20 - fake.free3d.remaining, reserved: 0, remaining: fake.free3d.remaining, resetsAt: "2026-12-07T00:00:00.000Z" } }],
+      });
+    if (request.method === "POST" && url.pathname === "/v1/cloud/3d/jobs") {
+      const key = String(request.headers["idempotency-key"] ?? "");
+      let job = fake.free3d.jobs.find((each) => each.key === key);
+      if (!job) {
+        if (fake.free3d.remaining <= 0) return json(429, { message: "Your daily free quota is exhausted" });
+        fake.free3d.remaining--;
+        job = { id: `job-${fake.free3d.jobs.length + 1}`, key, body: JSON.parse(received.toString()), polls: 0 };
+        fake.free3d.jobs.push(job);
+      }
+      return json(202, { id: job.id, provider: job.body.provider, modelId: job.body.modelId, status: "queued", pollAfterMs: 0 });
+    }
+    const cloudJob = /^\/v1\/cloud\/jobs\/([\w-]+)(\/result)?$/.exec(url.pathname);
+    if (request.method === "GET" && cloudJob) {
+      const job = fake.free3d.jobs.find((each) => each.id === cloudJob[1]);
+      if (!job) return json(404, { message: "No such job" });
+      if (cloudJob[2]) {
+        const glb = Buffer.concat([Buffer.from("glTF"), Buffer.alloc(16)]);
+        response.writeHead(200, { "content-type": "model/gltf-binary", "content-length": glb.length });
+        return void response.end(glb);
+      }
+      job.polls++;
+      const status = job.polls < 2 ? "running" : fake.free3d.fail ? "failed" : "succeeded";
+      return json(200, { id: job.id, provider: job.body.provider, modelId: job.body.modelId, status, pollAfterMs: 0, ...(status === "failed" ? { message: fake.free3d.fail } : {}) });
+    }
     // The account's key for the relay, as the cloud trades it (its account routes answer { data }).
     if (request.method === "POST" && url.pathname === "/api/credential") {
       fake.relay.credentials++;
@@ -315,7 +363,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     json(404, { error: { code: "not_found", message: "No route" } });
   });
-  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, close: closing(server) };
+  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, free3d: { remaining: 20, jobs: [] }, close: closing(server) };
   return fake;
 }
 

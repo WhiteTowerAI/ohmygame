@@ -207,9 +207,10 @@ const call = (entry, input = {}) =>
 - 模型的全名是 `<插件>/<模型>`，例如 `elevenlabs/eleven_flash_v2_5`；引擎自带的生成（Codex Image）是 `codex/codex-image`。
 - 没有 `model` 输入的条目算一个模型，名字是 `<插件>/<条目的命令>`（`pics/beep`）。
 - `omg models [image|video|3d|audio]` 列出所有提供这种媒体的条目的模型，加上旧版守护进程的（还接着、在项目里时，名字是它的 `<provider>/<id>`），标出默认的。
-- `omg gen image <prompt> [--model <全名>] [--aspect-ratio …] [--resolution …] [--images …] [--save-as …] [--transparent] [--options <JSON>]` 是引擎的条目：按 `--model` 找到条目去跑；没给就用默认：设置 `gen.image`（`omg config set gen.image pics/paint`），没设而旧版接着就用旧版的默认；都没有时图片用 Codex Image（找得到 Codex 时），别的用第一个。模型不收的设置直接报错，不悄悄丢掉；模型自己的别的输入放 `--options`。`--save-as`、`--transparent`、任务、取消、花钱的确认都由 `gen` 统一做，插件不用管。`omg gen video`、`3d`、`audio` 一样（视频和音频有 `--seconds`，音频有 `--kind`）。
+- `omg gen image <prompt> [--model <全名>] [--aspect-ratio …] [--resolution …] [--images …] [--save-as …] [--transparent] [--options <JSON>]` 是引擎的条目：按 `--model` 找到条目去跑；没给就用默认：设置 `gen.image`（`omg config set gen.image pics/paint`），没设而旧版接着就用旧版的默认；都没有时图片用 Codex Image（找得到 Codex 时），别的用第一个（Codex Image 排在最后：没有 Codex 它跑不了）。模型不收的设置直接报错，不悄悄丢掉；模型自己的别的输入放 `--options`。`--save-as`、`--transparent`、任务、取消、花钱的确认都由 `gen` 统一做，插件不用管。`omg gen video`、`3d`、`audio` 一样（视频和音频有 `--seconds`，音频有 `--kind`）。
 - 价钱：条目有 `cost` 的（Codex Image）照它写；插件的写「`<插件>` 插件用你在 `<插件>` 的账号跑」。
 - **Codex Image**（`codex/codex-image`，也是 `omg codex image`）是引擎自带的：起一个只为这张图的 `codex app-server`，在空的临时文件夹里、用封住的线程（不能跑命令、不读项目、没有 MCP，只剩 Codex 自带的画图），用这个人自己的 Codex 登录，不另外花钱。`--images` 的参考图由它看。存进 `.ohmygame/media/codex/`。要支持命名权限配置的 Codex，旧的会提示更新。
+- **OhMyGame**（`ohmygame/<模型>`，M29）也是引擎自带的，登录了才有，跟着账号变：图片是中转里画图的模型（`ohmygame image`，花账号的额度；有参考图走 Images API 的 edits），3D 是云端每天的免费额度（`ohmygame 3d`，Hyper3D Rodin 的几档，只收图片不收提示词，`--options '{"polycount":10000}'`）。确认里说花的是账号额度，或今天免费的还剩几次；额度用完说去 account.ohmygame.ai 充值。存进 `.ohmygame/media/ohmygame/`。视频要先传参考图、接口是中转分支自己的，还没接。
 
 为什么不用单独的 `models` 条目：模型的选项本来就要写成输入参数，命令行、MCP、Agent 都靠它；再写一份清单会对不上。旧版把这些写在 manifest 里，宿主要懂几十个字段（H10）。
 

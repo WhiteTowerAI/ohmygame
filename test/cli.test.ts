@@ -169,6 +169,8 @@ describe("before the engine runs", () => {
       // A model the account doesn't have, or of the other kind.
       expect(await runAsync({ home: other, env }, ["claude", "--model", "gpt-5.1"])).toMatchObject({ code: 2, stderr: expect.stringContaining("gpt-5.1 isn't one of OhMyGame's models for Claude Code: claude-sonnet-4-5") });
       expect(run({ home: other }, ["help"]).stdout).toContain("claude|codex [--model <id>] [args]");
+      // The engine's own command under the word stays the engine's.
+      expect(run({ home: other, env }, ["codex", "image", "--help"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Usage: omg codex image <prompt>") });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();

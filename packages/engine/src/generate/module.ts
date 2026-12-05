@@ -100,8 +100,8 @@ export function nodeModel(name: string): { provider: string; id: string } {
   return { provider: old.slice(0, old.indexOf("/")), id: old.slice(old.indexOf("/") + 1) };
 }
 
-/** Without a setting or the old app: Codex Image when there is a Codex, else the first. */
-const preferred = (own: Model[], codex: boolean) => (codex ? own.find((model) => model.name === CODEX_IMAGE) : undefined) ?? own[0];
+/** Without a setting or the old app: Codex Image when there is a Codex, else the first other (it can't run without). */
+const preferred = (own: Model[], codex: boolean) => (codex ? own.find((model) => model.name === CODEX_IMAGE) : own.find((model) => model.name !== CODEX_IMAGE)) ?? own[0];
 const CODEX_IMAGE = "codex/codex-image";
 
 interface Choice {
@@ -137,7 +137,9 @@ function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: s
   if (legacy) return { model: "", via: "legacy", entry: legacy };
   const first = preferred(ours, codex);
   if (first) return pick(first);
-  throw new EngineError("unavailable", `Nothing here makes ${media === "3d" ? "3D models" : media} yet. A plugin that provides ${media} adds its models.`, { next: "omg plugin add <folder | owner/repo>" });
+  // Signed in to OhMyGame, there are pictures and 3D from the account.
+  const signIn = media === "image" || media === "3d" ? " Sign in to OhMyGame (`omg login`) for its models, or add a plugin that provides them." : ` A plugin that provides ${media} adds its models.`;
+  throw new EngineError("unavailable", `Nothing here makes ${media === "3d" ? "3D models" : media} yet.${signIn}`, { next: "omg plugin add <folder | owner/repo>" });
 }
 
 const input = (media: GenMedia) =>
@@ -542,7 +544,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         name: "models",
         command: ["models"],
         summary: "List the models `omg gen` can use, and which one it uses by default",
-        description: "Models come from plugins that provide them and, while it is set up, the OhMyGame app. Use a name with `omg gen <media> --model <name>`, or make it the default with `omg config set gen.<media> <name>`.",
+        description: "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures on its credits, 3D on its free daily quota) and, while it is set up, the OhMyGame app. Use a name with `omg gen <media> --model <name>`, or make it the default with `omg config set gen.<media> <name>`.",
         risk: "read",
         scope: "global",
         positional: ["media"],

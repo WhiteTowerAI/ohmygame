@@ -22,6 +22,7 @@ import { createEngineServer, type AskInChat, type RouteHandler } from "./server.
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
 import { Gateway, gatewayEntries } from "./gateway.ts";
+import { syncOhMyGameMedia } from "./generate/ohmygame.ts";
 import { OHMYGAME_PROVIDER } from "./custom-providers.ts";
 import { providerKeys } from "./providers.ts";
 
@@ -143,10 +144,13 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       },
       (cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`),
     );
+  // `omg gen`'s OhMyGame models follow the account too.
+  const syncMedia = () => void syncOhMyGameMedia(catalog, gateway).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`));
   account.onChange.push(() => {
     // Signed out: the relay key goes. Another account's sign-in doesn't take the one kept for this one.
     if (!account.user()) gateway.forget();
     syncPi();
+    syncMedia();
   });
   catalog.register(...gatewayEntries(gateway, () => url));
   const server = createEngineServer({ ...shared, token, web, account, gateway });
@@ -172,6 +176,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const { port } = server.address() as AddressInfo;
   url = `http://127.0.0.1:${port}`;
   syncPi();
+  syncMedia();
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
   // Before a project's folder is renamed or the project forgotten: each module lets go of it, or says why it can't.
   const holders: ((root: string) => Promise<string | undefined> | string | undefined)[] = [];

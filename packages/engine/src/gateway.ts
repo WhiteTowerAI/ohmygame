@@ -87,6 +87,19 @@ function relayBase(value: unknown): string {
   return url.href.replace(/\/+$/, "");
 }
 
+/** Where people add credits to their OhMyGame account. */
+export const TOP_UP_URL = "https://account.ohmygame.ai";
+
+/** What a refusal from the relay says to people: credits run out (New API's 403), or the relay's own words. */
+export function relayError(status: number, body: unknown): EngineError {
+  const error = (body as { error?: { message?: unknown; type?: unknown; code?: unknown } } | undefined)?.error;
+  const message = typeof error?.message === "string" ? error.message : "";
+  if (status === 403 && /quota/i.test(`${String(error?.type)} ${String(error?.code)} ${message}`))
+    return new EngineError("failed", `Your OhMyGame credits have run out. Add more at ${TOP_UP_URL}.`, { next: TOP_UP_URL, retryable: false });
+  if (status === 401) return new EngineError("auth_required", "OhMyGame's model relay didn't take the account's key.", { next: "omg login" });
+  return new EngineError(status >= 500 ? "unavailable" : "failed", `OhMyGame's model relay refused it (${status}${message ? `: ${message}` : ""}).`);
+}
+
 /** An error as both OpenAI's and Anthropic's clients read one. */
 function sendError(response: ServerResponse, status: number, type: string, message: string): void {
   response.writeHead(status, { "content-type": "application/json" });
@@ -169,6 +182,39 @@ export class Gateway {
     this.#credential = credential;
     this.#models = undefined;
     return credential;
+  }
+
+  /** Whether there is an account to use OhMyGame's models with. */
+  signedIn(): boolean {
+    return Boolean(this.#account.user() && this.#config.get("cloud.url").value);
+  }
+
+  /** A request to the relay (`<relay><rest>`) with the account's key; a new key once when it refuses the one kept. */
+  async relay(rest: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
+    const send = async (credential: Credential) => this.#fetch(`${credential.baseUrl}${rest}`, { ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${credential.apiKey}` }, ...(signal ? { signal } : {}) });
+    try {
+      let response = await send(await this.credential(signal));
+      if (response.status === 401) {
+        await response.body?.cancel().catch(() => {});
+        response = await send(await this.credential(signal, true));
+      }
+      return response;
+    } catch (cause) {
+      if (cause instanceof EngineError || signal?.aborted) throw cause;
+      throw new EngineError("unavailable", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`);
+    }
+  }
+
+  /** A request to OhMyGame's cloud (`<cloud><rest>`) as the account signed in. */
+  async cloud(rest: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
+    const { cloud } = this.#signedIn();
+    const token = await this.#account.accessToken(signal);
+    try {
+      return await this.#fetch(`${cloud}${rest}`, { ...init, headers: { ...(init.headers as Record<string, string>), authorization: `Bearer ${token}` }, ...(signal ? { signal } : {}) });
+    } catch (cause) {
+      if (signal?.aborted) throw cause;
+      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`);
+    }
   }
 
   /** Forgets the relay key, as on signing out. */
