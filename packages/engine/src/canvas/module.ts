@@ -115,7 +115,7 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
     const id = node.type === "document" ? node.data.documentId : undefined;
     if (typeof id !== "string" || id in data.documents || !/^[\w-]+$/.test(id)) continue;
     const markdown = await readFile(path.join(root, "canvas/documents", `${id}.md`), "utf8").catch(() => undefined);
-    data.documents[id] = { title: titles.get(id) || id, ...(markdown === undefined ? {} : { markdown: markdown.length > MAX_DOCUMENT ? `${markdown.slice(0, MAX_DOCUMENT)}\n\n…` : markdown }) };
+    data.documents[id] = { title: titles.get(id) || id, ...(markdown === undefined ? {} : markdown.length > MAX_DOCUMENT ? { markdown: `${markdown.slice(0, MAX_DOCUMENT)}\n\n…`, truncated: true } : { markdown }) };
   }
 
   // Each node's latest generation on this board, and its versions: what the successful ones made (the old app's
@@ -218,6 +218,7 @@ const EDITS_HELP = [
   "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position goes beside the others. text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video). asset and file: path, a project file. document: title and markdown. group: title.",
   "- update: title, description, position, width/height (text, document, table and group only), parentId, or data as a JSON Merge Patch (objects merge, null removes a key, lists are replaced).",
   "- remove: a node, with what other nodes read from it; what was in a removed group stays.",
+  "- document: id (a document node), title and/or markdown: renames the document or replaces its Markdown (canvas/documents/<id>.md).",
   "- group: ids and a name; a new group sized around them. connect / disconnect: from and to: node `to` reads node `from`, as its prompt text, a reference picture or a source model.",
 ].join("\n");
 
@@ -336,7 +337,7 @@ export function canvasModule(): EngineModule {
         scope: "project",
         input: Type.Object({
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board to change; the first when left out" })),
-          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 200, description: "The edits, as JSON" }),
+          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect", "document"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 200, description: "The edits, as JSON" }),
         }),
         async run(input, call) {
           const root = await projectRoot(call.cwd ?? process.cwd());

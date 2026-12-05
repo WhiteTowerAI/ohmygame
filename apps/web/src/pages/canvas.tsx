@@ -26,7 +26,7 @@ import {
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Play, Plus, Type, Undo2, Upload } from "../icons.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Pencil, Play, Plus, Type, Undo2, Upload } from "../icons.ts";
 import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelView, viewable } from "./model-view.tsx";
@@ -741,25 +741,97 @@ const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<
   );
 });
 
-/** A document: its Markdown to read, scrolled once it is selected. Writing it is the agent's (`omg canvas edit`). */
+/**
+ * A document: its Markdown to read, or to write once selected (the Pencil in its footer; an empty one opens writing).
+ * The title is written in its label. Each is saved when the person leaves it, as one change to undo; what an agent
+ * writes meanwhile shows unless the person is writing there.
+ */
 const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
+  const { change, readOnly } = useContext(Actions);
   const title = node.title || document?.title || t("canvas.kind.document");
+  const saved = document?.markdown ?? "";
+  // A very long document comes cut short, so it is only read here.
+  const editable = !readOnly && document?.markdown !== undefined && !document.truncated;
+  const [writing, setWriting] = useState(!saved.trim());
+  const [draft, setDraft] = useState(saved);
+  const [name, setName] = useState(title);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const titleInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (window.document.activeElement !== editor.current) setDraft(saved);
+  }, [document, saved]);
+  useEffect(() => {
+    if (window.document.activeElement !== titleInput.current) setName(title);
+  }, [node, title]);
+  const save = () => {
+    if (draft !== saved) void change([{ op: "document", id: node.id, markdown: draft }], [{ op: "document", id: node.id, markdown: saved }]);
+  };
+  const rename = () => {
+    const next = name.trim();
+    if (!next) setName(title);
+    else if (next !== title) void change([{ op: "document", id: node.id, title: next }], [{ op: "document", id: node.id, title }]);
+  };
+  const editing = editable && selected && writing;
   return (
     <div className={`canvas-node canvas-text-node canvas-document-node${selected ? " is-selected" : ""}`}>
       <div className="canvas-text-output">
         <header className="canvas-media-node-label canvas-node-label is-document">
           <FileText size={14} aria-hidden="true" />
-          <span title={title}>{title}</span>
-        </header>
-        <div className={`canvas-document-body${selected ? " nowheel" : ""}`}>
-          {document?.markdown === undefined ? (
-            <p className="is-placeholder">{t("canvas.documentMissing")}</p>
-          ) : document.markdown.trim() ? (
-            <Markdown text={document.markdown} />
+          {editable && selected ? (
+            <input
+              ref={titleInput}
+              className="canvas-document-title nodrag"
+              aria-label={t("canvas.documentTitle")}
+              value={name}
+              maxLength={200}
+              onChange={(event) => setName(event.target.value)}
+              onBlur={rename}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+                else if (event.key === "Escape") {
+                  setName(title);
+                  requestAnimationFrame(() => titleInput.current?.blur());
+                }
+              }}
+            />
           ) : (
-            <p className="is-placeholder">{t("canvas.emptyDocument")}</p>
+            <span title={title}>{title}</span>
           )}
-        </div>
+        </header>
+        {editing ? (
+          <textarea
+            ref={editor}
+            className="canvas-text-editor canvas-document-editor nodrag nowheel"
+            aria-label={t("canvas.documentMarkdown", { title })}
+            spellCheck={false}
+            value={draft}
+            placeholder={t("canvas.emptyDocument")}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={save}
+          />
+        ) : (
+          <div className={`canvas-document-body${selected ? " nowheel" : ""}`}>
+            {document?.markdown === undefined ? (
+              <p className="is-placeholder">{t("canvas.documentMissing")}</p>
+            ) : draft.trim() ? (
+              <Markdown text={draft} />
+            ) : (
+              <p className="is-placeholder">{t("canvas.emptyDocument")}</p>
+            )}
+          </div>
+        )}
+        {editable && (
+          <footer className={`canvas-document-footer nodrag${selected ? "" : " is-hidden"}`}>
+            <div className="canvas-mode-control" role="group" aria-label={t("canvas.documentView")}>
+              <button type="button" aria-label={t("canvas.editMarkdown")} aria-pressed={writing} onClick={() => setWriting(true)}>
+                <Pencil size={14} />
+              </button>
+              <button type="button" aria-label={t("canvas.previewMarkdown")} aria-pressed={!writing} onClick={() => setWriting(false)}>
+                <Eye size={14} />
+              </button>
+            </div>
+          </footer>
+        )}
       </div>
       {handles}
     </div>

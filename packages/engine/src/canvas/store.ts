@@ -119,10 +119,18 @@ export async function readBoard(root: string, id: string): Promise<Board> {
 
 export const writeBoard = (root: string, id: string, board: Board) => writeJson(boardFile(root, id), { ...board, id });
 
-export async function writeDocuments(root: string, index: CanvasIndex, documents: { id: string; title: string; markdown: string }[]): Promise<void> {
-  if (!documents.length) return;
-  for (const document of documents) await writeAtomic(path.join(root, "canvas", "documents", `${document.id}.md`), document.markdown);
-  await writeJson(indexFile(root), { ...index, documents: [...index.documents, ...documents.map(({ id, title }) => ({ id, title }))] });
+/** Writes documents' Markdown and puts their titles in the index: a new document's both, a changed one's what changed. */
+export async function writeDocuments(root: string, index: CanvasIndex, documents: { id: string; title?: string; markdown?: string }[]): Promise<void> {
+  for (const document of documents) if (document.markdown !== undefined) await writeAtomic(path.join(root, "canvas", "documents", `${document.id}.md`), document.markdown);
+  const titled = documents.filter((document) => document.title !== undefined);
+  if (!titled.length) return;
+  const listed = index.documents.map((document) => ({ ...document }));
+  for (const { id, title } of titled) {
+    const found = listed.find((document) => document.id === id);
+    if (found) found.title = title!;
+    else listed.push({ id, title: title! });
+  }
+  await writeJson(indexFile(root), { ...index, documents: listed });
 }
 
 export async function readAssets(root: string): Promise<Record<string, Asset>> {

@@ -27,7 +27,7 @@ export const RESIZABLE: Record<string, { width: number; height: number }> = {
 };
 
 export interface Edit {
-  op: "add" | "update" | "remove" | "group" | "connect" | "disconnect";
+  op: "add" | "update" | "remove" | "group" | "connect" | "disconnect" | "document";
   [key: string]: any;
 }
 
@@ -161,11 +161,20 @@ export function boardIssue(board: Board): string | undefined {
   return undefined;
 }
 
+export interface DocumentChange {
+  id: string;
+  title?: string;
+  markdown?: string;
+}
+
+/** Longer than this isn't a document to keep on a canvas. */
+const MAX_MARKDOWN = 1024 * 1024;
+
 export interface Prepared {
   board: Board;
   added: string[];
-  /** Documents the board's new document nodes show, to write with it. */
-  documents: { id: string; title: string; markdown: string }[];
+  /** Documents to write with the board: the new document nodes' (title and Markdown) and the changed ones'. */
+  documents: DocumentChange[];
 }
 
 /**
@@ -212,7 +221,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         const document = { id: randomUUID(), title: String(edit.title ?? "").trim() || "Untitled document", markdown: typeof edit.markdown === "string" ? edit.markdown : "" };
         documents.push(document);
         data = { ...data, documentId: document.id };
-      } else if (edit.markdown !== undefined) throw fail("Only a new document node takes markdown; edit an existing document's file");
+      } else if (edit.markdown !== undefined) throw fail("Only a new document node takes markdown; change an existing one's with the document edit");
       if (edit.type === "group" && data.name === undefined) data = { ...data, name: edit.title ?? "Group" };
       if (edit.parentId) node(edit.parentId);
       const fresh: Json = {
@@ -279,6 +288,24 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       if (!field) throw fail(to.type === "plugin" ? `Name the input of plugin node ${to.id} to connect ${from.id} to` : `A ${to.type} node can't read a ${from.type === "asset" ? `${from.data.mediaType} asset` : from.type} node`);
       const patch = withSource(to, from, field);
       if (patch) update(to.id, { data: patch });
+    } else if (edit.op === "document") {
+      const current = node(edit.id);
+      const documentId = current.data?.documentId;
+      if (current.type !== "document" || typeof documentId !== "string" || !/^[\w-]{1,100}$/.test(documentId)) throw fail(`Node ${String(edit.id)} isn't a document node`);
+      if (edit.title === undefined && edit.markdown === undefined) throw fail("document takes a title, markdown or both");
+      const change: DocumentChange = { id: documentId };
+      if (edit.title !== undefined) {
+        const title = typeof edit.title === "string" ? edit.title.trim() : "";
+        if (!title || title.length > 200) throw fail("A document's title is 1 to 200 characters");
+        change.title = title;
+        // The node shows its own title before the document's.
+        update(current.id, { title });
+      }
+      if (edit.markdown !== undefined) {
+        if (typeof edit.markdown !== "string" || edit.markdown.length > MAX_MARKDOWN) throw fail("A document's markdown is text of at most 1 MB");
+        change.markdown = edit.markdown;
+      }
+      documents.push(change);
     } else throw fail(`Unknown edit ${String(edit.op)}`);
   }
   const next = { ...board, nodes, edges };

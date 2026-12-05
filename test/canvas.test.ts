@@ -101,6 +101,32 @@ test("a board's document nodes come with their documents' Markdown", async () =>
   const doc = (id: string, documentId: string) => ({ id, type: "document", position: { x: 0, y: 0 }, data: { documentId } });
   write(`canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [doc("d1", "design"), doc("d2", "gone"), doc("d3", "../escape")], edges: [] });
   expect((await board()).data.documents).toEqual({ design: { title: "Design", markdown: "# Meteor Run\n\nDodge the rocks." }, gone: { title: "Gone" } });
+
+  // A new document, then each changed in place: its file and the index's title, which the node shows too.
+  const made = await edit([{ op: "add", type: "document", id: "d4", title: "Plan", markdown: "# Plan" }]);
+  expect(made.text).toContain('Added d4 (document "Plan")');
+  const planId = file(`canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.documentId;
+  await edit([
+    { op: "document", id: "d1", markdown: "# Meteor Run\n\nDodge the rocks. Grab the stars." },
+    { op: "document", id: "d4", title: " Levels " },
+    { op: "document", id: "d2", title: "Back", markdown: "Found again" },
+  ]);
+  expect(readFileSync(path.join(project, "canvas/documents/design.md"), "utf8")).toBe("# Meteor Run\n\nDodge the rocks. Grab the stars.");
+  expect(readFileSync(path.join(project, `canvas/documents/${planId}.md`), "utf8")).toBe("# Plan");
+  expect(file("canvas/index.json").documents).toEqual([{ id: "design", title: "Design" }, { id: "gone", title: "Back" }, { id: planId, title: "Levels" }]);
+  const shown = await board();
+  expect(shown.data.board!.nodes.find((node) => node.id === "d4")?.title).toBe("Levels");
+  expect(shown.data.documents).toMatchObject({ design: { markdown: "# Meteor Run\n\nDodge the rocks. Grab the stars." }, gone: { title: "Back", markdown: "Found again" }, [planId]: { title: "Levels", markdown: "# Plan" } });
+  await expect(edit([{ op: "document", id: "d1" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("document takes a title, markdown or both") } });
+  await expect(edit([{ op: "document", id: "d1", title: "  " }])).rejects.toMatchObject({ body: { message: expect.stringContaining("title is 1 to 200 characters") } });
+  await expect(edit([{ op: "document", id: "d3", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("isn't a document node") } });
+  await expect(edit([{ op: "update", id: "d1", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("update doesn't change markdown") } });
+
+  // A very long one comes cut short, and says so: the page doesn't offer to edit it.
+  write("canvas/documents/design.md", "x".repeat(250_000));
+  const long = (await board()).data.documents.design!;
+  expect(long.truncated).toBe(true);
+  expect(long.markdown!.length).toBeLessThan(250_000);
 });
 
 test("no canvas yet, an unknown board, and files it can't read", async () => {

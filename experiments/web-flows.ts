@@ -348,6 +348,42 @@ try {
   await page.emulateMedia({ colorScheme: "light" });
   step("Canvas: a document node shows its Markdown");
 
+  // Written in place: the Pencil opens its Markdown, leaving saves the file, an agent's change waits while it is
+  // being written, Undo takes it back, and the title is renamed in its label.
+  const designId = () => boardOf().board!.nodes.find((node) => node.data.documentId !== undefined)!.data.documentId as string;
+  const designFile = () => path.join(second, "canvas/documents", `${designId()}.md`);
+  const designText = () => readFileSync(designFile(), "utf8");
+  const until = async (done: () => boolean, message: string) => {
+    for (let tries = 0; tries < 50 && !done(); tries++) await page.waitForTimeout(100);
+    if (!done()) throw new Error(message);
+  };
+  await design.locator(".canvas-node-label").click();
+  await design.locator("button[aria-label='Edit Markdown']").click();
+  const markdown = design.locator("textarea.canvas-document-editor");
+  await markdown.fill("# Slime Hop\n\n- Jump on slimes\n- **Five** lives");
+  writeFileSync(designFile(), "# Slime Hop\n\nAn agent's version");
+  await page.waitForTimeout(800);
+  if ((await markdown.inputValue()) !== "# Slime Hop\n\n- Jump on slimes\n- **Five** lives") throw new Error("An agent's change interrupted the document being written");
+  await page.screenshot({ path: path.join(out, "canvas-document-edit-light.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-document-edit-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await until(() => designText().includes("**Five** lives"), "The document's Markdown wasn't saved");
+  await design.locator("strong:has-text('Five')").waitFor();
+  await page.keyboard.press("ControlOrMeta+z");
+  await until(() => designText() === "# Slime Hop\n\nAn agent's version", "Undo didn't bring the document back");
+  await design.locator("p:has-text(\"An agent's version\")").waitFor();
+  await design.locator(".canvas-node-label").click();
+  await design.locator("input[aria-label='Document title']").fill("Slime Hop design");
+  await page.keyboard.press("Enter");
+  const designTitle = () => JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")).documents[0].title as string;
+  await until(() => designTitle() === "Slime Hop design", "The document's title wasn't saved");
+  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await design.locator(".canvas-node-label span:has-text('Slime Hop design')").waitFor();
+  step("Canvas: a document is written and renamed in place, saved on leaving, waits for the writer, and Undo takes it back");
+
   const from = (await note.locator(".react-flow__handle.source").boundingBox())!;
   const to = (await image.locator(".react-flow__handle.target").boundingBox())!;
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

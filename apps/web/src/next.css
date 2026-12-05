@@ -1164,3 +1164,56 @@ button.project-name > svg {
   border-radius: var(--radius-md);
   background: #000;
 }
+
+/* A document node being written: its Markdown in the note's type, a footer to switch to reading it. */
+.canvas-text-output > textarea.canvas-document-editor {
+  font-size: var(--text-sm);
+}
+
+.canvas-document-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+.canvas-document-footer {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  flex-shrink: 0;
+  margin: -6px 0 4px;
+  padding: 0 8px;
+}
+
+.canvas-document-footer.is-hidden {
+  visibility: hidden;
+}
+
+.canvas-mode-control {
+  display: flex;
+  gap: 2px;
+}
+
+.canvas-mode-control button {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.canvas-mode-control button:hover,
+.canvas-mode-control button[aria-pressed="true"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}

@@ -231,7 +231,15 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
     // Files onto the canvas: several, by their paths.
     writeFileSync(path.join(game, "notes.md"), "# Ship");
-    expect(run({ home, cwd: game }, ["canvas", "import", "ship-cutout.png", "notes.md"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/added 2 nodes\.\nAdded image-\w+ \(image "ship-cutout\.png"\)\nAdded document-\w+ \(document "notes\.md"\)$/) });
+    const imported = run({ home, cwd: game }, ["canvas", "import", "ship-cutout.png", "notes.md"]);
+    expect(imported).toMatchObject({ code: 0, stdout: expect.stringMatching(/added 2 nodes\.\nAdded image-\w+ \(image "ship-cutout\.png"\)\nAdded document-\w+ \(document "notes\.md"\)$/) });
+    // The document written again in place, as the page does when it is edited.
+    const documentNode = /Added (document-\w+)/.exec(imported.stdout)![1]!;
+    const edited = run({ home, cwd: game }, ["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "document", id: documentNode, title: "Ship notes", markdown: "# Ship\n\nThree lives." }] })]);
+    expect(edited).toMatchObject({ code: 0, stdout: expect.stringContaining("1 edit applied.") });
+    const index = JSON.parse(readFileSync(path.join(game, "canvas/index.json"), "utf8"));
+    expect(index.documents).toEqual([{ id: expect.any(String), title: "Ship notes" }]);
+    expect(readFileSync(path.join(game, "canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
   });
 
   test("omg templates lists the starts; omg new --template copies one with its library", () => {
