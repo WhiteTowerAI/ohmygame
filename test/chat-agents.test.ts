@@ -141,10 +141,19 @@ describe.each(AGENTS)("$title", (agent) => {
     writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
     argsFile = path.join(temp, "args.json");
     process.env[agent.argsEnv] = argsFile;
+    process.env.FAKE_CODEX_TRACE = path.join(temp, "trace.log");
     await start();
   });
 
-  afterEach(async () => {
+  afterEach(async (context) => {
+    // A test that fails, or hangs until its time is up (the Codex one has, twice, in full runs only), shows what the
+    // fake agent was sent and said, and the chat's record, before its folder goes.
+    if (context.task.result?.state === "fail") {
+      const trace = path.join(temp, "trace.log");
+      const chats = path.join(project, ".ohmygame/chats");
+      const records = existsSync(chats) ? readdirSync(chats).filter((name) => name.endsWith(".jsonl")).map((name) => readFileSync(path.join(chats, name), "utf8")) : [];
+      console.error(`${agent.title} trace:\n${existsSync(trace) ? readFileSync(trace, "utf8") : "(none)"}\nchats:\n${records.join("\n")}`);
+    }
     await engine.close();
     rmSync(temp, { recursive: true, force: true });
   });

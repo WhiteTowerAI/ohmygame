@@ -15,7 +15,7 @@
 // on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { encodePng } from "../../packages/engine/src/image/cutout.ts";
@@ -34,7 +34,15 @@ const drawing = new Set<string>();
 const totals = new Map<string, { input: number; cached: number; output: number }>();
 /** A 1×1 PNG. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-const out = (message: Message): void => void process.stdout.write(`${JSON.stringify(message)}\n`);
+/** FAKE_CODEX_TRACE names a file every line in and out goes to, with the time, for a test that fails to show. */
+const trace = (way: string, line: string) => {
+  if (process.env.FAKE_CODEX_TRACE) appendFileSync(process.env.FAKE_CODEX_TRACE, `${new Date().toISOString()} ${process.pid} ${way} ${line.slice(0, 300)}\n`);
+};
+trace("start", args.join(" "));
+const out = (message: Message): void => {
+  trace(">", JSON.stringify(message));
+  process.stdout.write(`${JSON.stringify(message)}\n`);
+};
 const notify = (method: string, params: Message) => out({ method, params });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const waiting = new Map<number, (result: Message) => void>();
@@ -149,6 +157,7 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
 }
 
 createInterface({ input: process.stdin }).on("line", (line) => {
+  trace("<", line);
   const message = JSON.parse(line) as Message;
   if (message.method === undefined) {
     // Our answer to its question.
