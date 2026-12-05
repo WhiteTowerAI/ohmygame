@@ -47,6 +47,9 @@ interface Loaded {
   problems: string[];
 }
 
+/** A plugin's pages as the web UI places them, without their files. */
+const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
+
 export function pluginsModule(): EngineModule {
   return ({ home, catalog, log, loading, check }) => {
     const folder = path.join(home, "plugins");
@@ -469,7 +472,7 @@ export function pluginsModule(): EngineModule {
                 secrets: Object.keys(manifest.secrets),
                 keyNotes: manifest.secrets,
                 code: Boolean(manifest.entries),
-                ...(manifest.ui ? { ui: true } : {}),
+                ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                 ...(templates.length ? { templates } : {}),
               },
             };
@@ -566,7 +569,7 @@ export function pluginsModule(): EngineModule {
               version: installed.version,
               source: installed.source,
               ...(update ? { update } : {}),
-              ...(current ? { description: current.manifest.description, network: current.manifest.network, programs: Object.keys(current.manifest.programs), ...(current.manifest.ui ? { ui: true } : {}) } : {}),
+              ...(current ? { description: current.manifest.description, network: current.manifest.network, programs: Object.keys(current.manifest.programs), ...(current.manifest.pages ? { pages: pagesOf(current.manifest) } : {}) } : {}),
               ...((own, shippedOne) => ({
                 ...((own?.displayName ?? shippedOne?.displayName) ? { displayName: own?.displayName ?? shippedOne?.displayName } : {}),
                 ...((own?.categories ?? shippedOne?.categories) ? { categories: own?.categories ?? shippedOne?.categories } : {}),
@@ -593,7 +596,7 @@ export function pluginsModule(): EngineModule {
                   keyNotes: manifest.secrets,
                   programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(about)) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
-                  ...(manifest.ui ? { ui: true } : {}),
+                  ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
                   ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
                 })),
@@ -624,16 +627,19 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_ui",
         command: ["plugin", "ui"],
-        summary: "The HTML of a plugin's panel, for the web page to show",
+        summary: "The HTML of one of a plugin's pages, for the web UI to show",
+        description: "Its first page when --page is left out. The web UI shows a page in a sandboxed frame that can call only the plugin's own entries.",
         risk: "read",
         scope: "global",
         positional: ["plugin"],
-        input: Type.Object({ plugin: Type.String({ minLength: 1 }) }),
+        input: Type.Object({ plugin: Type.String({ minLength: 1 }), page: Type.Optional(Type.String({ minLength: 1, description: "The page's id" })) }),
         run: async (input) => {
           const current = loaded.get(input.plugin);
-          if (!current?.manifest.ui) throw new EngineError("not_found", `${input.plugin} has no panel`, { next: "omg plugin list" });
-          const html = await readFile(path.join(folder, input.plugin, current.manifest.ui), "utf8");
-          return { text: `${input.plugin}'s panel, ${html.length} characters of HTML`, data: { html, entries: current.entries } };
+          const pages = current?.manifest.pages ?? [];
+          const page = input.page === undefined ? pages[0] : pages.find((each) => each.id === input.page);
+          if (!page) throw new EngineError("not_found", input.page === undefined || !pages.length ? `${input.plugin} has no pages` : `${input.plugin} has no page ${input.page}; it has ${pages.map((each) => each.id).join(", ")}`, { next: "omg plugin list" });
+          const html = await readFile(path.join(folder, input.plugin, page.file), "utf8");
+          return { text: `${input.plugin}'s ${page.id} page (${page.place}), ${html.length} characters of HTML`, data: { html, entries: current!.entries, page: page.id, place: page.place } };
         },
       }),
       defineEntry({

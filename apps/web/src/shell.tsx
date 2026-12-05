@@ -4,6 +4,7 @@
 import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
+import { PluginPageIcon, pluginPagePath, usePluginPages } from "./plugin-pages.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import type { ProjectRenamedEvent } from "@omg/protocol";
 import { fileUrl, listProjects, onEvents, type Project } from "./engine.ts";
@@ -115,9 +116,11 @@ export function follow(event: React.MouseEvent, to: string): void {
 }
 
 /** `bare`: the page brings its own scrolling area, as Home does. */
-export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "plugins" | "settings"; bare?: boolean; children: ReactNode }) {
+/** `active`: the sidebar's item for this page; a plugin's page is `plugin:<name>:<page>`. */
+export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
   const { collapsed, narrow } = useSidebarLayout();
   const list = useProjects();
+  const sidebarPages = usePluginPages("sidebar") ?? [];
   return (
     <div className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": "232px" } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
@@ -155,6 +158,10 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
           />
           <SidebarItem icon={active === "community" ? <UsersGroupRoundedBold size="md" /> : <UsersGroupRounded size="md" />} label={t("sidebar.community")} active={active === "community"} href="/community" />
           <SidebarItem icon={active === "plugins" ? <PlugBold size="md" /> : <Plug size="md" />} label={t("sidebar.plugins")} active={active === "plugins"} href="/plugins" />
+          {/* Plugins' whole pages, under their own names and icons. */}
+          {sidebarPages.map((page) => (
+            <SidebarItem key={`${page.plugin}:${page.id}`} icon={<PluginPageIcon page={page} />} label={page.title} active={active === `plugin:${page.plugin}:${page.id}`} href={pluginPagePath(page)} />
+          ))}
         </div>
         {list?.length ? (
           <div className="sidebar-group sidebar-recent">

@@ -855,11 +855,11 @@ try {
   // A plugin with a panel: it calls its own entry through the page, and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
-  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", ui: "./ui/panel.html", templates: "./starts", network: ["example.com"], secrets: { token: "A test token" } }));
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/board.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", network: ["example.com"], secrets: { token: "A test token" } }));
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
-  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }];`);
+  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
     `<!doctype html><html><head></head><body><p id=own></p><p id=other></p><script>
@@ -869,6 +869,14 @@ try {
       call("notes_say").then((reply) => (own.textContent = reply.result.text));
       call("project_files").then((reply) => (other.textContent = reply.message));
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
+    </script></body></html>`,
+  );
+  // Its other pages: a whole page, a Settings section and a Home card, each calling an entry that needs no project.
+  writeFileSync(
+    path.join(notes, "ui", "board.html"),
+    `<!doctype html><html><head></head><body style="margin:0;padding:16px;font:14px var(--font-sans);color:var(--color-text);background:var(--color-surface)"><p id=said></p><script>
+      addEventListener("message", (event) => (said.textContent = event.data.result ? event.data.result.text : event.data.message));
+      parent.postMessage({ omg: "call", id: 1, entry: "notes_hello", input: {} }, "*");
     </script></body></html>`,
   );
   // Added on the plugins page: what it reaches and keeps first, then its key, which only the engine sees.
@@ -915,9 +923,34 @@ try {
   await openPanel(page, "Notes");
   const panel = page.frameLocator("iframe.plugin-panel");
   await panel.locator("#own:has-text('Hello from second')").waitFor();
-  await panel.locator("#other:has-text(\"The notes panel can only call notes's own entries\")").waitFor();
+  await panel.locator("#other:has-text(\"The notes page can only call notes's own entries\")").waitFor();
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
   step("Plugins: a plugin's panel opens from +, runs its own entry in the project and can't call others");
+  // Its other pages show where they say: in the sidebar, in Settings and on Home.
+  await page.click(".project-rail .sidebar-brand");
+  await page.click(".sidebar a:has-text('Notes board')");
+  await page.waitForURL(/\/plugin\/notes\/board$/);
+  await page.frameLocator(".plugin-page-whole iframe.plugin-panel").locator("#said:has-text('Hello from the notes plugin')").waitFor();
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugin-sidebar-page-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: path.join(out, "plugin-sidebar-page-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click(".sidebar a[href='/']");
+  await page.frameLocator(".home-plugin-card iframe.plugin-panel").locator("#said:has-text('Hello from the notes plugin')").waitFor();
+  await page.locator(".home-plugin h2:has-text(\"Today's notes\")").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(out, "plugin-home-card.png") });
+  await page.goto(new URL("/settings/general", page.url()).href);
+  await page.click(".settings-nav-item:has-text('Notes')");
+  await page.waitForURL(/\/settings\/plugin:notes:options$/);
+  await page.frameLocator(".plugin-settings-page iframe.plugin-panel").locator("#said:has-text('Hello from the notes plugin')").waitFor();
+  await page.screenshot({ path: path.join(out, "plugin-settings-page.png") });
+  await page.goto(back);
+  step("Plugins: its pages show where its manifest puts them: a whole page in the sidebar, a Settings section, a Home card");
 
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
   await page.click(".project-rail .sidebar-brand");

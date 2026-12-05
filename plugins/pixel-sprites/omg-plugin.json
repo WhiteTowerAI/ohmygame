@@ -11,5 +11,5 @@
     "*.hf.co"
   ],
   "entries": "./entries.mjs",
-  "ui": "./ui/panel.html"
+  "pages": [{ "id": "search", "place": "project", "file": "ui/panel.html", "title": "Pixel Sprites", "area": "right" }]
 }

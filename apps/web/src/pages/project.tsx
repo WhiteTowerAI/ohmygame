@@ -46,7 +46,8 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, isPluginPanel, type Layout, loadLayout, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
+import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
+import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 
@@ -184,9 +185,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [phoneActive, setPhoneActive] = useState<PanelId>(front);
   // One area filling the body for a while, as OhMyGame's Maximize; the others stay mounted out of sight.
   const [maximized, setMaximized] = useState<AreaId>();
+  // Where panels open when they aren't in the layout, as the registry has it (plugin pages say so themselves).
+  const homes = useRef(new Map<PanelId, AreaId>());
   const show = (id: PanelId) => {
     setLayout((current) => {
-      const next = showPanel(current, id);
+      const next = showPanel(current, id, homes.current.get(id));
       saveLayout(project.root, next);
       return next;
     });
@@ -266,14 +269,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
   const canvasShown = narrow ? phoneBeside.current === "canvas" : visiblePanels(layout, maximized).includes("canvas");
 
-  // Plugins with a panel, for the + menu.
-  const [pluginPanels, setPluginPanels] = useState<{ name: string; displayName?: string; icon?: string }[]>();
-  useEffect(() => {
-    void client
-      .run("plugin_list", {})
-      .then((result) => setPluginPanels((result.data as { plugins: { name: string; displayName?: string; icon?: string; ui?: boolean }[] }).plugins.filter((plugin) => plugin.ui)))
-      .catch(() => setPluginPanels([]));
-  }, [client]);
+  // Plugins' project pages, for the + menu: each opens in the area its manifest names.
+  const pluginPages = usePluginPages("project");
 
   // Picking an element in the game, as OhMyGame's: the preview's bridge (preview/tuning.ts) says it is there, takes
   // the next click as a pick while asked to, and posts it back. Only a pick asked of the game shown here is taken;
@@ -384,8 +381,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       </div>
     ),
   };
-  // Every panel this project can show, the built-in ones and plugins' alike. Until the plugins are listed, the
-  // plugin panels left open count as there.
+  // Every panel this project can show, the built-in ones and plugins' alike. Until the plugins' pages are listed, the
+  // ones left open count as there.
   const registry: PanelDef[] = [
     ...BUILT_INS.map((id) =>
       builtInPanel(id, views[id], {
@@ -395,8 +392,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
-    ...(pluginPanels ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).map((id) => ({ name: id.slice(7) })))).map((plugin) => pluginPanel(plugin, () => <PluginPanel client={client} plugin={plugin.name} />)),
+    ...(pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) => pluginPanel(page, () => <PluginPanel client={client} plugin={page.plugin} page={page.id} />)),
   ];
+  homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
   return (
     <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
       <Rail current={project} projects={projects} />

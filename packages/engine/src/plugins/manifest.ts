@@ -27,8 +27,8 @@ export interface Manifest {
   network: string[];
   /** The entries module, relative to the plugin's folder. */
   entries?: string;
-  /** One self-contained HTML file, shown as a panel of the project page. */
-  ui?: string;
+  /** Its pages: self-contained HTML files, each shown in one place of the web UI. */
+  pages?: Page[];
   /** A folder of templates for `omg new`, one folder each, as the engine's own (docs/plugins.zh-CN.md). */
   templates?: string;
   /** Programs on this computer `host.run` may start: name → what it is and where to look for it. */
@@ -39,6 +39,22 @@ export interface Manifest {
   categories?: string[];
   /** Its icon, an .svg, .png or .webp file in its folder: the plugins page, its panel's tab and the + menu show it. */
   icon?: string;
+}
+
+/** Where a page goes: a whole page from the sidebar, a section of Settings, a panel of the project page, a card on Home. */
+export const PAGE_PLACES = ["sidebar", "settings", "project", "home"] as const;
+const AREAS = ["left", "center", "right", "bottom"] as const;
+const MAX_PAGES = 8;
+
+export interface Page {
+  id: string;
+  place: (typeof PAGE_PLACES)[number];
+  /** The HTML file, relative to the plugin's folder. */
+  file: string;
+  /** What it is called where it shows; the plugin's name when left out. */
+  title?: string;
+  /** For a project panel: the area it opens in, the middle when left out. */
+  area?: (typeof AREAS)[number];
 }
 
 const ICON_TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
@@ -113,11 +129,19 @@ export async function readManifest(folder: string): Promise<Manifest> {
     if (!resolved.startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "entries" must be inside the plugin's folder`);
     entries = raw.entries;
   }
-  let ui: string | undefined;
-  if (raw.ui !== undefined) {
-    if (typeof raw.ui !== "string" || !raw.ui.endsWith(".html")) throw bad(`${MANIFEST} "ui" must be the path of an .html file`);
-    if (!path.resolve(folder, raw.ui).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "ui" must be inside the plugin's folder`);
-    ui = raw.ui;
+  if (raw.ui !== undefined) throw bad(`${MANIFEST} "ui" is now "pages": [{ "id": "panel", "place": "project", "file": "${String(raw.ui)}" }]`);
+  const pages = raw.pages ?? [];
+  if (!Array.isArray(pages) || pages.length > MAX_PAGES) throw bad(`${MANIFEST} "pages" must list at most ${MAX_PAGES} pages`);
+  const seen = new Set<string>();
+  for (const [index, page] of (pages as Partial<Page>[]).entries()) {
+    const at = `${MANIFEST} "pages"[${index}]`;
+    if (!page || typeof page !== "object") throw bad(`${at} must be { "id", "place", "file" }`);
+    if (typeof page.id !== "string" || !PLUGIN_NAME.test(page.id) || page.id.length > 40 || seen.has(page.id)) throw bad(`${at} needs an "id" of its own: lowercase words joined by "-"`);
+    seen.add(page.id);
+    if (!PAGE_PLACES.includes(page.place as never)) throw bad(`${at} "place" must be one of ${PAGE_PLACES.join(", ")}`);
+    if (typeof page.file !== "string" || !page.file.endsWith(".html") || !path.resolve(folder, page.file).startsWith(path.resolve(folder) + path.sep)) throw bad(`${at} "file" must be an .html file inside the plugin's folder`);
+    if (page.title !== undefined && (typeof page.title !== "string" || !page.title.trim() || page.title.length > 40)) throw bad(`${at} "title" must be a name of up to 40 characters`);
+    if (page.area !== undefined && (page.place !== "project" || !AREAS.includes(page.area))) throw bad(`${at} "area" is for project pages: one of ${AREAS.join(", ")}`);
   }
   let icon: string | undefined;
   if (raw.icon !== undefined) {
@@ -148,7 +172,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const known = categories.filter((category) => CATEGORIES.includes(category));
   if (raw.displayName !== undefined && (typeof raw.displayName !== "string" || !raw.displayName.trim() || raw.displayName.length > 60)) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters`);
   const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : undefined;
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */

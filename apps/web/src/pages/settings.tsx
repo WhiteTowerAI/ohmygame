@@ -16,7 +16,9 @@ import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
 import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
-import { Alert, Avatar, Button, IconButton, Input, Select, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Avatar, Button, Empty, IconButton, Input, Select, useConfirm, useToast } from "../ui/index.ts";
+import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
+import { PluginPanel } from "./plugin-panel.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -65,6 +67,9 @@ export const SETTINGS_NAV: { heading?: () => string; items: { section: SettingsS
 ];
 const SECTIONS = SETTINGS_NAV.flatMap((group) => group.items.map((item) => item.section));
 export const isSettingsSection = (value: string | undefined): value is SettingsSection => SECTIONS.includes(value as SettingsSection);
+/** A plugin's settings page as a section: `plugin:<name>:<page>` (pluginSection). */
+export type PluginSection = `plugin:${string}:${string}`;
+export const isPluginSection = (value: string | undefined): value is PluginSection => /^plugin:[^:]+:[^:]+$/.test(value ?? "");
 
 /** The page Settings was opened from, for the way back. */
 let before = "/";
@@ -73,9 +78,12 @@ export function rememberOutsideSettings(path: string): void {
 }
 
 /** `section` absent: General, or on a phone the list of sections. */
-export function Settings({ section }: { section?: SettingsSection }) {
+export function Settings({ section }: { section?: SettingsSection | PluginSection }) {
   const { narrow } = useSidebarLayout();
   const shown = section ?? (narrow ? undefined : "general");
+  // Plugins' settings pages, after the app's own sections.
+  const pluginPages = usePluginPages("settings") ?? [];
+  const pluginShown = pluginPages.find((page) => pluginSection(page) === shown);
   return (
     <div className="page-frame is-bare">
       <div className={`page-sheet page-sheet-with-aside${shown ? " has-settings-section" : ""}`}>
@@ -102,6 +110,20 @@ export function Settings({ section }: { section?: SettingsSection }) {
                 ))}
               </div>
             ))}
+            {pluginPages.length ? (
+              <div className="settings-nav-group">
+                <div className="settings-nav-heading">{t("settings.nav.plugins")}</div>
+                {pluginPages.map((page) => {
+                  const item = pluginSection(page);
+                  return (
+                    <a key={item} href={`/settings/${item}`} className={`settings-nav-item${shown === item ? " is-current" : ""}`} aria-current={shown === item ? "page" : undefined} onClick={(event) => follow(event, `/settings/${item}`)}>
+                      <PluginPageIcon page={page} />
+                      <span>{page.title}</span>
+                    </a>
+                  );
+                })}
+              </div>
+            ) : null}
           </nav>
         </aside>
         {shown ? (
@@ -113,7 +135,7 @@ export function Settings({ section }: { section?: SettingsSection }) {
                     <ChevronLeft size="md" />
                   </IconButton>
                 ) : null}
-                <h1>{t(`settings.nav.${shown}`)}</h1>
+                <h1>{isPluginSection(shown) ? (pluginShown?.title ?? "") : t(`settings.nav.${shown}`)}</h1>
               </header>
               {shown === "general" ? <General /> : null}
               {shown === "appearance" ? <Appearance /> : null}
@@ -123,6 +145,15 @@ export function Settings({ section }: { section?: SettingsSection }) {
               {shown === "account" ? <Account /> : null}
               {shown === "computer" ? <Computer /> : null}
               {shown === "about" ? <About /> : null}
+              {isPluginSection(shown) ? (
+                pluginShown ? (
+                  <div className="plugin-settings-page">
+                    <PluginPanel client={engine} plugin={pluginShown.plugin} page={pluginShown.id} />
+                  </div>
+                ) : (
+                  <Empty title={t("plugins.pageMissing")} description={t("plugins.pageMissingHint", { plugin: shown.split(":")[1] ?? "" })} />
+                )
+              ) : null}
             </div>
           </main>
         ) : null}

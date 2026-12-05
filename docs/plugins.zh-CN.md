@@ -1,6 +1,6 @@
 # 插件
 
-一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/gemini/`](../plugins/gemini/)（Nano Banana，走 generateContent）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）、[`plugins/blender/`](../plugins/blender/)（工具类加模板：`.blend` 导出 glTF，three.js 游戏）。
+一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/gemini/`](../plugins/gemini/)（Nano Banana，走 generateContent）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带一个项目面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）、[`plugins/blender/`](../plugins/blender/)（工具类加模板：`.blend` 导出 glTF，three.js 游戏）。
 
 ## omg-plugin.json
 
@@ -21,7 +21,7 @@
 - `secrets`：要用的密钥，名字和一句说明。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg providers`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
 - `network`：`host.fetch` 能去的主机，`*.example.com` 表示所有子域名。只走 https（本机地址可以 http）。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
-- `ui`：一个自带样式和脚本的 HTML 文件，项目页「+」菜单里多一个以插件命名的面板。见下面「面板」。
+- `pages`：插件的页面，每个是一个自带样式和脚本的 HTML 文件，最多 8 个：`[{ "id": "board", "place": "sidebar", "file": "ui/board.html", "title": "Board" }]`。`place` 说放在哪：`sidebar`（侧边栏多一项，点开是一整页）、`settings`（设置里「插件」下一个分区）、`project`（项目页「+」菜单里的一个面板，`area` 定它开在哪个区：`left`、`center`、`right`、`bottom`，默认中间）、`home`（首页一张卡片）。`title` 不写就用插件的名字。装上就出现，卸了就没。见下面「页面」。只要密钥的插件不用写设置页：密钥在「设置 › 服务商 › 插件密钥」里填。旧的 `ui` 不再认，装的时候会报错并给出改成 `pages` 的写法。
 - `templates`：一个文件夹，里面每个子文件夹是一个 `omg new` 的模板，见下面「模板」。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
@@ -65,9 +65,9 @@ export default [
 - `host.which(program, { all? })`：程序在哪，没有是 `null`；`all: true` 给出找到的每一个（按 `find` 的顺序，`*` 那段新的在前），插件按项目要的版本挑。
 - `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
 
-## 面板
+## 页面
 
-`ui` 指向的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目**，在当前项目里跑：
+每个页面的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目**。项目面板里的调用在当前项目里跑；侧边栏、设置和首页上没有项目，只能用 `scope: "global"` 的条目：
 
 ```js
 let asked = 0;
@@ -89,11 +89,11 @@ const call = (entry, input = {}) =>
 // call("palette_make", { color: "#336699" })
 ```
 
-要 `--yes` 的条目（预览）在面板里会报错，面板只适合不用确认的条目。
+要 `--yes` 的条目（预览）在页面里会报错，页面只适合不用确认的条目。
 
-页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时面板重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
+页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时页面重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
 
-试面板：`omg plugin ui <插件>` 打印它的 HTML；`omg open` 打开网页，在项目页「+」里打开面板。条目先用命令行试。
+试页面：`omg plugin ui <插件> --page <id>` 打印它的 HTML（不写 `--page` 是第一个）；`omg open` 打开网页去看它放的地方。条目先用命令行试。
 
 ## 模板
 

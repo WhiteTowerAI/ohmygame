@@ -22,6 +22,8 @@ export interface PanelDef {
   badge?: number;
   /** Its controls, in its area's tab strip while it is in front. */
   toolbar?: ReactNode;
+  /** Where it opens when it isn't in the layout, where that isn't homeOf's. */
+  home?: AreaId;
   content: () => ReactNode;
 }
 
@@ -58,13 +60,15 @@ function pluginIcon(src: string): IconComponent {
   return icon;
 }
 
-/**
- * A plugin's panel, under the plugin's name and with its icon; without a name of its own, pixel-sprites is
- * "Pixel sprites", and without an icon it has a plug.
- */
-export function pluginPanel(plugin: { name: string; displayName?: string; icon?: string }, content: () => ReactNode): PanelDef {
-  const title = plugin.displayName ?? plugin.name.replace(/^./, (letter) => letter.toUpperCase()).replaceAll("-", " ");
-  return { id: `plugin:${plugin.name}`, title, icon: plugin.icon ? pluginIcon(plugin.icon) : Plug, content };
+/** A plugin's project page as a panel (`plugin:<name>:<page>`), under its title, with the plugin's icon (or a plug). */
+export function pluginPanel(page: { plugin: string; id: string; title: string; icon?: string; area?: AreaId }, content: () => ReactNode): PanelDef {
+  return { id: `plugin:${page.plugin}:${page.id}`, title: page.title, icon: page.icon ? pluginIcon(page.icon) : Plug, ...(page.area ? { home: page.area } : {}), content };
+}
+
+/** The plugin and page a plugin panel's id names; its title is the plugin's name until the pages are listed. */
+export function pageOfPanel(id: `plugin:${string}`): { plugin: string; id: string; title: string } | undefined {
+  const [, plugin, page] = id.split(":");
+  return plugin && page ? { plugin, id: page, title: plugin } : undefined;
 }
 
 // The layout.
@@ -126,10 +130,10 @@ export function movePanel(layout: Layout, id: PanelId, to: AreaId, before?: Pane
   return { ...next, [to]: { ...next[to], panels, active: id } };
 }
 
-/** Brings `id` forward where it is, or opens it where it belongs. */
-export function showPanel(layout: Layout, id: PanelId): Layout {
+/** Brings `id` forward where it is, or opens it in `home`. */
+export function showPanel(layout: Layout, id: PanelId, home = homeOf(id)): Layout {
   const area = areaOf(layout, id);
-  return area ? { ...layout, [area]: { ...layout[area], active: id } } : movePanel(layout, id, homeOf(id));
+  return area ? { ...layout, [area]: { ...layout[area], active: id } } : movePanel(layout, id, home);
 }
 
 /** Opens `id` where it belongs without taking the place of what is shown, unless it is open already. */
@@ -348,7 +352,7 @@ export function Dock({
   const close = (id: PanelId) => onChange(closePanel(layout, id));
   const add = (id: PanelId, area: AreaId) => {
     if (!phone) return onChange(movePanel(layout, id, area));
-    onChange(showPanel(layout, id));
+    onChange(showPanel(layout, id, byId.get(id)?.home));
     onPhoneSelect(id);
   };
 

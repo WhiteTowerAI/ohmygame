@@ -1,4 +1,4 @@
-// A plugin's panel: its HTML in a sandboxed frame with no origin of its own, so it can't reach the engine, the
+// A plugin's page, wherever it shows (a panel, a whole page, a Settings section, a Home card): its HTML in a sandboxed frame with no origin of its own, so it can't reach the engine, the
 // page or its cookies. It asks for things with postMessage: `{ omg: "call", id, entry, input }` runs one of this
 // plugin's own entries in the project and answers `{ omg: "result", id, result }` or `{ omg: "error", id, message }`.
 // The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest.
@@ -46,18 +46,19 @@ function tokens(): string {
 /** The tokens at the top of the head, so a doctype stays first. */
 const withTokens = (html: string) => (/<head(\s[^>]*)?>/i.test(html) ? html.replace(/<head(\s[^>]*)?>/i, (head) => head + tokens()) : tokens() + html);
 
-export function PluginPanel({ client, plugin }: { client: EngineClient; plugin: string }) {
+/** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. */
+export function PluginPanel({ client, plugin, page: pageId }: { client: EngineClient; plugin: string; page?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [page, setPage] = useState<{ html: string; entries: string[] }>();
   const [failed, setFailed] = useState<string>();
   const [appearance, setAppearance] = useState(document.documentElement.dataset.appearance);
 
   useEffect(() => {
-    client.run("plugin_ui", { plugin }).then(
+    client.run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) }).then(
       (result) => setPage(result.data as { html: string; entries: string[] }),
       (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)),
     );
-  }, [client, plugin]);
+  }, [client, plugin, pageId]);
 
   // Light or dark changed: the frame starts again with the new colours.
   useEffect(() => {
@@ -74,7 +75,7 @@ export function PluginPanel({ client, plugin }: { client: EngineClient; plugin: 
       if (!window || event.source !== window || message?.omg !== "call") return;
       const answer = (body: Record<string, unknown>) => window.postMessage({ ...body, id: message.id }, "*");
       if (typeof message.entry !== "string" || !page.entries.includes(message.entry))
-        return answer({ omg: "error", message: `The ${plugin} panel can only call ${plugin}'s own entries` });
+        return answer({ omg: "error", message: `The ${plugin} page can only call ${plugin}'s own entries` });
       try {
         answer({ omg: "result", result: await client.run(message.entry, message.input ?? {}) });
       } catch (cause) {

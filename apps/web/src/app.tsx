@@ -1,4 +1,6 @@
-// The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community, /plugins[/<name>] and /settings[/<section>].
+// The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community,
+// /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (a plugin's section is
+// plugin:<name>:<page>).
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { engine } from "./engine.ts";
@@ -7,9 +9,10 @@ import { Login } from "./pages/login.tsx";
 import { Home } from "./pages/home.tsx";
 import { Pair } from "./pages/pair.tsx";
 import { Project } from "./pages/project.tsx";
+import { PluginPage } from "./pages/plugin-page.tsx";
 import { Plugins } from "./pages/plugins.tsx";
 import { Projects } from "./pages/projects.tsx";
-import { isSettingsSection, rememberOutsideSettings, Settings } from "./pages/settings.tsx";
+import { isPluginSection, isSettingsSection, rememberOutsideSettings, Settings } from "./pages/settings.tsx";
 import { Community } from "./pages/community.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
 
@@ -54,6 +57,8 @@ export function App() {
   const project = /^\/p\/([^/]+)\/?$/.exec(path);
   const plugins = /^\/plugins(?:\/([^/]+))?\/?$/.exec(path);
   const settings = /^\/settings(?:\/([^/]+))?\/?$/.exec(path);
+  const pluginPage = /^\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
+  const settingsSection = settings?.[1] && decodeURIComponent(settings[1]);
   rememberOutsideSettings(path);
   return (
     <>
@@ -62,9 +67,11 @@ export function App() {
       ) : path === "/projects" ? (
         <Projects paid={paid} />
       ) : settings ? (
-        <Settings section={isSettingsSection(settings[1]) ? settings[1] : undefined} />
+        <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} />
       ) : path === "/community" ? (
         <Community />
+      ) : pluginPage ? (
+        <PluginPage key={path} plugin={decodeURIComponent(pluginPage[1]!)} page={decodeURIComponent(pluginPage[2]!)} />
       ) : plugins ? (
         <Plugins selected={plugins[1] ? decodeURIComponent(plugins[1]) : undefined} />
       ) : (

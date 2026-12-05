@@ -158,6 +158,35 @@ describe("installing", () => {
     await expect(client().run("plugin_add", { source: path.join(home, "unpictured") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"icon"') } });
   });
 
+  test("a plugin's pages list with their places, give their HTML by id, and an old ui says what it is now", async () => {
+    await start();
+    const paged = path.join(home, "paged");
+    writePlugin(paged, { ...manifest, name: "paged", pages: [{ id: "board", place: "sidebar", file: "board.html", title: "Board" }, { id: "panel", place: "project", file: "panel.html", area: "right" }] });
+    writeFileSync(path.join(paged, "board.html"), "<p>board</p>");
+    writeFileSync(path.join(paged, "panel.html"), "<p>panel</p>");
+    await client().run("plugin_add", { source: paged }, { yes: true });
+    const listed = (await client().run("plugin_list", {})).data as { plugins: { name: string; pages?: unknown }[] };
+    expect(listed.plugins.find((plugin) => plugin.name === "paged")?.pages).toEqual([
+      { id: "board", place: "sidebar", title: "Board" },
+      { id: "panel", place: "project", area: "right" },
+    ]);
+    expect((await client().run("plugin_ui", { plugin: "paged" })).data).toMatchObject({ html: "<p>board</p>", page: "board", place: "sidebar" });
+    expect((await client().run("plugin_ui", { plugin: "paged", page: "panel" })).data).toMatchObject({ html: "<p>panel</p>", page: "panel", place: "project" });
+    await expect(client().run("plugin_ui", { plugin: "paged", page: "nope" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("board, panel") } });
+    await expect(client().run("plugin_ui", { plugin: "demo" })).rejects.toMatchObject({ body: { code: "not_found" } });
+    const broken = path.join(home, "broken");
+    const rejects = (pages: unknown, field: string) => {
+      writePlugin(broken, { ...manifest, name: "broken", pages });
+      return expect(client().run("plugin_add", { source: broken }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining(field) } });
+    };
+    await rejects([{ id: "a", place: "dock", file: "a.html" }], '"place"');
+    await rejects([{ id: "a", place: "home", file: "../a.html" }], '"file"');
+    await rejects([{ id: "a", place: "home", file: "a.html" }, { id: "a", place: "sidebar", file: "b.html" }], '"id"');
+    await rejects([{ id: "a", place: "home", file: "a.html", area: "left" }], '"area"');
+    writePlugin(broken, { ...manifest, name: "broken", ui: "panel.html" });
+    await expect(client().run("plugin_add", { source: broken }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining('"pages": [{ "id": "panel", "place": "project", "file": "panel.html" }]') } });
+  });
+
   test("a plugin's templates show before it installs, list after, and start new projects without its links", async () => {
     await start();
     const folder = path.join(home, "kit");

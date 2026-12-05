@@ -10,6 +10,8 @@ import { FolderOpen, GalleryWide, Gamepad2, Globe2, Spinner } from "../icons.ts"
 import { PageFrame, projectPath, useProjects } from "../shell.tsx";
 import { Button } from "../ui/index.ts";
 import { Missing, NewProject, ProjectCard, suggestFolder, useChecks } from "./projects.tsx";
+import { usePluginPages } from "../plugin-pages.tsx";
+import { PluginPanel } from "./plugin-panel.tsx";
 import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
 import assetCanvas from "../project-types/asset-canvas.webp";
@@ -52,6 +54,7 @@ export function Home() {
     });
   };
   const live = projects?.filter((project) => !project.missing) ?? [];
+  const homePages = usePluginPages("home") ?? [];
   const firstRun = projects?.length === 0;
 
   return (
@@ -116,6 +119,18 @@ export function Home() {
               </div>
             </section>
           ) : null}
+
+          {/* Plugins' cards, each under its title. */}
+          {homePages.map((page) => (
+            <section key={`${page.plugin}:${page.id}`} className="home-section home-plugin" aria-label={page.title}>
+              <header className="home-section-head">
+                <h2>{page.title}</h2>
+              </header>
+              <div className="home-plugin-card">
+                <PluginPanel client={engine} plugin={page.plugin} page={page.id} />
+              </div>
+            </section>
+          ))}
         </div>
       </main>
       {importing && projects ? <NewProject suggested={suggestFolder(projects)} onClose={() => setImporting(false)} /> : null}
