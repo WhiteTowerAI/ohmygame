@@ -181,6 +181,10 @@ describe("play", () => {
     expect((result.data as { screenshots: string[] }).screenshots).toHaveLength(2);
     const missing = await client().run("play", { step: ["click #nothing"], settle: 0 });
     expect(missing.text).toContain("could not click #nothing: nothing matches it");
+    // `wait <selector>` waits for what comes later, instead of a guessed pause.
+    writeFileSync(path.join(game, "index.html"), `<title>Later</title><button onclick="setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<p id=done>ok</p>'), 400)">Go</button>`);
+    const later = await client().run("play", { step: ["click text=Go", "wait #done", "click #done"], settle: 0 });
+    expect(later.text).toContain("No errors.");
   }, 60_000);
 
   test("a clean game says so, and cancelling stops the browser", async () => {

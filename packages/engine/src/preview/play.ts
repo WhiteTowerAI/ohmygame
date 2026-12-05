@@ -8,7 +8,7 @@ import { launchBrowser } from "./browser.ts";
 import { record } from "./record.ts";
 
 export const STEP_HELP =
-  "Steps: `wait <ms>`, `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
+  "Steps: `wait <ms>` or `wait <css selector>` (until it shows, up to 10 seconds), `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
 export const PLAYERS_HELP =
   "With --players N, each player is a separate browser (a separate guest): `2: click text=Join` is one player's step, a step without a number is every player's at the same time, and `type {{1:#code}}` types the text of #code on player 1's page (an invite code).";
 /** As many as OhMyGame's playtests had. */
@@ -25,6 +25,7 @@ type Step = Action & {
 };
 type Action =
   | { kind: "wait"; ms: number }
+  | { kind: "waitFor"; selector: string }
   | { kind: "press"; keys: string[] }
   | { kind: "hold"; keys: string[]; ms: number }
   | { kind: "click"; x: number; y: number }
@@ -57,7 +58,9 @@ export function parseSteps(steps: string[], players = 1): Step[] {
     const before = parsed.length;
     switch (verb.toLowerCase()) {
       case "wait":
-        parsed.push({ kind: "wait", ms: ms(step, rest[0]) });
+        // A number waits that long; anything else is a selector to wait for, such as an invite code appearing.
+        if (rest.length && !/^\d+(\.\d+)?$/.test(rest[0]!)) parsed.push({ kind: "waitFor", selector: rest.join(" ") });
+        else parsed.push({ kind: "wait", ms: ms(step, rest[0]) });
         break;
       case "press":
         if (!rest[0]) fail(step, "needs a key");
@@ -255,6 +258,14 @@ async function runStep(pages: Page[], player: number, step: Step, shot: (player:
   switch (step.kind) {
     case "wait":
       return page.waitForTimeout(step.ms);
+    case "waitFor":
+      return page
+        .locator(step.selector)
+        .first()
+        .waitFor({ state: "visible", timeout: WAIT_FOR_MS })
+        .catch(() => {
+          throw new StepError(`${step.selector} didn't show within ${WAIT_FOR_MS / 1000} seconds`);
+        });
     case "press":
       return page.keyboard.press(step.keys.join("+"));
     case "hold":
@@ -275,11 +286,13 @@ async function runStep(pages: Page[], player: number, step: Step, shot: (player:
       // {{2:#code}}: what another player's page shows there, such as an invite code.
       let text = step.text;
       for (const [whole, from, selector] of step.text.matchAll(/\{\{(\d+):([^}]+)\}\}/g)) {
-        const shown = await pages[Number(from) - 1]!
-          .locator(selector!.trim())
-          .first()
-          .textContent({ timeout: 5_000 })
-          .catch(() => null);
+        // The code may come a moment after the click that asked for it: wait for text, not just the element.
+        const there = pages[Number(from) - 1]!.locator(selector!.trim()).first();
+        let shown: string | null = null;
+        for (const deadline = Date.now() + 5_000; !shown?.trim() && Date.now() < deadline; ) {
+          shown = await there.textContent({ timeout: Math.max(1, deadline - Date.now()) }).catch(() => null);
+          if (!shown?.trim()) await pages[Number(from) - 1]!.waitForTimeout(100);
+        }
         if (!shown?.trim()) throw new StepError(`player ${from}'s page shows nothing at ${selector!.trim()}`);
         text = text.replace(whole!, shown.trim());
       }
@@ -289,6 +302,9 @@ async function runStep(pages: Page[], player: number, step: Step, shot: (player:
       return shot(player);
   }
 }
+
+/** How long `wait <selector>` waits for it. */
+const WAIT_FOR_MS = 10_000;
 
 class StepError extends Error {}
 
