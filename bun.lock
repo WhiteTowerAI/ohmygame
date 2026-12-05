@@ -26,6 +26,7 @@
         "three": "0.187.0",
       },
       "devDependencies": {
+        "@ohmygame/plugin-ui": "2.39.0",
         "@types/react": "19.3.3",
         "@types/react-dom": "19.3.0",
         "@types/three": "0.187.0",
@@ -181,6 +182,8 @@
     "@noble/hashes": ["@noble/hashes@2.4.0", "", {}, "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="],
 
     "@ohmygame/game-sdk": ["@ohmygame/game-sdk@0.0.1", "", { "dependencies": { "@colyseus/sdk": "^0.18.5" } }, "sha512-zx2ZK/3hN4X2jVDfw18th8wEuKFHiSAa7V2JEQEiCc695IzzTLxCjumUf2ZgWHZpXFccQeQlg2ZLsbzZCPxLlw=="],
+
+    "@ohmygame/plugin-ui": ["@ohmygame/plugin-ui@2.39.0", "", {}, "sha512-fPexa54Ev5uWL0LBZ2AJFZ1Tc1IVgRjQXbPhtgDIp/9KY13fyy+VvfjJ/3keNlZJyBq7pUGTFVYh7CuXkSsB8w=="],
 
     "@omg/client": ["@omg/client@workspace:packages/client"],
 

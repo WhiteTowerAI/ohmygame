@@ -869,7 +869,7 @@ try {
   // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
-  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/board.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/options.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
@@ -894,6 +894,23 @@ try {
       addEventListener("message", (event) => (said.textContent = event.data.result ? event.data.result.text : event.data.message));
       parent.postMessage({ omg: "call", id: 1, entry: "notes_hello", input: {} }, "*");
     </script></body></html>`,
+  );
+  // Its Settings section is built from OhMyGame's page components, which the page asks for as OhMyGame's pages do.
+  writeFileSync(
+    path.join(notes, "ui", "options.html"),
+    `<!doctype html><html><head><link rel="stylesheet" href="/_ohmygame/plugin-ui.css" /><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body>
+      <omg-page>
+        <omg-section heading="Notebook" description="Where new notes go.">
+          <omg-input label="Title" value="Level ideas"></omg-input>
+          <omg-select label="Sort by" value="new"><option value="new">Newest first</option><option value="old">Oldest first</option></omg-select>
+          <omg-switch label="Keep notes in the project" checked></omg-switch>
+          <omg-stack direction="row" wrap><omg-command-button variant="primary" command="notes_hello">Say hello</omg-command-button><omg-button>Cancel</omg-button></omg-stack>
+          <omg-status id="said">Not yet</omg-status>
+        </omg-section>
+        <omg-section heading="Recent"><omg-empty heading="No notes yet" description="Notes you keep show here."></omg-empty></omg-section>
+      </omg-page>
+      <script>addEventListener("omg-command-result", (event) => (said.textContent = event.detail.result.text));</script>
+    </body></html>`,
   );
   // Added on the plugins page: what it reaches and keeps first, then its key, which only the engine sees.
   const back = page.url();
@@ -976,10 +993,20 @@ try {
   await page.goto(new URL("/settings/general", page.url()).href);
   await page.click(".settings-nav-item:has-text('Notes')");
   await page.waitForURL(/\/settings\/plugin:notes:options$/);
-  await page.frameLocator(".plugin-settings-page iframe.plugin-panel").locator("#said:has-text('Hello from the notes plugin')").waitFor();
-  await page.screenshot({ path: path.join(out, "plugin-settings-page.png") });
+  const kit = page.frameLocator(".plugin-settings-page iframe.plugin-panel");
+  await kit.locator("omg-command-button").click();
+  await kit.locator("#said:has-text('Hello from the notes plugin')").waitFor();
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await kit.locator("omg-empty").waitFor();
+    await kit.locator("omg-command-button").click();
+    await kit.locator("#said:has-text('Hello from the notes plugin')").waitFor();
+    await kit.locator("omg-command-button:not([busy])").waitFor();
+    await page.screenshot({ path: path.join(out, `plugin-settings-page-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
   await page.goto(back);
-  step("Plugins: its pages show where its manifest puts them: a whole page in the sidebar, a Settings section, a Home card");
+  step("Plugins: its pages show where its manifest puts them: a whole page in the sidebar, a Settings section (built from OhMyGame's page components, a command button running its entry), a Home card");
 
   // The sidebar as kept: Community hidden from its own menu; in Settings shown again, Notes board dragged to the top
   // and Projects moved down by keyboard. It stays after a reload, and Reset puts the usual order back.

@@ -3,7 +3,8 @@
 // plugin's own entries, or one its manifest "uses", in the project and answers `{ omg: "result", id, result }` or
 // `{ omg: "error", id, message }`. As with host.call, a used entry may change only the project, and the person says
 // yes here first to anything that spends, publishes or asks before it runs.
-// The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest.
+// The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest. A page that
+// links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
@@ -38,11 +39,25 @@ const TOKENS = [
   "--radius-lg",
 ];
 
-/** The page's tokens as a stylesheet for the frame, as they are now (light or dark). */
+/** The page's tokens as a stylesheet for the frame, as they are now (light or dark), and its appearance for the kit's own. */
 function tokens(): string {
   const style = getComputedStyle(document.documentElement);
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
-  return `<style>:root{${values}color-scheme:${document.documentElement.dataset.appearance === "dark" ? "dark" : "light"}}</style>`;
+  const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
+  return `<script>document.documentElement.dataset.appearance="${appearance}"</script><style>:root{${values}color-scheme:${appearance}}</style>`;
+}
+
+/**
+ * OhMyGame's page stylesheet and components in place of the tags that load them. The stylesheet goes in a layer, so
+ * the tokens above and the page's own styles win over it.
+ */
+const KIT_CSS = /<link\b[^>]*href=["']\/_ohmygame\/plugin-ui\.css["'][^>]*>/gi;
+const KIT_SCRIPT = /<script\b[^>]*src=["']\/_ohmygame\/ui\/1\/index\.js["'][^>]*>\s*<\/script>/gi;
+/** Loaded only for a page that asks: it is about 100 KB. */
+async function withKit(html: string): Promise<string> {
+  if (!html.match(KIT_CSS) && !html.match(KIT_SCRIPT)) return html;
+  const kit = await import("virtual:plugin-ui");
+  return html.replace(KIT_CSS, () => `<style>@layer ohmygame{${kit.css}}</style>`).replace(KIT_SCRIPT, () => `<script type="module">${kit.script}</script>`);
 }
 
 /** The tokens at the top of the head, so a doctype stays first. */
@@ -57,10 +72,13 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
   const [appearance, setAppearance] = useState(document.documentElement.dataset.appearance);
 
   useEffect(() => {
-    client.run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) }).then(
-      (result) => setPage(result.data as { html: string; entries: string[]; uses?: string[] }),
-      (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)),
-    );
+    client
+      .run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) })
+      .then(async (result) => {
+        const data = result.data as { html: string; entries: string[]; uses?: string[] };
+        return { ...data, html: await withKit(data.html) };
+      })
+      .then(setPage, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
   }, [client, plugin, pageId]);
 
   // Light or dark changed: the frame starts again with the new colours.

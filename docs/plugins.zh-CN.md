@@ -95,6 +95,35 @@ const call = (entry, input = {}) =>
 
 页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时页面重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
 
+### OhMyGame 的组件
+
+不想自己写样式，就用 OhMyGame 的页面组件（npm 上的 [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) 2.39.0，和 OhMyGame 的插件页面同一套）：在 `<head>` 里写上和 OhMyGame 一样的两行，网页把这两个地址换成内联的样式和组件（只有写了的页面才加载，组件约 100 KB）。样式跟着上面的颜色变量和深浅色；它放在一个 CSS layer 里，页面自己写的样式盖过它。
+
+```html
+<!doctype html>
+<html>
+  <head>
+    <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
+    <script type="module" src="/_ohmygame/ui/1/index.js"></script>
+  </head>
+  <body>
+    <omg-page>
+      <omg-section heading="Palette" description="Colours for new sprites.">
+        <omg-input label="Name" value="Dusk"></omg-input>
+        <omg-switch label="Use in every project" checked></omg-switch>
+        <omg-command-button variant="primary" command="palette_make">Make it</omg-command-button>
+      </omg-section>
+      <omg-section heading="Saved"><omg-empty heading="No palettes yet" description="Palettes you make show here."></omg-empty></omg-section>
+    </omg-page>
+  </body>
+</html>
+```
+
+- 组件的名字、属性和例子见包里的 `ui/1/custom-elements.json`（编辑器能用它补全）和 `ui/1/index.d.ts`：布局（`omg-page`、`omg-section`、`omg-stack`、`omg-grid`、`omg-card`、`omg-list`）、表单（`omg-input`、`omg-textarea`、`omg-select`、`omg-switch`、`omg-checkbox`、`omg-slider`……）、按钮、状态、空状态、表格、标签页、弹出层。
+- `<omg-command-button command="<条目>">` 点了就跑那个条目（本插件的或 `uses` 里的，规则同上），结果在 `omg-command-result` 事件的 `detail.result` 里。
+- 页面脚本不能用 `src` 引别的文件（页面没有源），自己的脚本写在页面里。
+- 旧版的桥（`connect()`、`host.request` 读项目文件、进度）Next 没有：用到它的组件（`omg-image` 读项目文件）会显示出错。
+
 试页面：`omg plugin ui <插件> --page <id>` 打印它的 HTML（不写 `--page` 是第一个）；`omg open` 打开网页去看它放的地方。条目先用命令行试。
 
 ## 模板
