@@ -1,7 +1,9 @@
 {
   "name": "unreal",
+  "displayName": "Unreal Engine",
   "version": "0.1.0",
   "description": "Work on Unreal Engine projects: the engine version a project needs, Blueprint and C++ builds without a window, the Editor, and connecting agents to the Editor's MCP server",
+  "categories": ["engine"],
   "programs": {
     "editor": {
       "about": "the Unreal Editor of the project's engine version, installed with the Epic Games Launcher (unrealengine.com)",

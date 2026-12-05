@@ -1,5 +1,6 @@
 {
   "name": "gemini",
+  "displayName": "Gemini",
   "version": "0.1.0",
   "description": "Gemini image generation (Nano Banana), on your Google AI Studio account",
   "secrets": { "apiKey": "Gemini API key, from aistudio.google.com/apikey" },

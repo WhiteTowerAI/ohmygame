@@ -132,6 +132,15 @@ describe("installing", () => {
     expect((await client().run("plugin_list", {})).text).toContain("problem: Plugin broken couldn't load: nope");
   });
 
+  test("categories keep the words OhMyGame knows and must be a list", async () => {
+    await start();
+    writePlugin(path.join(home, "sorted"), { ...manifest, name: "sorted", categories: ["art", "someday-new"] });
+    await client().run("plugin_add", { source: path.join(home, "sorted") }, { yes: true });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "sorted", categories: ["art"] }] });
+    writePlugin(path.join(home, "unsorted"), { ...manifest, name: "unsorted", categories: "art" });
+    await expect(client().run("plugin_add", { source: path.join(home, "unsorted") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"categories"') } });
+  });
+
   test("a plugin's templates show before it installs, list after, and start new projects without its links", async () => {
     await start();
     const folder = path.join(home, "kit");

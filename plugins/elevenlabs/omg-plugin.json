@@ -1,5 +1,6 @@
 {
   "name": "elevenlabs",
+  "displayName": "ElevenLabs",
   "version": "0.1.0",
   "description": "ElevenLabs speech, sound effects, music and transcription",
   "secrets": { "apiKey": "ElevenLabs API key, from elevenlabs.io/app/settings/api-keys" },

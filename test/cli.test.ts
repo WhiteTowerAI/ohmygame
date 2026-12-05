@@ -496,7 +496,10 @@ describe("with the engine", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[] }[] } } }).result.data;
     expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "tiled", "tripo", "unity", "unreal", "volcengine"]);
-    expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [] });
+    expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
+    // What each is for groups them on the plugins page; one that says nothing has no categories.
+    expect(available.find((plugin) => plugin.name === "godot")).toMatchObject({ displayName: "Godot", categories: ["engine"] });
+    expect(available.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }] });
     expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with Next \(omg plugin add <name>\):\n {2}aseprite {2}/);
@@ -507,7 +510,7 @@ describe("with the engine", () => {
     // Up to date: it says so without asking for --yes.
     expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.1.0 is the newest that comes with this Next." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: { name: string; source: string }[]; available: { name: string }[] } } }).result;
-    expect(after.data.plugins).toMatchObject([{ name: "pixel-sprites", source: "pixel-sprites" }]);
+    expect(after.data.plugins).toMatchObject([{ name: "pixel-sprites", displayName: "Pixel Sprites", source: "pixel-sprites", categories: ["art"] }]);
     expect(after.data.available.map((plugin) => plugin.name)).not.toContain("pixel-sprites");
     expect(omg("plugin", "add", "nothing-like-it")).toMatchObject({ code: 2, stderr: expect.stringContaining("omg plugin list --all") });
     expect(omg("plugin", "remove", "pixel-sprites", "--yes").code).toBe(0);

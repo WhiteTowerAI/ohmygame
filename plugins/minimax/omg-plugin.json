@@ -1,5 +1,6 @@
 {
   "name": "minimax",
+  "displayName": "MiniMax",
   "version": "0.1.0",
   "description": "MiniMax (Hailuo) videos from a prompt, first and last frames or reference pictures, on your MiniMax account",
   "secrets": {

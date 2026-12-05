@@ -1,7 +1,9 @@
 {
   "name": "unity",
+  "displayName": "Unity",
   "version": "0.1.0",
   "description": "Work on Unity projects: the Editor version a project needs, compile checks and tests without a window, the Editor, and the WebGL build the preview plays",
+  "categories": ["engine"],
   "programs": {
     "unity": {
       "about": "the Unity Editor of the project's version, installed with Unity Hub (unity.com/download)",

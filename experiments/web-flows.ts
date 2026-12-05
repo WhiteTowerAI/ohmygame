@@ -704,8 +704,15 @@ try {
   const back = page.url();
   await page.click(".project-rail .sidebar-brand");
   await page.click(".sidebar a[href='/plugins']");
-  await page.waitForSelector("text=No plugins yet");
-  await page.click("button:has-text('Add plugin')");
+  // Discover: the plugins that come with Next, in OhMyGame's groups; one not installed opens over the page.
+  await page.waitForSelector(".plugins-rail-item:has-text('Engines & platforms')");
+  await page.click(".plugin-card:has-text('Godot')");
+  await page.waitForSelector(".discover-dialog :text('Run these programs')");
+  await page.screenshot({ path: path.join(out, "plugins-discover.png") });
+  await page.keyboard.press("Escape");
+  await page.click("[role=tab]:has-text('Installed')");
+  await page.waitForSelector("text=No plugins installed yet");
+  await page.click(".plugins-toolbar button:has-text('Add')");
   await page.fill(".ui-dialog input", notes);
   await page.click(".ui-dialog button:has-text('Continue')");
   await page.waitForSelector(".ui-dialog :text('example.com')");
@@ -720,9 +727,10 @@ try {
   await page.waitForSelector("text=token · set");
   if (!omg(["plugin", "config", "notes", "token"]).includes("token is set")) throw new Error("The key wasn't kept");
   if ((await page.content()).includes("secret-123")) throw new Error("The page shows the key");
-  await page.waitForSelector(".plugin-props dd:has-text('Notebook')");
+  await page.click(".plugin-main [role=tab]:has-text('About')");
+  await page.waitForSelector(".plugin-store-adds :text('Notebook')");
   await page.screenshot({ path: path.join(out, "plugins.png") });
-  step("Plugins: Add plugin shows what it reaches and its templates first, installs, and takes its key, which the page doesn't show again");
+  step("Plugins: Discover groups what comes with Next; Add shows what a plugin reaches and its templates first, installs, and takes its key, which the page doesn't show again");
   await page.goto(back);
   await page.click("button[aria-label='Add panel']");
   await page.click("[role=menuitem]:has-text('Notes')");

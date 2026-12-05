@@ -1,7 +1,9 @@
 {
   "name": "tiled",
+  "displayName": "Tiled",
   "version": "0.1.0",
   "description": "Levels made in Tiled: a Phaser template that plays a Tiled map, and the export of .tmx maps to the JSON games load",
+  "categories": ["design"],
   "programs": {
     "tiled": {
       "about": "Tiled 1.8 or later, from mapeditor.org",

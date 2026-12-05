@@ -1,5 +1,6 @@
 {
   "name": "volcengine",
+  "displayName": "Seedream & Seedance",
   "version": "0.2.0",
   "description": "Doubao Seedream pictures and Seedance videos on Volcengine Ark (or Seedance on BytePlus ModelArk), and Doubao Speech voices, sound effects and music",
   "secrets": {

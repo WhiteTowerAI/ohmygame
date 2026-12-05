@@ -1,5 +1,6 @@
 {
   "name": "hyper3d",
+  "displayName": "Hyper3D Rodin",
   "version": "0.1.0",
   "description": "Hyper3D Rodin 3D models from a prompt or pictures, on your Hyper3D account",
   "secrets": { "apiKey": "Hyper3D API key, from hyper3d.ai/api-dashboard" },

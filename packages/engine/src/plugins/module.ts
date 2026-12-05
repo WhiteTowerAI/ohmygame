@@ -427,6 +427,7 @@ export function pluginsModule(): EngineModule {
               text: [describe(manifest, staged.source, earlier), ...(templates.length ? [`Templates: ${templates.map((template) => template.name).join(", ")} (omg new <folder> --template <name>)`] : [])].join("\n"),
               data: {
                 name: manifest.name,
+                ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
                 version: manifest.version,
                 description: manifest.description,
                 source: staged.source,
@@ -508,7 +509,10 @@ export function pluginsModule(): EngineModule {
           const setKeys = readKeys();
           const templates = await pluginTemplates(home);
           // A newer version that comes with this Next (after `omg update`); GitHub releases aren't asked here.
-          const shipped = new Map((await bundledPlugins()).map((plugin) => [plugin.manifest.name, plugin.manifest.version]));
+          const bundled = await bundledPlugins();
+          const shipped = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest.version]));
+          // A plugin from before names and categories takes the ones the copy that comes with Next has.
+          const shippedManifests = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest]));
           const plugins = Object.entries(state.plugins).map(([name, installed]) => {
             const current = loaded.get(name);
             const update = installed.source === name && newer(shipped.get(name) ?? "0", installed.version) ? shipped.get(name) : undefined;
@@ -519,6 +523,10 @@ export function pluginsModule(): EngineModule {
               source: installed.source,
               ...(update ? { update } : {}),
               ...(current ? { description: current.manifest.description, network: current.manifest.network, programs: Object.keys(current.manifest.programs), ...(current.manifest.ui ? { ui: true } : {}) } : {}),
+              ...((own, shippedOne) => ({
+                ...((own?.displayName ?? shippedOne?.displayName) ? { displayName: own?.displayName ?? shippedOne?.displayName } : {}),
+                ...((own?.categories ?? shippedOne?.categories) ? { categories: own?.categories ?? shippedOne?.categories } : {}),
+              }))(current?.manifest, installed.source === name ? shippedManifests.get(name) : undefined),
               entries: current?.entries ?? [],
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
@@ -529,10 +537,11 @@ export function pluginsModule(): EngineModule {
           // What comes with Next and isn't installed: what each does and what it needs before it's any use.
           const available = input.all
             ? await Promise.all(
-              (await bundledPlugins())
+              bundled
                 .filter(({ manifest }) => !state.plugins[manifest.name])
                 .map(async ({ folder, manifest }) => ({
                   name: manifest.name,
+                  ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
                   version: manifest.version,
                   description: manifest.description,
                   network: manifest.network,
@@ -540,6 +549,7 @@ export function pluginsModule(): EngineModule {
                   programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(about)) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   ...(manifest.ui ? { ui: true } : {}),
+                  ...(manifest.categories ? { categories: manifest.categories } : {}),
                 })),
             )
             : undefined;

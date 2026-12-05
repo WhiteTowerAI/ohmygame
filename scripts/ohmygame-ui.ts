@@ -34,6 +34,7 @@ const SOURCES = [
   "panel-layout.css",
   "model-selector.css",
   "plugins.css",
+  "discover-dialog.css",
   "settings.css",
   "theme-preview.css",
   "community.css",

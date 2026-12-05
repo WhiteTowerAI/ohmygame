@@ -1,5 +1,6 @@
 {
   "name": "tripo",
+  "displayName": "Tripo",
   "version": "0.1.0",
   "description": "Tripo 3D models from a prompt or pictures, on your Tripo account",
   "secrets": { "apiKey": "Tripo API key, from platform.tripo3d.ai/api-keys" },

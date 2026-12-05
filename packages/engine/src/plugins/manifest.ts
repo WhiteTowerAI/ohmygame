@@ -17,6 +17,8 @@ export const MEDIA = ["image", "video", "audio", "3d", "assets"] as const;
 
 export interface Manifest {
   name: string;
+  /** The name people read, such as "ElevenLabs"; `name` is the command's word. */
+  displayName?: string;
   version: string;
   description: string;
   /** Name → one sentence on what it is and where to get it. */
@@ -33,7 +35,12 @@ export interface Manifest {
   programs: Record<string, Program>;
   /** Games this plugin builds for the web: a project with the file `when` at its top plays from `folder`, which the entry `build` makes. */
   web?: WebSpec;
+  /** What it is for, from CATEGORIES; the plugins page groups by them. */
+  categories?: string[];
 }
+
+/** OhMyGame's plugin categories, the same words its plugins use; others are left out, so newer ones don't break a plugin. */
+export const CATEGORIES = ["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "theme", "learning"];
 
 export interface Program {
   about: string;
@@ -117,7 +124,12 @@ export async function readManifest(folder: string): Promise<Manifest> {
       throw bad(`${MANIFEST} "web" needs "when" (a file in the project, such as project.godot), "build" (one of its entries) and "folder" (where the build goes, inside the project)`);
     web = { when: spec.when!, build: spec.build, folder: spec.folder! };
   }
-  return { name, version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}) };
+  const categories = raw.categories ?? [];
+  if (!Array.isArray(categories) || !categories.every((category) => typeof category === "string")) throw bad(`${MANIFEST} "categories" must list words, such as "engine" or "art"`);
+  const known = categories.filter((category) => CATEGORIES.includes(category));
+  if (raw.displayName !== undefined && (typeof raw.displayName !== "string" || !raw.displayName.trim() || raw.displayName.length > 60)) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters`);
+  const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : undefined;
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}), ...(known.length ? { categories: known } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */
