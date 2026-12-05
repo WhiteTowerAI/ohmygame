@@ -6,6 +6,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { ProjectRenamedEvent } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -15,7 +16,7 @@ import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { UPLOADS } from "../server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { chosenCover, chosenIcon, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
+import { chosenCover, chosenIcon, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 
@@ -38,6 +39,11 @@ export const STARTS: Record<string, { summary: string; template?: string; notes?
   },
 };
 
+async function markUnnamed(root: string): Promise<void> {
+  await mkdir(path.join(root, path.dirname(UNNAMED_FILE)), { recursive: true });
+  await writeFile(path.join(root, UNNAMED_FILE), "");
+}
+
 async function writeNotes(root: string, notes: string | undefined): Promise<void> {
   if (!notes) return;
   await writeFile(path.join(root, "AGENTS.md"), `# This project\n\n${notes}\n`);
@@ -45,7 +51,7 @@ async function writeNotes(root: string, notes: string | undefined): Promise<void
 }
 
 export function projectModule(): EngineModule {
-  return ({ home, catalog, config, log, onCall, route, releaseProject }) => {
+  return ({ home, catalog, config, log, onCall, route, releaseProject, publish }) => {
     const registry = ProjectRegistry.for(home);
     // Uploads a page left behind (a dialog closed before starting the project).
     void forgetUploads(path.join(home, UPLOADS), DAY_MS);
@@ -151,6 +157,7 @@ export function projectModule(): EngineModule {
           example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
           from: Type.Optional(Type.String({ minLength: 1, description: "Start from a game's .zip or folder instead, such as one `omg export` made" })),
           kind: Type.Optional(Type.Union(Object.keys(STARTS).map((name) => Type.Literal(name)), { description: `What kind of project: ${Object.entries(STARTS).map(([name, start]) => `${name} (${start.summary})`).join(", ")}. Default web` })),
+          autoName: Type.Boolean({ default: false, description: "Name the folder for now: the first message in one of the project's chats names it, as the app does for projects it makes" }),
         }),
         async run(input, context) {
           if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
@@ -208,6 +215,7 @@ export function projectModule(): EngineModule {
             await mkdir(root, { recursive: true });
             await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
             await writeNotes(root, start.notes);
+            if (input.autoName) await markUnnamed(root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             await remember(await realpath(root), true);
             return { text: `Made ${input.folder}, ${start.summary}: ${files.join(", ")}.`, data: { root: await realpath(root), kind: input.kind, files } };
@@ -219,6 +227,7 @@ export function projectModule(): EngineModule {
           const html = await readFile(page, "utf8").catch(() => undefined);
           if (html !== undefined) await writeFile(page, html.replace("<title>New game</title>", `<title>${escaped}</title>`));
           await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+          if (input.autoName) await markUnnamed(root);
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);
           return {
@@ -338,6 +347,7 @@ export function projectModule(): EngineModule {
           const moved = await realpath(target);
           await registry.move(root, moved);
           const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
+          publish("project.renamed", { from: root, to: moved } satisfies ProjectRenamedEvent);
           return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
         },
       }),

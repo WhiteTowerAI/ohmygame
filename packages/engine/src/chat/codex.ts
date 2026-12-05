@@ -4,10 +4,11 @@
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
 import { type ChildProcess, spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { ChatModel, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion } from "./driver.ts";
+import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -95,6 +96,11 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     models(start) {
       const [program, ...first] = options.command ?? [codexPath()];
       return listModels(program!, first, start);
+    },
+    answer(answer) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      const args = (out: string) => [...first, "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-c", 'model_reasoning_effort="low"', "-o", out, answer.prompt];
+      return runOnce(program!, args, { ...answer, title: "Codex" }, (_stdout, out) => readFile(out, "utf8"));
     },
     start(start, sink) {
       const [program, ...first] = options.command ?? [codexPath()];

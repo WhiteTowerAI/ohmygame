@@ -3,6 +3,8 @@
 // and no tool loop of its own (H9).
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ChatAnswer, ChatModel, ChatUsage } from "@omg/protocol";
@@ -65,6 +67,48 @@ export interface AgentDriver {
   install?: AgentInstall;
   /** The installed version as the program says it (`--version`); undefined when it can't tell. */
   version?(): Promise<string | undefined>;
+  /**
+   * One short answer to `prompt` from the agent's model, with no tools, no project and nothing kept: for naming a
+   * project. Throws when the program fails or `signal` aborts it.
+   */
+  answer?(options: AnswerOptions): Promise<string>;
+}
+
+export interface AnswerOptions {
+  prompt: string;
+  /**
+   * An empty folder of the engine's to run in, so no project's notes are read. The same one each time: Claude Code
+   * keeps a folder of its own for every folder it runs in.
+   */
+  cwd: string;
+  /** Added to the agent's environment. */
+  env: Record<string, string>;
+  signal: AbortSignal;
+}
+
+/**
+ * Runs `program` once in `options.cwd` with stdin closed, and resolves with what `read` makes of its output and of
+ * `out`, a file of its own there that is removed after.
+ */
+export async function runOnce(
+  program: string,
+  args: (out: string) => string[],
+  options: AnswerOptions & { title: string },
+  read: (stdout: string, out: string) => Promise<string> | string,
+): Promise<string> {
+  await mkdir(options.cwd, { recursive: true });
+  const out = path.join(options.cwd, `answer-${randomBytes(6).toString("hex")}.txt`);
+  try {
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(program, args(out), { cwd: options.cwd, env: { ...process.env, ...options.env }, signal: options.signal, maxBuffer: 1024 * 1024, encoding: "utf8" }, (error, text, err) => {
+        if (error) reject(new Error(`${options.title} couldn't answer: ${(err.trim().split("\n").at(-1) ?? "") || error.message}`));
+        else resolve(text);
+      }).stdin?.end();
+    });
+    return await read(stdout, out);
+  } finally {
+    await rm(out, { force: true });
+  }
 }
 
 /** The first line `program ...args` prints, for a version; undefined if it fails or takes over 5 seconds. */

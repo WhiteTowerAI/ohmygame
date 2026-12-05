@@ -3,6 +3,7 @@
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
 import { randomBytes } from "node:crypto";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
@@ -11,6 +12,8 @@ import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
+import { UNNAMED_FILE } from "../project/paths.ts";
+import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
 import { unified } from "../line-diff.ts";
 import { type AgentDriver, type AgentInstall, type DriverSession, IMAGE_TYPES } from "./driver.ts";
@@ -85,11 +88,13 @@ class Chat {
 export class Chats {
   readonly #drivers: Record<string, AgentDriver>;
   readonly #idleMs: number;
-  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config">;
+  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">;
   readonly #chats = new Map<string, Chat>();
+  /** Names for projects their first message named while an agent was working there; taken when the work ends. */
+  readonly #names = new Map<string, string>();
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
 
-  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config">) {
+  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
     this.#drivers = options.drivers;
     this.#idleMs = options.idleMs ?? IDLE_MS;
     this.#context = context;
@@ -181,6 +186,7 @@ export class Chats {
       return await this.#turn(chat, message, progress, signal);
     } finally {
       this.#next(chat);
+      void this.#renameWhenFree(chat.project);
     }
   }
 
@@ -212,6 +218,7 @@ export class Chats {
     });
     this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}) });
     this.#status(chat, "working");
+    if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
@@ -230,6 +237,40 @@ export class Chats {
     const changes = await settling;
     if (chat.settling === settling) chat.settling = undefined;
     return changes ? { ...result, items: [...result.items, changes] } : result;
+  }
+
+  /** Asks the chat's agent for the project's name (once: the mark goes first), then renames it when it can. */
+  async #nameProject(chat: Chat, text: string): Promise<void> {
+    const project = chat.project;
+    rmSync(path.join(project, UNNAMED_FILE), { force: true });
+    const driver = this.#drivers[chat.meta.agent];
+    if (!driver) return;
+    try {
+      const name = await suggestName(driver, text, { home: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+      if (!name) return this.#context.log(`${path.basename(project)}: the first message gave no name`);
+      this.#names.set(project, name);
+    } catch (cause) {
+      return this.#context.log(`${path.basename(project)}: not named: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    await this.#renameWhenFree(project);
+  }
+
+  /** Renames a project its first message named, unless an agent is still working in it (its turn's end comes back here). */
+  async #renameWhenFree(project: string): Promise<void> {
+    const name = this.#names.get(project);
+    if (!name) return;
+    if ([...this.#chats.values()].some((chat) => chat.project === project && (chat.turn || chat.settling || chat.handoff || chat.queue.length))) return;
+    this.#names.delete(project);
+    const folder = folderFor(name, project);
+    const entry = this.#context.catalog.get("project_rename");
+    if (!folder || folder === path.basename(project) || !entry) return;
+    try {
+      // The title first, so the project is whole when the rename is announced.
+      await retitle(project, path.basename(project), name);
+      await entry.run({ name: folder }, { cwd: project, signal: AbortSignal.timeout(30_000), progress() {}, home: this.#context.home });
+    } catch (cause) {
+      this.#context.log(`${path.basename(project)}: not renamed to ${folder}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
   }
 
   /** Waits in the queue until the turns before end; throws when taken out or cancelled first. */

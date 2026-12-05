@@ -30,7 +30,7 @@ export const isKind = (value: string | null): value is Kind => value === "web" |
 
 /** Makes a project of `kind` beside the latest one and opens it; the project page reads `?kind=` once, for its first panel and the chat's words. */
 export async function startProject(kind: Kind, projects: Project[]): Promise<void> {
-  const made = (await engine.run("project_new", { folder: suggestFolder(projects), kind })).data as { root: string };
+  const made = (await engine.run("project_new", { folder: suggestFolder(projects), kind, autoName: true })).data as { root: string };
   navigate(`${projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) })}?kind=${kind}`);
 }
 

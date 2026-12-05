@@ -8,6 +8,9 @@ export const PROJECT_FILE = "ohmygame.json";
 /** What `init` writes. The old app reads the same file and calls a web game "general". */
 export const PROJECT_FILE_TEXT = `${JSON.stringify({ type: "general" }, null, 2)}\n`;
 
+/** Marks a project whose folder is named for now: the first chat message in it names it (see chat/naming.ts). */
+export const UNNAMED_FILE = path.join(".ohmygame", "unnamed");
+
 /** The nearest folder from `cwd` up with ohmygame.json, if any. */
 export async function findProject(cwd: string): Promise<string | undefined> {
   const start = await realpath(cwd).catch(() => {

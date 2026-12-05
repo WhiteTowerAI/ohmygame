@@ -8,7 +8,8 @@
 //   write <file> <text>  writes the file in the project (once per message; \\n and \\0 in the text are a newline and a NUL); delete <file> removes it
 //   count  reports what the turn spent: 12,000 tokens in (10,000 from cache) and 340 out
 // Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
-// in its first reply. Its models: Fake Small (the default) and Fake Large.
+// in its first reply. Its models: Fake Small (the default) and Fake Large. Asked for a project's name, it gives
+// what follows "call it" in the request, or none.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AgentDriver } from "./driver.ts";
@@ -21,6 +22,10 @@ export const fakeDriver: AgentDriver = {
     { id: "fake-small", title: "Fake Small", description: "Quick", default: true },
     { id: "fake-large", title: "Fake Large", description: "Careful" },
   ],
+  answer: async ({ prompt }) => {
+    const named = /call it ([^\n.]+)/.exec(prompt.slice(prompt.indexOf("<request>")));
+    return JSON.stringify({ name: named ? named[1]!.trim() : null });
+  },
   start(options, sink) {
     let model = options.model ?? "fake-small";
     const session = options.resume ?? `fake-${++sessions}`;

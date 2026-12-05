@@ -13,7 +13,7 @@ M7 任务 1（2026-12-04），任务 12 时（2026-12-05）按任务 4–9 更�
 
 | 功能 | 旧版 | Next | 挡替换 |
 | --- | --- | --- | --- |
-| 新建项目 | 新建对话框，网页游戏、通用游戏两类，插件加类型（Godot 等），示例模板 | **部分**：首页照旧版的三张卡（网页游戏、通用游戏、素材画布），点了直接建项目打开（`omg new --kind`，种类写起点文件、`AGENTS.md`、先开的面板，项目不记类型；M24 任务 1）；新建对话框只留 ZIP 或文件夹；`omg new --template`（Canvas 2D、Phaser、Three.js，插件的模板）、`--example` 留给 Agent，模板以后做成 Remix 市场 | 否 |
+| 新建项目 | 新建对话框，网页游戏、通用游戏两类，插件加类型（Godot 等），示例模板 | **部分**：首页照旧版的三张卡（网页游戏、通用游戏、素材画布），点了直接建项目打开（`omg new --kind`，种类写起点文件、`AGENTS.md`、先开的面板，项目不记类型；M24 任务 1），第一条消息后照旧版自动起名，文件夹和 `<title>` 一起改（`--auto-name`，M24 任务 2）；新建对话框只留 ZIP 或文件夹；`omg new --template`（Canvas 2D、Phaser、Three.js，插件的模板）、`--example` 留给 Agent，模板以后做成 Remix 市场 | 否 |
 | 让 Agent 做游戏 | 应用内对话（自带 Pi Agent，40 多个模型商）；也能用 Claude Code、Codex、OpenCode | **部分**：网页对话驱动 Claude Code、Codex（H9 成立）；Agent 在终端里用 `omg` 也行（H1）；没有自带的 Agent、没有 OpenCode；没装时对话页和 `omg setup` 给出官方安装命令，装好不用重启（M10 任务 3） | 是，对没装 Claude Code 或 Codex 的人：Next 要求自带一个 Agent CLI。是不是要自带 Agent，评估报告里要单独说 |
 | 对话的细节 | 会话列表、停止、审批卡、每轮文件改动和撤销、对话说明、`/later` 定时发、图片附件、选模型、用量 | **部分**：会话列表、停止、确认卡、Markdown、图片附件、选模型（M7 任务 4）、每轮改了哪些文件和撤销、重新应用（M9 任务 3），点开文件看逐行差异（M14 任务 3）、每轮和整个对话的 token 用量（M12 任务 4）；Agent 忙时发的消息排队，能改、删、现在发（`omg chat unqueue`、`send-now`，M17 任务 1）；没有定时 | 否 |
 | 预览 | 预览服务、Electron 游戏窗口、录屏、调参面板 | **部分**：预览服务、网页里的游戏、`omg play` 不开窗口的试玩（H5），手机上也能玩；试玩能录成视频（`omg play --record`，M17 任务 3，录的是试玩不是人玩）；调参面板（`omg tune`，M19 任务 3，旧版的 `tuning.json` 约定） | 否 |

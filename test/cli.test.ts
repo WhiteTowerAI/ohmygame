@@ -692,6 +692,29 @@ describe("with the engine", () => {
     expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that" });
   });
 
+  test("a project made with --auto-name takes the name its first chat message gives", () => {
+    expect(run({ home, cwd: home }, ["new", "to-name", "--auto-name"]).code).toBe(0);
+    const game = path.join(home, "to-name");
+    expect(existsSync(path.join(game, ".ohmygame/unnamed"))).toBe(true);
+    expect(run({ home, cwd: game }, ["chat", "send", "a space game, call it Star Dodge"]).stdout).toContain("You said:");
+    // Renamed once the turn has ended: the folder, index.html's title, and the project's place on the list.
+    const named = path.join(home, "Star Dodge");
+    for (let tries = 0; tries < 100 && !existsSync(named); tries++) execFileSync("sleep", ["0.05"]);
+    expect(existsSync(game)).toBe(false);
+    expect(readFileSync(path.join(named, "index.html"), "utf8")).toContain("<title>Star Dodge</title>");
+    expect(existsSync(path.join(named, ".ohmygame/unnamed"))).toBe(false);
+    expect(run({ home }, ["projects"]).stdout).toContain(`Star Dodge  ${named}`);
+    expect(run({ home, cwd: named }, ["chat", "show"]).stdout).toContain("You: a space game, call it Star Dodge");
+    // Only the first message names it, and a message without a goal leaves the name as it is.
+    expect(run({ home, cwd: home }, ["new", "name-kept", "--kind", "assets", "--auto-name"]).code).toBe(0);
+    const kept = path.join(home, "name-kept");
+    expect(run({ home, cwd: kept }, ["chat", "send", "hello"]).code).toBe(0);
+    expect(run({ home, cwd: kept }, ["chat", "send", "now call it Other"]).code).toBe(0);
+    execFileSync("sleep", ["0.3"]);
+    expect(existsSync(kept)).toBe(true);
+    expect(existsSync(path.join(kept, ".ohmygame/unnamed"))).toBe(false);
+  });
+
   test("the Blender plugin's template plays its model without Blender", () => {
     const blenderHome = path.join(home, "blender-home");
     mkdirSync(blenderHome);

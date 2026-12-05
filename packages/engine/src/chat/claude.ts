@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { ChatModel, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion } from "./driver.ts";
+import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -139,6 +139,16 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     models(start) {
       const [program, ...first] = options.command ?? [claudePath()];
       return listModels(program!, first, start);
+    },
+    answer(answer) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      // The small model: a short answer needn't wait for or spend the person's chat model.
+      const args = [...first, "-p", answer.prompt, "--output-format", "json", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence"];
+      return runOnce(program!, () => args, { ...answer, title: "Claude Code" }, (stdout) => {
+        const result = JSON.parse(stdout) as Message;
+        if (result.is_error || typeof result.result !== "string") throw new Error(`Claude Code couldn't answer: ${String(result.result ?? result.subtype ?? "no result")}`);
+        return result.result;
+      });
     },
     start(start, sink) {
       const [program, ...first] = options.command ?? [claudePath()];

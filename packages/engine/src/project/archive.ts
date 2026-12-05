@@ -18,7 +18,7 @@ import { unzip } from "../zip.ts";
 export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_FILES = 0xffff;
 const SKIP_ANYWHERE = new Set(["node_modules", ".git", ".DS_Store", "__MACOSX", "Thumbs.db"]);
-const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/checkpoints", ".ohmygame/share.json", ".ohmygame/local", ".ohmygame/build", ".ohmygame-install-pending", ".vite", ".godot"]);
+const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/checkpoints", ".ohmygame/share.json", ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", ".ohmygame-install-pending", ".vite", ".godot"]);
 /** Made again by the game's build script. */
 const BUILD_FOLDERS = new Set(["dist", "build", "out"]);
 const isEnvFile = (name: string) => name === ".env" || (name.startsWith(".env.") && !/\.(example|sample|template)$/.test(name));

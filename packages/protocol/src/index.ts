@@ -126,8 +126,15 @@ export const EVENT_TYPES = [
   "canvas.changed",
   "preview.changed",
   "preview.tuning",
+  "project.renamed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/** A project's folder took a new name: `omg project rename`, or its first chat message named it. Absolute paths. */
+export interface ProjectRenamedEvent {
+  from: string;
+  to: string;
+}
 
 export interface EngineEvent {
   /** Increasing; resume a stream with `?since=<id>`. */

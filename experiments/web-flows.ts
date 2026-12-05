@@ -92,10 +92,14 @@ try {
   if (!existsSync(path.join(work, "my-game/index.html"))) throw new Error("The web game kind came without index.html");
   if (path.dirname(realpathSync(path.join(work, "my-game"))) !== realpathSync(work)) throw new Error("The project isn't beside the others");
   await page.screenshot({ path: path.join(out, "new-web-game.png") });
-  omg(["project", "rename", "second"], path.join(work, "my-game"));
-  await page.goto(new URL("/p/second", page.url()).href);
-  await page.waitForSelector(".project-name:has-text('second')");
   step("A kind's card makes that project beside the others and opens it, the chat asking for that kind of game");
+  // The first message names it (the fake agent takes what follows "call it"), and the page follows the new folder.
+  await page.fill("textarea[placeholder^='Describe your web game']", "a little racing game, call it second");
+  await page.keyboard.press("Enter");
+  await page.waitForURL(/\/p\/second$/);
+  await page.waitForSelector(".project-name:has-text('second')");
+  if (!readFileSync(path.join(work, "second/index.html"), "utf8").includes("<title>second</title>")) throw new Error("The game's title didn't take the name");
+  step("The first message names the project: its folder and title, and the page follows");
 
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });
@@ -115,7 +119,8 @@ try {
   step("Record plays the game again and shows the recording, which knows its length, above the screenshots (light, dark)");
 
   const field = "textarea[aria-label=Message]";
-  await page.waitForSelector("text=Tell Fake agent what to make or change. It works on this game's folder.");
+  // The chat that named the project, which the page reopened in the renamed folder.
+  await page.waitForSelector("text=You said: a little racing game, call it second");
   await page.fill(field, "hello there");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: hello there");
@@ -249,9 +254,9 @@ try {
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");
   await page.click("button[aria-label='Conversation history']");
-  await page.waitForSelector("[role=menuitemradio]:has-text('hello there')");
+  await page.waitForSelector("[role=menuitemradio]:has-text('a little racing game')");
   await page.screenshot({ path: path.join(out, "chat-list.png") });
-  await page.click("[role=menuitemradio]:has-text('hello there')");
+  await page.click("[role=menuitemradio]:has-text('a little racing game')");
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: New conversation starts another; the history switches between them");
 
@@ -259,7 +264,7 @@ try {
   // agent would, and the panel moves the running game.
   const tuned = path.join(work, "second");
   const gameJs = readFileSync(path.join(tuned, "game.js"), "utf8");
-  await page.click("[role=tab]:has-text('Game')");
+  await page.getByRole("tab", { name: "Game", exact: true }).click();
   await page.click("button[aria-label='Tune the game']");
   await page.waitForSelector(".game-tuning-panel :text('Nothing to tune yet')");
   await page.screenshot({ path: path.join(out, "tuning-empty.png") });
@@ -294,7 +299,7 @@ try {
   await gameFrame().waitForFunction("window.tuned['player.speed'] === 200 && window.tuned.debug === false");
   if (!(await gameFrame().evaluate("window.notReloaded === true"))) throw new Error("Saving the tuning reloaded the game");
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.click("[role=tab]:has-text('Game')");
+  await page.getByRole("tab", { name: "Game", exact: true }).click();
   await page.waitForSelector(".game-tuning-status.is-connected", { timeout: 10_000 });
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "tuning-phone.png") });
@@ -536,7 +541,7 @@ try {
   await squashed.locator("img").waitFor({ timeout: 20_000 });
   // A third version (the fake Codex draws the same picture again, so it shows as the second's file).
   await image.locator(".canvas-node-versions small:has-text('/3')").waitFor({ timeout: 20_000 });
-  await page.click("[role=tab]:has-text('Game')");
+  await page.getByRole("tab", { name: "Game", exact: true }).click();
   step("Canvas: Run selected asks once for both, then runs the image and the one reading it");
 
   // Files onto the canvas: a Markdown file dropped where the pointer is, a picture picked from Add → Upload.
@@ -569,7 +574,7 @@ try {
   await page.screenshot({ path: path.join(out, "canvas-import.png") });
   await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
   await page.locator(".react-flow__node:has-text('crate')").waitFor({ state: "detached" });
-  await page.click("[role=tab]:has-text('Game')");
+  await page.getByRole("tab", { name: "Game", exact: true }).click();
   step("Canvas: a dropped Markdown file becomes a document where it was dropped, Upload adds a picture, and Undo takes it off");
 
   // Any other file is a file node: its name, kind, size and a way to it in the file browser.
@@ -593,7 +598,7 @@ try {
   rmSync(path.join(work, "revealed.txt"));
   await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
   await fileNode.waitFor({ state: "detached" });
-  await page.click("[role=tab]:has-text('Game')");
+  await page.getByRole("tab", { name: "Game", exact: true }).click();
   step("Canvas: another kind of file becomes a file node with its kind and size, and Show in Finder shows it");
 
   // A sound beside the generated pictures, so there are kinds to pick between.
@@ -823,7 +828,7 @@ try {
   cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
   await page.goto(new URL("/settings", page.url()).href);
   await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
-  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('Link only · second · Just now')");
+  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('second'):has-text('Link only · Just now')");
   await page.locator("section[aria-label='Account']").scrollIntoViewIfNeeded();
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });

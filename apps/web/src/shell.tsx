@@ -4,7 +4,8 @@
 import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
-import { fileUrl, listProjects, type Project } from "./engine.ts";
+import type { ProjectRenamedEvent } from "@omg/protocol";
+import { fileUrl, listProjects, onEvents, type Project } from "./engine.ts";
 import { t } from "./i18n.ts";
 import {
   Balloon,
@@ -66,9 +67,32 @@ export function publishProjects(list: Project[]): void {
   for (const listener of projectListeners) listener(list);
 }
 
+let followingRenames = false;
+
+/** A renamed project (its first message named it, or `omg project rename`): the list updates, and its page follows. */
+function followRenames(): void {
+  if (followingRenames) return;
+  followingRenames = true;
+  // Renames from before this page opened are history: the page already shows the names they gave.
+  let replaying = true;
+  onEvents((event) => {
+    if (replaying || event.type !== "project.renamed") return;
+    const { from, to } = event.data as ProjectRenamedEvent;
+    const nameOf = (root: string) => root.slice(root.lastIndexOf("/") + 1);
+    void listProjects().then((list) => {
+      publishProjects(list);
+      if (decodeURIComponent(location.pathname) !== `/p/${nameOf(from)}`) return;
+      history.replaceState(null, "", projectPath({ name: nameOf(to) }));
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, () => {});
+  });
+  replaying = false;
+}
+
 export function useProjects(): Project[] | undefined {
   const [list, setList] = useState(projects);
   useEffect(() => {
+    followRenames();
     projectListeners.add(setList);
     // A failed load leaves the list as it was; the next page tries again. Aborted loads (navigating away) fail too.
     void listProjects().then(publishProjects, () => {});
