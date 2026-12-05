@@ -5,6 +5,7 @@ import type { EngineClient } from "@omg/client";
 import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
+import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, MessageSquarePlus, Pencil, Plus, Spinner, Stop, Terminal, Trash2, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
@@ -389,7 +390,8 @@ function FinalResponse({ items, root, onFile, children }: { items: (ChatItem & {
           aria-label={t("chat.copyResponse")}
           title={t("common.copy")}
           onClick={() =>
-            void navigator.clipboard.writeText(text).then(() => {
+            void copyText(text).then((copied) => {
+              if (!copied) return;
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             })

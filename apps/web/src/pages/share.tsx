@@ -5,6 +5,7 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import qrcode from "qrcode-generator";
 import { useEffect, useRef, useState } from "react";
 import { fileUrl } from "../engine.ts";
+import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { Share2, Spinner } from "../icons.ts";
 import { Button, Popover } from "../ui/index.ts";
@@ -147,7 +148,7 @@ function SharePanel({ client, root }: { client: EngineClient; root: string }) {
 function Link({ url }: { url: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    await navigator.clipboard.writeText(url).catch(() => {});
+    if (!(await copyText(url))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };

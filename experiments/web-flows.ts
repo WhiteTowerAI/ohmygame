@@ -767,12 +767,18 @@ try {
     await page.fill(".sign-in-email input", "123456");
     await page.click("form button:has-text('Sign in')");
     await page.click(".sidebar-account:has-text('Pat Example')");
-    await page.waitForSelector("text=pat@example.com");
+    await page.waitForSelector("[role=menuitem]:has-text('About OhMyGame')");
     await page.screenshot({ path: path.join(out, `signed-in-${scheme}.png`) });
     if (omg(["whoami"]) !== "Signed in as Pat Example (pat@example.com).") throw new Error("The engine isn't signed in");
+    // As OhMyGame: signing out is on the Account page, which the menu opens.
+    await page.click("[role=menuitem]:has-text('Account')");
+    await page.waitForURL(/\/settings\/account$/);
+    await page.waitForSelector("text=pat@example.com");
     await page.click("button:has-text('Sign out')");
-    await page.waitForSelector(".sidebar-account:has-text('Sign in')");
+    await page.waitForSelector(".settings-account-head button:has-text('Sign in')");
     if (!omg(["whoami"]).startsWith("Not signed in")) throw new Error("The engine is still signed in");
+    await page.click(".settings-nav-back");
+    await page.waitForSelector(".sidebar-account:has-text('Sign in')");
   }
   step("signing in by emailed code from the sidebar, a wrong code first, then out again (dark and light)");
 
@@ -837,26 +843,32 @@ try {
   omg(["new", path.join(work, "third")]);
   await page.goto(new URL("/", page.url()).href);
   const menuOf = async (name: string) => {
-    await page.hover(`.project-card:has([aria-label='${name} actions'])`);
-    await page.click(`[aria-label='${name} actions']`);
+    await page.hover(`.project-card:has([aria-label='Project actions for ${name}'])`);
+    await page.click(`[aria-label='Project actions for ${name}']`);
   };
   await menuOf("third");
   await page.click("[role=menuitem]:has-text('Rename')");
   await page.fill(".ui-dialog input", "renamed");
-  await page.click(".ui-dialog button:has-text('Rename')");
+  await page.click(".ui-dialog button:has-text('Save')");
   await page.waitForSelector(".project-card-name:text-is('renamed')");
   if (existsSync(path.join(work, "third")) || !existsSync(path.join(work, "renamed", "ohmygame.json"))) throw new Error("Rename didn't move the folder");
+  // Open folder opens the project's folder itself, on the computer running the engine.
+  rmSync(path.join(work, "revealed.txt"), { force: true });
+  await menuOf("renamed");
+  await page.click("[role=menuitem]:has-text('Open folder')");
+  for (let wait = 0; !existsSync(path.join(work, "revealed.txt")) && wait < 50; wait++) await page.waitForTimeout(100);
+  if (readFileSync(path.join(work, "revealed.txt"), "utf8").trim().split(/\s+/).at(-1) !== realpathSync(path.join(work, "renamed"))) throw new Error(`Open folder opened ${readFileSync(path.join(work, "revealed.txt"), "utf8")}`);
   await menuOf("renamed");
   await page.click("[role=menuitem]:has-text('Duplicate')");
   await page.waitForURL(/\/p\/renamed%20copy$/);
   if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Duplicate made no copy");
   await page.goto(new URL("/", page.url()).href);
   await menuOf("renamed copy");
-  await page.click("[role=menuitem]:has-text('Remove from list')");
-  await page.click(".ui-dialog button:has-text('Remove from list')");
+  await page.click("[role=menuitem]:has-text('Remove from OhMyGame')");
+  await page.click(".ui-dialog button:has-text('Remove')");
   await page.waitForSelector(".project-card-name:text-is('renamed copy')", { state: "detached" });
   if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Removing from the list touched the folder");
-  step("Projects: rename, duplicate and remove from the list from a card's menu");
+  step("Projects: rename, open the folder, duplicate and remove from OhMyGame from a card's menu");
 
   // Share asks to sign in first, right there.
   await page.goto(new URL("/p/second", page.url()).href);
@@ -1011,8 +1023,14 @@ try {
       await phone.tap("button:has-text('Share this version')");
       await phone.waitForSelector("button:has-text('Share this version'):not([aria-busy])");
       await phone.screenshot({ path: path.join(out, `phone-share-${scheme}.png`) });
+      // Plain http over the network has no navigator.clipboard: the link still copies, and says so.
+      await phone.evaluate("document.addEventListener('copy', () => (window.copied = String(getSelection())))");
+      await phone.tap(".share-link button:has-text('Copy')");
+      await phone.waitForSelector(".share-link button:has-text('Copied')");
+      const copied = (await phone.evaluate("window.copied")) as string | undefined;
+      if (!copied?.startsWith("http")) throw new Error(`The phone copied ${copied}`);
       await context.close();
-      step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"}, plays the game by touch and shares it${index === 0 ? ", signing in by emailed code" : ""} (${scheme})`);
+      step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"}, plays the game by touch, shares it and copies its link${index === 0 ? ", signing in by emailed code" : ""} (${scheme})`);
     }
     for (const name of ["iPhone", "iPhone 2"]) omg(["unpair", name]);
     if (!omg(["devices"]).startsWith("No paired devices")) throw new Error("Devices are left paired");

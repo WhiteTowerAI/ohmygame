@@ -1,20 +1,23 @@
-// The menu every project has wherever it shows (its card, its page's title), as OhMyGame's: rename, duplicate,
-// export, copy its path, and take it off the list. Renaming and removing ask first; a project's page follows its
-// project to the new name, or back to the list.
+// The menu every project has wherever it shows (its card, its page's title), as OhMyGame's (project-card.tsx): open
+// (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, and remove it
+// from the list. Renaming and removing ask first; a project's page follows its project to the new name, or back to
+// the list. Removing leaves the folder, as OhMyGame's does for a project outside its own folder.
 import { type ReactNode, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, listProjects, type Project, projectClient } from "../engine.ts";
+import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
+import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
-import { Copy, Download, Duplicate, Minus, Pencil } from "../icons.ts";
+import { Copy, Download, Duplicate, FolderOpen, Pencil, Play, Trash2 } from "../icons.ts";
 import { projectPath, publishProjects } from "../shell.tsx";
-import { Button, Dialog, Field, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
+import { Button, Dialog, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const refresh = () => listProjects().then(publishProjects, () => {});
 const parentOf = (root: string) => root.slice(0, root.lastIndexOf("/"));
 const nameOf = (root: string) => root.slice(root.lastIndexOf("/") + 1);
 
-export function useProjectMenu(project: Project): { menu: MenuEntry[]; dialogs: ReactNode } {
+/** `open` is a card's: its menu opens the project too. */
+export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode } {
   const [renaming, setRenaming] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
@@ -36,7 +39,7 @@ export function useProjectMenu(project: Project): { menu: MenuEntry[]; dialogs: 
   };
 
   const forget = async () => {
-    if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: project.name }), description: t("projectMenu.forgetDescription"), confirmLabel: t("projectMenu.forget") }))) return;
+    if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: project.name }), description: t("projectMenu.forgetDescription", { path: project.root }), confirmLabel: t("projectMenu.forgetConfirm") }))) return;
     try {
       await engine.run("project_forget", { folder: project.root }, { yes: true });
       if (here()) navigate("/");
@@ -53,13 +56,31 @@ export function useProjectMenu(project: Project): { menu: MenuEntry[]; dialogs: 
     link.click();
   };
 
-  const forgetItem: MenuEntry = { label: t("projectMenu.forget"), icon: <Minus size="sm" />, onSelect: () => void forget() };
+  const openFolder = async () => {
+    try {
+      await projectClient(project.root).run("project_reveal", { file: "." });
+    } catch (cause) {
+      toast({ title: t("projectMenu.openFolderFailed"), description: failure(cause), tone: "danger" });
+    }
+  };
+
+  // A phone can't open the computer's folder; the path is what it can use, so a failed copy shows it.
+  const copyPath = async () => {
+    if (await copyText(project.root)) toast({ title: t("projectMenu.pathCopied") });
+    else toast({ title: t("common.copyFailed"), description: project.root, tone: "danger" });
+  };
+
+  const forgetItem: MenuEntry = { label: t("projectMenu.forget"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void forget() };
   // A project whose folder is gone can only leave the list.
   const menu: MenuEntry[] = project.missing ? [forgetItem] : [
+    ...(open ? [{ label: t("projectMenu.open"), icon: <Play size="sm" />, onSelect: open }] : []),
     { label: t("projectMenu.rename"), icon: <Pencil size="sm" />, onSelect: () => setRenaming(true) },
     { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
+    // The folder opens on the computer running the engine: from a phone, its path is what's of use.
+    isLocal()
+      ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
+      : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
     { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: exportZip },
-    { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void navigator.clipboard?.writeText(project.root) },
     "separator",
     forgetItem,
   ];
@@ -107,11 +128,9 @@ function Rename({ project, onClose, onRenamed }: { project: Project; onClose: ()
       title={t("projectMenu.renameTitle")}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            {t("common.cancel")}
-          </Button>
-          <Button variant="primary" type="submit" form="rename-project" disabled={busy || !typed || typed === project.name}>
-            {t("projectMenu.rename")}
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" type="submit" form="rename-project" disabled={busy}>
+            {t("common.save")}
           </Button>
         </>
       }
@@ -120,12 +139,34 @@ function Rename({ project, onClose, onRenamed }: { project: Project; onClose: ()
         id="rename-project"
         onSubmit={(event) => {
           event.preventDefault();
-          if (typed && typed !== project.name) void save();
+          // As OhMyGame's: the same name, or none, just closes.
+          if (!typed || typed === project.name) onClose();
+          else void save();
         }}
       >
-        <Field label={t("projectMenu.folderName")} hint={t("projectMenu.renameHint")} error={failed}>
-          {(field) => <Input {...field} autoFocus value={name} onChange={(event) => setName(event.target.value)} onFocus={(event) => event.target.select()} spellCheck={false} />}
-        </Field>
+        {/* As OhMyGame's: the name alone, and why it couldn't be saved. Enter that ends an input method's word picks it. */}
+        <div className="ui-field">
+          <div className="ui-field-control">
+            <Input
+              aria-label={t("projectMenu.name")}
+              aria-describedby={failed ? "rename-project-error" : undefined}
+              aria-invalid={failed ? true : undefined}
+              autoFocus
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              onFocus={(event) => event.target.select()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
+              }}
+              spellCheck={false}
+            />
+            {failed ? (
+              <p id="rename-project-error" className="ui-field-error">
+                {failed}
+              </p>
+            ) : null}
+          </div>
+        </div>
       </form>
     </Dialog>
   );

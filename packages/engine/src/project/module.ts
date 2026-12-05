@@ -3,6 +3,7 @@
 // project when a bridged command first needs it.
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -102,7 +103,8 @@ export function projectModule(): EngineModule {
           "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g, "%27")}`,
           "cache-control": "no-store",
         });
-        createReadStream(file).on("close", forget).pipe(response);
+        // Sent or not (the browser may stop the download), the folder goes.
+        void pipeline(createReadStream(file), response).catch(() => {}).finally(forget);
       } catch (cause) {
         forget();
         throw cause;
@@ -476,14 +478,17 @@ export function projectModule(): EngineModule {
         risk: "read",
         scope: "project",
         positional: ["file"],
-        input: Type.Object({ file: Type.String({ description: "A file of the project, relative to it" }) }),
+        input: Type.Object({ file: Type.String({ description: "A file of the project, relative to it; . opens the project's folder" }) }),
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const file = path.resolve(root, input.file);
           if (file !== root && !file.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${input.file} isn't in the project.`);
           if (!existsSync(file)) throw new EngineError("not_found", `There is no ${input.file} in the project.`);
+          // "." is the project itself: its folder opens, as OhMyGame's project menu's Open folder.
           const [command, ...args] =
-            process.platform === "darwin" ? ["open", "-R", file] : process.platform === "win32" ? ["explorer", `/select,${file}`] : ["xdg-open", path.dirname(file)];
+            file === root
+              ? [process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", root]
+              : process.platform === "darwin" ? ["open", "-R", file] : process.platform === "win32" ? ["explorer", `/select,${file}`] : ["xdg-open", path.dirname(file)];
           await new Promise<void>((resolve, reject) => {
             const child = spawn(command!, args, { stdio: "ignore", detached: true });
             child.once("error", () => reject(new EngineError("unavailable", `${command} couldn't be started to show the file.`)));
@@ -493,6 +498,7 @@ export function projectModule(): EngineModule {
             });
           });
           const relative = path.relative(root, file).split(path.sep).join("/");
+          if (!relative) return { text: "Opened the project's folder.", data: { root, file: "." } };
           return { text: `Showed ${relative}.`, data: { root, file: relative } };
         },
       }),

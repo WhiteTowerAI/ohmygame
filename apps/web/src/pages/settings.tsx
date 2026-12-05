@@ -12,6 +12,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, engine, isLocal } from "../engine.ts";
 import { type AppearanceChoice, appearanceChoice, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
+import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
 import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
@@ -418,8 +419,8 @@ function Account() {
     }
   };
   const copy = async (share: Share) => {
-    await navigator.clipboard.writeText(share.url);
-    toast({ title: t("settings.linkCopied") });
+    if (await copyText(share.url)) toast({ title: t("settings.linkCopied") });
+    else toast({ title: t("common.copyFailed"), description: share.url, tone: "danger" });
   };
   // The project it came from, unless that's just the title again.
   const where = (share: Share) => {

@@ -171,7 +171,7 @@ export function ProjectCard({ project }: { project: Project }) {
       </span>
     </>
   );
-  const { menu, dialogs } = useProjectMenu(project);
+  const { menu, dialogs } = useProjectMenu(project, () => navigate(projectPath(project)));
   // One menu, from the "…" that shows on hover and from a right-click, as OhMyGame's cards.
   return (
     <>
@@ -222,7 +222,7 @@ function LayoutIcon({ label, children }: { label: string; children: ReactNode })
 
 /** A project as a row of the list layout (OhMyGame's ProjectRow), without the type column. */
 function ProjectRow({ project }: { project: Project }) {
-  const { menu, dialogs } = useProjectMenu(project);
+  const { menu, dialogs } = useProjectMenu(project, () => navigate(projectPath(project)));
   const inside = (
     <>
       <span className="project-card-preview" aria-hidden="true">

@@ -625,7 +625,7 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
-  test("omg project reveal shows a project file in the file manager, and nothing outside the project", () => {
+  test("omg project reveal shows a project file in the file manager, opens the folder for ., and nothing outside the project", () => {
     // Its own engine, whose PATH has a fake open (macOS) and xdg-open (elsewhere) that write down what they were given.
     const revealHome = path.join(home, "reveal-home");
     const bin = path.join(revealHome, "bin");
@@ -639,6 +639,10 @@ describe("with the engine", () => {
       expect(there(game, "project", "reveal", "game.js")).toMatchObject({ code: 0, stdout: "Showed game.js." });
       for (let wait = 0; !existsSync(told) && wait < 50; wait++) execFileSync("sleep", ["0.1"]);
       expect(readFileSync(told, "utf8").trim()).toBe(process.platform === "darwin" ? `-R ${path.join(game, "game.js")}` : game);
+      rmSync(told);
+      expect(there(game, "project", "reveal", ".")).toMatchObject({ code: 0, stdout: "Opened the project's folder." });
+      for (let wait = 0; !existsSync(told) && wait < 50; wait++) execFileSync("sleep", ["0.1"]);
+      expect(readFileSync(told, "utf8").trim()).toBe(game);
       expect(there(game, "project", "reveal", "../told.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("../told.txt isn't in the project.") });
       expect(there(game, "project", "reveal", "missing.png")).toMatchObject({ code: 1, stderr: expect.stringContaining("There is no missing.png in the project.") });
     } finally {

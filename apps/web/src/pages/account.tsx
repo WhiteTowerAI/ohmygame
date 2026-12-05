@@ -6,7 +6,8 @@ import mark from "../brand/mark.svg";
 import { engine, isLocal } from "../engine.ts";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
-import { Settings, Spinner, UserRound, X } from "../icons.ts";
+import { InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "../icons.ts";
+import { shortcut } from "../command-menu.tsx";
 import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator } from "../ui/index.ts";
 
 interface User {
@@ -98,13 +99,13 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
       </span>
     </>
   );
-  // As OhMyGame's account menu: who is signed in, settings, then signing in or out.
-  const items: MenuEntry[] = [
-    ...(user ? [{ heading: user.email ?? name }] : []),
-    { label: t("account.settings"), icon: <Settings size="md" />, onSelect: () => navigate("/settings") },
-    "separator",
-    user ? { label: t("account.signOut"), onSelect: () => void signOut() } : { label: t("sidebar.signIn"), onSelect: openSignIn },
-  ];
+  // As OhMyGame's account menu: signed out it leads with signing in; signing out is on the Account page. Its "My
+  // games" opened the community profile; Next's games are on the Account page, so the Account entry stands for both.
+  const settings: MenuEntry = { label: t("account.settings"), icon: <Settings size="md" />, shortcut: shortcut(","), onSelect: () => navigate("/settings") };
+  const about: MenuEntry = { label: t("sidebar.about"), icon: <InfoCircle size="md" />, onSelect: () => navigate("/settings/about") };
+  const items: MenuEntry[] = user
+    ? [settings, { label: t("sidebar.account"), icon: <UserRound size="md" />, onSelect: () => navigate("/settings/account") }, "separator", about]
+    : [{ label: t("sidebar.signIn"), icon: <LogIn size="md" />, onSelect: openSignIn }, settings, "separator", about];
   return (
     <DropdownMenu
       placement="top-start"

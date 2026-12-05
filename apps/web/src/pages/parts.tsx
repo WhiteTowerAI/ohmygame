@@ -2,6 +2,7 @@
 import { type ReactNode, useState } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { useGenerating } from "../engine.ts";
+import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { Check, Copy } from "../icons.ts";
 import { Empty, IconButton, Spinner } from "../ui/index.ts";
@@ -43,7 +44,7 @@ export function Gate({ title, description, action }: { title: string; descriptio
 export function CopyCommand({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    await navigator.clipboard.writeText(command).catch(() => {});
+    if (!(await copyText(command))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
