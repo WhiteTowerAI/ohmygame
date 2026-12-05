@@ -8,6 +8,7 @@ import { EngineError } from "./errors.ts";
 import type { EngineModule } from "./module.ts";
 import { bundledPlugins } from "./plugins/bundled.ts";
 import { Secret } from "./secrets.ts";
+import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, readCustom, saveCustom } from "./custom-providers.ts";
 
 export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
@@ -51,10 +52,12 @@ export function sharedProvider(plugin: string, secret: string): ProviderSpec | u
 
 /** One engine home's provider keys, kept like the sign-in; tells its listeners when one changes. */
 export class ProviderKeys {
+  readonly #home: string;
   readonly #secret: Secret;
   readonly #listeners = new Set<(id: string) => void>();
 
   constructor(home: string) {
+    this.#home = home;
     this.#secret = new Secret(home, "provider-keys.json", "provider keys");
   }
 
@@ -81,6 +84,11 @@ export class ProviderKeys {
     else delete all[id];
     if (Object.keys(all).length) this.#secret.write(JSON.stringify(all));
     else this.#secret.delete();
+    this.changed(id);
+  }
+
+  /** Tells the listeners a provider changed (a key, or a custom provider's models). */
+  changed(id: string): void {
     for (const listener of this.#listeners) listener(id);
   }
 
@@ -89,10 +97,13 @@ export class ProviderKeys {
     return () => this.#listeners.delete(listener);
   }
 
-  /** The variables Pi reads its keys from, for the language model providers that have one. */
+  /** The variables Pi reads its keys from, for the language model providers that have one; custom ones without a key get a stand-in, which Pi needs to offer their models. */
   env(): Record<string, string> {
     const keys = this.read();
-    return Object.fromEntries(PROVIDERS.flatMap((provider) => (provider.pi && keys[provider.id] ? [[provider.pi.env, keys[provider.id]!]] : [])));
+    return Object.fromEntries([
+      ...PROVIDERS.flatMap((provider) => (provider.pi && keys[provider.id] ? [[provider.pi.env, keys[provider.id]!]] : [])),
+      ...readCustom(this.#home).flatMap((provider) => (isImageApi(provider.api) ? [] : [[keyVariable(provider.id), keys[provider.id] ?? "none"]])),
+    ]);
   }
 }
 
@@ -106,26 +117,44 @@ export function providerKeys(home: string): ProviderKeys {
   return keys;
 }
 
-/** Whether Pi has a key for some language model: one given here, or one in the engine's own environment. */
+/** Whether Pi has a key for some language model: one given here, one in the engine's own environment, or a custom provider. */
 export function piHasKey(home: string): boolean {
   const keys = providerKeys(home).read();
-  return PROVIDERS.some((provider) => provider.pi && (keys[provider.id] || process.env[provider.pi.env]));
+  return PROVIDERS.some((provider) => provider.pi && (keys[provider.id] || process.env[provider.pi.env])) || readCustom(home).some((provider) => !isImageApi(provider.api));
+}
+
+/** A provider as `omg providers` lists it. */
+interface Listed {
+  id: string;
+  title: string;
+  kinds: ProviderKind[];
+  keyUrl?: string;
+  set: boolean;
+  plugin?: string;
+  pluginKey?: string;
+  custom?: { url: string; api: string; models: string[] };
 }
 
 export function providersModule(): EngineModule {
-  return ({ home, catalog }) => {
+  return ({ home, catalog, log }) => {
     const keys = providerKeys(home);
-    const listed = async () => {
+    const listed = async (): Promise<Listed[]> => {
       const bundled = new Set((await bundledPlugins()).map((plugin) => plugin.manifest.name));
       const set = keys.read();
       // A media part whose plugin doesn't come with this Next is left out.
-      return PROVIDERS.flatMap((provider) => {
+      return PROVIDERS.flatMap((provider): Listed[] => {
         const plugin = provider.plugin && bundled.has(provider.plugin.name) ? provider.plugin : undefined;
         const kinds = provider.kinds.filter((kind) => (kind === "language" ? provider.pi : plugin?.kinds.includes(kind)));
         if (!kinds.length) return [];
         return [{ id: provider.id, title: provider.title, kinds, keyUrl: provider.keyUrl, set: Boolean(set[provider.id]), ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}) }];
-      });
+      }).concat(readCustom(home).map((provider) => ({ id: provider.id, title: provider.name, kinds: [isImageApi(provider.api) ? "image" : "language"], set: Boolean(set[provider.id]), custom: { url: provider.url, api: provider.api, models: provider.models } })));
     };
+    // Each custom image provider is an entry of its own (`<id> image`).
+    const images = () => {
+      for (const problem of catalog.replaceGroup("custom-providers", readCustom(home).filter((provider) => isImageApi(provider.api)).map((provider) => imageEntry(provider, () => keys.get(provider.id)))))
+        log(`custom provider: ${problem}`);
+    };
+    images();
     catalog.register(
       defineEntry({
         name: "providers",
@@ -138,7 +167,7 @@ export function providersModule(): EngineModule {
         run: async () => {
           const providers = await listed();
           const width = Math.max(...providers.map((provider) => provider.id.length));
-          const text = providers.map((provider) => `${provider.id.padEnd(width)}  ${provider.set ? "set    " : "not set"}  ${provider.title}: ${provider.kinds.join(", ")}`).join("\n");
+          const text = providers.map((provider) => `${provider.id.padEnd(width)}  ${provider.set ? "set    " : "not set"}  ${provider.title}${provider.custom ? ` (added: ${provider.custom.url})` : ""}: ${provider.kinds.join(", ")}`).join("\n");
           return { text, data: { providers, keptIn: keys.keptIn } };
         },
       }),
@@ -172,6 +201,67 @@ export function providersModule(): EngineModule {
             }
           }
           return { text: lines.join("\n"), data: { set: Boolean(value), keptIn: keys.keptIn, ...(installed ? { installed } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "provider_add",
+        command: ["provider", "add"],
+        summary: "Add a provider the list doesn't have, by its address and the API it speaks",
+        description:
+          "A language model one (openai-completions, openai-responses, anthropic-messages) goes into Pi's models for chats; an image one (openai-images, an OpenAI-compatible Images API) becomes `omg <id> image` and one of `omg gen image`'s models. Without --models, a language model one takes the models the service lists at <url>/models. Adding one with the same name again changes it.",
+        risk: "secret",
+        scope: "global",
+        positional: ["name", "url", "models"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1, maxLength: 60, description: "What to call it" }),
+          url: Type.String({ pattern: "^https?://", description: "Its API's address, with /v1 when the service has it" }),
+          models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "The model ids to use" })),
+          api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { default: "openai-completions", description: "The API it speaks" })),
+          key: Type.Optional(Type.String({ description: "Its key; leave it out for one that needs none (a model on this computer)" })),
+        }),
+        run: async (input, context) => {
+          const custom = readCustom(home);
+          const api = input.api ?? "openai-completions";
+          const url = input.url.trim().replace(/\/+$/, "");
+          const same = custom.find((provider) => provider.name.toLowerCase() === input.name.trim().toLowerCase());
+          // A command another entry has (a plugin's) can't be an image provider's.
+          const commands = new Set(catalog.document().entries.filter((entry) => !readCustom(home).some((provider) => entry.command[0] === provider.id)).map((entry) => entry.command[0]));
+          const id = same?.id ?? customId(input.name, (taken) => PROVIDERS.some((provider) => provider.id === taken) || custom.some((provider) => provider.id === taken) || commands.has(taken));
+          const key = input.key?.trim() || (same ? keys.get(id) : undefined);
+          let models = input.models?.map((model) => model.trim()).filter(Boolean);
+          if (!models?.length) {
+            if (isImageApi(api)) throw new EngineError("invalid_input", "Name the image models to use: omg provider add <name> <url> <model>... --api openai-images");
+            try {
+              models = await listModels(url, api, key, context.signal);
+            } catch (cause) {
+              throw new EngineError("failed", `Couldn't list ${input.name}'s models (${cause instanceof Error ? cause.message : String(cause)}); name them: omg provider add "${input.name}" ${url} <model>...`);
+            }
+          }
+          const provider: CustomProvider = { id, name: input.name.trim(), url, api, models: [...new Set(models)] };
+          saveCustom(home, [...custom.filter((each) => each.id !== id), provider], same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
+          if (input.key?.trim()) keys.set(id, input.key.trim());
+          else keys.changed(id);
+          images();
+          const use = isImageApi(api) ? `omg gen image --model ${id}/${provider.models[0]}` : `chats with Pi offer ${id}/${provider.models[0]}`;
+          return { text: `${same ? "Changed" : "Added"} ${provider.name} (${id}): ${provider.models.length} model${provider.models.length === 1 ? "" : "s"}, ${provider.models.slice(0, 5).join(", ")}${provider.models.length > 5 ? ", …" : ""}\nUse it: ${use}`, data: { id, models: provider.models } };
+        },
+      }),
+      defineEntry({
+        name: "provider_remove",
+        command: ["provider", "remove"],
+        summary: "Remove a provider you added, with its key",
+        risk: "write",
+        scope: "global",
+        positional: ["provider"],
+        input: Type.Object({ provider: Type.String({ minLength: 1, description: "Its id (see `omg providers`)" }) }),
+        run: async (input) => {
+          const custom = readCustom(home);
+          const found = custom.find((provider) => provider.id === input.provider);
+          if (!found) throw new EngineError("not_found", PROVIDERS.some((provider) => provider.id === input.provider) ? `${input.provider} comes with OhMyGame; clear its key instead: omg provider key ${input.provider} ""` : `No provider ${input.provider} was added`, { next: "omg providers" });
+          saveCustom(home, custom.filter((provider) => provider.id !== found.id), [found.id]);
+          keys.set(found.id, "");
+          images();
+          return { text: `Removed ${found.name} with its key` };
         },
       }),
     );

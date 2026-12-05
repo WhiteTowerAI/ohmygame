@@ -917,6 +917,25 @@ try {
   await page.waitForSelector("button[aria-label='Connect DeepSeek']");
   if (!/^deepseek\s+not set\b/m.test(omg(["providers"]))) throw new Error("The DeepSeek key wasn't removed");
   step("Settings → Providers: filtered by kind; a key connects one, which moves to Added, and is removed again (dark, light, phone)");
+  // A custom provider: a model on this computer, which needs no key, named with its models.
+  await page.click(".settings-catalogue-head button:has-text('Custom')");
+  await page.fill(".ui-dialog input >> nth=0", "Local Llama");
+  await page.fill(".ui-dialog input >> nth=1", "http://127.0.0.1:11434/v1");
+  await page.fill(".ui-dialog input >> nth=3", "llama-4, qwen-4");
+  await page.waitForTimeout(400);
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(out, `providers-custom-${scheme}.png`) });
+  }
+  await page.click(".ui-dialog button:has-text('Add')");
+  await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('Local Llama'):has-text('Custom')");
+  if (!/^local-llama\s+not set\s+Local Llama \(added: http:\/\/127\.0\.0\.1:11434\/v1\): language$/m.test(omg(["providers"]))) throw new Error(`omg providers doesn't list Local Llama:\n${omg(["providers"])}`);
+  await page.click("button[aria-label='Manage Local Llama']");
+  await page.waitForSelector(".ui-dialog :text('llama-4, qwen-4')");
+  await page.click(".ui-dialog button:has-text('Remove provider')");
+  await page.waitForSelector(".settings-provider-row:has-text('Local Llama')", { state: "detached" });
+  step("Settings → Providers: Custom adds a provider by its address and models, listed under Added, and removes it (dark, light)");
   await page.click(".settings-nav-item:has-text('General')");
 
   // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.

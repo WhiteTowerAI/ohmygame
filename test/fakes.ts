@@ -303,9 +303,24 @@ export interface FakeModel {
  *   <request>…call it X  (naming a project) answers {"name":"X"}
  * Anything else: "You said: <message>". Each answer reports 1,000 tokens in (800 from cache) and 50 out.
  */
+/** A 1×1 PNG. */
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
 export async function fakeModel(): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
   const server = createServer(async (request, response) => {
+    // As an OpenAI-compatible service: the models it lists, and an Images API that draws a pixel.
+    if (request.method === "GET" && request.url?.endsWith("/models")) {
+      requests.push({ model: "", messages: [], ...(request.headers.authorization ? { key: request.headers.authorization } : {}) });
+      response.writeHead(200, { "content-type": "application/json" });
+      return response.end(JSON.stringify({ object: "list", data: [{ id: "listed-1" }, { id: "listed-2" }] }));
+    }
+    if (request.url?.endsWith("/images/generations")) {
+      const asked = JSON.parse((await body(request)).toString()) as { model: string; prompt: string; size?: string };
+      requests.push({ model: asked.model, messages: [{ role: "user", content: `${asked.prompt} (${asked.size})` }], ...(request.headers.authorization ? { key: request.headers.authorization } : {}) });
+      response.writeHead(200, { "content-type": "application/json" });
+      return response.end(JSON.stringify({ data: [{ b64_json: PIXEL }] }));
+    }
     const sent = JSON.parse((await body(request)).toString() || "{}") as { model: string; messages: Record<string, any>[] };
     requests.push({ model: sent.model, messages: sent.messages, ...(request.headers.authorization ? { key: request.headers.authorization } : {}) });
     const messages = sent.messages ?? [];

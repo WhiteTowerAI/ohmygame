@@ -501,6 +501,25 @@ describe("Pi", () => {
     expect(readFileSync(path.join(temp, "home/pi/ohmygame-confirm.mjs"), "utf8")).toMatch(/^\/\/ Written by OhMyGame.*\nexport default function confirmExtension\(pi\)/s);
   });
 
+  test("a provider added by its address gives Pi the models it lists; removing it takes them away", async () => {
+    const added = await client.run("provider_add", { name: "Fake Co", url: model.url, key: "fakeco-key" });
+    expect(added.text).toBe("Added Fake Co (fake-co): 2 models, listed-1, listed-2\nUse it: chats with Pi offer fake-co/listed-1");
+    expect(model.requests.at(-1)?.key).toBe("Bearer fakeco-key");
+    const ids = async () => ((await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] }).models.map((each) => each.id);
+    expect(await ids()).toEqual(expect.arrayContaining(["fake/fake-1", "fake-co/listed-1", "fake-co/listed-2"]));
+    await client.run("chat_start", { agent: "pi", model: "fake-co/listed-2" });
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: listed-2");
+    expect(model.requests.at(-1)?.key).toBe("Bearer fakeco-key");
+    // Pi's models file names the key's variable; the tests' own provider in it stays.
+    const file = readFileSync(path.join(temp, "home/pi/models.json"), "utf8");
+    expect(JSON.parse(file).providers).toMatchObject({ fake: { baseUrl: model.url }, "fake-co": { baseUrl: model.url, api: "openai-completions", apiKey: "$OMG_PROVIDER_KEY_FAKE_CO", models: [{ id: "listed-1" }, { id: "listed-2" }] } });
+    expect(file).not.toContain("fakeco-key");
+
+    await client.run("provider_remove", { provider: "fake-co" });
+    expect(await ids()).not.toContain("fake-co/listed-1");
+    expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers).toEqual({ fake: expect.anything() });
+  });
+
   test("spending from a chat waits for the person there", async () => {
     const yes = await sendAndAsk("spend some money");
     expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", always: true });

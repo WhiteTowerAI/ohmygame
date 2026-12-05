@@ -6,7 +6,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { canvasModule, generateModule, legacyModule, pluginsModule, projectModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { canvasModule, generateModule, legacyModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { fakeModel } from "./fakes.ts";
 
 const fake = path.resolve(import.meta.dirname, "fixtures/fake-legacy.ts");
 const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
@@ -89,6 +90,28 @@ describe("with plugins", () => {
     await client().run("config_set", { key: "gen.image", value: "pics/paint" });
     expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/paint" });
     expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint  (default)");
+  });
+
+  test("an image provider added by its address is a model gen runs, with its key", async () => {
+    const service = await fakeModel();
+    try {
+      await start(providersModule());
+      await expect(client().run("provider_add", { name: "Pixel Place", url: service.url, api: "openai-images" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      const added = await client().run("provider_add", { name: "Pixel Place", url: `${service.url}/`, api: "openai-images", models: ["px-1", "px-2"], key: "px-key" });
+      expect(added.text).toBe("Added Pixel Place (pixel-place): 2 models, px-1, px-2\nUse it: omg gen image --model pixel-place/px-1");
+      expect(JSON.stringify(added)).not.toContain("px-key");
+      expect((await client().run("models", { media: "image" })).text).toContain("  pixel-place/px-1\n  pixel-place/px-2");
+      const drawn = await client().run("gen_image", { prompt: "a cat", model: "pixel-place/px-2", aspectRatio: "3:2" });
+      expect(drawn.text).toMatch(/^Drew it with Pixel Place px-2:\n\.ohmygame\/media\/pixel-place\/px-2-[0-9a-f]{10}\.png: 1 × 1 PNG/);
+      expect(service.requests.at(-1)).toMatchObject({ model: "px-2", key: "Bearer px-key", messages: [{ content: "a cat (1536x1024)" }] });
+      expect(((await client().run("providers")).data as { providers: unknown[] }).providers).toContainEqual({ id: "pixel-place", title: "Pixel Place", kinds: ["image"], set: true, custom: { url: service.url, api: "openai-images", models: ["px-1", "px-2"] } });
+
+      expect((await client().run("provider_remove", { provider: "pixel-place" })).text).toBe("Removed Pixel Place with its key");
+      expect((await client().run("models", { media: "image" })).text).not.toContain("pixel-place");
+      await expect(client().run("provider_remove", { provider: "openai" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("comes with OhMyGame") } });
+    } finally {
+      await service.close();
+    }
   });
 
   test("an unknown model or a setting the model doesn't take is refused, not ignored", async () => {

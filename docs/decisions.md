@@ -153,6 +153,22 @@ Newest first. Each entry: the decision, why, and what it replaces.
   doctor's Agents check (`agents.noKey`), which sends the page to Providers.
   The list is short on purpose (16 companies Pi or a bundled plugin already
   speaks); task 9 adds the rest as custom providers.
+- **Custom providers: Pi's models.json for language, an engine entry for
+  pictures (M25 task 9).** `omg provider add` keeps the service in
+  `<home>/providers.json` (name, address, API, models) and its key with the
+  others. A language model one is written into Pi's `models.json` with its key
+  as `$OMG_PROVIDER_KEY_<ID>`, which Pi's environment carries (a stand-in when
+  it needs none, as Pi offers models only with a key); the rest of that file is
+  left as it is, and one that can't be read stops the change instead of being
+  overwritten. Its models are the ones named, else what `<url>/models` lists
+  (100 at most). An image one is an entry of the engine's own, `<id> image`,
+  that calls the OpenAI-compatible `/images/generations` (b64 or a URL back),
+  so `omg gen image` and the canvas list it like a plugin's model; image
+  models must be named, as `/models` lists chat models too. Ids come from the
+  name and never take one of Pi's own providers or another entry's command.
+  OhMyGame's custom provider dialog fetches and picks models, sets limits and
+  thinking per model; Next asks for names and leaves the rest to Pi's
+  defaults until someone needs more.
 - **Pi ships in the package with OhMyGame's Skill (M25 task 7).** The
   package carries Pi's bundled CLI with `jiti` (its extension loader) and
   photon-node (images), +14 MB unpacked, +3.3 MB compressed, so a chat works

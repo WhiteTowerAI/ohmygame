@@ -5,7 +5,7 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { SettingsMinimal } from "../icons.ts";
+import { CirclePlus, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Dialog, Field, IconButton, Input, Select, Tabs } from "../ui/index.ts";
 import { failure, Group, KeyControl, Row, useConfig } from "./settings.tsx";
 import anthropic from "../providers/anthropic.svg";
@@ -53,11 +53,22 @@ interface ModelProvider {
   id: string;
   title: string;
   kinds: Kind[];
-  keyUrl: string;
+  keyUrl?: string;
   set: boolean;
   plugin?: string;
   pluginKey?: string;
+  /** One added by its address (`omg provider add`). */
+  custom?: { url: string; api: string; models: string[] };
 }
+
+/** The APIs a custom provider may speak, as OhMyGame's custom provider dialog names them. */
+const APIS = [
+  { value: "openai-completions", label: "OpenAI Chat Completions" },
+  { value: "openai-responses", label: "OpenAI Responses" },
+  { value: "anthropic-messages", label: "Anthropic Messages" },
+  { value: "openai-images", label: "OpenAI Images" },
+] as const;
+type Api = (typeof APIS)[number]["value"];
 
 interface Listed {
   name: string;
@@ -81,6 +92,7 @@ export function Providers() {
   const [failed, setFailed] = useState<string>();
   const [kind, setKind] = useState<"all" | "added" | Kind>("all");
   const [open, setOpen] = useState<ModelProvider>();
+  const [adding, setAdding] = useState(false);
   const load = useCallback(async () => {
     try {
       const [listed, offered, installed] = await Promise.all([engine.run("models", {}), engine.run("providers", {}), engine.run("plugin_list", {}).catch(() => undefined)]);
@@ -96,11 +108,12 @@ export function Providers() {
   const error = failed ?? config.failed;
   // Defaults matter once some model can be picked: from a provider, the OhMyGame app, or one set before.
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
-  const added = providers?.filter((provider) => provider.set) ?? [];
+  // A custom provider is added whether or not it has a key (a model on this computer needs none).
+  const added = providers?.filter((provider) => provider.set || provider.custom) ?? [];
   // Added goes with the last provider in it.
   const shown = kind === "added" && !added.length ? "all" : kind;
   const matches = (provider: ModelProvider) => shown === "all" || shown === "added" || provider.kinds.includes(shown);
-  const rest = (providers ?? []).filter((provider) => !provider.set && shown !== "added" && matches(provider));
+  const rest = (providers ?? []).filter((provider) => !added.includes(provider) && shown !== "added" && matches(provider));
   // Keys installed plugins need besides their provider's (a second region's key, a plugin from elsewhere).
   const shared = new Set((providers ?? []).flatMap((provider) => (provider.plugin && provider.pluginKey ? [`${provider.plugin}.${provider.pluginKey}`] : [])));
   const pluginKeys = plugins.flatMap((plugin) => Object.entries(plugin.keys).filter(([key]) => !shared.has(`${plugin.name}.${key}`)).map(([key, set]) => ({ plugin, key, set })));
@@ -118,6 +131,15 @@ export function Providers() {
           onClose={() => setOpen(undefined)}
           onSaved={async () => {
             setOpen(undefined);
+            await load();
+          }}
+        />
+      ) : null}
+      {adding ? (
+        <CustomDialog
+          onClose={() => setAdding(false)}
+          onSaved={async () => {
+            setAdding(false);
             await load();
           }}
         />
@@ -154,6 +176,11 @@ export function Providers() {
               <h2>{added.length ? t("settings.providers") : t("settings.providersStart")}</h2>
               {added.length ? null : <p>{t("settings.providersHint")}</p>}
             </div>
+            {local ? (
+              <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
+                {t("settings.providerCustom")}
+              </Button>
+            ) : null}
           </header>
           <div className="settings-catalogue-filters">
             <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={setKind} />
@@ -213,9 +240,9 @@ function ProviderRow({ provider, local, onOpen }: { provider: ModelProvider; loc
         </strong>
         <span className="settings-meta settings-provider-details">
           <span className="settings-meta">
-            {provider.kinds.map((kind) => (
-              <span className="settings-cap" key={kind}>
-                {t(`settings.providerKinds.${kind}`)}
+            {[...provider.kinds.map((kind) => t(`settings.providerKinds.${kind}`)), ...(provider.custom ? [t("settings.providerCustom")] : [])].map((label) => (
+              <span className="settings-cap" key={label}>
+                {label}
               </span>
             ))}
           </span>
@@ -223,7 +250,7 @@ function ProviderRow({ provider, local, onOpen }: { provider: ModelProvider; loc
       </div>
       {open ? (
         <div className="settings-row-control" onClick={(event) => event.stopPropagation()}>
-          {provider.set ? (
+          {provider.set || provider.custom ? (
             <IconButton size="sm" label={t("settings.providerManage", { name: provider.title })} onClick={open}>
               <SettingsMinimal size="md" />
             </IconButton>
@@ -247,11 +274,12 @@ function KeyDialog({ provider, onClose, onSaved }: { provider: ModelProvider; on
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
-  const save = async (next: string) => {
+  const save = async (next: string, remove = false) => {
     setBusy(true);
     setFailed(undefined);
     try {
-      await engine.run("provider_key", { provider: provider.id, value: next });
+      if (remove) await engine.run("provider_remove", { provider: provider.id });
+      else await engine.run("provider_key", { provider: provider.id, value: next });
       await onSaved();
     } catch (cause) {
       setFailed(failure(cause));
@@ -268,10 +296,15 @@ function KeyDialog({ provider, onClose, onSaved }: { provider: ModelProvider; on
       open
       size="sm"
       title={provider.title}
+      description={provider.custom ? `${provider.custom.url} · ${provider.custom.models.join(", ")}` : undefined}
       onClose={() => (busy ? undefined : onClose())}
       footer={
         <>
-          {provider.set ? (
+          {provider.custom ? (
+            <Button variant="danger" disabled={busy} onClick={() => void save("", true)}>
+              {t("settings.providerRemove")}
+            </Button>
+          ) : provider.set ? (
             <Button variant="danger" disabled={busy} onClick={() => void save("")}>
               {t("settings.providerRemoveKey")}
             </Button>
@@ -279,7 +312,7 @@ function KeyDialog({ provider, onClose, onSaved }: { provider: ModelProvider; on
           <Button variant="ghost" disabled={busy} onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button type="submit" form={form} disabled={busy || !value.trim()}>
+          <Button variant="primary" type="submit" form={form} disabled={busy || !value.trim()}>
             {t("common.save")}
           </Button>
         </>
@@ -301,9 +334,76 @@ function KeyDialog({ provider, onClose, onSaved }: { provider: ModelProvider; on
             />
           )}
         </Field>
-        <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
-          {t("settings.providerGetKey", { name: provider.title })}
-        </a>
+        {provider.keyUrl ? (
+          <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
+            {t("settings.providerGetKey", { name: provider.title })}
+          </a>
+        ) : null}
+      </form>
+    </Dialog>
+  );
+}
+
+/** A provider the list doesn't have: its name, address, the API it speaks, its key and models (`omg provider add`). */
+function CustomDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => Promise<void> }) {
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [api, setApi] = useState<Api>("openai-completions");
+  const [key, setKey] = useState("");
+  const [models, setModels] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const image = api === "openai-images";
+  const ids = models.split(/[\s,]+/).filter(Boolean);
+  const ready = name.trim() && /^https?:\/\/\S+/.test(url.trim()) && (!image || ids.length);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await engine.run("provider_add", { name: name.trim(), url: url.trim(), api, ...(key.trim() ? { key: key.trim() } : {}), ...(ids.length ? { models: ids } : {}) });
+      await onSaved();
+    } catch (cause) {
+      setFailed(failure(cause));
+      setBusy(false);
+    }
+  };
+  const form = "provider-custom";
+  return (
+    <Dialog
+      open
+      size="sm"
+      title={t("settings.providerCustomTitle")}
+      description={t("settings.providerCustomHint")}
+      onClose={() => (busy ? undefined : onClose())}
+      footer={
+        <>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="primary" type="submit" form={form} disabled={busy || !ready}>
+            {t("settings.providerCustomAdd")}
+          </Button>
+        </>
+      }
+    >
+      <form id={form} className="provider-key-form" onSubmit={(event) => void submit(event)}>
+        <Field label={t("settings.providerName")}>
+          {(field) => <Input {...field} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("settings.providerNamePlaceholder")} disabled={busy} autoFocus />}
+        </Field>
+        <Field label="Base URL" hint={t("settings.providerUrlHint")}>
+          {(field) => <Input {...field} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://api.example.com/v1" spellCheck={false} disabled={busy} />}
+        </Field>
+        <Field label={t("settings.providerApi")}>
+          {(field) => <Select id={field.id} label={t("settings.providerApi")} value={api} options={APIS} onChange={setApi} disabled={busy} />}
+        </Field>
+        <Field label={t("settings.providerApiKey")}>
+          {(field) => <Input {...field} type="password" value={key} onChange={(event) => setKey(event.target.value)} placeholder={t("settings.providerKeyOptional")} autoComplete="off" spellCheck={false} disabled={busy} />}
+        </Field>
+        <Field label={t("settings.providerModels")} hint={image ? t("settings.providerModelsImage") : t("settings.providerModelsHint")} error={failed}>
+          {(field) => <Input {...field} value={models} onChange={(event) => setModels(event.target.value)} placeholder={image ? "gpt-image-1" : "gpt-5, claude-sonnet-5"} spellCheck={false} disabled={busy} />}
+        </Field>
       </form>
     </Dialog>
   );

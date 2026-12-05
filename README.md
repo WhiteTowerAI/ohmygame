@@ -165,7 +165,12 @@ providers` lists them, `omg provider key <provider> <key>` sets one (Settings â†
 Providers does the same). A language model's key goes to Pi through its
 environment; a media one's installs its plugin. A company with both keeps one
 key: OpenAI's is for Pi's chats and GPT Image alike. Chats with Pi that are
-waiting start over when a key changes.
+waiting start over when a key changes. `omg provider add <name> <url> [models...]
+--api <api> --key <key>` adds a service the list doesn't have: a language model
+one (`openai-completions`, `openai-responses`, `anthropic-messages`) goes into
+Pi's models, taking the models it lists when none are named; an image one
+(`openai-images`) becomes `omg <id> image` and a model `omg gen image` can use.
+`omg provider remove <id>` takes it out again.
 
 The canvas (experimental) is OhMyGame's own: the same `canvas/` files, so a
 project opens in both. While generation comes from the OhMyGame app's daemon,
