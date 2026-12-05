@@ -8,7 +8,7 @@
 // agent (streaming, a question, tool steps, stop, a message from `omg chat`, a
 // second chat), then the canvas (Next's own, with a fake Codex and the fake old daemon's models), then a paid job shows as generating, then signing in by
 // emailed code (against a fake sign-in service) and out again, then a project card's menu (rename, duplicate,
-// remove from the list), then sharing.
+// remove from the list), then sharing. Skills come from a fake market.
 // --lan: also pairs a phone-sized browser over this computer's real network
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
-import { fakeAuth, fakeCloud } from "../test/fakes.ts";
+import { fakeAuth, fakeCloud, fakeSkillsMarket } from "../test/fakes.ts";
 
 const [out, ...flags] = process.argv.slice(2);
 if (!out) {
@@ -33,6 +33,8 @@ const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-flows-"));
 // Fake sign-in service and cloud: pat@example.com signs in with the code 123456.
 const auth = await fakeAuth();
 const cloud = await fakeCloud();
+// A fake Skills market, signed with its own key.
+const skillsMarket = await fakeSkillsMarket();
 const env: Record<string, string | undefined> = {
   ...process.env,
   OMG_HOME: path.join(work, "home"),
@@ -42,6 +44,8 @@ const env: Record<string, string | undefined> = {
   OMG_AUTH_URL: auth.url,
   OMG_AUTH_KEY: "fake",
   OMG_CLOUD_URL: cloud.url,
+  OMG_SKILLS_URL: skillsMarket.url,
+  OMG_SKILLS_KEYS: skillsMarket.keys,
   // Fake sessions stay out of this person's keychain.
   OMG_KEYCHAIN: "file",
   // The fake old daemon, whose models the canvas also runs, and a fake Codex for Codex Image.
@@ -1004,6 +1008,71 @@ try {
   await page.goto(back);
   step("Sidebar: an entry hides from its menu; Settings shows it again and orders them by dragging or Alt+arrows; kept after a reload, and Reset puts them back (dark, light, phone)");
 
+  // Skills, from the fake market: Discover lists dash and the collection Arcade kit; dash goes in for every project,
+  // the collection into this project; Installed shows a Skill's SKILL.md and files. A chat saves a Skill, which its
+  // row makes one for every project and opens on the Skills page, where Remove takes it out.
+  const here = decodeURIComponent(new URL(back).pathname.split("/").pop()!);
+  const hereRoot = realpathSync(path.join(work, here));
+  const shoot = async (name: string) => {
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `${name}-${scheme}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `${name}-phone.png`) });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  };
+  await page.click(".project-rail .sidebar-brand");
+  await page.click(".sidebar a[href='/skills']");
+  await page.locator(".skills-card:has-text('Arcade kit'):has-text('2 Skills')").waitFor();
+  await page.locator(".skills-card:has-text('dash')").waitFor();
+  await shoot("skills-discover");
+  await page.click(".skills-card:has-text('dash')");
+  await page.locator("[role=dialog] :text('Adds a quick dash with a short cooldown.')").first().waitFor();
+  await page.click("[role=dialog] button:has-text('Install')");
+  await page.click(".ui-popover-menu >> text=All projects");
+  await page.locator(".skill-page h1:has-text('dash')").waitFor();
+  if (!existsSync(path.join(work, "home/skills/dash/SKILL.md"))) throw new Error("dash didn't install for every project");
+  await page.click(".skill-page [role=tab]:has-text('Files')");
+  await page.locator(".skill-page :text('SKILL.md')").first().waitFor();
+  await page.click(".skill-page [role=tab]:has-text('About')");
+  await page.locator(".skill-page :text('Adds a quick dash with a short cooldown.')").first().waitFor();
+  await shoot("skills-installed");
+  await page.click("[role=tab]:has-text('Discover')");
+  await page.click(".skills-card:has-text('Arcade kit')");
+  await page.click("[role=dialog] button:has-text('Install collection')");
+  await page.click(`.ui-popover-menu >> text=${here}`);
+  await page.locator(".skill-page h1:has-text('juice')").waitFor();
+  for (const name of ["juice", "feel"]) if (!existsSync(path.join(hereRoot, ".agents/skills", name, "SKILL.md"))) throw new Error(`The collection didn't put ${name} in ${here}`);
+  await page.locator(`.installed-plugin-name:has-text('feel')`).first().waitFor();
+  step("Skills: Discover lists the market's Skills and collections; one installs for every project, a collection (with what it links to) into a project; Installed shows a Skill's SKILL.md and files (dark, light, phone)");
+
+  await page.goto(back);
+  await page.fill(field, "/");
+  await page.click("#chat-commands [role=option]:has-text('Save as Skill')");
+  await page.locator(`textarea[aria-label=Message][placeholder='Add what matters, or just send']`).waitFor();
+  await page.press(field, "Enter");
+  await page.locator(".chat-skill-saved:has-text('Saved the Skill level-tips')").waitFor();
+  if (!existsSync(path.join(hereRoot, ".agents/skills/level-tips/SKILL.md"))) throw new Error("Saving didn't leave level-tips in the project");
+  await page.locator(".chat-skill-saved").scrollIntoViewIfNeeded();
+  await shoot("chat-skill-saved");
+  await page.click(".chat-skill-saved button:has-text('Use in all projects')");
+  await page.locator(".chat-skill-saved:has-text('level-tips is for all projects now')").waitFor();
+  if (!existsSync(path.join(work, "home/skills/level-tips/SKILL.md")) || existsSync(path.join(hereRoot, ".agents/skills/level-tips"))) throw new Error("level-tips didn't move to every project");
+  await page.click(".chat-skill-saved button:has-text('View')");
+  await page.waitForURL(/\/skills\?/);
+  await page.locator(".skill-page h1:has-text('level-tips')").waitFor();
+  await page.click("[aria-label='More for level-tips']");
+  await page.click(".ui-popover-menu >> text=Remove");
+  await page.click("[role=dialog] button:has-text('Remove')");
+  await page.locator(".installed-plugin-name:has-text('level-tips')").waitFor({ state: "detached" });
+  if (existsSync(path.join(work, "home/skills/level-tips"))) throw new Error("Remove left level-tips");
+  await page.goto(back);
+  step("Skills: Save as Skill in a chat saves one in the project; its row makes it one for all projects and opens it on the Skills page, where Remove takes it out (dark, light, phone)");
+
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
   await page.click(".project-rail .sidebar-brand");
   await page.click(".sidebar a[href='/projects']");
@@ -1385,5 +1454,6 @@ try {
   }
   await auth.close();
   await cloud.close();
+  await skillsMarket.close();
   rmSync(work, { recursive: true, force: true });
 }

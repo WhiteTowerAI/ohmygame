@@ -1,7 +1,11 @@
 // Stand-ins for the services the engine talks to, written from their real contracts: Supabase Auth's HTTP API
 // (experiments/H7) and the cloud's publish v1 API (ohmygame-cloud apps/api). Used by the tests and by
 // experiments/web-flows.ts. On 127.0.0.1, random ports; close them when done.
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { writeZip } from "../packages/engine/src/share/pack.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -401,4 +405,61 @@ export async function fakeModel(): Promise<FakeModel> {
   });
   const url = await listen(server);
   return { url: `${url}/v1`, requests, close: closing(server) };
+}
+
+export interface FakeSkillsMarket {
+  /** Set as skills.url (OMG_SKILLS_URL). */
+  url: string;
+  /** Set as OMG_SKILLS_KEYS: the key its releases are signed with. */
+  keys: string;
+  close(): Promise<void>;
+}
+
+/**
+ * OhMyGame's Skills market (skills.ohmygame.ai, index v2) with three signed Skills by "ada": juice (which links to
+ * feel) and feel make the collection "Arcade kit", dash is on its own. Each release is a zip of its folder.
+ */
+export async function fakeSkillsMarket(): Promise<FakeSkillsMarket> {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const work = mkdtempSync(path.join(os.tmpdir(), "omg-fake-skills-"));
+  const files = new Map<string, Buffer>();
+  const server = createServer((request, response) => {
+    const bytes = files.get(new URL(request.url ?? "/", "http://skills").pathname);
+    if (!bytes) return reply(response)(404, { error: "not found" });
+    response.writeHead(200, { "content-type": request.url!.endsWith(".zip") ? "application/zip" : "application/json" });
+    response.end(bytes);
+  });
+  const origin = await listen(server);
+  const about: Record<string, string> = { juice: "Makes hits land with a pause, a shake and a flash.", feel: "Tunes jumps and movement so the controls feel tight.", dash: "Adds a quick dash with a short cooldown." };
+  const skills = [];
+  for (const name of ["juice", "feel", "dash"]) {
+    mkdirSync(path.join(work, name, name), { recursive: true });
+    const text = `---\nname: ${name}\ndescription: ${about[name]}\n---\n\n# ${name}\n\n${about[name]}\n`;
+    writeFileSync(path.join(work, name, name, "SKILL.md"), text);
+    const zip = path.join(work, `${name}.zip`);
+    await writeZip(path.join(work, name), [{ path: `${name}/SKILL.md`, bytes: Buffer.byteLength(text) }], zip);
+    const bytes = readFileSync(zip);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    files.set(`/skills/packages/${name}.zip`, bytes);
+    const id = `ada/${name}`;
+    const version = "0123456789abcdef";
+    const signature = sign(null, Buffer.from(`ohmygame-skill-release:2\n${id}\n${version}\n${sha256}`), privateKey).toString("base64");
+    skills.push({
+      id, name, publisher: "ada", description: about[name], categories: ["feel"], scripts: false, size: bytes.length,
+      ...(name === "dash" ? {} : { collection: "ada/arcade-kit" }), ...(name === "juice" ? { links: ["ada/feel"] } : {}),
+      release: { id, version, url: `${origin}/skills/packages/${name}.zip`, size: bytes.length, sha256, key: "fake-1", signature },
+    });
+  }
+  rmSync(work, { recursive: true, force: true });
+  const index = Buffer.from(JSON.stringify({
+    schemaVersion: 2,
+    categories: [{ id: "feel", name: { en: "Game feel", "zh-CN": "手感" } }],
+    publishers: {},
+    collections: [{ id: "ada/arcade-kit", publisher: "ada", title: "Arcade kit", description: "Hits and controls for an arcade game.", skills: ["ada/juice", "ada/feel"] }],
+    skills,
+  }));
+  const digest = createHash("sha256").update(index).digest("hex");
+  files.set(`/skills/v2/index.${digest}.json`, index);
+  files.set("/skills/v2/index.json", Buffer.from(JSON.stringify({ schemaVersion: 1, latest: `index.${digest}.json`, sha256: digest })));
+  return { url: `${origin}/skills/v2/index.json`, keys: JSON.stringify({ "fake-1": publicKey.export({ format: "der", type: "spki" }).toString("base64") }), close: closing(server) };
 }

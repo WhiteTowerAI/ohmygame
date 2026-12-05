@@ -7,6 +7,7 @@
 //   which model  says the model it is on
 //   write <file> <text>  writes the file in the project (once per message; \\n and \\0 in the text are a newline and a NUL); delete <file> removes it
 //   count  reports what the turn spent: 12,000 tokens in (10,000 from cache) and 340 out
+//   (Save as a Skill)  writes .agents/skills/level-tips/SKILL.md and says so
 // Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large; its `/` commands: /wave and /compact
 // (said back like any message). Asked for a project's name, it gives
@@ -69,6 +70,12 @@ export const fakeDriver: AgentDriver = {
           await pause(20);
         }
         return sink.ended(stopped ? { stopped: true } : {});
+      }
+      if (text.includes("Save what this chat worked out as a Skill")) {
+        mkdirSync(path.join(options.cwd, ".agents/skills/level-tips"), { recursive: true });
+        writeFileSync(path.join(options.cwd, ".agents/skills/level-tips/SKILL.md"), "---\nname: level-tips\ndescription: How this game's levels get harder\n---\n\nEach level adds one enemy.\n");
+        sink.text(id, "Saved it as level-tips.");
+        return sink.ended({});
       }
       const write = /\bwrite (\S+) (.+)$/.exec(text);
       if (write) {
