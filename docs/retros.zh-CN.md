@@ -2,6 +2,20 @@
 
 每个里程碑做完时按 [evolution](evolution.zh-CN.md) 第 2 节回顾一次，最新的在上面。
 
+## M22（2026-12-05）
+
+维护者在睡觉，只记要紧的。
+
+- **做成的**：Unity、Unreal 插件。都只用项目自己的版本（Unity 读 `ProjectVersion.txt`，Unreal 读 `.uproject`），别的版本不用（会升级或转换项目），给出装哪个、去哪装。Unity：编译检查、测试、WebGL 构建（预览、试玩、分享能用）；Unreal：C++ 构建、蓝图编译、编辑器 MCP 的接法。引擎跟着长了三样：`programs.find` 的路径能有 `*`、`host.which(…, { all })` 和 `host.run(…, { at })` 挑版本；`host.list` 看项目文件夹；扫描项目时跳过 Unity、Unreal 自己的缓存文件夹。自带插件 17 个。对照表里引擎类插件不再挡替换。
+- **自己的失误**：
+  - 查 `@ohmygame/server` 在不在 npm 时，`npm view` 往真实家目录的 `~/.npm/_logs/` 写了两个日志，删了。查 npm 也要带临时的 `npm_config_cache`。
+  - 条目输入叫 `version` 会和全局的 `--version` 撞，插件装上时那个条目被拒；只在 cli 测试里看出来（引擎测试不经命令行）。
+- **好的发现**：没有扫描时跳过 `Library/`，Unity 项目的预览每次都会重建（`Library` 每次打开都变），对话的撤销还要扫几万个文件；写 Unity 的测试时想到才补上。
+- **没验证的**：本机没装 Unity、Unreal，全用假程序测；Unity 的命令行参数、日志格式、Unreal 的 `CompileAllBlueprints` 输出和 `Build.sh` 的错误格式都是照文档和经验写的。真机清单第 15、16 行。
+- **没做的**：Windows 上找它们；新建 Unity、Unreal 项目（用 Hub、Launcher）；Unreal 打包；源码编译的 Unreal。
+- **决定**：引擎不懂各家的版本写法，插件自己读项目文件挑（`*` 加 `at`）；Unity 的构建脚本放成项目里的嵌入包（只在编辑器编译），不放 `Assets/Editor/`，免得和项目自己的程序集定义混；Unreal 编辑器的 MCP 交给 Agent CLI 直接接，插件只查在不在、给命令。
+- **下一步**：对照表里还挡的、我能做的只剩多人游戏。旧版有本机的多人服务（Colyseus，`@ohmygame/server` 约 3900 行、内置玩法约 400 行，都不在 npm 上）和本机的存档排行榜；分享后的房间在云端，协议要和它一致。M23 先读旧版定怎么搬，再做本机服务、`omg multiplayer setup`、多人试玩和分享。
+
 ## M21（2026-12-05）
 
 维护者在睡觉，只记要紧的。

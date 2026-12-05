@@ -213,6 +213,9 @@ omg open
 | 11 | 在要代理才能上外网的网络里：设置页「网络代理」填代理地址；「Plugins」→「Add plugin」点 fal（或 OpenAI），填 key，在对话里生成一张图 | 列表里是没装的自带插件；装好不用开终端；生成经代理出去（M13） |
 | 12 | 桌面壳里设置页「外观」切到深色、浅色、跟随系统 | 页面和窗口标题栏一起变，不闪；关掉再开还是选的那个（M13） |
 | 13 | 「Add plugin」装 Gemini，填 Google AI Studio 的 key，`omg gemini image "一艘像素风飞船" --aspect-ratio 16:9`，再带一张参考图来一次 | 两次都存进生成的素材，比例对；key 错时说「Gemini turned the API key down」（M14） |
+| 14 | 有哪家的 key 就装哪家（Meshy、Tripo、Hyper3D、MiniMax、火山引擎、OpenRouter），`omg plugin config <插件> <key 名> <key>`，用最便宜的模型生成一次（`omg models 3d` 等看全名） | 文件存进项目；没有「isn't in the plugin's "network" list」——有的话把那个主机名记下来，是下载地址的域名写错了（M20、M21） |
+| 15 | 装了 Unity 的话：用 Unity Hub 建一个 2D 项目，在它的文件夹里 `omg init`、`omg plugin add unity --yes`、`omg unity status`、`omg unity check`，故意写错一行 C# 再 `check`；关掉编辑器后 `omg preview` | 找到项目那个版本；错误带文件和行；预览里能玩 WebGL 版（第一次要几分钟）；没装 WebGL 模块时说去 Hub 加（M22） |
+| 16 | 装了 Unreal 的话：用 Epic Games Launcher 建一个 C++ 项目，`omg init`、`omg plugin add unreal --yes`、`omg unreal status`、`omg unreal build`、`omg unreal check`、`omg unreal open`；5.8 起开了 MCP 插件的话 `omg unreal mcp` | 找到项目那个版本；`build` 编译过、写错时带文件和行；`check` 报蓝图；`mcp` 说服务在不在、怎么接（M22） |
 
 ### 记下来
 

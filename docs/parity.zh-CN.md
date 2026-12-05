@@ -29,7 +29,7 @@ M7 任务 1（2026-12-04），任务 12 时（2026-12-05）按任务 4–9 更�
 
 | 功能 | 旧版 | Next | 挡替换 |
 | --- | --- | --- | --- |
-| 插件：装、卸、更新 | 插件页、发现、GitHub 发布、项目自带的插件、预装 Godot、Unity、Unreal、Blender、Aseprite、Tiled、小游戏平台 | **部分**：新的扩展模型（[插件](plugins.zh-CN.md)，M7 任务 7、8）：`omg plugin add <文件夹或 GitHub>`、`list`、`remove`、`config`，单独进程、密钥只在引擎手里；ElevenLabs、pixel-sprites 已重写。网页插件页能看、装（先看预览）、卸、填密钥（M8 任务 7）；自带的 9 个插件随安装包带着，「添加插件」里列出没装的和各要什么，`omg plugin add <名字>`、`omg plugin list --all`（M13 任务 1）；自带插件比装着的新时插件页标「有更新」，`omg plugin update [名字]`，先列出要变的网络、密钥、程序（M15 任务 1），不自动更新；引擎类插件重写了 Godot（M9 任务 6：模板、无窗口运行、网页导出给预览和分享），Aseprite、Tiled、Blender 也有了（M10 任务 5、6，M11 任务 4），Unity、Unreal 还没有；旧插件的工具 Next 不登记 | 否（M22）：Godot、Unity、Unreal、Blender、Aseprite、Tiled 都有了；小游戏平台还没有。Unity、Unreal 待真机 |
+| 插件：装、卸、更新 | 插件页、发现、GitHub 发布、项目自带的插件、预装 Godot、Unity、Unreal、Blender、Aseprite、Tiled、小游戏平台 | **部分**：新的扩展模型（[插件](plugins.zh-CN.md)，M7 任务 7、8）：`omg plugin add <文件夹或 GitHub>`、`list`、`remove`、`config`，单独进程、密钥只在引擎手里；ElevenLabs、pixel-sprites 已重写。网页插件页能看、装（先看预览）、卸、填密钥（M8 任务 7）；自带的 9 个插件随安装包带着，「添加插件」里列出没装的和各要什么，`omg plugin add <名字>`、`omg plugin list --all`（M13 任务 1）；自带插件比装着的新时插件页标「有更新」，`omg plugin update [名字]`，先列出要变的网络、密钥、程序（M15 任务 1），不自动更新；引擎类插件重写了 Godot（M9 任务 6：模板、无窗口运行、网页导出给预览和分享），Aseprite、Tiled、Blender 也有了（M10 任务 5、6，M11 任务 4），Unity、Unreal 还没有；旧插件的工具 Next 不登记 | 否（M22）：Godot、Unity、Unreal、Blender、Aseprite、Tiled 都有了；小游戏平台还没有。Unity、Unreal 待真机（[真机清单](real-device.zh-CN.md)第 15、16 行） |
 | 插件面板、页面、项目类型 | 有 | **部分**：面板（沙箱 iframe，调自己的条目）；模板（M9 任务 2）；`web` 让插件替一种项目做网页版，预览、试玩、分享都用它（M9 任务 6）；`programs` 让插件起本机的程序；没有插件自己的页面 | 否 |
 | 插件构建器 | 有 | **没有** | 否 |
 | Skill | Skills 页、发现、装到全局或项目、从对话存成 Skill、社区发布 | **部分**：`ohmygame` Skill 随 `omg setup <agent>` 装进项目；Claude Code、Codex 自己的 Skill 照常能用；没有 Skill 库和发现页 | 否：Agent CLI 自己就管 Skill |

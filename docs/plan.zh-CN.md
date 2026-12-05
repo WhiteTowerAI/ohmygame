@@ -160,6 +160,7 @@ docs/              本计划、decisions.md（记决定和原因）
 | M20 | 模型商 | 照旧版补 3D（Meshy、Tripo）、MiniMax、火山引擎（Seedream、Seedance）的插件 | 旧版大半的媒体模型商有了 |
 | M21 | 模型商（二） | 旧版剩下的媒体模型商：OpenRouter 出图、Hyper3D Rodin、火山引擎语音和音效 | 对照表里「模型商还少」不再挡替换 |
 | M22 | 引擎类插件（三） | Unity、Unreal 插件，照 Godot：找编辑器、不开窗口检查、打开编辑器；Unity 的网页导出给预览 | 用 Unity、Unreal 的人不再被挡 |
+| M23 | 多人游戏 | 本机多人服务和存档排行榜、`omg multiplayer setup`、多人试玩、分享带上多人 | 对照表里「多人」不再挡替换 |
 
 ## 6. 实验规则
 
@@ -509,4 +510,17 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **3. Unreal 插件**：读旧版的 `plugins/unreal-engine`（只读）；`plugins/unreal`：`status`、`open`、`check`（`UnrealEditor-Cmd` 不开窗口编译蓝图，报错误）、`build`（有 C++ 时用 `Build.sh`/`Build.bat` 编译）。旧版接的编辑器 MCP 先不接（Next 的插件还没有 MCP 形式的条目），说明里写怎么让 Agent CLI 自己接。插件测试、cli 测试覆盖。
   - 完成：`plugins/unreal`，五个条目：`status`、`build`（引擎的 `Build.sh` 编 `<项目>Editor`，C++ 错误按 `文件:行:列`，旧版 Skill 让 Agent 自己找构建脚本）、`check`（`CompileAllBlueprints`，蓝图错误、加载不了的数目；C++ 没编译时说先 `build`）、`open`、`mcp`（看编辑器的 MCP 服务在不在，给出 Claude Code、Codex 的接法；用 POST 探，GET 会开一条不结束的事件流）。只用 `.uproject` 那个版本的引擎（第 1 项的 `*` 和 `at`，编辑器和 `Build.sh` 两个程序）。引擎加了 `host.list(文件夹)`：插件进程读不了项目文件夹，找不到 `.uproject`。插件测试（假引擎装在临时的 `Epic Games/UE_*`，假 MCP 服务）、cli 测试覆盖；真 Unreal 交给维护者。
 - [ ] **4. 真机（交给维护者）**：装了 Unity、Unreal 的电脑上各跑一遍 `status`、`check`、`open`，Unity 跑一次 `export` 在预览里玩；加进[真机清单](real-device.zh-CN.md)。
-- [ ] **5. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改；按维护者自用的记录排下一个里程碑。
+- [x] **5. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改；按维护者自用的记录排下一个里程碑。
+  - 完成：回顾写了；对照表「插件」一行不再挡替换，评估跟着改；Unity、Unreal 的真机项加进[真机清单](real-device.zh-CN.md)第 15、16 行（第 4 项仍等维护者）。还没有自用记录。排了 M23：多人游戏。
+
+### M23 任务
+
+还在等维护者自用；记录一来就排到最前。旧版的多人：Agent 调 `multiplayer_setup`（内置玩法 gomoku、stones、arena、roam，或游戏自己的 `server/rules.ts`，或 owner），应用起一个本机的 Colyseus 服务（端口 43139），往游戏里写 SDK、`public/manifest.json`、`multiplayer.json`；分享后房间在云端。旧版的房间服务 `@ohmygame/server`、玩法 `@ohmygame/games` 是仓库里的私有包，不在 npm 上；SDK `@ohmygame/game-sdk` 在 npm 上但版本旧。只读旧版，不改它。
+
+- [ ] **1. 定怎么搬**：读旧版 `docs/multiplayer.md`、`packages/server`、`packages/games`、`packages/game-sdk` 的多人部分、`src/daemon/local-multiplayer.ts`、`multiplayer-workspace.ts`，和云端怎么起房间（`~/Git/ohmygame-cloud`，只读）。写 `docs/research/multiplayer.zh-CN.md`：哪些照搬（协议必须和云端一致）、哪些重做（Next 没有守护进程的地方由引擎管）、搬进来的代码放哪（`packages/` 下，注明来源和许可）、要哪些依赖。不写代码。
+- [ ] **2. 本机服务**：引擎起本机的房间服务（只听 127.0.0.1，引擎停了它也停；预览、试玩前确保在），加本机的账号、存档、排行榜，让分享前的 SDK 调用也有地方去。engine 测试、cli 测试覆盖。
+- [ ] **3. `omg multiplayer setup`**：照旧版写进游戏的文件（SDK、`manifest.json`、`multiplayer.json`、说明），内置玩法和游戏自己的规则（加载检查规则文件）；`omg sdk setup` 和它的关系理清。Skill 和模板里告诉 Agent 什么时候用。engine 测试、cli 测试覆盖。
+- [ ] **4. 多人试玩**：`omg play --players N` 开 N 个页面进同一个房间，截图和日志按玩家分开，Agent 能看到两边是不是同步。cli 测试覆盖。
+- [ ] **5. 分享带上多人**：`omg share`、`publish` 把多人的部署交给云端（只用假云端测）；网页的游戏页标出这是多人游戏。
+- [ ] **6. 真机（交给维护者）**：两台设备（或两个浏览器）在预览里玩同一局；分享后在两台手机上玩。
+- [ ] **7. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改；按维护者自用的记录排下一个里程碑。
