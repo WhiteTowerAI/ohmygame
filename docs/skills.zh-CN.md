@@ -33,6 +33,13 @@ Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SK
 - `omg skill remove <名> [--project]`。
 - `omg skill market [--refresh]`：市场里的 Skill 和合集，哪些装过；读不到时用存的并说明。
 - `omg skill show <名> [--scope …] [--file <文件>]`：这里起作用的那个的 `SKILL.md`（或它的另一个文本文件）和文件列表。
+- `omg skill move <名> --to global|project [--replace]`：在项目里把它的 Skill 改成给所有项目用，或反过来；装过的来源跟着走。
+
+## 从对话存成
+
+对话的 `/` 菜单第一项是「存成技能」（OhMyGame 自己的，不管 Agent 有没有命令）。选了输入框上出现「存成技能」标记，可以写要留下什么，空着发就是 “Save this as a Skill.”。发出去时附一段英文说明：写到 `.agents/skills/<名>/SKILL.md`，带 `name`、`description`，不写密钥和绝对路径，已有的同类 Skill 就改它。
+
+这一轮结束后，引擎比较前后的 `.agents/skills/*/SKILL.md`，新的或改过的在对话里多一行「存成技能 X」（或「更新了技能 X」）：「查看」去技能页看它和它的文件，「给所有项目用」就是 `omg skill move X --to global`。技能页里项目的 Skill 菜单里也有「给所有项目用」。
 
 ## 技能页
 

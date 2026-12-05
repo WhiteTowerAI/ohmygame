@@ -4,10 +4,11 @@
 import type { EngineClient } from "@omg/client";
 import type { ChatAnswer, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
+import { navigate } from "../app.tsx";
+import { ago, fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, MousePointer2, Pencil, Plus, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -183,9 +184,9 @@ export function useChat(client: EngineClient, root: string) {
 
   /**
    * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
-   * `elements`: what was picked in the game.
+   * `elements`: what was picked in the game. `skill`: save what the chat worked out as a Skill.
    */
-  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = []) => {
+  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false) => {
     setFailed(undefined);
     try {
       let id = current;
@@ -197,7 +198,7 @@ export function useChat(client: EngineClient, root: string) {
       // A model changed in the menu goes with the message; the chat keeps it for the next ones.
       const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}) }, { wait: 0 });
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}) }, { wait: 0 });
       if (change) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, model: change } : candidate)));
       setPicked(undefined);
     } catch (cause) {
@@ -373,8 +374,14 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
         </div>
       ) : null}
       <div className="user-message">{item.text}</div>
-      {item.canvas || item.elements?.length ? (
+      {item.canvas || item.elements?.length || item.skill ? (
         <div className="user-message-contexts" aria-label={t("chat.context")}>
+          {item.skill ? (
+            <div className="user-message-context">
+              <SkillMark size={12} />
+              <span>{t("chat.saveSkill")}</span>
+            </div>
+          ) : null}
           {item.canvas ? (
             <div className="user-message-context" title={boardName(item.canvas.name)}>
               <Layers3 size={12} />
@@ -404,6 +411,8 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
       <Event key={item.id} icon={InfoCircle} text={item.text} />
     ) : item.kind === "changes" ? (
       <TurnChanges key={item.id} item={item} busy={busy} onUndo={state.undo} onDiff={state.diff} />
+    ) : item.kind === "skill" ? (
+      <SkillSaved key={item.id} item={item} root={state.root} />
     ) : item.kind === "usage" ? (
       <p key={item.id} className="turn-usage">
         {t("chat.usageTurn", { input: tokenCount(item.usage.input + item.usage.cacheRead + item.usage.cacheWrite), output: tokenCount(item.usage.output) })}
@@ -550,6 +559,42 @@ function Event({ icon: Icon, text, muted = false, error = false }: { icon: IconC
     <div className={`timeline-event${muted ? " timeline-event-muted" : ""}${error ? " timeline-event-error" : ""}`} title={text}>
       <Icon size="sm" aria-hidden="true" />
       <span className="approval-outcome">{text}</span>
+    </div>
+  );
+}
+
+/** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, and it can go to every project. */
+function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: string }) {
+  const [moved, setMoved] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string>();
+  const view = () => navigate(`/skills?${new URLSearchParams({ name: item.name, ...(moved ? { scope: "global" } : { scope: "project", root }) })}`);
+  const share = async () => {
+    setWorking(true);
+    setError(undefined);
+    try {
+      await projectClient(root).run("skill_move", { name: item.name, to: "global" }, { yes: true });
+      setMoved(true);
+    } catch (cause) {
+      setError(callFailure(cause).message);
+    }
+    setWorking(false);
+  };
+  return (
+    <div className="timeline-event chat-skill-saved">
+      <SkillMark size="sm" aria-hidden="true" />
+      <span className="approval-outcome">{t(moved ? "chat.skillShared" : item.updated ? "chat.skillUpdated" : "chat.skillSaved", { name: item.name })}</span>
+      <span className="chat-skill-actions">
+        <Button size="sm" variant="ghost" onClick={view}>
+          {t("chat.skillView")}
+        </Button>
+        {!moved && isLocal() ? (
+          <Button size="sm" variant="ghost" disabled={working} onClick={() => void share()}>
+            {t("chat.skillShare")}
+          </Button>
+        ) : null}
+      </span>
+      {error ? <span className="chat-skill-actions timeline-event-error">{error}</span> : null}
     </div>
   );
 }
@@ -900,6 +945,8 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
   const [notice, setNotice] = useState<string>();
   const [dropping, setDropping] = useState(false);
   const [sending, setSending] = useState(false);
+  // "Save as Skill" picked from the / menu: the next message asks for it.
+  const [savingSkill, setSavingSkill] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const depth = useRef(0);
@@ -933,14 +980,16 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    const message = text.trim();
+    // Asking for a Skill needs no words of its own; what's written adds to it.
+    const message = text.trim() || (savingSkill ? SAVE_SKILL_TEXT : "");
     // While the agent works the message waits in the chat's queue, above the box.
     if (!message || sending) return;
     setSending(true);
     try {
       const elements = picks?.list ?? [];
-      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements);
+      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, savingSkill);
       picks?.sent(elements);
+      setSavingSkill(false);
       setText("");
       pictures.forEach((picture) => URL.revokeObjectURL(picture.url));
       setPictures([]);
@@ -950,8 +999,15 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
     }
     setSending(false);
   };
+  const pick = (item: MenuCommand) => {
+    if (item.builtin) {
+      setSavingSkill(true);
+      setText("");
+    } else setText(`/${item.name} `);
+    field.current?.focus();
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (slash.onKeyDown(event, (picked) => setText(picked))) return;
+    if (slash.onKeyDown(event, pick)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void submit();
@@ -1007,8 +1063,17 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
       />
       <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropPictures")}</div> : null}
-        {carried || picks?.list.length ? (
+        {carried || picks?.list.length || savingSkill ? (
           <div className="composer-contexts" aria-label={t("chat.contexts")}>
+            {savingSkill ? (
+              <div className="composer-context">
+                <SkillMark size={12} />
+                <span>{t("chat.saveSkill")}</span>
+                <button type="button" onClick={() => setSavingSkill(false)} aria-label={t("chat.removeContext", { label: t("chat.saveSkill") })}>
+                  <X size="xs" />
+                </button>
+              </div>
+            ) : null}
             {carried ? (
               <div className="composer-context is-canvas-board" title={carried.name}>
                 <Layers3 size={12} />
@@ -1041,7 +1106,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
             ))}
           </div>
         ) : null}
-        {slash.open ? <CommandMenu {...slash} onPick={(picked) => { setText(picked); field.current?.focus(); }} /> : null}
+        {slash.open ? <CommandMenu {...slash} onPick={pick} /> : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
             <textarea
@@ -1049,7 +1114,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
               rows={1}
               value={text}
               className="prompt-editor"
-              placeholder={placeholder ?? t(busy ? "chat.followUp" : "chat.change")}
+              placeholder={savingSkill ? t("chat.saveSkillPlaceholder") : (placeholder ?? t(busy ? "chat.followUp" : "chat.change"))}
               autoFocus={placeholder !== undefined}
               aria-label={t("chat.message")}
               {...(slash.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(slash.items[slash.selected] ? { "aria-activedescendant": `chat-command-${slash.selected}` } : {}) } : {})}
@@ -1106,6 +1171,12 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
  * The `/` menu, as OhMyGame's: while the message is `/` and one word, the agent's commands that hold the word, those
  * starting with it first. Picking one writes `/<name> ` to go on writing; the agent runs it when the message goes.
  */
+/** What the person's message says when they ask for a Skill and write nothing more; it goes to the agent, so in English. */
+const SAVE_SKILL_TEXT = "Save this as a Skill.";
+
+/** A row of the / menu: one of the agent's commands, or Next's own (Save as Skill). */
+type MenuCommand = ChatCommand & { builtin?: boolean };
+
 function useSlashMenu(text: string, state: ChatState) {
   const typed = /^\/(\S*)$/.exec(text);
   const [closedFor, setClosedFor] = useState<string>();
@@ -1117,12 +1188,14 @@ function useSlashMenu(text: string, state: ChatState) {
   const query = typed?.[1]!.toLowerCase() ?? "";
   useEffect(() => setSelected(0), [query]);
   const known = Array.isArray(state.commands) ? state.commands : [];
-  const items = known.filter((command) => command.name.toLowerCase().includes(query)).sort((a, b) => Number(!a.name.toLowerCase().startsWith(query)) - Number(!b.name.toLowerCase().startsWith(query)));
-  // An agent with no commands here shows no menu at all.
-  const open = Boolean(typed) && closedFor !== text && known.length > 0;
+  // Next's own first: Save as Skill, found by its name in either language.
+  const own: MenuCommand[] = [{ name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: true }].filter((command) => !query || `${command.name} save skill`.toLowerCase().includes(query));
+  const theirs = known.filter((command) => command.name.toLowerCase().includes(query)).sort((a, b) => Number(!a.name.toLowerCase().startsWith(query)) - Number(!b.name.toLowerCase().startsWith(query)));
+  const items: MenuCommand[] = [...own, ...theirs];
+  const open = Boolean(typed) && closedFor !== text;
   const at = Math.min(selected, Math.max(0, items.length - 1));
   /** Handles the menu's keys; true when the key was its. */
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>, pick: (text: string) => void): boolean => {
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>, pick: (command: MenuCommand) => void): boolean => {
     if (!open || event.nativeEvent.isComposing) return false;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -1138,7 +1211,7 @@ function useSlashMenu(text: string, state: ChatState) {
     // With nothing matching, Enter sends what was written.
     if (((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") && items[at]) {
       event.preventDefault();
-      pick(`/${items[at].name} `);
+      pick(items[at]);
       return true;
     }
     return false;
@@ -1146,7 +1219,7 @@ function useSlashMenu(text: string, state: ChatState) {
   return { open, items, selected: at, onHover: setSelected, onKeyDown };
 }
 
-function CommandMenu({ items, selected, onHover, onPick }: { items: ChatCommand[]; selected: number; onHover: (index: number) => void; onPick: (text: string) => void }) {
+function CommandMenu({ items, selected, onHover, onPick }: { items: MenuCommand[]; selected: number; onHover: (index: number) => void; onPick: (command: MenuCommand) => void }) {
   const list = useRef<HTMLDivElement>(null);
   // The chosen row stays in view as the arrow keys move through a long list.
   useEffect(() => {
@@ -1168,14 +1241,12 @@ function CommandMenu({ items, selected, onHover, onPick }: { items: ChatCommand[
               role="option"
               aria-selected={selected === index}
               className={selected === index ? "is-selected" : undefined}
-              title={[`/${command.name}`, command.argument, command.description].filter(Boolean).join(" · ")}
+              title={[command.builtin ? command.name : `/${command.name}`, command.argument, command.description].filter(Boolean).join(" · ")}
               onMouseEnter={() => onHover(index)}
-              onClick={() => onPick(`/${command.name} `)}
+              onClick={() => onPick(command)}
             >
-              <span className="composer-context-menu-icon">
-                <WandSparkles size="sm" />
-              </span>
-              <span className="composer-context-menu-command">/{command.name}</span>
+              <span className="composer-context-menu-icon">{command.builtin ? <SkillMark size="sm" /> : <WandSparkles size="sm" />}</span>
+              <span className={`composer-context-menu-command${command.builtin ? " is-plain" : ""}`}>{command.builtin ? command.name : `/${command.name}`}</span>
               <small>{command.description}</small>
             </button>
           ))}

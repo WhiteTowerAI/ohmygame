@@ -1,6 +1,7 @@
 // A stand-in for `codex app-server`, written from what codex-cli 0.172.0 sent in experiments/H9 and from its
 // generated types (`codex app-server generate-ts`). What a turn does depends on words in the message:
 //   edit   changes notes.txt (a fileChange item)
+//   as a Skill   writes the Skill level-tips in the project's .agents/skills
 //   run    asks to run a command (item/commandExecution/requestApproval) and says what it was told
 //   spend  runs `<ohmygame MCP command> test slow 10` with that server's env, as its MCP tool call would reach
 //          the engine, and says what came back
@@ -15,7 +16,7 @@
 // on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { encodePng } from "../../packages/engine/src/image/cutout.ts";
@@ -110,6 +111,13 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
   if (text.includes("die")) {
     process.stderr.write("boom: the fake ran out of luck\n");
     process.exit(3);
+  }
+  if (text.includes("as a Skill")) {
+    const folder = path.join(cwd, ".agents", "skills", "level-tips");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, "SKILL.md"), "---\nname: level-tips\ndescription: How this game's levels get harder\n---\nAdd one meteor a wave.\n");
+    say(threadId, turnId, "Saved it as level-tips.");
+    return done();
   }
   if (text.includes("edit")) {
     const item = { type: "fileChange", id: `patch_${++items}`, changes: [{ path: path.join(cwd, "notes.txt"), kind: { type: "add" }, diff: "+notes" }] };

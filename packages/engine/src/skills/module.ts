@@ -8,7 +8,7 @@ import type { EngineModule } from "../module.ts";
 import { findProject } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { EngineError } from "../errors.ts";
-import { choose, install, installedIds, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
+import { choose, install, installedIds, move, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
 import { listSkills, type Skill } from "./library.ts";
 import { type MarketIndex, marketUrl, readMarket } from "./market.ts";
 
@@ -99,6 +99,32 @@ export function skillsModule(): EngineModule {
             : "No Skills.";
           const elsewhere = projects?.length ? `\n\n${projects.map((each) => `${each.name}: ${each.skills.map((skill) => skill.name).join(", ")}`).join("\n")}` : "";
           return { text: text + elsewhere, data: { skills, ...(project ? { project } : {}), ...(projects ? { projects } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "skill_move",
+        command: ["skill", "move"],
+        summary: "Move a Skill between this project's own and the ones for every project",
+        description: "--to global makes this project's Skill (in .agents/skills) one for every project; --to project makes one for every project only this project's. One of the name there already is replaced only with --replace.",
+        risk: "write",
+        scope: "project",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          to: Type.Union([Type.Literal("global"), Type.Literal("project")], { description: "global: for every project; project: this project's own" }),
+          replace: Type.Optional(Type.Boolean({ description: "Replace a Skill of the same name there" })),
+        }),
+        preview: async (input, context) => {
+          const project = await placeOf(true, context.cwd);
+          const name = project.scope === "project" ? path.basename(project.root) : "";
+          const text = input.to === "global" ? `Make ${input.name}, ${name}'s own, a Skill for every project (${path.join(placeFolder(home, { scope: "global" }), input.name)})` : `Make ${input.name}, a Skill for every project, only ${name}'s (${path.join(placeFolder(home, project), input.name)})`;
+          return { text, data: { name: input.name, to: input.to } };
+        },
+        run: async (input, context) => {
+          const project = await placeOf(true, context.cwd);
+          const [from, to] = input.to === "global" ? [project, { scope: "global" } as Place] : [{ scope: "global" } as Place, project];
+          const folder = move(home, from, to, input.name, input.replace ?? false);
+          return { text: input.to === "global" ? `${input.name} is a Skill for every project now` : `${input.name} is only this project's now`, data: { name: input.name, to: input.to, folder } };
         },
       }),
       defineEntry({

@@ -3,7 +3,7 @@
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ChatAnswer, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
@@ -14,7 +14,7 @@ import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { piHasKey, providerKeys } from "../providers.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
-import { sessionSkills } from "../skills/library.ts";
+import { PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
@@ -54,6 +54,8 @@ interface Outgoing {
   context?: string;
   canvas?: { name: string; selected: number };
   elements?: string[];
+  /** Asks for what the chat worked out to be saved as a Skill; the turn then notes the Skills it wrote. */
+  skill?: boolean;
 }
 
 interface Waiting extends ChatQueued {
@@ -293,13 +295,14 @@ export class Chats {
     const { text } = message;
     const images = message.images ?? [];
     const agent = chat.agent!;
-    this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}) });
+    this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}) });
     this.#status(chat, "working");
     if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
+    const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     if (signal.aborted) this.stop(chat);
     agent.session.send({ text: text + (message.context ?? ""), images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
     let result: TurnResult;
@@ -308,6 +311,7 @@ export class Chats {
     } finally {
       signal.removeEventListener("abort", stop);
     }
+    if (skillsBefore) result = { ...result, items: [...result.items, ...this.#noteSkills(chat, skillsBefore)] };
     if (!before) return result;
     const settling = this.#noteChanges(chat, before);
     chat.settling = settling;
@@ -441,6 +445,17 @@ export class Chats {
 
   #publishQueue(chat: Chat): void {
     this.#context.publish("chat.queue", { chat: chat.meta.id, project: chat.project, queued: chat.queue.map(queuedOf) } satisfies ChatQueueEvent);
+  }
+
+  /** Adds the Skills a turn asked to save one wrote or changed in the project, each as an item. */
+  #noteSkills(chat: Chat, before: Map<string, string>): ChatItem[] {
+    const after = projectSkillFiles(chat.project);
+    return [...after]
+      .filter(([name, text]) => before.get(name) !== text)
+      .flatMap(([name]) => {
+        const skill = readSkill(path.join(chat.project, PROJECT_SKILLS, name));
+        return skill ? [this.#add(chat, { kind: "skill", name, description: skill.description, updated: before.has(name) })] : [];
+      });
   }
 
   /** Adds what the turn changed in the project's files, if anything, as an item that can be undone. */
@@ -759,6 +774,34 @@ const PickedElement = Type.Object({
 });
 const MAX_ELEMENTS = 6;
 
+/**
+ * What the agent is told when the person asks for a chat to be saved as a Skill (OhMyGame's skill request). The agent
+ * writes it in the project; the Skills page or `omg skill move` makes it every project's.
+ */
+const SAVE_SKILL = `\n\n(Save what this chat worked out as a Skill, so an agent can do it the same way next time: a folder .agents/skills/<name>/ in the project, where <name> is lowercase letters, digits and hyphens, at most 64. It holds SKILL.md, starting with front matter: name: <name>, and description: one line on what it does and when to use it; then the steps, rules and values that made it work, in plain Markdown, written for an agent. Put files it needs (palettes, reference pictures, scripts) beside SKILL.md in that folder and refer to them by relative path. No keys, secrets or absolute paths. If a Skill there is about the same thing, update it instead. When done, say the Skill's name.)`;
+
+/** Each of the project's own Skills by folder name, with its SKILL.md, to tell which a turn wrote. */
+function projectSkillFiles(project: string): Map<string, string> {
+  const root = path.join(project, PROJECT_SKILLS);
+  const found = new Map<string, string>();
+  for (const name of readdirSafe(root)) {
+    try {
+      found.set(name, readFileSync(path.join(root, name, "SKILL.md"), "utf8"));
+    } catch {
+      // Not a Skill (yet).
+    }
+  }
+  return found;
+}
+
+const readdirSafe = (folder: string): string[] => {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+};
+
 /** What the agent is told about elements picked in the game, and how the chat names them (`<button> "Start"`). */
 export function elementContext(elements: Static<typeof PickedElement>[]): Pick<Outgoing, "context" | "elements"> {
   const label = (element: Static<typeof PickedElement>) => `<${element.tag}>${element.text?.trim() ? ` "${element.text.trim()}"` : ""}`;
@@ -774,7 +817,7 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
 export function describeItem(item: ChatItem, agent: string): string {
   switch (item.kind) {
     case "user":
-      return `You: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}`;
+      return `You: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.skill ? " [save as a Skill]" : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":
@@ -790,6 +833,8 @@ export function describeItem(item: ChatItem, agent: string): string {
     }
     case "usage":
       return `  # ${describeUsage(item.usage)}`;
+    case "skill":
+      return `  * ${item.updated ? "Updated" : "Saved"} the Skill ${item.name} in .agents/skills (omg skill move ${item.name} --to global for every project)`;
   }
 }
 
@@ -1018,6 +1063,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The canvas board the person has open: the agent is told which it is" })),
           nodes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { maxItems: 500, description: "The nodes selected on that board, which the message is about" })),
           elements: Type.Optional(Type.Array(PickedElement, { maxItems: MAX_ELEMENTS, description: "Elements the person picked in the game preview, which the message is about" })),
+          skill: Type.Optional(Type.Boolean({ description: "Save what the chat worked out as a Skill in the project's .agents/skills; the reply lists the Skills written" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
@@ -1025,8 +1071,8 @@ export function chatModule(options: ChatOptions): EngineModule {
           const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
           const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
           const picked = input.elements?.length ? elementContext(input.elements) : undefined;
-          const context = (canvas?.context ?? "") + (picked?.context ?? "");
-          const outgoing: Outgoing = { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}) };
+          const context = (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL : "");
+          const outgoing: Outgoing = { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}) };
           const turn = await chats.send(chat, outgoing, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));

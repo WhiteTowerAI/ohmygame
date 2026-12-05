@@ -142,9 +142,22 @@ describe("installing", () => {
     // --project needs a project.
     await expect(add({ source, project: true }, temp)).rejects.toMatchObject({ body: { code: "invalid_input" } });
 
+    // Moving: this project's to every project's, refused where one of the name is, then replacing it, with its record.
+    await expect(client().run("skill_move", { name: "shake", to: "global" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    await client().run("skill_move", { name: "shake", to: "global", replace: true }, { yes: true });
+    expect(existsSync(path.join(game, ".agents/skills/shake"))).toBe(false);
+    expect(existsSync(path.join(home, "skills/shake/run.sh"))).toBe(true);
+    await client().run("skill_move", { name: "shake", to: "project" }, { yes: true });
+    expect(existsSync(path.join(home, "skills/shake"))).toBe(false);
+    const moved = (await client().run("skill_list")).data as { skills: { name: string; scope: string; source?: string }[] };
+    expect(moved.skills.find((each) => each.name === "shake")).toMatchObject({ scope: "project", source });
+    await expect(client(temp).run("skill_move", { name: "shake", to: "global" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await client().run("skill_move", { name: "shake", to: "global" }, { yes: true });
+    await client().run("skill_move", { name: "shake", to: "project" }, { yes: true });
+
     await client().run("skill_remove", { name: "shake", project: true }, { yes: true });
     expect(existsSync(path.join(game, ".agents/skills/shake"))).toBe(false);
-    expect(existsSync(path.join(home, "skills/shake"))).toBe(true);
+    expect(existsSync(path.join(home, "skills/shake"))).toBe(false);
     await expect(client().run("skill_remove", { name: "ohmygame" }, { yes: true })).rejects.toMatchObject({ body: { code: "not_found" } });
   });
 

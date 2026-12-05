@@ -1,6 +1,7 @@
 // A stand-in for `claude -p --input-format stream-json --output-format stream-json`, written from what Claude Code
 // 2.1.336 sent in experiments/H9. What it does depends on words in the message:
 //   edit   writes notes.txt (no question: the chat runs in acceptEdits)
+//   as a Skill   writes the Skill level-tips in the project's .agents/skills
 //   run    asks to run a command (can_use_tool) and says what it was told
 //   spend  runs `$OMG_BIN test slow 10`, a paid entry, as Claude's Bash tool would, and says what omg printed
 //   slow   streams a line every 20 ms until interrupted
@@ -10,7 +11,7 @@
 // commands (a Skill and built-ins, some only for its terminal) as Claude Code 2.1.336 does. FAKE_CLAUDE_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
@@ -84,6 +85,14 @@ async function turn(text: string, pictures: string[]): Promise<void> {
   if (text.includes("die")) {
     process.stderr.write("boom: the fake ran out of luck\n");
     process.exit(3);
+  }
+  if (text.includes("as a Skill")) {
+    const folder = path.join(process.cwd(), ".agents", "skills", "level-tips");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, "SKILL.md"), "---\nname: level-tips\ndescription: How this game's levels get harder\n---\nAdd one meteor a wave.\n");
+    tool("Write", { file_path: path.join(folder, "SKILL.md"), content: "…" }, "File created");
+    say("Saved it as level-tips.");
+    return done();
   }
   if (text.includes("edit")) {
     writeFileSync(path.join(process.cwd(), "notes.txt"), "notes\n");

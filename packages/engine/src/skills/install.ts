@@ -273,3 +273,30 @@ export function remove(home: string, place: Place, name: string): string {
   }
   return folder;
 }
+
+/** Moves a Skill from one place to another with its record; one of the name there goes only with `replace`. */
+export function move(home: string, from: Place, to: Place, name: string, replace: boolean): string {
+  const source = path.join(placeFolder(home, from), name);
+  if (!SKILL_NAME.test(name) || !existsSync(path.join(source, "SKILL.md"))) throw new EngineError("not_found", `No Skill ${name} ${from.scope === "global" ? "for every project" : "in this project"}`, { next: "omg skill list" });
+  const folder = placeFolder(home, to);
+  const target = path.join(folder, name);
+  if (existsSync(target) && !replace) throw new EngineError("conflict", `${name} is already there`, { next: "add --replace to replace it" });
+  mkdirSync(folder, { recursive: true });
+  // Copied beside it first, so the one there is either the old one or the whole moved one.
+  const temporary = path.join(folder, `.ohmygame-staging-${randomBytes(4).toString("hex")}`);
+  cpSync(source, temporary, { recursive: true, verbatimSymlinks: true });
+  rmSync(target, { recursive: true, force: true });
+  renameSync(temporary, target);
+  rmSync(source, { recursive: true, force: true });
+  try {
+    const records = readRecords(home);
+    const record = records.places[placeKey(from)]?.[name];
+    if (record) delete records.places[placeKey(from)]![name];
+    if (record) (records.places[placeKey(to)] ??= {})[name] = record;
+    else delete records.places[placeKey(to)]?.[name];
+    writeRecords(home, records);
+  } catch {
+    // A record Next can't read stays as it is.
+  }
+  return target;
+}

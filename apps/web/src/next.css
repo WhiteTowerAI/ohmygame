@@ -1518,3 +1518,30 @@ a.project-row-open {
 .settings-provider-details > .settings-meta > .settings-cap:first-child::before {
   content: none;
 }
+
+/* A Skill a turn saved: the line as an event's, View and Use in all projects after it. */
+.timeline-event.chat-skill-saved {
+  row-gap: 2px;
+}
+
+.chat-skill-saved .approval-outcome {
+  white-space: normal;
+}
+
+.chat-skill-actions {
+  display: flex;
+  grid-column: 2;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-inline-start: calc(-1 * var(--space-2));
+}
+
+.chat-skill-actions .ui-button {
+  height: 24px;
+  padding-inline: var(--space-2);
+}
+
+/* Next's own entries in the / menu are names, not commands. */
+.composer-context-menu-command.is-plain {
+  font-family: inherit;
+}

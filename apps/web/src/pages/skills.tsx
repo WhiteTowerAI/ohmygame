@@ -48,12 +48,18 @@ export function Skills() {
   const [plugins, setPlugins] = useState<Map<string, string>>(new Map());
   const [failed, setFailed] = useState<string>();
   const [query, setQuery] = useState("");
-  const [chosen, setChosen] = useState<Chosen>();
+  // One named in the address (a chat's "View") opens on Installed.
+  const [chosen, setChosen] = useState<Chosen | undefined>(() => {
+    const asked = new URLSearchParams(location.search);
+    const name = asked.get("name");
+    const scope = asked.get("scope") as Scope | null;
+    return name && scope ? { name, scope, ...(asked.get("root") ? { root: asked.get("root")! } : {}) } : undefined;
+  });
   const [bundledOpen, setBundledOpen] = useState<boolean>();
   const [market, setMarket] = useState<Market>();
   const [marketFailed, setMarketFailed] = useState<string>();
   const [projectList, setProjectList] = useState<Project[]>([]);
-  const [shownTab, setTab] = useState<"discover" | "installed">();
+  const [shownTab, setTab] = useState<"discover" | "installed" | undefined>(() => (new URLSearchParams(location.search).get("name") ? "installed" : undefined));
   const [adding, setAdding] = useState(false);
   const local = isLocal();
   const bundledId = useId();
@@ -178,6 +184,10 @@ export function Skills() {
                   setChosen(undefined);
                   await load();
                 }}
+                onMoved={async () => {
+                  setChosen({ name: open.skill.name, scope: "global" });
+                  await load();
+                }}
               />
             </div>
           ) : null}
@@ -239,7 +249,7 @@ export function Skills() {
 }
 
 /** One Skill, as OhMyGame's: its head with ⋯ (remove), About (its SKILL.md) and Files, and Information. */
-function SkillPage({ skill, root, usedIn, onRemoved }: { skill: Skill; root?: string; usedIn: string; onRemoved: () => Promise<void> }) {
+function SkillPage({ skill, root, usedIn, onRemoved, onMoved }: { skill: Skill; root?: string; usedIn: string; onRemoved: () => Promise<void>; onMoved: () => Promise<void> }) {
   const [shown, setShown] = useState<{ text: string; files: string[] }>();
   const [failed, setFailed] = useState<string>();
   const [tab, setTab] = useState<"about" | "files">("about");
@@ -268,6 +278,14 @@ function SkillPage({ skill, root, usedIn, onRemoved }: { skill: Skill; root?: st
       setFailed(failure(cause));
     }
   };
+  const share = async () => {
+    try {
+      await client.run("skill_move", { name: skill.name, to: "global" }, { yes: true });
+      await onMoved();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
   const source = skill.id ? `${t("skills.sourceMarket")} · ${skill.id}` : skill.source;
 
   return (
@@ -287,7 +305,10 @@ function SkillPage({ skill, root, usedIn, onRemoved }: { skill: Skill; root?: st
           {removable ? (
             <DropdownMenu
               placement="bottom-end"
-              items={[{ label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }]}
+              items={[
+                ...(skill.scope === "project" ? [{ label: t("skills.moveToEveryProject"), onSelect: () => void share() }, "separator" as const] : []),
+                { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() },
+              ]}
               trigger={(props) => (
                 <IconButton {...props} label={t("skills.more", { name: skill.name })}>
                   <MoreHorizontal size="md" />

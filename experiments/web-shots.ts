@@ -3,7 +3,7 @@
 //
 //   bun run build:web && node experiments/web-shots.ts <out-folder> [path[>text] ...]
 //
-// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c; "@Add panel" clicks what has that aria-label, "!meteor.png" right-clicks the text, "+Background" adds it to the selection). Sample projects come from `omg new`, and get a
+// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c; "@Add panel" clicks what has that aria-label, "!meteor.png" right-clicks the text, "+Background" adds it to the selection, "=/" types into the focused field). Sample projects come from `omg new`, and get a
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
@@ -120,6 +120,12 @@ try {
       await page.waitForSelector("header:visible, .gate-page:visible, .settings-nav:visible");
       await page.waitForTimeout(1500);
       for (const click of clicks) {
+        // "=text" types into the field that has focus.
+        if (click.startsWith("=")) {
+          await page.keyboard.type(click.slice(1));
+          await page.waitForTimeout(300);
+          continue;
+        }
         const target = click.replace(/^[@!+]/, "");
         await page.click(click.startsWith("@") ? `[aria-label="${target}"]` : `text="${target}" >> visible=true`, { button: click.startsWith("!") ? "right" : "left", ...(click.startsWith("+") ? { modifiers: ["ControlOrMeta" as const] } : {}) });
         await page.waitForTimeout(300);
@@ -188,7 +194,13 @@ function seedChat(game: string): void {
     { item: { id: "6", at: at(8), kind: "confirm", title: 'Spend credits: omg gen image "Top-down boss battleship sprite, heavy armor plates, glowing red core, pointing down…"', always: true, answer: "always" } },
     { item: { id: "7", at: at(7), kind: "agent", text: "**The boss is in.** It comes after the last wave:\n\n- 40 HP, with a health bar at the top\n- a five-bullet spread every two seconds\n- its sprite is `assets/boss.png`\n\nThe playtest shows no errors." } },
     { item: { id: "8", at: at(7), kind: "usage", usage: { input: 2100, cacheRead: 148_000, cacheWrite: 3400, output: 1850 } } },
+    // A turn asked to save the chat as a Skill, and the Skill it wrote.
+    { item: { id: "9", at: at(6), kind: "user", text: "Keep how the boss fires", skill: true } },
+    { item: { id: "10", at: at(6), kind: "agent", text: "Saved it as **boss-patterns**." } },
+    { item: { id: "11", at: at(6), kind: "skill", name: "boss-patterns", description: "How meteor-run's bosses fire their spreads", updated: false } },
   ];
+  mkdirSync(path.join(game, ".agents/skills/boss-patterns"), { recursive: true });
+  writeFileSync(path.join(game, ".agents/skills/boss-patterns/SKILL.md"), "---\nname: boss-patterns\ndescription: How meteor-run's bosses fire their spreads\n---\n\nA five-bullet spread every two seconds, 15° apart.\n");
   mkdirSync(path.join(game, ".ohmygame/chats"), { recursive: true });
   writeFileSync(path.join(game, ".ohmygame/chats/c0ffee01.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
   // Waits for an answer until the engine stops.

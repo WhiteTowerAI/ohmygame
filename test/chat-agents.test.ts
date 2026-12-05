@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 
-import { type AgentDriver, chatModule, claudeDriver, codexDriver, piDriver, projectModule, PROVIDERS, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { type AgentDriver, chatModule, claudeDriver, codexDriver, piDriver, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import type { ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
@@ -140,7 +140,7 @@ async function sendAndAsk(text: string): Promise<{ question: ChatItem & { kind: 
 describe.each(AGENTS)("$title", (agent) => {
   async function start(command = [process.execPath, path.join(root, "test/fixtures", agent.fake)]) {
     const drivers: Record<string, AgentDriver> = { [agent.name]: agent.driver(command) };
-    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), providersModule(), chatModule({ drivers })] });
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), providersModule(), chatModule({ drivers }), skillsModule()] });
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
   }
 
@@ -229,6 +229,18 @@ describe.each(AGENTS)("$title", (agent) => {
     const chat = readdirSync(path.join(project, ".ohmygame/chats"))[0]!.replace(/\.jsonl$/, "");
     const copies = path.join(temp, "home/chat-skills", chat, agent.name === "claude" ? "skills" : "");
     expect(readdirSync(copies).sort()).toEqual(["glow", "maps", "ohmygame"]);
+  });
+
+  test("asked to save the chat as a Skill, the agent is told how and the Skill it writes is noted; skill move makes it every project's", async () => {
+    const turn = (await client.run("chat_send", { text: "Keep this", skill: true })).data as Turn;
+    expect(turn.items.find((item) => item.kind === "user")).toMatchObject({ text: "Keep this", skill: true });
+    expect(turn.items.find((item) => item.kind === "skill")).toMatchObject({ name: "level-tips", description: "How this game's levels get harder", updated: false });
+    expect((await client.run("chat_show", {})).text).toContain("Saved the Skill level-tips in .agents/skills");
+    // A message not asking for one notes none.
+    expect((await send("hello")).items.some((item) => item.kind === "skill")).toBe(false);
+    await client.run("skill_move", { name: "level-tips", to: "global" }, { yes: true });
+    expect(existsSync(path.join(temp, "home/skills/level-tips/SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(project, ".agents/skills/level-tips"))).toBe(false);
   });
 
   test("replies stream in, it starts as the chat needs, and a new process resumes its session", async () => {
