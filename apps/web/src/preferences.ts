@@ -1,5 +1,6 @@
-// Settings › General's choices that belong to this browser, as OhMyGame's (general-preferences.ts): where the app opens
-// and which key sends a message. A phone and a computer may want them differently, so each keeps its own.
+// Settings › General's choices that belong to this browser, as OhMyGame's (general-preferences.ts): where the app opens,
+// which key sends a message, and whether a run's end notifies and sounds. A phone and a computer may want them
+// differently, so each keeps its own.
 
 export type OpenTo = "home" | "last";
 export type SendKey = "enter" | "mod-enter";
@@ -7,6 +8,8 @@ export type SendKey = "enter" | "mod-enter";
 const OPEN_TO = "omg.openTo";
 const SEND_KEY = "omg.sendKey";
 const LAST_PROJECT = "omg.lastProject";
+const RUN_NOTIFICATIONS = "omg.runNotifications";
+const RUN_SOUND = "omg.runSound";
 
 function read(key: string): string | null {
   try {
@@ -29,6 +32,13 @@ export const openTo = (): OpenTo => (read(OPEN_TO) === "last" ? "last" : "home")
 export const setOpenTo = (value: OpenTo) => write(OPEN_TO, value === "home" ? undefined : value);
 export const sendKey = (): SendKey => (read(SEND_KEY) === "mod-enter" ? "mod-enter" : "enter");
 export const setSendKey = (value: SendKey) => write(SEND_KEY, value === "enter" ? undefined : value);
+
+/** On unless turned off, as OhMyGame's; the browser still has to allow it. */
+export const runNotifications = () => read(RUN_NOTIFICATIONS) !== "off";
+export const setRunNotifications = (on: boolean) => write(RUN_NOTIFICATIONS, on ? undefined : "off");
+/** Off unless turned on, as OhMyGame's. */
+export const runSound = () => read(RUN_SOUND) === "on";
+export const setRunSound = (on: boolean) => write(RUN_SOUND, on ? "on" : undefined);
 
 export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 

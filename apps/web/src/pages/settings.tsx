@@ -1,24 +1,26 @@
 // Settings (/settings/<section>), as OhMyGame's (settings-page.tsx, settings-sections.ts): a page of its own, its
 // sections in the side column under the way back, one section at a time. Next has fewer settings, so fewer sections:
-// General (the language, where the app opens and the send key, kept in the browser; where new projects go and keeping
-// a Mac awake, `projects.folder` and `power.keepAwake`), Appearance (theme and palette, OhMyGame's tiles), Agents (which chats use), Providers (the
-// default model for each kind of media, `gen.<media>`, and the providers' keys, as on their plugin page), Network
-// (the proxy), Account (who is signed in and the games they've shared: `omg shares`, `omg unshare --game`), This
-// computer (`omg doctor`, the diagnostics zip, and where the OhMyGame app is: `legacy.root`) and About (the version
-// and a newer one, when the engine found one). The rest of `omg config` (sign-in and cloud addresses) is for
-// development and stays on the command line. On a paired phone, keys and folders only show: neither belongs on the
-// network; there the section list is a page of its own, and a section opens from it.
+// General (the language, where the app opens, the send key and a run's notification and sound, kept in the browser;
+// where new projects go and keeping a Mac awake, `projects.folder` and `power.keepAwake`), Appearance (theme and
+// palette, OhMyGame's tiles; the chat's font), Agents (which chats use), Providers (the default model for each kind of
+// media, `gen.<media>`, and the providers' keys, as on their plugin page), Network (the proxy), Account (who is signed
+// in and the games they've shared: `omg shares`, `omg unshare --game`), This computer (`omg doctor`, the diagnostics
+// zip, and where the OhMyGame app is: `legacy.root`) and About (the version and a newer one, when the engine found
+// one). The rest of `omg config` (sign-in and cloud addresses) is for development and stays on the command line. On a
+// paired phone, keys and folders only show: neither belongs on the network; there the section list is a page of its
+// own, and a section opens from it.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, engine, isLocal } from "../engine.ts";
-import { type AppearanceChoice, appearanceChoice, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
+import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice, type Palette, paletteChoice, setAppearance, setChatFont, setPalette } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
 import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
 import { Alert, Avatar, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, useConfirm, useToast } from "../ui/index.ts";
-import { IS_MAC, type OpenTo, openTo, type SendKey, sendKey, setOpenTo, setSendKey } from "../preferences.ts";
+import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
+import { chime, notificationsAvailable } from "../run-alerts.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
@@ -199,6 +201,9 @@ function General() {
   const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
   const [opening, chooseOpening] = useState<OpenTo>(openTo);
   const [sending, chooseSending] = useState<SendKey>(sendKey);
+  const [notifying, setNotifying] = useState(runNotifications);
+  const [sounding, setSounding] = useState(runSound);
+  const [permission, setPermission] = useState(() => (notificationsAvailable() ? Notification.permission : "denied"));
   const config = useConfig();
   const [platform, setPlatform] = useState<string>();
   useEffect(() => {
@@ -271,6 +276,32 @@ function General() {
           </Row>
         ) : null}
       </Group>
+      <Group title={t("settings.general.notifications")}>
+        <Row title={t("settings.general.runNotifications")} description={!notificationsAvailable() ? t("settings.general.notificationsUnavailable") : permission === "denied" ? t("settings.general.notificationsBlocked") : t("settings.general.runNotificationsHint")}>
+          <Switch
+            checked={notifying && permission === "granted"}
+            disabled={!notificationsAvailable() || permission === "denied"}
+            label={t("settings.general.runNotifications")}
+            onChange={async (on) => {
+              setRunNotifications(on);
+              setNotifying(on);
+              if (on && Notification.permission === "default") setPermission(await Notification.requestPermission());
+            }}
+          />
+        </Row>
+        <Row title={t("settings.general.runSound")}>
+          <Switch
+            checked={sounding}
+            label={t("settings.general.runSound")}
+            onChange={(on) => {
+              setRunSound(on);
+              setSounding(on);
+              // Heard once, so the person knows it (and the page may play it later).
+              if (on) chime();
+            }}
+          />
+        </Row>
+      </Group>
     </>
   );
 }
@@ -291,6 +322,7 @@ function ThemeTile({ selected, label, description, onSelect, children }: { selec
 function Appearance() {
   const [appearance, chooseAppearance] = useState<AppearanceChoice>(appearanceChoice);
   const [palette, choosePalette] = useState<Palette>(paletteChoice);
+  const [font, chooseFont] = useState<ChatFont>(chatFontChoice);
   const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   const shown = appearance === "system" ? system : appearance;
   return (
@@ -329,6 +361,22 @@ function Appearance() {
             </ThemeTile>
           ))}
         </div>
+      </Group>
+      <Group>
+        <Row title={t("settings.chatFont")} description={<span className={`font-sample${font === "serif" ? " is-serif" : ""}`}>{t("settings.chatFontSample")}</span>}>
+          <SegmentedControl
+            label={t("settings.chatFont")}
+            value={font}
+            options={[
+              { value: "sans", label: t("settings.fontDefault") },
+              { value: "serif", label: t("settings.fontSerif") },
+            ]}
+            onChange={(next) => {
+              chooseFont(next);
+              setChatFont(next);
+            }}
+          />
+        </Row>
       </Group>
       <SidebarOrder />
     </>

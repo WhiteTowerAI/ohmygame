@@ -3524,6 +3524,15 @@
   box-shadow: 0 0 0 2px var(--color-text);
 }
 
+.font-sample {
+  color: var(--color-text-secondary);
+}
+
+.font-sample.is-serif {
+  font-family: var(--font-serif);
+  font-size: var(--text-md);
+}
+
 .settings-identity {
   display: flex;
   flex-wrap: wrap;

@@ -1652,6 +1652,45 @@ try {
   await page.waitForSelector(".settings-row:has-text('Beside the newest project')");
   step("Settings → General: Open to the last project and ⌘/Ctrl+Enter to send, kept in the browser; Project location is projects.folder, where a new project is offered; Keep the computer awake turns off and on (light, dark, phone)");
 
+  // A run's end notifies (and sounds) when the person isn't in that project, as OhMyGame's; the browser's
+  // notifications are recorded here instead of shown.
+  await page.context().grantPermissions(["notifications"]);
+  await page.evaluate(`(() => {
+    const made = [];
+    window.__notes = made;
+    window.Notification = class {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+      constructor(title, options) { made.push({ title, body: options && options.body }); }
+      close() {}
+    };
+  })()`);
+  // The section reads the permission as it opens.
+  await page.click(".settings-nav-item:has-text('Appearance')");
+  await page.click(".settings-nav-item:has-text('General')");
+  const notifySwitch = page.locator("button[role=switch][aria-label='Notify when a run ends']");
+  if ((await notifySwitch.getAttribute("aria-checked")) !== "true") await notifySwitch.click();
+  await page.click("button[role=switch][aria-label='Sound']");
+  omg(["chat", "send", "a run while you're away"], path.join(work, "second"));
+  await page.waitForFunction("window.__notes.length > 0", undefined, { timeout: 10_000 });
+  const alerts = (await page.evaluate("window.__notes")) as { title: string; body: string }[];
+  if (alerts[0]!.title !== "second" || alerts[0]!.body !== "Finished") throw new Error(`The run's notification says ${JSON.stringify(alerts)}`);
+  await page.click("button[role=switch][aria-label='Sound']");
+  // The chat's font, as OhMyGame's: default or serif.
+  await page.click(".settings-nav-item:has-text('Appearance')");
+  await page.click("[role=radiogroup][aria-label='Chat font'] [role=radio]:has-text('Serif')");
+  await page.waitForSelector("html[data-chat-font=serif] .font-sample.is-serif");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `chat-font-${scheme}.png`), fullPage: true });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click("[role=radiogroup][aria-label='Chat font'] [role=radio]:has-text('Default')");
+  await page.waitForSelector("html:not([data-chat-font])");
+  await page.click(".settings-nav-item:has-text('General')");
+  step("Settings: a run that ends in another project notifies with its name, the sound on and off again; Appearance sets the chat in a serif and back (light, dark)");
+
   // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.
   await page.click("[role=combobox][aria-label=Language]");
   await page.click("[role=option]:has-text('简体中文')");

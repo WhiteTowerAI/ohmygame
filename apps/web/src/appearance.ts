@@ -1,13 +1,16 @@
 // Light or dark: the system's (as it changes), or one picked in Settings and kept in this browser, and the palette of
-// greys (OhMyGame's: neutral, warm, high contrast). index.html applies the kept choices before the first paint, so a
+// greys (OhMyGame's: neutral, warm, high contrast), and the chat's font (default or serif). index.html applies the kept choices before the first paint, so a
 // page never flashes the other one; OhMyGame's tokens read data-appearance and data-palette. In the desktop shell the window's own title bar follows too (apps/desktop: omg-appearance:).
 
 export type AppearanceChoice = "system" | "light" | "dark";
 export type Palette = "neutral" | "warm" | "contrast";
+/** The chat's messages in the page's font or a serif (OhMyGame's tokens read data-chat-font). */
+export type ChatFont = "sans" | "serif";
 
 /** Also read by index.html's first script. */
 const KEY = "omg.appearance";
 const PALETTE_KEY = "omg.palette";
+const CHAT_FONT_KEY = "omg.chatFont";
 const scheme = matchMedia("(prefers-color-scheme: dark)");
 
 export function appearanceChoice(): AppearanceChoice {
@@ -63,11 +66,27 @@ export function setAppearance(choice: AppearanceChoice): void {
   apply();
 }
 
+export function chatFontChoice(): ChatFont {
+  return localStorage.getItem(CHAT_FONT_KEY) === "serif" ? "serif" : "sans";
+}
+
+export function setChatFont(font: ChatFont): void {
+  if (font === "sans") localStorage.removeItem(CHAT_FONT_KEY);
+  else localStorage.setItem(CHAT_FONT_KEY, font);
+  applyChatFont();
+}
+
+function applyChatFont(): void {
+  if (chatFontChoice() === "serif") document.documentElement.dataset.chatFont = "serif";
+  else delete document.documentElement.dataset.chatFont;
+}
+
 /** Follows the system while that's the choice, and the shell once it says it's there. */
 export function followAppearance(): void {
   scheme.addEventListener("change", apply);
   addEventListener("omg-shell", () => tellShell(appearanceChoice()));
   // Another tab of the page changed it.
-  addEventListener("storage", (event) => (event.key === KEY ? apply() : event.key === PALETTE_KEY ? applyPalette() : undefined));
+  addEventListener("storage", (event) => (event.key === KEY ? apply() : event.key === PALETTE_KEY ? applyPalette() : event.key === CHAT_FONT_KEY ? applyChatFont() : undefined));
   apply();
+  applyChatFont();
 }

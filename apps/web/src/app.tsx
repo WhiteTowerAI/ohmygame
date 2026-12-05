@@ -16,6 +16,7 @@ import { Skills } from "./pages/skills.tsx";
 import { Projects } from "./pages/projects.tsx";
 import { isPluginSection, isSettingsSection, rememberOutsideSettings, Settings } from "./pages/settings.tsx";
 import { Community } from "./pages/community.tsx";
+import { watchRuns } from "./run-alerts.ts";
 import { SignedOut } from "./pages/signed-out.tsx";
 
 function usePath(): string {
@@ -51,6 +52,9 @@ export function App() {
       () => setSignedIn(false),
     );
   }, [path]);
+
+  // A run's end alerts wherever the page is, once signed in (the event stream needs it).
+  useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);
 
   if (path === "/login") return <Login onDone={() => navigate("/")} />;
   if (path === "/pair") return <Pair onDone={() => navigate("/")} />;
