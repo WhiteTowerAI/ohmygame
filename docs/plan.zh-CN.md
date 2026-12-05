@@ -646,7 +646,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 照[大块的设计](foundation.zh-CN.md)「插件」一节。目标：在 Next 里让 Agent 做出一个插件并发布。旧版（只读）有插件构建器、GitHub 发布、`ohmygame-plugins` 索引和镜像，先读它们再定 Next 的写法；放宽的地方（`uses`、项目文件夹、任意 https）和留着的（密钥不进插件、沙箱页面、装前列出）照设计。
 
-- [ ] **1. 读旧版的插件生态**：插件构建器（草稿、阶段、界面）、`plugin-github.ts` 的发布、`ohmygame-plugins` 仓库的索引格式、Release、镜像和签名、应用里的锁文件，发现页怎么读索引。写进 `docs/research/plugin-ecosystem.zh-CN.md`，定 Next 读哪种索引、插件仓库的约定（topic、Release 资产）、和 Next 清单的差别怎么办。
+- [x] **1. 读旧版的插件生态**：插件构建器（草稿、阶段、界面）、`plugin-github.ts` 的发布、`ohmygame-plugins` 仓库的索引格式、Release、镜像和签名、应用里的锁文件，发现页怎么读索引。写进 `docs/research/plugin-ecosystem.zh-CN.md`，定 Next 读哪种索引、插件仓库的约定（topic、Release 资产）、和 Next 清单的差别怎么办。 2026-12-05 完成：[研究](research/plugin-ecosystem.zh-CN.md)。旧版的索引由 `ohmygame-plugins` 的任务搜 `ohmygame-plugin` topic、镜像、签名，应用读 v2 索引；Next 照这个形状读自己的索引（topic `ohmygame-next-plugin`、单独的公钥、`plugins.url` 默认关着，索引任务要维护者在 `ohmygame-plugins` 里加）；发布照 `plugin-github.ts`，Release 带 `.tar.gz`，不要 npm；作者工具就是 `omg plugin new|check|dev`；页面组件依赖 npm 上的 `@ohmygame/plugin-ui`（2.39.0），只用样式和组件、桥用 Next 自己的；插件项目是一种项目；不做多索引、打分、锁文件、版本并排。
 - [ ] **2. 域名只绑在密钥上**：清单的密钥写成 `{ about, hosts }`，只填进发往这些主机的请求；不带密钥的 `host.fetch` 能去任意 https，安装预览只说「会联网」。旧写法（字符串的密钥加 `network`）照[兼容](compatibility.md)在读的地方迁移，标上何时删；自带插件改成新写法。测试：密钥不进别的主机、旧清单还能装。
 - [ ] **3. `uses` 和 `host.call`**：清单列出插件代码和页面要调的条目（包括引擎的），装的时候列出来；插件代码 `host.call(entry, input)`，页面也能调声明过的。只读的直接调；写的只在当前项目；花钱和对外的走确认卡（在页面里弹，在对话里问人）。没声明的拒绝。端到端测试。
 - [ ] **4. 项目文件夹**：在项目里跑的条目，插件进程能读写这个项目的文件夹（Node 的权限模型加上这一个），别的还是只读自己的文件夹；要文件路径的库能用。测试读写和越界。
