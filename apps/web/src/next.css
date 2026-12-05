@@ -1054,3 +1054,99 @@ button.project-name > svg {
     max-width: none;
   }
 }
+
+/* Messages waiting their turn, above the prompt box: OhMyGame's queue (styles/composer.css), which the copied file predates. */
+.message-queue {
+  display: flex;
+  flex-direction: column;
+  max-height: 144px;
+  margin: 0 0 var(--space-1);
+  overflow-y: auto;
+  font-family: var(--font-sans);
+}
+
+.message-queue-row {
+  display: flex;
+  min-width: 0;
+  height: 30px;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 4px 0 var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.message-queue-row:hover {
+  background: var(--color-hover);
+}
+
+.message-queue-marker {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.message-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+
+
+/* Hidden actions leave the text its room, and stay reachable by keyboard. */
+.message-queue-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+.message-queue-row:hover .message-queue-actions,
+.message-queue-row:focus-within .message-queue-actions {
+  width: auto;
+  overflow: visible;
+  opacity: 1;
+}
+
+.message-queue-actions button {
+  display: inline-flex;
+  min-width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.message-queue-actions button:hover:not(:disabled) {
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+.message-queue-actions button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+/* A phone has no hover: the queue's actions stay shown. */
+@media (hover: none) {
+  .message-queue-actions {
+    width: auto;
+    overflow: visible;
+    opacity: 1;
+  }
+}

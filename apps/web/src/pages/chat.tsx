@@ -2,11 +2,11 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import type { EngineClient } from "@omg/client";
-import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
+import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, ChevronDown, ChevronRight, DangerCircle, ExternalLink, FileText, History, type IconComponent, InfoCircle, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, ChevronDown, ChevronRight, CornerDownRight, DangerCircle, ExternalLink, FileText, History, type IconComponent, InfoCircle, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, Trash2, WandSparkles, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { Button, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
@@ -47,6 +47,8 @@ export function useChat(client: EngineClient, root: string) {
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>({});
   const [items, setItems] = useState<ChatItem[]>([]);
   const [status, setStatus] = useState<ChatStatus>("off");
+  /** Messages waiting for the agent's turn to end. */
+  const [queued, setQueued] = useState<ChatQueued[]>([]);
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);
@@ -80,6 +82,7 @@ export function useChat(client: EngineClient, root: string) {
   useEffect(() => {
     setItems([]);
     setStatus("off");
+    setQueued([]);
     if (!current) return;
     let stopped = false;
     void client
@@ -90,6 +93,7 @@ export function useChat(client: EngineClient, root: string) {
         // Events seen before (or while) reading may repeat what it says; items replace by id, text by offset.
         setItems((seen) => merge(data.items, seen));
         setStatus(data.chat.status);
+        setQueued(data.chat.queued ?? []);
       })
       .catch(fail);
     return () => {
@@ -101,8 +105,12 @@ export function useChat(client: EngineClient, root: string) {
     () =>
       onEvents((event) => {
         if (!event.type.startsWith("chat.")) return;
-        const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent;
+        const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent;
         if (data.project !== root) return;
+        if (event.type === "chat.queue") {
+          if (data.chat === currentRef.current) setQueued((data as ChatQueueEvent).queued);
+          return;
+        }
         if (event.type === "chat.status") {
           const { status: next } = data as ChatStatusEvent;
           setChats((list) => list?.map((chat) => (chat.id === data.chat ? { ...chat, status: next } : chat)));
@@ -190,6 +198,10 @@ export function useChat(client: EngineClient, root: string) {
     failed,
     send,
     stop: () => void client.run("chat_stop", { chat: current }).catch(fail),
+    queued,
+    unqueue: (id: string) => client.run("chat_unqueue", { id, chat: current }).then(() => undefined, fail),
+    /** Stops the turn; the message goes next. */
+    sendNow: (id: string) => void client.run("chat_send_now", { id, chat: current }).catch(fail),
     answer: (question: string, reply: ChatAnswer) => void client.run("chat_answer", { question, answer: reply, chat: current }).catch(fail),
     /** Undoes or redoes a turn's file changes; the item changes through the event stream. */
     undo: (item: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite") =>
@@ -714,7 +726,8 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     const message = text.trim();
-    if (!message || busy || sending) return;
+    // While the agent works the message waits in the chat's queue, above the box.
+    if (!message || sending) return;
     setSending(true);
     try {
       await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))));
@@ -768,6 +781,18 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
 
   return (
     <div className="composer">
+      <MessageQueue
+        items={state.queued}
+        onEdit={(item) => {
+          // Back into the box to change and send again; the old text there is kept below it.
+          void state.unqueue(item.id).then(() => {
+            setText((written) => (written.trim() ? `${item.text}\n\n${written}` : item.text));
+            field.current?.focus();
+          });
+        }}
+        onSendNow={state.sendNow}
+        onRemove={(id) => void state.unqueue(id)}
+      />
       <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropPictures")}</div> : null}
         {pictures.length ? (
@@ -824,7 +849,7 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
           </div>
           <div className="prompt-box-actions">
             <ModelSelector state={state} />
-            {busy ? (
+            {busy && !text.trim() ? (
               <button className="icon-button stop-button" type="button" onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
                 <Stop size="sm" />
               </button>
@@ -836,6 +861,34 @@ function Composer({ state, busy }: { state: ChatState; busy: boolean }) {
           </div>
         </div>
       </form>
+    </div>
+  );
+}
+
+/** Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (stopping the turn) or remove. */
+function MessageQueue({ items, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
+  if (!items.length) return null;
+  return (
+    <div className="message-queue" aria-label={t("chat.queue")}>
+      {items.map((item) => (
+        <div key={item.id} className="message-queue-row">
+          <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />
+          <span className="message-queue-text">{item.text}</span>
+          <div className="message-queue-actions">
+            {/* Pictures can't go back into the box, so one with pictures is removed and sent again instead. */}
+            <button type="button" disabled={Boolean(item.images?.length)} onClick={() => onEdit(item)} title={item.images?.length ? t("chat.queueEditPictures") : undefined} aria-label={t("chat.queueEdit")}>
+              <Pencil size="xs" />
+            </button>
+            <button type="button" onClick={() => onSendNow(item.id)} title={t("chat.queueSendNowTitle")}>
+              <CornerDownRight size="xs" />
+              <span>{t("chat.queueSendNow")}</span>
+            </button>
+            <button type="button" onClick={() => onRemove(item.id)} aria-label={t("chat.queueRemove")}>
+              <Trash2 size="xs" />
+            </button>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

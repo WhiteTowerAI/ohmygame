@@ -122,6 +122,7 @@ export const EVENT_TYPES = [
   "chat.status",
   "chat.item",
   "chat.delta",
+  "chat.queue",
   "canvas.changed",
   "preview.changed",
 ] as const;
@@ -148,6 +149,18 @@ export interface ChatSummary {
   createdAt: string;
   updatedAt: string;
   status: ChatStatus;
+  /** Messages waiting for the agent's turn to end, first to go first; absent when none wait. */
+  queued?: ChatQueued[];
+}
+
+/** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */
+export interface ChatQueued {
+  /** `q1`, `q2`…: what `chat_unqueue` and `chat_send_now` take. */
+  id: string;
+  text: string;
+  /** Pictures going with it, relative to the project. */
+  images?: string[];
+  at: string;
 }
 
 /** A model an agent offers, as `chat_models` lists them. */
@@ -208,6 +221,12 @@ export interface ChatItemEvent {
   chat: string;
   project: string;
   item: ChatItem;
+}
+/** `chat.queue`'s data: the chat's queue as it is now. */
+export interface ChatQueueEvent {
+  chat: string;
+  project: string;
+  queued: ChatQueued[];
 }
 /** `chat.delta`'s data: more text for an agent item still being written. */
 export interface ChatDeltaEvent {

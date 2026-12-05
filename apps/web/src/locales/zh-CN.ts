@@ -278,6 +278,12 @@ const zhCN: typeof en = {
     resizeChat: "调整对话宽度",
   },
   chat: {
+    queue: "排队中的消息",
+    queueEdit: "编辑排队中的消息",
+    queueEditPictures: "带图片的消息需要移除后重新发送",
+    queueSendNow: "现在发",
+    queueSendNowTitle: "停下这一轮，接着发这条",
+    queueRemove: "移除排队中的消息",
     usageTurn: "输入 {{input}} token，输出 {{output}}",
     usageTotal: "{{total}} token",
     usageDetail: "这个对话：输入 {{input}}（缓存 {{cached}}），输出 {{output}}，共 {{turns}} 轮",

@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -31,6 +31,11 @@ export interface ChatOptions {
   /** The agents chats can use, by name; the first is the default. */
   drivers: Record<string, AgentDriver>;
   idleMs?: number;
+}
+
+/** A message waiting for the turn to end; `release` lets it go (true) or takes it out (false). */
+interface Waiting extends ChatQueued {
+  release(go: boolean): void;
 }
 
 interface Turn {
@@ -59,6 +64,11 @@ class Chat {
   readonly allowed = new Set<string>();
   /** Open questions that "always" covers together: question id → the entry it is for. */
   readonly groups = new Map<string, string>();
+  /** Messages sent while the agent was busy, first to go first. */
+  queue: Waiting[] = [];
+  queued = 0;
+  /** A queued message let go that hasn't started its turn yet: nothing else may start meanwhile. */
+  handoff = false;
 
   constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string) {
     this.project = project;
@@ -68,7 +78,7 @@ class Chat {
   }
 
   summary(): ChatSummary {
-    return { ...summaryOf(this.project, this.meta, this.updatedAt), status: this.status };
+    return { ...summaryOf(this.project, this.meta, this.updatedAt), status: this.status, ...(this.queue.length ? { queued: this.queue.map(queuedOf) } : {}) };
   }
 }
 
@@ -164,11 +174,20 @@ export class Chats {
   }
 
   /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
+  /** While the agent is busy, the message waits in the chat's queue and goes when the turns before it end. */
   async send(chat: Chat, message: { text: string; images?: string[]; model?: string }, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
+    if (chat.turn || chat.settling || chat.handoff || chat.queue.length) await this.#wait(chat, message, progress, signal);
+    try {
+      return await this.#turn(chat, message, progress, signal);
+    } finally {
+      this.#next(chat);
+    }
+  }
+
+  async #turn(chat: Chat, message: { text: string; images?: string[]; model?: string }, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
     const { text } = message;
     const images = message.images ?? [];
-    await chat.settling;
-    if (chat.turn) throw new EngineError("conflict", "The agent is still on the last message. Wait for it, or stop it first.", { next: `omg chat stop --chat ${chat.meta.id}` });
+    if (signal.aborted) throw new EngineError("failed", "Cancelled before it was sent.");
     if (message.model && message.model !== chat.meta.model) {
       chat.meta.model = message.model;
       appendMeta(chat.project, chat.meta.id, { model: message.model });
@@ -181,6 +200,7 @@ export class Chats {
     clearTimeout(chat.idle);
     const finished = new Promise<{ items: ChatItem[]; error?: string }>((resolve) => {
       const items = new Map<string, ChatItem>();
+      chat.handoff = false;
       chat.turn = {
         items,
         progress,
@@ -210,6 +230,74 @@ export class Chats {
     const changes = await settling;
     if (chat.settling === settling) chat.settling = undefined;
     return changes ? { ...result, items: [...result.items, changes] } : result;
+  }
+
+  /** Waits in the queue until the turns before end; throws when taken out or cancelled first. */
+  #wait(chat: Chat, message: { text: string; images?: string[] }, progress: (message: string) => void, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const waiting: Waiting = {
+        id: `q${++chat.queued}`,
+        text: message.text,
+        ...(message.images?.length ? { images: message.images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}),
+        at: new Date().toISOString(),
+        release: (go) => {
+          signal.removeEventListener("abort", cancel);
+          if (go) resolve();
+          else reject(new EngineError("failed", "Taken out of the queue before it was sent."));
+        },
+      };
+      const cancel = () => {
+        this.#unqueue(chat, waiting.id);
+        reject(new EngineError("failed", "Cancelled before it was sent."));
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      chat.queue.push(waiting);
+      this.#publishQueue(chat);
+      progress(`Queued as ${waiting.id}: it goes when ${chat.queue.length === 1 ? "the agent's turn ends" : "the messages before it are done"} (omg chat unqueue ${waiting.id} --chat ${chat.meta.id} takes it out).`);
+    });
+  }
+
+  /** After a turn: lets the next queued message go. */
+  #next(chat: Chat): void {
+    chat.handoff = false;
+    if (chat.turn || chat.settling) return;
+    const next = chat.queue.shift();
+    if (!next) return;
+    chat.handoff = true;
+    this.#publishQueue(chat);
+    next.release(true);
+  }
+
+  #unqueue(chat: Chat, id: string): Waiting | undefined {
+    const index = chat.queue.findIndex((waiting) => waiting.id === id);
+    if (index < 0) return undefined;
+    const [gone] = chat.queue.splice(index, 1);
+    this.#publishQueue(chat);
+    return gone;
+  }
+
+  /** Takes a queued message out; its `send` ends without sending it. */
+  unqueue(chat: Chat, id: string): ChatQueued {
+    const gone = this.#unqueue(chat, id);
+    if (!gone) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
+    gone.release(false);
+    return queuedOf(gone);
+  }
+
+  /** Moves a queued message to the front and stops the turn, so it goes as soon as the agent stops. */
+  sendNow(chat: Chat, id: string): ChatQueued {
+    const index = chat.queue.findIndex((waiting) => waiting.id === id);
+    if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
+    const [waiting] = chat.queue.splice(index, 1);
+    chat.queue.unshift(waiting!);
+    this.#publishQueue(chat);
+    // When no turn runs, one is settling or starting, and the queue moves on when it ends.
+    this.stop(chat);
+    return queuedOf(waiting!);
+  }
+
+  #publishQueue(chat: Chat): void {
+    this.#context.publish("chat.queue", { chat: chat.meta.id, project: chat.project, queued: chat.queue.map(queuedOf) } satisfies ChatQueueEvent);
   }
 
   /** Adds what the turn changed in the project's files, if anything, as an item that can be undone. */
@@ -279,7 +367,7 @@ export class Chats {
    */
   async release(project: string): Promise<string | undefined> {
     const held = [...this.#chats.values()].filter((chat) => chat.project === project);
-    if (held.some((chat) => chat.turn)) return "an agent is working in it; stop its chat first";
+    if (held.some((chat) => chat.turn || chat.handoff || chat.queue.length)) return "an agent is working in it; stop its chat first";
     await Promise.allSettled(held.map((chat) => this.#closeAgent(chat)));
     for (const chat of held) this.#chats.delete(key(project, chat.meta.id));
     return undefined;
@@ -465,6 +553,10 @@ function localTime(iso: string): string {
   const date = new Date(iso);
   const two = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+function queuedOf({ id, text, images, at }: ChatQueued): ChatQueued {
+  return { id, text, ...(images ? { images } : {}), at };
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
@@ -679,7 +771,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "send"],
         summary: "Send a message to a chat's agent and wait for its reply",
         description:
-          "Sends the message to the chat (the project's latest, or a new one with --agent when there is none) and waits until the agent's turn ends. Its reply, tool calls and questions are also events (chat.item, chat.delta) for every frontend. When the agent asks for a yes, answer with `omg chat answer`. Cancelling the job stops the turn.",
+          "Sends the message to the chat (the project's latest, or a new one with --agent when there is none) and waits until the agent's turn ends. While the agent is busy the message waits in the chat's queue and goes when the turns before it end (`omg chat unqueue`, `omg chat send-now`). Its reply, tool calls and questions are also events (chat.item, chat.delta) for every frontend. When the agent asks for a yes, answer with `omg chat answer`. Cancelling the job stops the turn.",
         risk: "write",
         scope: "project",
         experimental: true,
@@ -701,6 +793,37 @@ export function chatModule(options: ChatOptions): EngineModule {
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;
           if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
           return { text, data: { chat: chat.summary(), items: turn.items } };
+        },
+      }),
+      defineEntry({
+        name: "chat_unqueue",
+        command: ["chat", "unqueue"],
+        summary: "Take a queued message out before it is sent",
+        description: "A message sent while the agent is busy waits in the chat's queue (`omg chat show` lists it as [q1]) and goes when the turn ends. Taken out, it isn't sent; its `omg chat send` ends.",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["id"],
+        input: Type.Object({ id: Type.String({ pattern: "^q[0-9]+$", description: "The queued message, as `omg chat show` lists it (q1)" }), chat: chatInput }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const gone = chats.unqueue(chat, input.id);
+          return { text: `Took ${gone.id} out of the queue: ${oneLine(gone.text, TITLE_LENGTH)}`, data: { queued: gone, chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_send_now",
+        command: ["chat", "send-now"],
+        summary: "Send a queued message now: stop the agent's turn and send it next",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["id"],
+        input: Type.Object({ id: Type.String({ pattern: "^q[0-9]+$", description: "The queued message, as `omg chat show` lists it (q1)" }), chat: chatInput }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const moved = chats.sendNow(chat, input.id);
+          return { text: `Stopping the turn; ${moved.id} goes next.`, data: { queued: moved, chat: chat.summary() } };
         },
       }),
       defineEntry({
@@ -812,7 +935,8 @@ export function chatModule(options: ChatOptions): EngineModule {
           const items = [...chat.items.values()].map((item) => (item.kind === "agent" && chat.open.has(item.id) ? { ...item, text: chat.open.get(item.id)! } : item));
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
           const usage = chatUsage(items);
-          const foot = usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [];
+          const queued = chat.queue.map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
+          const foot = [...queued, ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
           return { text: [head, ...items.map((item) => describeItem(item, agent)), ...foot].join("\n"), data: { chat: chat.summary(), items, ...(usage ? { usage } : {}) } };
         },
       }),

@@ -145,7 +145,6 @@ describe("chats", () => {
   test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
     const slow = await sendLater("slow please");
     await eventsUntil((event) => event.type === "chat.delta");
-    expect(await failure(send("not now"))).toMatchObject({ code: "conflict", next: expect.stringContaining("omg chat stop") });
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     const stopped = await finished(slow);
     expect(stopped.status).toBe("succeeded");
@@ -162,6 +161,42 @@ describe("chats", () => {
     await client.run("chat_stop");
     expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
+  });
+
+  test("a message sent while the agent works waits in the queue, goes after the turn, and can be taken out or sent now", async () => {
+    const slow = await sendLater("slow please");
+    await eventsUntil((event) => event.type === "chat.delta");
+    const first = await sendLater("first in line");
+    const second = await sendLater("second in line");
+    const third = await sendLater("third in line");
+    const queued = async () => ((await client.run("chat_show")).data as Turn).chat.queued?.map((waiting) => `${waiting.id} ${waiting.text}`);
+    for (let tries = 0; tries < 100 && (await queued())?.length !== 3; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await queued()).toEqual(["q1 first in line", "q2 second in line", "q3 third in line"]);
+    expect((await client.run("chat_show")).text).toContain("Queued [q1]: first in line\nQueued [q2]: second in line");
+
+    expect((await client.run("chat_unqueue", { id: "q2" })).text).toBe("Took q2 out of the queue: second in line");
+    expect(await finished(second)).toEqual({ status: "failed", text: "Taken out of the queue before it was sent." });
+    expect(await failure(client.run("chat_unqueue", { id: "q2" }))).toMatchObject({ code: "not_found" });
+
+    // Send now: the slow turn stops, the third goes, then the first.
+    expect((await client.run("chat_send_now", { id: "q3" })).text).toBe("Stopping the turn; q3 goes next.");
+    expect((await finished(slow)).text).toMatch(/— Stopped\.$/);
+    expect((await finished(third)).text).toBe("Fake agent: You said: third in line");
+    expect((await finished(first)).text).toBe("Fake agent: You said: first in line");
+    const { items, chat } = (await client.run("chat_show")).data as Turn;
+    expect(items.filter((item) => item.kind === "user").map((item) => "text" in item && item.text)).toEqual(["slow please", "third in line", "first in line"]);
+    expect(chat.queued).toBeUndefined();
+
+    // Cancelling a queued message's job takes it out too.
+    const again = await sendLater("slow again");
+    await eventsUntil((event) => event.type === "chat.delta");
+    const dropped = await sendLater("never mind");
+    for (let tries = 0; tries < 100 && (await queued())?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client.cancel(dropped.id);
+    expect((await finished(dropped)).status).toBe("cancelled");
+    expect(await queued()).toBeUndefined();
+    await client.run("chat_stop");
+    await finished(again);
   });
 
   test("a project can't be renamed while its agent works; after, its chats go with it", async () => {

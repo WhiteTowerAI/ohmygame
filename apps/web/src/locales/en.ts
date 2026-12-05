@@ -277,6 +277,12 @@ export default {
     resizeChat: "Resize chat",
   },
   chat: {
+    queue: "Queued messages",
+    queueEdit: "Edit queued message",
+    queueEditPictures: "Remove it and send it again to change its pictures",
+    queueSendNow: "Send now",
+    queueSendNowTitle: "Stop the current turn and send this next",
+    queueRemove: "Remove queued message",
     usageTurn: "{{input}} tokens in, {{output}} out",
     usageTotal: "{{total}} tokens",
     usageDetail: "This chat: {{input}} in ({{cached}} from cache), {{output}} out, over {{turns}} turns",

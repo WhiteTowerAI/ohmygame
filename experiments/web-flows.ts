@@ -147,6 +147,37 @@ try {
 
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
+  await page.waitForSelector("button[aria-label=Stop]", { timeout: 5000 });
+  for (const text of ["queued one", "queued two"]) {
+    await page.fill(field, text);
+    await page.press(field, "Enter");
+    await page.waitForSelector(`.message-queue-row:has-text('${text}')`);
+  }
+  if ((await page.inputValue(field)) !== "") throw new Error("The field kept the queued message");
+  await page.screenshot({ path: path.join(out, "chat-queue.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.hover(".message-queue-row:has-text('queued one')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "chat-queue-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  const wide = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("text=Chat >> visible=true");
+  await page.waitForSelector(".message-queue-row:has-text('queued one') >> visible=true");
+  await page.screenshot({ path: path.join(out, "chat-queue-phone.png") });
+  await page.setViewportSize(wide);
+  await page.hover(".message-queue-row:has-text('queued two')");
+  await page.click(".message-queue-row:has-text('queued two') button[aria-label='Remove queued message']");
+  await page.waitForSelector(".message-queue-row:has-text('queued two')", { state: "detached" });
+  await page.hover(".message-queue-row:has-text('queued one')");
+  await page.click(".message-queue-row:has-text('queued one') button:has-text('Send now')");
+  await page.waitForSelector("text=You said: queued one");
+  await page.waitForSelector(".message-queue", { state: "detached" });
+  if (await page.locator(".user-message:has-text('queued two')").count()) throw new Error("A removed message was sent");
+  step("Chat: messages sent while the agent works wait above the composer; one is removed, Send now stops the turn and sends the other");
+
+  await page.fill(field, "slow please");
+  await page.press(field, "Enter");
   await page.click("button[aria-label=Stop]", { timeout: 5000 });
   await page.waitForSelector("text=Stopped.");
   await page.waitForSelector("button[aria-label=Send]");

@@ -500,7 +500,7 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
-  test("omg chat sends a message and shows the chat", () => {
+  test("omg chat sends a message and shows the chat", async () => {
     const game = path.join(home, "chat-game");
     mkdirSync(game);
     writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
@@ -526,6 +526,15 @@ describe("with the engine", () => {
     // What a turn spent, when the agent says: under the turn, and added up under the chat.
     expect(run({ home, cwd: game }, ["chat", "send", "count this"]).stdout).toBe("Fake agent: You said: count this\n  # 12k tokens in (10k from cache), 340 out");
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").at(-1)).toBe("Used 12k tokens in (10k from cache), 340 out, over 1 turn that reported it.");
+    // While the agent works, a message waits in the queue; send-now stops the turn for it.
+    const slow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
+    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) execFileSync("sleep", ["0.05"]);
+    const waiting = runAsync({ home, cwd: game }, ["chat", "send", "after that"]);
+    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("Queued [q1]: after that"); tries++) execFileSync("sleep", ["0.05"]);
+    expect(run({ home, cwd: game }, ["chat", "unqueue", "q7"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no queued message q7") });
+    expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
+    expect((await slow).stdout).toMatch(/— Stopped\.$/);
+    expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that" });
   });
 
   test("the Blender plugin's template plays its model without Blender", () => {
