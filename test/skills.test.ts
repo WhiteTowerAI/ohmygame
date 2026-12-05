@@ -173,7 +173,7 @@ describe("installing", () => {
       release.signature = sign(null, Buffer.from(`ohmygame-skill-release:2\n${release.id}\n${release.version}\n${sha256}`), privateKey).toString("base64");
       return { id: `ada/${name}`, name, publisher: "ada", description: `The ${name} Skill`, categories: [], links, scripts: false, size: 10, release };
     };
-    const skills = [await entry("juice", ["ada/feel"]), await entry("feel"), await entry("bent", [], true)];
+    const skills = [{ ...(await entry("juice", ["ada/feel"])), cover: "covers/juice.png", motion: "https://elsewhere.example/juice.mp4" }, await entry("feel"), await entry("bent", [], true)];
     const unsigned = await entry("sneaky");
     unsigned.release.signature = Buffer.alloc(64).toString("base64");
     const origin = await serve(routes);
@@ -184,13 +184,30 @@ describe("installing", () => {
     routes["/skills/v2/index.json"] = { body: JSON.stringify({ schemaVersion: 1, latest: `index.${digest}.json`, sha256: digest }) };
     process.env.OMG_SKILLS_URL = `${origin}/skills/v2/index.json`;
 
+    // The listing: signed Skills only, pictures from the market's own host as addresses, which ones are installed.
+    const market = async () => (await client().run("skill_market", {})).data as { skills: { id: string; cover?: string; motion?: string }[]; installed: string[]; saved?: boolean };
+    const before = await market();
+    expect(before.skills.map((each) => each.id)).toEqual(["ada/juice", "ada/feel", "ada/bent"]);
+    expect(before.skills[0]).toMatchObject({ cover: `${origin}/skills/v2/covers/juice.png` });
+    expect(before.skills[0]).not.toHaveProperty("motion");
+    expect(before.installed).toEqual([]);
+
     expect((await add({ source: "ada/juice", project: true })).text).toBe("Installed juice, feel in game");
+    expect((await market()).installed.sort()).toEqual(["ada/feel", "ada/juice"]);
     const { skills: listed } = (await client().run("skill_list")).data as { skills: { name: string; id?: string; source?: string }[] };
     expect(listed.find((each) => each.name === "juice")).toMatchObject({ id: "ada/juice", source: "market:ada/juice" });
     await expect(add({ source: "ada/bent" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("didn't download as the market signed it") } });
     // An unsigned Skill isn't in the market: ada/sneaky is taken for a GitHub repository, which there is none of.
     process.env.OMG_GITHUB_API = origin;
     await expect(add({ source: "ada/sneaky" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("GitHub has no ada/sneaky") } });
+    // Kept for when the market can't be reached, saying so; off says it's off.
+    server!.close();
+    server!.closeAllConnections();
+    const offline = await client().run("skill_market", { refresh: true });
+    expect(offline.text).toContain("this is the one read last");
+    expect(offline.data).toMatchObject({ saved: true });
+    process.env.OMG_SKILLS_URL = "off";
+    expect((await client().run("skill_market", {})).data).toEqual({ off: true });
   });
 
   test("from GitHub: a repository's latest release, or the folder a github.com address names", async () => {

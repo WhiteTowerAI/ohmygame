@@ -218,6 +218,15 @@ export function recordOf(home: string, place: Place, name: string): Record_ | un
   }
 }
 
+/** The market ids of the Skills Next installed from the market, anywhere. */
+export function installedIds(home: string): Set<string> {
+  try {
+    return new Set(Object.values(readRecords(home).places).flatMap((place) => Object.values(place).flatMap((record) => (record.id ? [record.id] : []))));
+  } catch {
+    return new Set();
+  }
+}
+
 /** The Skills `names` asks for (all when absent) and the ones already there that installing them would replace. */
 export function choose(staged: Staged, names: string[] | undefined, home: string, place: Place): { skills: FoundSkill[]; replacing: string[] } {
   if (!staged.skills.length) throw new EngineError("not_found", `${staged.source} has no Skills: no folder with a SKILL.md`);

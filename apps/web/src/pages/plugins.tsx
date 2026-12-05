@@ -661,7 +661,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
 }
 
 /** OhMyGame's DiscoverDialog: a plugin's page over Discover, closed by its corner, Escape or a click beside it. */
-function ModalPanel({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+export function ModalPanel({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
   const panel = useModal(true, onClose);
   return createPortal(
     <div className="ui-backdrop discover-dialog-backdrop" onPointerDown={(event) => event.target === event.currentTarget && onClose()}>

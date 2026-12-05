@@ -8,9 +8,9 @@ import type { EngineModule } from "../module.ts";
 import { findProject } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { EngineError } from "../errors.ts";
-import { choose, install, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
+import { choose, install, installedIds, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
 import { listSkills, type Skill } from "./library.ts";
-import { marketUrl, readMarket } from "./market.ts";
+import { type MarketIndex, marketUrl, readMarket } from "./market.ts";
 
 /** The largest file `skill_show` gives as text. */
 const MAX_SHOWN = 512 * 1024;
@@ -99,6 +99,45 @@ export function skillsModule(): EngineModule {
             : "No Skills.";
           const elsewhere = projects?.length ? `\n\n${projects.map((each) => `${each.name}: ${each.skills.map((skill) => skill.name).join(", ")}`).join("\n")}` : "";
           return { text: text + elsewhere, data: { skills, ...(project ? { project } : {}), ...(projects ? { projects } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "skill_market",
+        command: ["skill", "market"],
+        summary: "List the Skills market's Skills and collections, which `omg skill add <publisher/name>` installs",
+        description: "OhMyGame's Skills market (skills.url; off turns it off): official Skills and the community's from GitHub, by category. The last one read serves for half an hour, and when the market can't be reached, saying so. Pictures are addresses on the market's own host.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the market again now" })) }),
+        run: async (input) => {
+          const url = marketUrl(config.get("skills.url").value);
+          if (!url) return { text: "The Skills market is turned off (skills.url is off).", data: { off: true } };
+          const read = await readMarket(home, url, input.refresh ?? false);
+          // Pictures only from the market's own host, as its archives.
+          const origin = new URL(url).origin;
+          const picture = (file: string | undefined) => {
+            if (!file) return undefined;
+            try {
+              const address = new URL(file, read.from);
+              return address.origin === origin ? address.href : undefined;
+            } catch {
+              return undefined;
+            }
+          };
+          const pictures = <T extends { cover?: string; motion?: string }>(item: T): T => {
+            const { cover, motion, ...rest } = item;
+            const still = picture(cover);
+            const moving = picture(motion);
+            return { ...rest, ...(still ? { cover: still } : {}), ...(moving ? { motion: moving } : {}) } as T;
+          };
+          const index: MarketIndex = { ...read.index, collections: read.index.collections.map(pictures), skills: read.index.skills.map(pictures) };
+          const installed = installedIds(home);
+          const lines = index.skills.map((skill) => `${skill.id}${installed.has(skill.id) ? " (installed)" : ""}  ${skill.description}`);
+          const note = read.saved ? [`The market can't be reached (${read.problem}); this is the one read last.`] : [];
+          return {
+            text: [...note, ...(lines.length ? lines : ["The market has no Skills."])].join("\n"),
+            data: { ...index, installed: [...installed].filter((id) => index.skills.some((skill) => skill.id === id)), ...(read.saved ? { saved: true, problem: read.problem } : {}) },
+          };
         },
       }),
       defineEntry({

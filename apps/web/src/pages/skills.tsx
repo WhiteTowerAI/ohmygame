@@ -1,15 +1,16 @@
 // Skills (/skills): OhMyGame's page (skills.tsx, skill-detail.tsx) over `omg skill list --everywhere`, `show` and
-// `remove`. Installed lists the Skills for every project, then each project's own, then, folded, the ones that come
+// `remove`; Discover and Add are in skill-discover.tsx. Discover shows first once the market has Skills. Installed lists the Skills for every project, then each project's own, then, folded, the ones that come
 // with plugins and with Next; the open one shows its SKILL.md and files beside the list. Removing is for this
 // computer, as plugins' is. A plugin's Skills go with the plugin, so they're managed on the plugins page.
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, projectClient } from "../engine.ts";
+import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, FileText, MoreHorizontal, Skill as SkillMark, Spinner, Trash2 } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, FileText, MoreHorizontal, Skill as SkillMark, Spinner, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, DropdownMenu, Empty, IconButton, SearchInput, Tabs, useConfirm } from "../ui/index.ts";
+import { AddSkill, type Market, SkillDiscover, type Target } from "./skill-discover.tsx";
 
 type Scope = "builtin" | "plugin" | "global" | "project";
 
@@ -49,6 +50,12 @@ export function Skills() {
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<Chosen>();
   const [bundledOpen, setBundledOpen] = useState<boolean>();
+  const [market, setMarket] = useState<Market>();
+  const [marketFailed, setMarketFailed] = useState<string>();
+  const [projectList, setProjectList] = useState<Project[]>([]);
+  const [shownTab, setTab] = useState<"discover" | "installed">();
+  const [adding, setAdding] = useState(false);
+  const local = isLocal();
   const bundledId = useId();
   const { narrow } = useSidebarLayout();
 
@@ -64,7 +71,27 @@ export function Skills() {
       setFailed(failure(cause));
     }
   }, []);
-  useEffect(() => void load(), [load]);
+  const loadMarket = useCallback(async (refresh = false) => {
+    setMarketFailed(undefined);
+    try {
+      setMarket((await engine.run("skill_market", refresh ? { refresh: true } : {})).data as Market);
+    } catch (cause) {
+      setMarketFailed(failure(cause));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    void loadMarket();
+    listProjects().then((all) => setProjectList(all.filter((project) => !project.missing)), () => undefined);
+  }, [load, loadMarket]);
+  // The market's Skills first, once there are any; until then, what's installed.
+  const tab = shownTab ?? (market ? (market.skills?.length ? "discover" : "installed") : marketFailed ? "installed" : undefined);
+  const installedHere = async (name: string, target: Target) => {
+    setAdding(false);
+    await Promise.all([load(), loadMarket()]);
+    setTab("installed");
+    setChosen({ name, scope: target.scope, ...(target.scope === "project" ? { root: target.root } : {}) });
+  };
 
   const words = query.trim().toLowerCase();
   const matches = (skill: Skill) => !words || `${skill.name} ${skill.description} ${skill.plugin ? (plugins.get(skill.plugin) ?? skill.plugin) : ""}`.toLowerCase().includes(words);
@@ -159,20 +186,43 @@ export function Skills() {
     );
   };
 
-  const split = !!listed && (global.length > 0 || projects.length > 0 || bundled.length > 0);
+  const split = tab === "installed" && !!listed && (global.length > 0 || projects.length > 0 || bundled.length > 0);
   return (
     <PageFrame active="skills">
       <section className={`skills-page plugins-page page-wide${split ? " is-split" : ""}`}>
         <PageHeader
           title={t("skills.title")}
+          lead={
+            tab ? (
+              <Tabs<"discover" | "installed">
+                variant="pills"
+                label={t("skills.title")}
+                value={tab}
+                onChange={setTab}
+                tabs={[
+                  { value: "discover", label: t("skills.discoverTab") },
+                  { value: "installed", label: t("skills.installedTab") },
+                ]}
+              />
+            ) : undefined
+          }
           actions={
             <div className="skills-toolbar">
               <SearchInput value={query} onChange={setQuery} placeholder={t("skills.search")} label={t("skills.search")} />
+              {local ? (
+                <Button variant="primary" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
+                  {t("skills.add")}
+                </Button>
+              ) : null}
             </div>
           }
         />
         {failed ? <Alert tone="danger" title={t("skills.loadFailed")}>{failed}</Alert> : null}
-        {listed ? (
+        {tab === "discover" ? (
+          <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t("skills.discoverTab")}>
+            <SkillDiscover market={market} failed={marketFailed} query={query} projects={projectList} onRetry={() => void loadMarket(true)} onInstalled={(name, target) => void installedHere(name, target)} />
+          </div>
+        ) : tab && listed ? (
           <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t("skills.installedTab")}>
             <div className="installed-plugin-workspace">{installed()}</div>
           </div>
@@ -183,6 +233,7 @@ export function Skills() {
           </div>
         ) : null}
       </section>
+      {adding ? <AddSkill projects={projectList} onClose={() => setAdding(false)} onInstalled={(name, target) => void installedHere(name, target)} /> : null}
     </PageFrame>
   );
 }
