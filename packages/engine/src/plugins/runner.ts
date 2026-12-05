@@ -1,5 +1,6 @@
-// Runs one plugin's code in its own Node process. Node's permission model lets it read only its own folder: no
-// other files, no child processes. It can't be kept off the network, so the guarantee is about keys: the plugin
+// Runs one plugin's code in its own Node process. Node's permission model lets it read only its own folder and, in a
+// project, read and write that project's folder: no other files, no child processes. Permissions are fixed when a
+// process starts, so a plugin has one process outside projects and one for each project it runs in. It can't be kept off the network, so the guarantee is about keys: the plugin
 // never holds one. `host.fetch` goes through the engine, which puts `{{secret:name}}` in only for that key's hosts.
 // `host.run` too: the engine starts the programs the manifest lists (Godot, say), in the project's folder. And
 // `host.call`: the engine runs the entries the manifest's "uses" lists, under the rules in plugins/module.ts.
@@ -175,20 +176,23 @@ export class PluginProcess {
   #stderr = "";
 
   readonly #data: string;
+  readonly #project: string | undefined;
 
-  /** `data` is the plugin's own folder for downloads and caches, the one place it may write. */
-  constructor(name: string, folder: string, entriesFile: string, data: string) {
+  /** `data` is the plugin's own folder for downloads and caches; `project`, a real path, the project it may also read and write. */
+  constructor(name: string, folder: string, entriesFile: string, data: string, project?: string) {
     this.#name = name;
     this.#data = data;
     this.#folder = folder;
     this.#entriesFile = entriesFile;
+    this.#project = project;
   }
 
   /** What the module exports, unchecked. Starts the process if it isn't running. */
   entries(): Promise<unknown[]> {
     if (this.#ready) return this.#ready;
     this.#stderr = "";
-    const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
+    const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
+    const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, ...project, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
       cwd: this.#folder,
       // Nothing of the engine's environment: no tokens, no keys.
       env: {},
@@ -289,6 +293,34 @@ export class PluginProcess {
     else if (message.type === "exec") void answer(running.hooks.exec({ program: message.program, args: Array.isArray(message.args) ? message.args.map(String) : [], options: message.options ?? {} }, running.hooks.signal));
     else if (message.type === "which") void answer(running.hooks.which(message.program, message.all === true));
     else if (message.type === "call") void answer(running.hooks.call(String(message.entry), message.input ?? {}));
+  }
+}
+
+/** A plugin's processes: one outside any project, one for each project it runs in, each stopping when idle. */
+export class PluginProcesses {
+  readonly #all = new Map<string, PluginProcess>();
+  readonly #make: (project?: string) => PluginProcess;
+
+  constructor(name: string, folder: string, entriesFile: string, data: string) {
+    this.#make = (project) => new PluginProcess(name, folder, entriesFile, data, project);
+  }
+
+  /** The process for runs in `project` (a real path), or outside any. */
+  for(project?: string): PluginProcess {
+    const key = project ?? "";
+    let found = this.#all.get(key);
+    if (!found) this.#all.set(key, (found = this.#make(project)));
+    return found;
+  }
+
+  /** What the module exports, from the process outside projects. */
+  entries(): Promise<unknown[]> {
+    return this.for().entries();
+  }
+
+  stop(): void {
+    for (const each of this.#all.values()) each.stop();
+    this.#all.clear();
   }
 }
 

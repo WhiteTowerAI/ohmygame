@@ -35,6 +35,18 @@ export default [
       const response = await host.fetch(input.url);
       return response.status + " " + (await response.text());
     } },
+  { name: "files", summary: "Use the project's folder with node:fs", risk: "write", scope: "project", input: { type: "object", properties: { outside: { type: "string" } }, required: ["outside"] },
+    run: async (input, host) => {
+      const attempt = (work) => { try { return work(); } catch (cause) { return cause.code ?? cause.message; } };
+      fs.mkdirSync(host.project + "/made", { recursive: true });
+      fs.writeFileSync(host.project + "/made/by-plugin.txt", fs.readFileSync(host.project + "/note.txt", "utf8") + " and back");
+      return { text: "wrote", data: {
+        readOutside: attempt(() => fs.readFileSync(input.outside, "utf8")),
+        writeOutside: attempt(() => fs.writeFileSync(input.outside + ".new", "x")),
+        throughLink: attempt(() => fs.readFileSync(host.project + "/link.txt", "utf8")),
+        makeLink: attempt(() => fs.symlinkSync(input.outside, host.project + "/own-link.txt")),
+      } };
+    } },
   { name: "peek", summary: "Try to read a file outside", risk: "read", input: { type: "object", properties: { file: { type: "string" } }, required: ["file"] },
     run: async (input) => fs.readFileSync(input.file, "utf8") },
   { name: "make", summary: "Save a file", risk: "write", scope: "project", input: { type: "object", properties: {} },
@@ -119,13 +131,13 @@ describe("installing", () => {
     expect(existsSync(path.join(home, "plugins.json"))).toBe(false);
 
     const added = await client().run("plugin_add", { source }, { yes: true });
-    expect(added.text).toContain("Installed demo 0.1.0: 6 entries");
+    expect(added.text).toContain("Installed demo 0.1.0: 7 entries");
     expect(added.text).toContain("Problem: Entry name Bad Name must be snake_case");
     expect(added.text).toContain("Needs apiKey: omg plugin config demo apiKey <value>");
     expect(await commands()).toEqual(expect.arrayContaining(["demo echo", "demo ask", "demo peek", "demo make"]));
     const state = JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8"));
     expect(state.plugins.demo).toMatchObject({ source, version: "0.1.0", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
-    expect((await client().run("plugin_list", {})).text).toContain("demo 0.1.0  6 entries  needs apiKey");
+    expect((await client().run("plugin_list", {})).text).toContain("demo 0.1.0  7 entries  needs apiKey");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", keys: { apiKey: false }, keyNotes: { apiKey: "The demo key" } }] });
     await expect(client().run("plugin_add", { source })).rejects.toMatchObject({ confirm: { data: { replaces: "0.1.0" } } });
   });
@@ -294,7 +306,7 @@ describe("updating", () => {
     expect(preview.confirm.text).toBe("Update demo 0.1.0 → 0.2.0, which comes with Next: A plugin for tests\nNew keys: region (Where it runs; sent only to example.test)\napiKey is now also sent to example.test\nNow calls: omg project files\nIts keys and settings stay.");
     expect(preview.confirm.data).toEqual({ updates: [{ name: "demo", from: "0.1.0", to: "0.2.0", source: "demo", secrets: ["region"], keyHosts: { apiKey: ["example.test"] }, programs: [], uses: ["project_files"] }] });
     const updated = await client().run("plugin_update", { name: "demo" }, { yes: true });
-    expect(updated.text).toContain("Updated demo 0.1.0 → 0.2.0: 6 entries");
+    expect(updated.text).toContain("Updated demo 0.1.0 → 0.2.0: 7 entries");
     expect(updated.text).toContain("Needs region: omg plugin config demo region <value>");
     expect((await client().run("plugin_config", { plugin: "demo" })).text).toContain("apiKey  set");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.2.0" }] });
@@ -427,6 +439,20 @@ describe("running", () => {
     expect((await client().run("tools_start", { at: editor("2022.3.9f1") })).text).toBe("editor 2022.3.9f1 hello");
     // Only a place it was found: not any program the plugin names.
     await expect(client().run("tools_start", { at: "/bin/sh" })).rejects.toMatchObject({ body: { message: expect.stringContaining("/bin/sh isn't one of the places editor was found") } });
+  });
+
+  test("a run in a project reads and writes its folder with node:fs; nothing outside it, and not from outside the project", async () => {
+    writeFileSync(path.join(game, "note.txt"), "from the project");
+    writeFileSync(path.join(home, "private.txt"), "private");
+    symlinkSync(path.join(home, "private.txt"), path.join(game, "link.txt"));
+    const files = await client().run("demo_files", { outside: path.join(home, "private.txt") });
+    expect(readFileSync(path.join(game, "made", "by-plugin.txt"), "utf8")).toBe("from the project and back");
+    // Node follows a link already in the project out of it (its documented limit); a plugin can't make one.
+    expect(files.data).toEqual({ readOutside: "ERR_ACCESS_DENIED", writeOutside: "ERR_ACCESS_DENIED", throughLink: "private", makeLink: "ERR_ACCESS_DENIED" });
+    expect(existsSync(path.join(home, "private.txt.new"))).toBe(false);
+    // The project's process may read it; the process for runs outside projects may not.
+    expect((await client().run("demo_peek", { file: path.join(game, "note.txt") })).text).toBe("from the project");
+    await expect(client(home).run("demo_peek", { file: path.join(game, "note.txt") })).rejects.toMatchObject({ body: { message: expect.stringContaining("Access to this API has been restricted") } });
   });
 
   test("host.read reads the project's files only, and a FormData body goes as multipart", async () => {

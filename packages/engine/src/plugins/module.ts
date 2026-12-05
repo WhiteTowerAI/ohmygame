@@ -22,7 +22,7 @@ import { Secret } from "../secrets.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { allowedHost, checkEntry, entryPrefix, iconOf, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
 import { findProgram, findPrograms, runProgram } from "./programs.ts";
-import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
+import { type FetchAnswer, type FetchRequest, PluginProcesses, toResult } from "./runner.ts";
 import { netFetch } from "../network.ts";
 import { newer } from "../update.ts";
 
@@ -50,7 +50,7 @@ interface State {
 
 interface Loaded {
   manifest: Manifest;
-  process?: PluginProcess;
+  process?: PluginProcesses;
   entries: string[];
   problems: string[];
 }
@@ -227,7 +227,7 @@ export function pluginsModule(): EngineModule {
         return { name: wanted, ...(entry ? { command: entry.command.join(" "), risk: entry.risk } : {}) };
       });
 
-    const toEntries = (name: string, manifest: Manifest, runner: PluginProcess, specs: unknown[]): { entries: Entry[]; problems: string[] } => {
+    const toEntries = (name: string, manifest: Manifest, runner: PluginProcesses, specs: unknown[]): { entries: Entry[]; problems: string[] } => {
       const entries: Entry[] = [];
       const problems: string[] = [];
       for (const value of specs) {
@@ -254,7 +254,8 @@ export function pluginsModule(): EngineModule {
             run: async (input, context) => {
               const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
               const saved: string[] = [];
-              const value = await runner.run(spec.name, withDefaults(spec.input, input), {
+              // Its process may read and write the project's folder, by its real path as Node checks it.
+              const value = await runner.for(project ? await realpath(project) : undefined).run(spec.name, withDefaults(spec.input, input), {
                 signal: context.signal,
                 ...(project ? { project } : {}),
                 progress: context.progress,
@@ -331,7 +332,7 @@ export function pluginsModule(): EngineModule {
       if (manifest.entries) {
         const data = path.join(home, "plugin-data", name);
         await mkdir(data, { recursive: true });
-        const runner = new PluginProcess(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data));
+        const runner = new PluginProcesses(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data));
         state = { ...state, process: runner };
         try {
           const { entries, problems } = toEntries(name, manifest, runner, await runner.entries());
