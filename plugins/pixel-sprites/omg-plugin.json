@@ -3,6 +3,7 @@
   "displayName": "Pixel Sprites",
   "version": "0.1.0",
   "description": "Search 1.4 million AI-generated 16×16 pixel sprites (CC0) and add them to the project",
+  "icon": "assets/icon.svg",
   "categories": ["art"],
   "network": [
     "huggingface.co",

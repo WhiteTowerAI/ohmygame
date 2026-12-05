@@ -3,6 +3,7 @@
   "displayName": "Aseprite",
   "version": "0.1.0",
   "description": "Pixel art with Aseprite: export .aseprite files as sprite sheets with frame and tag data, and edit them with Lua scripts",
+  "icon": "assets/icon.png",
   "categories": ["art"],
   "programs": {
     "aseprite": {

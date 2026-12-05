@@ -3,6 +3,7 @@
   "displayName": "Godot",
   "version": "0.1.0",
   "description": "Make Godot 4 games: a 2D template, headless runs that report errors, and the web export the preview plays",
+  "icon": "assets/icon.svg",
   "categories": ["engine"],
   "programs": {
     "godot": {

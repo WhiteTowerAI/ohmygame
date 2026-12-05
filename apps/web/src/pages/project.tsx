@@ -267,11 +267,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const canvasShown = narrow ? phoneBeside.current === "canvas" : visiblePanels(layout, maximized).includes("canvas");
 
   // Plugins with a panel, for the + menu.
-  const [pluginPanels, setPluginPanels] = useState<string[]>();
+  const [pluginPanels, setPluginPanels] = useState<{ name: string; displayName?: string; icon?: string }[]>();
   useEffect(() => {
     void client
       .run("plugin_list", {})
-      .then((result) => setPluginPanels((result.data as { plugins: { name: string; ui?: boolean }[] }).plugins.filter((plugin) => plugin.ui).map((plugin) => plugin.name)))
+      .then((result) => setPluginPanels((result.data as { plugins: { name: string; displayName?: string; icon?: string; ui?: boolean }[] }).plugins.filter((plugin) => plugin.ui)))
       .catch(() => setPluginPanels([]));
   }, [client]);
 
@@ -395,7 +395,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
-    ...(pluginPanels ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).map((id) => id.slice(7)))).map((plugin) => pluginPanel(plugin, () => <PluginPanel client={client} plugin={plugin} />)),
+    ...(pluginPanels ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).map((id) => ({ name: id.slice(7) })))).map((plugin) => pluginPanel(plugin, () => <PluginPanel client={client} plugin={plugin.name} />)),
   ];
   return (
     <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>

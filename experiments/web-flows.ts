@@ -877,6 +877,15 @@ try {
   await page.click(".sidebar a[href='/plugins']");
   // Discover: the plugins that come with Next, in OhMyGame's groups; one not installed opens over the page.
   await page.waitForSelector(".plugins-rail-item:has-text('Engines & platforms')");
+  // Each with OhMyGame's icon; the one-colour ones on a plate, so they show on dark too.
+  await page.waitForSelector(".plugin-card:has-text('OpenAI') img.plugin-icon-image");
+  if (await page.locator(".plugin-card .plugin-monogram").count()) throw new Error("A plugin that comes with Next has no icon");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugins-icons-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
   await page.click(".plugin-card:has-text('Godot')");
   await page.waitForSelector(".discover-dialog :text('Run these programs')");
   await page.screenshot({ path: path.join(out, "plugins-discover.png") });

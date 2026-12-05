@@ -37,6 +37,19 @@ export interface Manifest {
   web?: WebSpec;
   /** What it is for, from CATEGORIES; the plugins page groups by them. */
   categories?: string[];
+  /** Its icon, an .svg, .png or .webp file in its folder: the plugins page, its panel's tab and the + menu show it. */
+  icon?: string;
+}
+
+const ICON_TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
+const MAX_ICON_BYTES = 64 * 1024;
+
+/** A plugin's icon as a data: URL, for the web page; none when it has none, or one too large or missing. */
+export async function iconOf(folder: string, manifest: Pick<Manifest, "icon">): Promise<string | undefined> {
+  if (!manifest.icon) return undefined;
+  const bytes = await readFile(path.join(folder, manifest.icon)).catch(() => undefined);
+  if (!bytes || bytes.length > MAX_ICON_BYTES) return undefined;
+  return `data:${ICON_TYPES[path.extname(manifest.icon).toLowerCase()]};base64,${bytes.toString("base64")}`;
 }
 
 /** OhMyGame's plugin categories, the same words its plugins use; others are left out, so newer ones don't break a plugin. */
@@ -106,6 +119,12 @@ export async function readManifest(folder: string): Promise<Manifest> {
     if (!path.resolve(folder, raw.ui).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "ui" must be inside the plugin's folder`);
     ui = raw.ui;
   }
+  let icon: string | undefined;
+  if (raw.icon !== undefined) {
+    if (typeof raw.icon !== "string" || !ICON_TYPES[path.extname(raw.icon).toLowerCase()]) throw bad(`${MANIFEST} "icon" must be the path of an .svg, .png or .webp file`);
+    if (!path.resolve(folder, raw.icon).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "icon" must be inside the plugin's folder`);
+    icon = raw.icon;
+  }
   let templates: string | undefined;
   if (raw.templates !== undefined) {
     if (typeof raw.templates !== "string" || !path.resolve(folder, raw.templates).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "templates" must be a folder inside the plugin's folder`);
@@ -129,7 +148,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const known = categories.filter((category) => CATEGORIES.includes(category));
   if (raw.displayName !== undefined && (typeof raw.displayName !== "string" || !raw.displayName.trim() || raw.displayName.length > 60)) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters`);
   const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : undefined;
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}), ...(known.length ? { categories: known } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */

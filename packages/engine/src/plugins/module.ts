@@ -17,7 +17,7 @@ import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { providerKeys, sharedProvider } from "../providers.ts";
 import { Secret } from "../secrets.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
-import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
+import { allowedHost, checkEntry, entryPrefix, iconOf, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
 import { findProgram, findPrograms, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
 import { netFetch } from "../network.ts";
@@ -545,8 +545,20 @@ export function pluginsModule(): EngineModule {
           const shipped = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest.version]));
           // A plugin from before names and categories takes the ones the copy that comes with Next has.
           const shippedManifests = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest]));
+          // Icons as data: URLs; one installed before it had an icon takes the one its copy that comes with Next has.
+          const icons = new Map(
+            await Promise.all(
+              Object.entries(state.plugins).map(async ([name, installed]) => {
+                const current = loaded.get(name);
+                const shippedOne = installed.source === name ? bundled.find((plugin) => plugin.manifest.name === name) : undefined;
+                const icon = (current && (await iconOf(path.join(folder, name), current.manifest))) ?? (shippedOne && (await iconOf(shippedOne.folder, shippedOne.manifest)));
+                return [name, icon] as const;
+              }),
+            ),
+          );
           const plugins = Object.entries(state.plugins).map(([name, installed]) => {
             const current = loaded.get(name);
+            const icon = icons.get(name);
             const update = installed.source === name && newer(shipped.get(name) ?? "0", installed.version) ? shipped.get(name) : undefined;
             const secrets = current ? Object.keys(current.manifest.secrets) : [];
             return {
@@ -559,6 +571,7 @@ export function pluginsModule(): EngineModule {
                 ...((own?.displayName ?? shippedOne?.displayName) ? { displayName: own?.displayName ?? shippedOne?.displayName } : {}),
                 ...((own?.categories ?? shippedOne?.categories) ? { categories: own?.categories ?? shippedOne?.categories } : {}),
               }))(current?.manifest, installed.source === name ? shippedManifests.get(name) : undefined),
+              ...(icon ? { icon } : {}),
               entries: current?.entries ?? [],
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
@@ -582,6 +595,7 @@ export function pluginsModule(): EngineModule {
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   ...(manifest.ui ? { ui: true } : {}),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
+                  ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
                 })),
             )
             : undefined;

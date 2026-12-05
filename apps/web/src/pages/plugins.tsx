@@ -4,8 +4,8 @@
 // lists what's installed beside the open one's page. Add takes a folder or a GitHub repository and shows what the
 // plugin reaches and keeps before it installs, as `omg plugin add` does without --yes. Keys are typed here instead of
 // in a shell, so they stay out of its history; on a paired phone the page only shows, since a key shouldn't cross the
-// network. Next has no plugin market, no "Mine" tab and no plugin icons: a tile shows the name's first letter, as
-// OhMyGame's does for a plugin without one.
+// network. Next has no plugin market and no "Mine" tab; a plugin's tile shows its icon (`icon` in its manifest), or
+// the name's first letter, as OhMyGame's does for a plugin without one.
 import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
@@ -26,6 +26,8 @@ interface Entry {
 interface Installed {
   name: string;
   displayName?: string;
+  /** Its icon, as a data: URL. */
+  icon?: string;
   version: string;
   source: string;
   description?: string;
@@ -58,6 +60,7 @@ interface Update {
 interface Available {
   name: string;
   displayName?: string;
+  icon?: string;
   version: string;
   description: string;
   categories?: string[];
@@ -83,7 +86,7 @@ interface Preview {
 }
 
 /** One card on Discover: installed or not. */
-type Listed = { name: string; title: string; description: string; categories?: string[]; keys: number; installed?: Installed; available?: Available };
+type Listed = { name: string; title: string; icon?: string; description: string; categories?: string[]; keys: number; installed?: Installed; available?: Available };
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 /** The name people read: the manifest's displayName, else the command's word. */
@@ -113,16 +116,20 @@ function groupOf(plugin: { categories?: string[]; keys: number }): Group {
 const SHELF = 8;
 const HUES = ["doc", "image", "video", "audio", "model", "code", "data"];
 
-/** A plugin's tile: Next's plugins have no icons, so the name's first letter on a tone picked by it, as OhMyGame's PluginMonogram. */
-function PluginTile({ name, large = false }: { name: string; large?: boolean }) {
+/** A plugin's tile: its icon, or without one the name's first letter on a tone picked by it, as OhMyGame's PluginGlyph. */
+function PluginTile({ name, icon, large = false }: { name: string; icon?: string; large?: boolean }) {
   let hash = 0;
   for (const character of name) hash = (hash * 31 + character.codePointAt(0)!) >>> 0;
   const size = large ? 40 : 24;
   return (
     <span className={`plugin-tile${large ? " plugin-tile-large" : ""}`}>
-      <span className="plugin-monogram" aria-hidden="true" style={{ "--monogram-hue": `var(--hue-${HUES[hash % HUES.length]})`, fontSize: Math.round(size * 0.62) } as CSSProperties}>
-        {name[0]!.toUpperCase()}
-      </span>
+      {icon ? (
+        <img className="plugin-icon-image" src={icon} width={size} height={size} alt="" aria-hidden="true" />
+      ) : (
+        <span className="plugin-monogram" aria-hidden="true" style={{ "--monogram-hue": `var(--hue-${HUES[hash % HUES.length]})`, fontSize: Math.round(size * 0.62) } as CSSProperties}>
+          {name[0]!.toUpperCase()}
+        </span>
+      )}
     </span>
   );
 }
@@ -164,8 +171,8 @@ export function Plugins({ selected }: { selected?: string }) {
   const matches = (plugin: { name: string; displayName?: string; title?: string; description?: string }) => !words || `${plugin.name} ${plugin.title ?? plugin.displayName ?? ""} ${plugin.description ?? ""}`.toLowerCase().includes(words);
   const updates = (plugins ?? []).filter((plugin) => plugin.update);
   const listed: Listed[] = [
-    ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), description: plugin.description ?? "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, installed: plugin })),
-    ...available.map((plugin) => ({ name: plugin.name, title: titleOf(plugin), description: plugin.description, categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length, available: plugin })),
+    ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description ?? "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, installed: plugin })),
+    ...available.map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description, categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length, available: plugin })),
   ].sort((left, right) => left.title.localeCompare(right.title));
 
   const updateAll = async () => {
@@ -218,7 +225,7 @@ export function Plugins({ selected }: { selected?: string }) {
                     {cards.map((plugin) => (
                       <article key={plugin.name} className="plugin-card">
                         <button className="plugin-card-link" type="button" onClick={() => open(plugin)}>
-                          <PluginTile name={plugin.title} />
+                          <PluginTile name={plugin.title} icon={plugin.icon} />
                           <span className="plugin-card-text">
                             <strong>
                               <span className="plugin-card-name">{plugin.title}</span>
@@ -271,7 +278,7 @@ export function Plugins({ selected }: { selected?: string }) {
                 {group.plugins.map((plugin) => (
                   <li key={plugin.name} className="installed-plugin-row">
                     <button type="button" className="installed-plugin-open" aria-current={plugin === open ? "true" : undefined} onClick={() => navigate(`/plugins/${encodeURIComponent(plugin.name)}`)}>
-                      <PluginTile name={titleOf(plugin)} />
+                      <PluginTile name={titleOf(plugin)} icon={plugin.icon} />
                       <span className="installed-plugin-label">
                         <span className="installed-plugin-title">
                           <span className="installed-plugin-identity">
@@ -518,7 +525,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
   return (
     <div className="plugin-page">
       <header className="plugin-head">
-        <PluginTile name={titleOf(plugin)} large />
+        <PluginTile name={titleOf(plugin)} icon={plugin.icon} large />
         <div>
           <h1>
             <span>{titleOf(plugin)}</span>
@@ -610,7 +617,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
     <ModalPanel label={titleOf(plugin)} onClose={onClose}>
       <div className="plugin-page">
         <header className="plugin-head">
-          <PluginTile name={titleOf(plugin)} large />
+          <PluginTile name={titleOf(plugin)} icon={plugin.icon} large />
           <div>
             <h1>
               <span>{titleOf(plugin)}</span>

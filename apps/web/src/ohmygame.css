@@ -4053,6 +4053,12 @@ body {
   color: var(--color-text);
 }
 
+.plugin-icon-image {
+  object-fit: contain;
+  max-width: 100%;
+  max-height: 100%;
+}
+
 /*  styles/workspace.css  */
 
 button,

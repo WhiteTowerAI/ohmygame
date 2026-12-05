@@ -3,6 +3,7 @@
   "displayName": "MiniMax",
   "version": "0.1.0",
   "description": "MiniMax (Hailuo) videos from a prompt, first and last frames or reference pictures, on your MiniMax account",
+  "icon": "assets/icon.svg",
   "secrets": {
     "apiKey": "MiniMax API key, from the API keys page of platform.minimax.io",
     "chinaKey": "MiniMax China API key, for the China models, from the API keys page of platform.minimaxi.com"

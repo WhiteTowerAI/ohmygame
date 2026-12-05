@@ -17,6 +17,7 @@
 
 - `name`：小写字母和数字，词之间用 `-`。它是命令的第一个词（`omg elevenlabs speak`），不能和引擎的命令重名。
 - `displayName`：给人看的名字，比如 `ElevenLabs`，插件页用它；没有就用 `name`。
+- `icon`：插件的图标，插件文件夹里的一个 `.svg`、`.png` 或 `.webp`（不超过 64 KB），插件页、面板的标签和「+」菜单都用；没有就用名字的第一个字。单色的标志放在白底上，深色浅色都看得见。
 - `secrets`：要用的密钥，名字和一句说明。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg providers`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
 - `network`：`host.fetch` 能去的主机，`*.example.com` 表示所有子域名。只走 https（本机地址可以 http）。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。

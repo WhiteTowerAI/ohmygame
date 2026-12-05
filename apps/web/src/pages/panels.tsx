@@ -4,7 +4,7 @@
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
 import { type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChatSquare, Code2, GalleryWide, Gamepad2, Image, Maximize, Minimize, Plug, Plus, Running, X, type IconComponent } from "../icons.ts";
+import { ChatSquare, Code2, GalleryWide, Gamepad2, ICON_SIZES, Image, Maximize, Minimize, Plug, Plus, Running, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { ContextMenu, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
 
@@ -43,9 +43,28 @@ export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<
   return { id, title: title(), icon, content, ...extra };
 }
 
-/** A plugin's panel, named after the plugin: pixel-sprites is "Pixel sprites". */
-export function pluginPanel(plugin: string, content: () => ReactNode): PanelDef {
-  return { id: `plugin:${plugin}`, title: plugin.replace(/^./, (letter) => letter.toUpperCase()).replaceAll("-", " "), icon: Plug, content };
+/** Icons made from a plugin's own, one each, so a tab keeps the same component across renders. */
+const pluginIcons = new Map<string, IconComponent>();
+function pluginIcon(src: string): IconComponent {
+  let icon = pluginIcons.get(src);
+  if (!icon) {
+    const Icon = ({ size }: { size?: number | keyof typeof ICON_SIZES }) => {
+      const pixels = typeof size === "number" ? size : ICON_SIZES[size ?? "md"];
+      return <img className="plugin-icon-image" src={src} width={pixels} height={pixels} alt="" aria-hidden="true" />;
+    };
+    icon = Icon as unknown as IconComponent;
+    pluginIcons.set(src, icon);
+  }
+  return icon;
+}
+
+/**
+ * A plugin's panel, under the plugin's name and with its icon; without a name of its own, pixel-sprites is
+ * "Pixel sprites", and without an icon it has a plug.
+ */
+export function pluginPanel(plugin: { name: string; displayName?: string; icon?: string }, content: () => ReactNode): PanelDef {
+  const title = plugin.displayName ?? plugin.name.replace(/^./, (letter) => letter.toUpperCase()).replaceAll("-", " ");
+  return { id: `plugin:${plugin.name}`, title, icon: plugin.icon ? pluginIcon(plugin.icon) : Plug, content };
 }
 
 // The layout.

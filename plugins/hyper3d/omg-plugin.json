@@ -3,6 +3,7 @@
   "displayName": "Hyper3D Rodin",
   "version": "0.1.0",
   "description": "Hyper3D Rodin 3D models from a prompt or pictures, on your Hyper3D account",
+  "icon": "assets/icon.svg",
   "secrets": { "apiKey": "Hyper3D API key, from hyper3d.ai/api-dashboard" },
   "network": ["api.hyper3d.com", "*.hyper3d.com", "*.hyper3d.ai"],
   "entries": "./entries.mjs"

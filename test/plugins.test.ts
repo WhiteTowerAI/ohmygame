@@ -141,6 +141,23 @@ describe("installing", () => {
     await expect(client().run("plugin_add", { source: path.join(home, "unsorted") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"categories"') } });
   });
 
+  test("a plugin's icon comes with the list as a data: URL, and must be an image in its folder", async () => {
+    await start();
+    writePlugin(path.join(home, "pictured"), { ...manifest, name: "pictured", icon: "assets/icon.svg" });
+    mkdirSync(path.join(home, "pictured/assets"));
+    writeFileSync(path.join(home, "pictured/assets/icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    await client().run("plugin_add", { source: path.join(home, "pictured") }, { yes: true });
+    const listed = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; icon?: string }[]; available: { name: string; icon?: string }[] };
+    expect(listed.plugins.find((plugin) => plugin.name === "pictured")?.icon).toBe(`data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`);
+    // The plugins that come with Next have OhMyGame's icons.
+    expect(listed.available.find((plugin) => plugin.name === "aseprite")?.icon).toMatch(/^data:image\/png;base64,iVBOR/);
+    expect(listed.available.every((plugin) => plugin.icon?.startsWith("data:image/"))).toBe(true);
+    writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "../icon.svg" });
+    await expect(client().run("plugin_add", { source: path.join(home, "unpictured") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"icon"') } });
+    writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "icon.gif" });
+    await expect(client().run("plugin_add", { source: path.join(home, "unpictured") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"icon"') } });
+  });
+
   test("a plugin's templates show before it installs, list after, and start new projects without its links", async () => {
     await start();
     const folder = path.join(home, "kit");

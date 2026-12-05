@@ -3,6 +3,7 @@
   "displayName": "OpenAI",
   "version": "0.1.0",
   "description": "OpenAI image generation (GPT Image), on your OpenAI API account",
+  "icon": "assets/icon.svg",
   "secrets": { "apiKey": "OpenAI API key, from platform.openai.com/api-keys" },
   "network": ["api.openai.com"],
   "entries": "./entries.mjs"
