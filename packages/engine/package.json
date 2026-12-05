@@ -6,6 +6,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "@ohmygame/game-sdk": "0.0.1",
     "@omg/game-server": "workspace:*",
     "@omg/protocol": "workspace:*",

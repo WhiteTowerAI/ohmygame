@@ -128,6 +128,20 @@ Newest first. Each entry: the decision, why, and what it replaces.
   offer a feature only when the chat's driver has it, so a missing ability
   is an absent button, not an error. A driver translates; it never runs a
   model or a tool loop of its own.
+- **Pi is the third driver: the `pi --mode rpc` in the engine's
+  dependencies, run by the engine's Node, its folder `<home>/pi` (M25 task
+  4).** Settings, `models.json` and sessions stay there, never in the
+  person's own `~/.pi`; keys reach it only through the environment
+  (`models.json` names a `$VARIABLE`). A session resumes from its file only
+  when that file is for the same project folder (Pi runs a session where it
+  started); otherwise the chat starts Pi over, as Codex does with a lost
+  thread. Pi's extensions aren't turned off (`-ne`): its folder is Next's,
+  so only Next's own are there. `OMG_PI` points at another `pi`.
+- **"Send now" steers when the agent can (`steer`, `steers`).** A queued
+  message sent now goes into the running turn, read after the agent's
+  current step, instead of stopping it; both sends end with that turn.
+  When the agent no longer takes it (the turn just ended), it stays first in
+  the queue and goes as the next turn. Other agents still stop and send.
 
 - **The chat driver is an engine module, one CLI process per chat.** Web and
   phone can't start local processes; the engine already runs, streams events

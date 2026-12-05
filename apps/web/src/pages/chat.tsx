@@ -23,6 +23,8 @@ interface Agent {
   /** The one new chats use (the chat.agent setting, else the first installed). */
   default?: boolean;
   install?: { command: string; url: string; signIn: string };
+  /** A message sent now goes into the turn running rather than stopping it. */
+  steers?: boolean;
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -907,6 +909,7 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
     <div className="composer">
       <MessageQueue
         items={state.queued}
+        steers={Boolean(state.agents.find((candidate) => candidate.name === state.agent)?.steers)}
         onEdit={(item) => {
           // Back into the box to change and send again; the old text there is kept below it.
           void state.unqueue(item.id).then(() => {
@@ -1001,8 +1004,11 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
   );
 }
 
-/** Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (stopping the turn) or remove. */
-function MessageQueue({ items, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
+/**
+ * Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (into the turn when
+ * the agent `steers`, else stopping it) or remove.
+ */
+function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
   if (!items.length) return null;
   return (
     <div className="message-queue" aria-label={t("chat.queue")}>
@@ -1015,7 +1021,7 @@ function MessageQueue({ items, onEdit, onSendNow, onRemove }: { items: ChatQueue
             <button type="button" disabled={Boolean(item.images?.length)} onClick={() => onEdit(item)} title={item.images?.length ? t("chat.queueEditPictures") : undefined} aria-label={t("chat.queueEdit")}>
               <Pencil size="xs" />
             </button>
-            <button type="button" onClick={() => onSendNow(item.id)} title={t("chat.queueSendNowTitle")}>
+            <button type="button" onClick={() => onSendNow(item.id)} title={t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle")}>
               <CornerDownRight size="xs" />
               <span>{t("chat.queueSendNow")}</span>
             </button>

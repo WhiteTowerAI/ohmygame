@@ -40,6 +40,11 @@ export interface DriverSession {
   send(message: UserMessage): void;
   /** Stops the current turn; the process stays for the next message. */
   stop(): void;
+  /**
+   * Optional: adds a message to the turn running, for the agent to read between its steps, without stopping it.
+   * Resolves false when the agent didn't take it (the turn had ended), so it goes as a turn of its own.
+   */
+  steer?(message: UserMessage): Promise<boolean>;
   /** Ends the process. */
   close(): Promise<void>;
 }
@@ -58,6 +63,8 @@ export interface StartOptions {
 export interface AgentDriver {
   /** Shown in the UI, e.g. "Claude Code". */
   title: string;
+  /** Its sessions have `steer`: a message sent now goes into the turn running rather than stopping it. */
+  steers?: boolean;
   start(options: StartOptions, sink: DriverSink): DriverSession;
   /** The models the agent offers this person, asked without a model request (so without cost). */
   models(options: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]>;

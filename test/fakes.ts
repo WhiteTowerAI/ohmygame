@@ -279,3 +279,80 @@ export async function fakeProxy(answers: Record<string, string> = {}): Promise<F
   const url = await listen(server);
   return { url, seen, close: closing(server) };
 }
+
+export interface FakeModel {
+  /** The OpenAI-style base URL, ending in /v1. */
+  url: string;
+  /** Each request: the model asked for, the messages sent, and the key it came with. */
+  requests: { model: string; messages: Record<string, any>[]; key?: string }[];
+  close(): Promise<void>;
+}
+
+/**
+ * A language model speaking OpenAI's chat completions (streamed), as Pi calls it (M25). What it answers depends on
+ * the person's last message:
+ *   which model       says the model asked for
+ *   look at these     says how many pictures came
+ *   edit the notes    writes notes.txt with its `write` tool, then says "Wrote it."
+ *   work slowly       runs `sleep 2`, then answers the last message as below
+ *   spend some money  runs `omg test slow 10`, then says what it printed
+ *   slow please       writes a line every 50 ms, up to 200, until the request is dropped
+ *   fail please       refuses with a 400
+ *   <request>…call it X  (naming a project) answers {"name":"X"}
+ * Anything else: "You said: <message>". Each answer reports 1,000 tokens in (800 from cache) and 50 out.
+ */
+export async function fakeModel(): Promise<FakeModel> {
+  const requests: FakeModel["requests"] = [];
+  const server = createServer(async (request, response) => {
+    const sent = JSON.parse((await body(request)).toString() || "{}") as { model: string; messages: Record<string, any>[] };
+    requests.push({ model: sent.model, messages: sent.messages, ...(request.headers.authorization ? { key: request.headers.authorization } : {}) });
+    const messages = sent.messages ?? [];
+    const lastUser = messages.findLast((message) => message.role === "user");
+    const parts: Record<string, any>[] = typeof lastUser?.content === "string" ? [{ type: "text", text: lastUser.content }] : (lastUser?.content ?? []);
+    const text = parts.filter((part) => part.type === "text").map((part) => part.text).join("");
+    const afterTool = messages.at(-1)?.role === "tool";
+    const toolOutput = afterTool ? String(messages.at(-1)!.content ?? "") : "";
+    if (text.includes("fail please")) {
+      response.writeHead(400, { "content-type": "application/json" });
+      return response.end(JSON.stringify({ error: { message: "The fake model refused.", type: "invalid_request_error" } }));
+    }
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const chunk = (value: object) => response.write(`data: ${JSON.stringify({ id: "fake", object: "chat.completion.chunk", model: sent.model, ...value })}\n\n`);
+    const delta = (value: object, finish: string | null = null) => chunk({ choices: [{ index: 0, delta: value, finish_reason: finish }] });
+    const end = (finish: string) => {
+      delta({}, finish);
+      chunk({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050, prompt_tokens_details: { cached_tokens: 800 } } });
+      response.end("data: [DONE]\n\n");
+    };
+    const say = (words: string) => {
+      delta({ role: "assistant", content: words });
+      end("stop");
+    };
+    const call = (name: string, args: object) => {
+      delta({ role: "assistant", content: null, tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
+      end("tool_calls");
+    };
+    const naming = /<request>[\s\S]*call it ([^\n.<]+)/.exec(text);
+    if (naming) return say(JSON.stringify({ name: naming[1]!.trim() }));
+    if (text.includes("which model")) return say(`Model: ${sent.model}`);
+    if (text.includes("look at these")) return say(`You said: ${text} (pictures: ${parts.filter((part) => part.type === "image_url").length})`);
+    if (text.includes("edit the notes")) return afterTool ? say("Wrote it.") : call("write", { path: "notes.txt", content: "hi\n" });
+    if (text.includes("work slowly") && !afterTool) return call("bash", { command: "sleep 2" });
+    if (text.includes("spend some money")) return afterTool ? say(`omg said: ${toolOutput.trim().split("\n").at(-1)}`) : call("bash", { command: "omg test slow 10" });
+    if (text.includes("slow please")) {
+      let line = 0;
+      const timer = setInterval(() => {
+        if (++line > 200) {
+          clearInterval(timer);
+          return end("stop");
+        }
+        delta({ role: "assistant", content: `${line}\n` });
+      }, 50);
+      response.once("close", () => clearInterval(timer));
+      return;
+    }
+    say(`You said: ${text}`);
+  });
+  const url = await listen(server);
+  return { url: `${url}/v1`, requests, close: closing(server) };
+}

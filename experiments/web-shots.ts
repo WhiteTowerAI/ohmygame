@@ -34,7 +34,7 @@ const shipped = path.join(work, "shipped");
 cpSync(path.join(root, "plugins"), shipped, { recursive: true });
 const env = { ...process.env, OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1",
   // Neither Claude Code nor Codex on this computer, for the chat's install help.
-  ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex") } : {}) };
+  ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex"), OMG_PI: path.join(work, "no-pi") } : {}) };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
 
 try {

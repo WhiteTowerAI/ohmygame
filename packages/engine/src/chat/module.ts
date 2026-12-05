@@ -48,14 +48,20 @@ interface Outgoing {
 }
 
 interface Waiting extends ChatQueued {
-  release(go: boolean): void;
+  message: Outgoing;
+  /** Lets it go (true), takes it out (false), or ends it with the turn it was added to (that turn's result). */
+  release(go: boolean | Promise<TurnResult>): void;
 }
+
+type TurnResult = { items: ChatItem[]; error?: string };
 
 interface Turn {
   /** Items added or changed during it, by id. */
   items: Map<string, ChatItem>;
   progress(message: string): void;
   done(error?: string): void;
+  /** What its `send` resolves with, once what it changed is noted too. */
+  whole: Promise<TurnResult>;
 }
 
 /** A chat the engine has touched since it started. */
@@ -190,8 +196,16 @@ export class Chats {
 
   /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
   /** While the agent is busy, the message waits in the chat's queue and goes when the turns before it end. */
-  async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
-    if (chat.turn || chat.settling || chat.handoff || chat.queue.length) await this.#wait(chat, message, progress, signal);
+  async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+    if (chat.turn || chat.settling || chat.handoff || chat.queue.length) {
+      // Sent now into the turn running (`sendNow`): it ends with that turn.
+      const sent = await this.#wait(chat, message, progress, signal);
+      if (sent) {
+        const stop = () => this.stop(chat);
+        signal.addEventListener("abort", stop, { once: true });
+        return sent.into.finally(() => signal.removeEventListener("abort", stop));
+      }
+    }
     try {
       return await this.#turn(chat, message, progress, signal);
     } finally {
@@ -200,9 +214,8 @@ export class Chats {
     }
   }
 
-  async #turn(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<{ items: ChatItem[]; error?: string }> {
+  async #turn(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
     const { text } = message;
-    const images = message.images ?? [];
     if (signal.aborted) throw new EngineError("failed", "Cancelled before it was sent.");
     if (message.model && message.model !== chat.meta.model) {
       chat.meta.model = message.model;
@@ -212,9 +225,10 @@ export class Chats {
       chat.meta.title = oneLine(text, TITLE_LENGTH);
       appendMeta(chat.project, chat.meta.id, { title: chat.meta.title });
     }
-    const agent = this.#ensureAgent(chat);
+    this.#ensureAgent(chat);
     clearTimeout(chat.idle);
-    const finished = new Promise<{ items: ChatItem[]; error?: string }>((resolve) => {
+    let whole!: (result: TurnResult) => void;
+    const finished = new Promise<TurnResult>((resolve) => {
       const items = new Map<string, ChatItem>();
       chat.handoff = false;
       chat.turn = {
@@ -224,8 +238,24 @@ export class Chats {
           chat.turn = undefined;
           resolve({ items: [...items.values()], ...(error ? { error } : {}) });
         },
+        whole: new Promise((resolve) => (whole = resolve)),
       };
     });
+    try {
+      const result = await this.#run(chat, message, signal, finished);
+      whole(result);
+      return result;
+    } catch (cause) {
+      whole({ items: [], error: cause instanceof Error ? cause.message : String(cause) });
+      throw cause;
+    }
+  }
+
+  /** A turn from the person's message to what it changed. */
+  async #run(chat: Chat, message: Outgoing, signal: AbortSignal, finished: Promise<TurnResult>): Promise<TurnResult> {
+    const { text } = message;
+    const images = message.images ?? [];
+    const agent = chat.agent!;
     this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}) });
     this.#status(chat, "working");
     if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
@@ -235,7 +265,7 @@ export class Chats {
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     if (signal.aborted) this.stop(chat);
     agent.session.send({ text: text + (message.context ?? ""), images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
-    let result: { items: ChatItem[]; error?: string };
+    let result: TurnResult;
     try {
       result = await finished;
     } finally {
@@ -283,17 +313,23 @@ export class Chats {
     }
   }
 
-  /** Waits in the queue until the turns before end; throws when taken out or cancelled first. */
-  #wait(chat: Chat, message: { text: string; images?: string[] }, progress: (message: string) => void, signal: AbortSignal): Promise<void> {
+  /**
+   * Waits in the queue until the turns before end; throws when taken out or cancelled first. Resolves with the
+   * result of the turn it was sent into instead, when it was (`sendNow`).
+   */
+  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<{ into: Promise<TurnResult> } | undefined> {
     return new Promise((resolve, reject) => {
       const waiting: Waiting = {
         id: `q${++chat.queued}`,
         text: message.text,
         ...(message.images?.length ? { images: message.images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}),
         at: new Date().toISOString(),
+        message,
         release: (go) => {
           signal.removeEventListener("abort", cancel);
-          if (go) resolve();
+          if (go === true) resolve(undefined);
+          // Wrapped: a promise resolved with a promise would wait for it.
+          else if (go) resolve({ into: go });
           else reject(new EngineError("failed", "Taken out of the queue before it was sent."));
         },
       };
@@ -335,16 +371,35 @@ export class Chats {
     return queuedOf(gone);
   }
 
-  /** Moves a queued message to the front and stops the turn, so it goes as soon as the agent stops. */
-  sendNow(chat: Chat, id: string): ChatQueued {
+  /**
+   * Sends a queued message now. An agent that reads messages between its steps (`steer`) gets it in the turn
+   * running; otherwise it moves to the front and the turn stops, so it goes as soon as the agent stops.
+   */
+  async sendNow(chat: Chat, id: string): Promise<{ queued: ChatQueued; steered: boolean }> {
     const index = chat.queue.findIndex((waiting) => waiting.id === id);
     if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
     const [waiting] = chat.queue.splice(index, 1);
+    this.#publishQueue(chat);
+    const turn = chat.turn;
+    const session = chat.agent?.session;
+    if (turn && session?.steer) {
+      const { message } = waiting!;
+      const images = message.images ?? [];
+      const steered = await session.steer({ text: message.text + (message.context ?? ""), images }).catch(() => false);
+      if (steered) {
+        this.#flush(chat);
+        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(message.canvas ? { canvas: message.canvas } : {}) });
+        waiting!.release(turn.whole);
+        return { queued: queuedOf(waiting!), steered: true };
+      }
+    }
     chat.queue.unshift(waiting!);
     this.#publishQueue(chat);
+    // The turn may have ended while the agent was asked; then nothing else lets the queue move.
+    if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
     // When no turn runs, one is settling or starting, and the queue moves on when it ends.
-    this.stop(chat);
-    return queuedOf(waiting!);
+    else this.stop(chat);
+    return { queued: queuedOf(waiting!), steered: false };
   }
 
   #publishQueue(chat: Chat): void {
@@ -734,10 +789,10 @@ export function chatModule(options: ChatOptions): EngineModule {
       const here = agents.filter((agent) => agent.here).map((agent) => agent.driver.title);
       const missing = agents.filter((agent) => !agent.here);
       if (!here.length)
-        return [{ name: "Agents", status: "fail", detail: "neither is on this computer, so chats can't start", commands: missing.flatMap((agent) => (agent.driver.install ? [{ label: agent.driver.title, command: agent.driver.install.command }] : [])), code: "agents.none" }];
+        return [{ name: "Agents", status: "fail", detail: "none is on this computer, so chats can't start", commands: missing.flatMap((agent) => (agent.driver.install ? [{ label: agent.driver.title, command: agent.driver.install.command }] : [])), code: "agents.none" }];
       const absent = missing.map((agent) => agent.driver.title).join(", ");
       const values: Record<string, string> = missing.length ? { found: here.join(", "), missing: absent } : { found: here.join(", ") };
-      return [{ name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (${absent} isn't installed; one is enough)` : ""}`, code: missing.length ? "agents.some" : "agents.all", values }];
+      return [{ name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (not installed: ${absent}; one is enough)` : ""}`, code: missing.length ? "agents.some" : "agents.all", values }];
     });
     const project = (cwd: string | undefined) => projectRoot(cwd ?? process.cwd());
     // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for
@@ -775,10 +830,10 @@ export function chatModule(options: ChatOptions): EngineModule {
             : 'No chats yet. Start one with omg chat send "<message>".';
           const agents = chats.agents.map((name) => {
             const install: AgentInstall | undefined = options.drivers[name]?.install;
-            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}) };
+            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(options.drivers[name]?.steers ? { steers: true } : {}) };
           });
           const missing = agents.filter((agent) => !agent.installed);
-          const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.map((agent) => `${agent.title}: ${agent.install?.command ?? "not installed"}`).join("; ")}.` : "";
+          const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.flatMap((agent) => (agent.install ? [`${agent.title}: ${agent.install.command}`] : [])).join("; ")}.` : "";
           return { text: text + notes, data: { chats: list, agents } };
         },
       }),
@@ -893,7 +948,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_send_now",
         command: ["chat", "send-now"],
-        summary: "Send a queued message now: stop the agent's turn and send it next",
+        summary: "Send a queued message now: into the agent's turn when it can take one (Pi), else stop the turn and send it next",
         risk: "write",
         scope: "project",
         experimental: true,
@@ -901,8 +956,8 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({ id: Type.String({ pattern: "^q[0-9]+$", description: "The queued message, as `omg chat show` lists it (q1)" }), chat: chatInput }),
         async run(input, call) {
           const chat = await named(call.cwd, input.chat);
-          const moved = chats.sendNow(chat, input.id);
-          return { text: `Stopping the turn; ${moved.id} goes next.`, data: { queued: moved, chat: chat.summary() } };
+          const { queued: moved, steered } = await chats.sendNow(chat, input.id);
+          return { text: steered ? `Sent ${moved.id} into the turn: the agent reads it after its current step.` : `Stopping the turn; ${moved.id} goes next.`, data: { queued: moved, steered, chat: chat.summary() } };
         },
       }),
       defineEntry({

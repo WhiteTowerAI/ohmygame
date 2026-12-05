@@ -128,7 +128,7 @@ describe("before the engine runs", () => {
     const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-agent-")));
     try {
       const claude = path.join(other, "bin", "claude");
-      const env = { HOME: path.join(other, "user"), OMG_CLAUDE: claude, OMG_CODEX: path.join(other, "bin", "codex"), OMG_TEST_ENTRIES: "" };
+      const env = { HOME: path.join(other, "user"), OMG_CLAUDE: claude, OMG_CODEX: path.join(other, "bin", "codex"), OMG_PI: path.join(other, "bin", "pi"), OMG_TEST_ENTRIES: "" };
       expect(run({ home: other, env }, ["setup", "claude"]).stderr).toContain("Claude Code isn't on this computer yet; the Skill is ready for when it is. Install it with `curl -fsSL https://claude.ai/install.sh | bash`");
       const game = path.join(other, "game");
       expect(run({ home: other, env }, ["new", game]).code).toBe(0);
@@ -807,7 +807,7 @@ describe("with the engine", () => {
     mkdirSync(plugin, { recursive: true });
     writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify({ name: "needs-tool", version: "0.1.0", description: "Starts a program this computer hasn't got", programs: { "omg-nothere": { about: "get it from example.com", find: ["omg-test-nothere"] } }, entries: "entries.mjs" }));
     writeFileSync(path.join(plugin, "entries.mjs"), 'export default [{ name: "go", summary: "Go", risk: "read", async run() { return "went"; } }];\n');
-    const env = { OMG_CLAUDE: path.join(doctorHome, "no-claude"), OMG_CODEX: path.join(doctorHome, "no-codex"), OMG_BROWSER: path.join(doctorHome, "no-browser"), OMG_TEST_ENTRIES: "" };
+    const env = { OMG_CLAUDE: path.join(doctorHome, "no-claude"), OMG_CODEX: path.join(doctorHome, "no-codex"), OMG_PI: path.join(doctorHome, "no-pi"), OMG_BROWSER: path.join(doctorHome, "no-browser"), OMG_TEST_ENTRIES: "" };
     const there = (...args: string[]) => run({ home: doctorHome, env }, args);
     try {
       expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
@@ -815,7 +815,7 @@ describe("with the engine", () => {
       expect(report.code).toBe(0);
       expect(report.stdout.split("\n")).toEqual([
         expect.stringMatching(/^✓ Engine: \S+ on \w+-\w+ \(Node [\d.]+\); its data is in /),
-        "✗ Agents: neither is on this computer, so chats can't start",
+        "✗ Agents: none is on this computer, so chats can't start",
         expect.stringMatching(/^  Claude Code: .+$/),
         expect.stringMatching(/^  Codex: .+$/),
         `✗ Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
@@ -840,8 +840,8 @@ describe("with the engine", () => {
         ["Updates", "updates.source"],
       ]);
       expect(checks.find((check) => check.code === "plugin.missing")?.values).toEqual({ version: "0.1.0", programs: "omg-nothere" });
-      // omg agents: the same two, with how to get each.
-      expect(there("agents").stdout.split("\n")).toEqual([expect.stringMatching(/^claude  Claude Code  not installed: .+install/), expect.stringMatching(/^codex   Codex  not installed: .+codex/)]);
+      // omg agents: the same three, with how to get each; Pi comes with OhMyGame, so it has no command.
+      expect(there("agents").stdout.split("\n")).toEqual([expect.stringMatching(/^claude  Claude Code  not installed: .+install/), expect.stringMatching(/^codex   Codex  not installed: .+codex/), "pi      Pi  not installed"]);
       // The bundle: the report, the log and the settings, with the engine's token and anything like a key taken out.
       const token = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")).token as string;
       writeFileSync(path.join(doctorHome, "run/engine.log"), `started with ${token}\nfetch failed: Authorization: Bearer abcdefghijklmnopqrstuv\nhttps://x.test/a?token=secretvalue123&page=2\n`, { flag: "a" });

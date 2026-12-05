@@ -1,0 +1,401 @@
+// Drives Pi for a chat (H9): one `pi --mode rpc` per chat, a JSON command a line on stdin and a response or event
+// a line on stdout (docs/research/pi.zh-CN.md). Pi comes with Next: its settings, models and sessions live in the
+// engine's folder (`<home>/pi`), never in the person's own `~/.pi`, and keys reach it only through its environment.
+// It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call; the
+// confirmation cards come with its extension (M25 task 5).
+import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
+import type { ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import { describeTool, toolStep } from "./claude.ts";
+import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, imageType, isFound, programVersion, runOnce } from "./driver.ts";
+
+/** Told to Pi on top of its own prompt. Agents read English. */
+const INSTRUCTIONS =
+  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the `omg` command for OhMyGame (generating images and sounds, playtesting with `omg play`; see `omg help`). Run the OhMyGame commands that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask. Use `omg` for pictures: `omg gen image` (several at once: run each with `--wait 0`, then `omg job wait <id> <id>…`), `omg image cutout <file> --trim --max-size 256` (transparent, cropped and smaller).";
+/** How long `omg` waits before it hands back a job id. Pi's shell has no time limit of its own. */
+const COMMAND_WAIT_S = 540;
+const STOP_GRACE_MS = 3_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+
+type Message = Record<string, any>;
+
+export interface PiOptions {
+  /** The program and its first arguments; by default the Pi that comes with Next, as `piCommand()` finds it. */
+  command?: string[];
+}
+
+/** The Pi in the engine's dependencies, run by the engine's own Node; undefined when it isn't there. */
+function bundledPi(): string | undefined {
+  try {
+    const cli = path.join(path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent/rpc-entry"))), "cli.js");
+    return existsSync(cli) ? cli : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** How to run Pi: `OMG_PI` (the path of a `pi` program), else the one that comes with Next. */
+export function piCommand(env: NodeJS.ProcessEnv = process.env): string[] | undefined {
+  if (env.OMG_PI) return [env.OMG_PI];
+  const cli = bundledPi();
+  return cli ? [process.execPath, cli] : undefined;
+}
+
+/** Pi's settings folder: the engine's, so the person's own Pi isn't touched. */
+export const piFolder = (home: string) => path.join(home, "pi");
+
+/** What every Pi we run gets in its environment. */
+function piEnv(env: Record<string, string>): Record<string, string> {
+  const home = env.OMG_HOME ?? process.env.OMG_HOME;
+  if (!home) throw new Error("Pi needs the engine's folder (OMG_HOME).");
+  return { ...env, PI_CODING_AGENT_DIR: piFolder(home), PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" };
+}
+
+/** A chat model id as Pi's provider and model: `openai/gpt-5` → `openai`, `gpt-5`. Model ids may have slashes too. */
+function splitModel(id: string): { provider: string; modelId: string } {
+  const at = id.indexOf("/");
+  return at > 0 ? { provider: id.slice(0, at), modelId: id.slice(at + 1) } : { provider: "", modelId: id };
+}
+const modelId = (model: Message | undefined) => (model && typeof model.provider === "string" && typeof model.id === "string" ? `${model.provider}/${model.id}` : undefined);
+
+/** Pi's tools under the names `describeTool` and `toolStep` know, with their inputs as those read them. */
+function asClaudeTool(name: string, args: Message): { name: string; input: Message } {
+  switch (name) {
+    case "bash":
+      return { name: "Bash", input: { command: args.command } };
+    case "read":
+      return { name: "Read", input: { file_path: args.path } };
+    case "write":
+      return { name: "Write", input: { file_path: args.path } };
+    case "edit":
+      return { name: "Edit", input: { file_path: args.path } };
+    case "grep":
+    case "find":
+      return { name: "Grep", input: { pattern: args.pattern } };
+    case "ls":
+      return { name: "LS", input: { path: args.path ?? "." } };
+    default:
+      return { name, input: args };
+  }
+}
+
+function describe(name: string, args: Message, cwd: string): { title: string; step: ChatStep } {
+  const tool = asClaudeTool(name, args ?? {});
+  const title = tool.name === "LS" ? `Listed ${tool.input.path}` : describeTool(tool.name, tool.input, cwd);
+  return { title, step: toolStep(tool.name, tool.input, cwd) };
+}
+
+function resultText(result: Message | undefined): string {
+  const content: Message[] = Array.isArray(result?.content) ? result.content : [];
+  const text = content.map((part) => (part?.type === "text" ? String(part.text ?? "") : "")).join("\n").trim();
+  return text.length > 300 ? `${text.slice(0, 299)}…` : text;
+}
+
+const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+
+/** The person's message as Pi's prompt: the text, a note on where the pictures are, and the pictures. */
+function promptOf(message: UserMessage, cwd: string): Message {
+  const images = message.images.map((file) => ({ type: "image", data: readFileSync(file).toString("base64"), mimeType: imageType(file) }));
+  return { message: message.text + attachedNote(message.images, cwd), ...(images.length ? { images } : {}) };
+}
+
+/**
+ * The session file of an earlier chat in `folder`, when it is still there and for this project: Pi runs a session
+ * in the folder it started in, so one from before a project was renamed starts over (the chat's record keeps what
+ * was said).
+ */
+function sessionFile(folder: string, id: string, cwd: string): string | undefined {
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return undefined;
+  }
+  const name = names.find((each) => each.endsWith(`_${id}.jsonl`));
+  if (!name) return undefined;
+  const file = path.join(folder, name);
+  try {
+    const header = JSON.parse(readFileSync(file, "utf8").split("\n", 1)[0]!) as Message;
+    return header.cwd === cwd ? file : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function piDriver(options: PiOptions = {}): AgentDriver {
+  const command = () => {
+    const found = options.command ?? piCommand();
+    if (!found) throw new Error("Pi isn't with this OhMyGame. Set OMG_PI to a `pi` program.");
+    return found;
+  };
+  return {
+    title: "Pi",
+    steers: true,
+    installed: () => Boolean(options.command) || (process.env.OMG_PI ? isFound(process.env.OMG_PI) : Boolean(bundledPi())),
+    version() {
+      const [program, ...first] = command();
+      return programVersion(program!, [...first, "--version"]);
+    },
+    async models(start) {
+      const [program, ...first] = command();
+      const child = spawn(program!, [...first, "--mode", "rpc", "--no-session"], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
+      const session = new PiSession(child, program!, { ...start, env: start.env }, QUIET);
+      try {
+        const [listed, state] = await Promise.all([session.request({ type: "get_available_models" }), session.request({ type: "get_state" })]);
+        const current = modelId(state.model);
+        const models: Message[] = Array.isArray(listed.models) ? listed.models : [];
+        return models.flatMap((model): ChatModel[] => {
+          const id = modelId(model);
+          if (!id) return [];
+          return [{ id, title: typeof model.name === "string" && model.name ? model.name : model.id, description: String(model.provider), ...(id === current ? { default: true } : {}) }];
+        });
+      } finally {
+        await session.close();
+      }
+    },
+    answer(answer) {
+      const [program, ...first] = command();
+      const args = [...first, "--print", "--no-session", "--no-tools", answer.prompt];
+      return runOnce(program!, () => args, { ...answer, env: piEnv(answer.env), title: "Pi" }, (stdout) => stdout);
+    },
+    start(start, sink) {
+      const [program, ...first] = command();
+      const env = piEnv(start.env);
+      const sessions = path.join(env.PI_CODING_AGENT_DIR!, "sessions");
+      const resume = start.resume ? sessionFile(sessions, start.resume, start.cwd) : undefined;
+      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "--append-system-prompt", INSTRUCTIONS];
+      const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      return new PiSession(child, program!, start, sink);
+    },
+  };
+}
+
+const QUIET: DriverSink = { session() {}, text() {}, tool() {}, confirm: async () => "no", ended() {}, exited() {} };
+
+class PiSession {
+  readonly #child: ChildProcess;
+  readonly #sink: DriverSink;
+  readonly #cwd: string;
+  readonly #pending = new Map<string, { resolve(data: Message): void; reject(error: Error): void }>();
+  /** Ids this process gives items: unique in the chat across processes. */
+  readonly #prefix = randomBytes(3).toString("hex");
+  readonly #tools = new Map<string, { title: string; step: ChatStep }>();
+  readonly #exited: Promise<void>;
+  #next = 0;
+  #message = 0;
+  /** The model Pi is on, as `provider/id`, once it said; the one the chat wants, when that differs. */
+  #model: string | undefined;
+  #want: string | undefined;
+  #busy = false;
+  #usage: ChatUsage | undefined;
+  #cost = 0;
+  /** What the turn's last reply ended with, when it failed. */
+  #failed: string | undefined;
+  #closing = false;
+  #stderr = "";
+
+  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
+    this.#child = child;
+    this.#sink = sink;
+    this.#cwd = start.cwd;
+    this.#want = start.model;
+    child.stdin!.on("error", () => {});
+    child.stderr!.on("data", (chunk: Buffer) => {
+      this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
+    });
+    // Records end at "\n" only: a reply may hold U+2028, which Node's readline would take for a line end.
+    const decoder = new StringDecoder("utf8");
+    let buffered = "";
+    child.stdout!.on("data", (chunk: Buffer) => {
+      buffered += decoder.write(chunk);
+      let end: number;
+      while ((end = buffered.indexOf("\n")) >= 0) {
+        const line = buffered.slice(0, end).replace(/\r$/, "");
+        buffered = buffered.slice(end + 1);
+        if (!line.trim()) continue;
+        let record: Message;
+        try {
+          record = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        this.#handle(record);
+      }
+    });
+    let failed = false;
+    this.#exited = new Promise((resolve) => {
+      child.once("error", (cause) => {
+        failed = true;
+        this.#failPending(cause.message);
+        sink.exited(`Could not run Pi (${program}): ${cause.message}. Set OMG_PI to a \`pi\` program.`);
+        resolve();
+      });
+      child.once("exit", (code, signal) => {
+        if (failed) return;
+        this.#failPending("Pi quit");
+        if (!this.#closing) {
+          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
+          sink.exited(`Pi quit (${code ?? signal})${said ? `: ${said}` : "."}`);
+        } else sink.exited();
+        resolve();
+      });
+    });
+    void this.request({ type: "get_state" })
+      .then((state) => {
+        this.#model = modelId(state.model);
+        if (typeof state.sessionId === "string" && state.sessionId) sink.session(state.sessionId);
+      })
+      .catch(() => {});
+  }
+
+  send(message: UserMessage): void {
+    this.#busy = true;
+    this.#usage = undefined;
+    this.#cost = 0;
+    this.#failed = undefined;
+    if (message.model) this.#want = message.model;
+    void (async () => {
+      try {
+        // Pi takes commands in order, so the turn runs on the new model.
+        if (this.#want && this.#want !== this.#model) {
+          const switched = await this.request({ type: "set_model", ...splitModel(this.#want) }).catch((cause: Error) => {
+            throw new Error(`Pi couldn't switch to ${this.#want}: ${cause.message}`);
+          });
+          this.#model = modelId(switched) ?? this.#want;
+        }
+        await this.request({ type: "prompt", ...promptOf(message, this.#cwd) });
+      } catch (cause) {
+        this.#busy = false;
+        this.#sink.ended({ error: cause instanceof Error && cause.message.startsWith("Pi couldn't") ? cause.message : `Pi couldn't take the message: ${cause instanceof Error ? cause.message : String(cause)}` });
+      }
+    })();
+  }
+
+  /** Adds the person's message to the turn running: Pi reads it once the tools it is running finish. */
+  async steer(message: UserMessage): Promise<boolean> {
+    if (!this.#busy) return false;
+    try {
+      await this.request({ type: "steer", ...promptOf(message, this.#cwd) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  stop(): void {
+    if (!this.#busy) return;
+    void this.request({ type: "abort" }).catch(() => {});
+  }
+
+  async close(): Promise<void> {
+    this.#closing = true;
+    // Pi ends on its own when its input closes; a stuck one is ended after a moment.
+    this.#child.stdin!.end();
+    const timer = setTimeout(() => this.#child.kill("SIGKILL"), STOP_GRACE_MS);
+    await this.#exited;
+    clearTimeout(timer);
+  }
+
+  /** Sends a command and resolves with its response's data; rejects with what Pi said when it refused. */
+  request(command: Message): Promise<Message> {
+    const id = `omg-${++this.#next}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new Error(`Pi didn't answer ${command.type}`));
+      }, REQUEST_TIMEOUT_MS);
+      this.#pending.set(id, {
+        resolve: (data) => {
+          clearTimeout(timer);
+          resolve(data);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      this.#write({ id, ...command });
+    });
+  }
+
+  #write(record: Message): void {
+    if (this.#child.stdin!.writable) this.#child.stdin!.write(`${JSON.stringify(record)}\n`);
+  }
+
+  #failPending(reason: string): void {
+    for (const { reject } of this.#pending.values()) reject(new Error(reason));
+    this.#pending.clear();
+  }
+
+  #handle(record: Message): void {
+    switch (record.type) {
+      case "response": {
+        const pending = this.#pending.get(record.id);
+        this.#pending.delete(record.id);
+        if (record.success === false) pending?.reject(new Error(String(record.error ?? `Pi refused ${record.command}`)));
+        else pending?.resolve(record.data ?? {});
+        return;
+      }
+      case "message_start":
+        if (record.message?.role === "assistant") this.#message++;
+        return;
+      case "message_update": {
+        const event: Message = record.assistantMessageEvent ?? {};
+        if (event.type === "text_delta" && event.delta) this.#sink.text(`${this.#prefix}-${this.#message}:${event.contentIndex ?? 0}`, String(event.delta));
+        return;
+      }
+      case "message_end": {
+        const message: Message = record.message ?? {};
+        if (message.role !== "assistant") return;
+        this.#add(message.usage);
+        this.#failed = message.stopReason === "error" ? String(message.errorMessage ?? "The model failed.") : undefined;
+        return;
+      }
+      case "tool_execution_start": {
+        const described = describe(String(record.toolName ?? ""), record.args ?? {}, this.#cwd);
+        const id = this.#toolId(record.toolCallId);
+        this.#tools.set(id, described);
+        this.#sink.tool(id, described.title, "running", undefined, described.step);
+        return;
+      }
+      case "tool_execution_end": {
+        const id = this.#toolId(record.toolCallId);
+        const described = this.#tools.get(id) ?? describe(String(record.toolName ?? ""), {}, this.#cwd);
+        this.#tools.delete(id);
+        this.#sink.tool(id, described.title, record.isError ? "failed" : "done", resultText(record.result) || undefined, described.step);
+        return;
+      }
+      case "extension_ui_request":
+        // Dialogs need a person; until Pi's confirmations come to the chat (task 5) they get no answer but "cancelled".
+        if (["select", "confirm", "input", "editor"].includes(record.method)) this.#write({ type: "extension_ui_response", id: record.id, cancelled: true });
+        return;
+      case "agent_settled": {
+        this.#busy = false;
+        const usage = this.#usage ? { usage: this.#cost ? { ...this.#usage, costUsd: this.#cost } : this.#usage } : {};
+        this.#usage = undefined;
+        if (record.aborted) return this.#sink.ended({ stopped: true, ...usage });
+        if (this.#failed) return this.#sink.ended({ error: this.#failed, ...usage });
+        return this.#sink.ended(usage);
+      }
+    }
+  }
+
+  /** A tool call's item id: providers' call ids needn't differ between turns. */
+  #toolId(call: unknown): string {
+    return `${this.#prefix}-${this.#message}-${String(call ?? "")}`;
+  }
+
+  /** Adds one reply's tokens to the turn's. */
+  #add(usage: Message | undefined): void {
+    if (!usage) return;
+    const spent = { input: count(usage.input), output: count(usage.output), cacheRead: count(usage.cacheRead), cacheWrite: count(usage.cacheWrite) };
+    if (!spent.input && !spent.output && !spent.cacheRead && !spent.cacheWrite) return;
+    const before = this.#usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    this.#usage = { input: before.input + spent.input, output: before.output + spent.output, cacheRead: before.cacheRead + spent.cacheRead, cacheWrite: before.cacheWrite + spent.cacheWrite };
+    this.#cost += count(usage.cost?.total);
+  }
+}

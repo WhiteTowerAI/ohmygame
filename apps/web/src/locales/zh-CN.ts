@@ -481,6 +481,7 @@ const zhCN: typeof en = {
     queueEditPictures: "带图片的消息需要移除后重新发送",
     queueSendNow: "现在发",
     queueSendNowTitle: "停下这一轮，接着发这条",
+    queueSendNowSteerTitle: "Agent 做完手上这一步就会看到",
     queueRemove: "移除排队中的消息",
     usageTurn: "输入 {{input}} token，输出 {{output}}",
     usageTotal: "{{total}} token",

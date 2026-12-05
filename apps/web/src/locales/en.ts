@@ -199,9 +199,9 @@ export default {
     checkSays: {
       engine: "{{version}} on {{platform}} (Node {{node}}); its data is in {{home}}",
       agents: {
-        none: "Neither is on this computer, so chats can't start",
+        none: "None is on this computer, so chats can't start",
         all: "{{found}}",
-        some: "{{found}} ({{missing}} isn't installed; one is enough)",
+        some: "{{found}} (not installed: {{missing}}; one is enough)",
       },
       playtests: {
         none: "No Chromium-based browser, so playtests can't run",
@@ -480,6 +480,7 @@ export default {
     queueEditPictures: "Remove it and send it again to change its pictures",
     queueSendNow: "Send now",
     queueSendNowTitle: "Stop the current turn and send this next",
+    queueSendNowSteerTitle: "The agent reads it after its current step",
     queueRemove: "Remove queued message",
     usageTurn: "{{input}} tokens in, {{output}} out",
     usageTotal: "{{total}} tokens",

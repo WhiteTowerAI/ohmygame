@@ -43,6 +43,19 @@ Next 不这么做：按 H9 和[决定](../decisions.md)，引擎只转发，Agen
 - 要的 Node 是 22.19 起，Next 自带的 Node 24 够。
 - 版本跟着 Next 的发布走，锁在 `package.json`；开发时用依赖里的那份。
 
+## 任务 4 实测（1.8.0）
+
+用依赖里的真 Pi 对着一个假的 OpenAI 接口（`test/fakes.ts` 的 `fakeModel`）跑，测试在 `test/chat-agents.test.ts` 的「Pi」。上面每一行都对得上，补几处细节：
+
+- 事件：文字是 `message_update` 里 `assistantMessageEvent.type === "text_delta"`；用量和出错在助手消息的 `message_end`（`usage.input` 不含缓存读的部分，`stopReason: "error"` 带 `errorMessage`）；一轮结束看 `agent_settled.aborted`。
+- 会话：`--session-dir <home>/pi/sessions`，文件名是 `<时间>_<id>.jsonl`，第一行记着 `cwd`；`get_state` 给 `sessionId`。恢复传文件路径，不传 id（id 对不上这个文件夹时 Pi 要问，RPC 下没法问）。
+- 选模型用 `set_model`（`provider`、`modelId`），不用 `--model`（那个会模糊匹配）；对话里的模型 id 写成 `provider/id`。
+- 图片：模型的 `input` 要有 `image`，Pi 才把图发给模型。
+- 起名：`pi --print --no-session --no-tools <提示>`，标准输出就是回答。
+- 项目里不留东西（没有 `.pi/`）；人自己的 `~/.pi` 没被碰过（测前后比过修改时间）。
+- 项目信任：RPC 下没法问，默认跳过项目里受信任管的资源；`AGENTS.md` 照读。
+- 中途插话：`steer` 在工具跑完、下次调模型前送到，模型看到的最后三条是 assistant、tool、user。
+
 ## 定下来的
 
 1. Pi 是第三个驱动，子进程 `pi --mode rpc`，不当库嵌进引擎。
