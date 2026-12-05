@@ -6,6 +6,7 @@ import { type CSSProperties, lazy, type ReactNode, type RefObject, Suspense, use
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
+import { HighlightedCode } from "../highlighted-code.tsx";
 import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
@@ -1029,16 +1030,9 @@ function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onO
       </div>
     );
   }
-  // A file's final newline would show as an empty, numbered line.
-  const content = text.content.endsWith("\n") ? text.content.slice(0, -1) : text.content;
   return (
     <>
-      <pre className="workspace-code workspace-code-plain">
-        <span className="workspace-code-gutter" aria-hidden="true">
-          {Array.from({ length: content.split("\n").length }, (_, index) => index + 1).join("\n")}
-        </span>
-        <code>{content}</code>
-      </pre>
+      <HighlightedCode path={file.path} content={text.content} />
       {note}
     </>
   );

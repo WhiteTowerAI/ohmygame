@@ -12,6 +12,7 @@
     "@omg/protocol": "workspace:*",
     "@solar-icons/react": "2.1.0",
     "@xyflow/react": "^13.0.3",
+    "prismjs": "1.30.0",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",

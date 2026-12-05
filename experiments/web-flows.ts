@@ -950,8 +950,19 @@ try {
   await page.fill(".file-filter input", "");
   await page.click(".file-tree-node:has-text('index.html')");
   await page.waitForSelector(".workspace-code code:has-text('<title>')");
+  // Coloured once the highlighter answers, as OhMyGame's: markup's tags, a script's keywords.
+  await page.waitForSelector(".workspace-code code .token.tag");
   await page.screenshot({ path: path.join(out, "code.png") });
-  step("Code: the tree filters by name; a picked file shows with line numbers");
+  const script = (await page.locator(".file-tree-node:has-text('.js')").allInnerTexts()).map((name) => name.trim()).find((name) => name.endsWith(".js"));
+  if (!script) throw new Error("The project has no script to look at");
+  await page.click(`.file-tree-node:has-text('${script}')`);
+  await page.waitForSelector(".workspace-code code .token.keyword");
+  await page.screenshot({ path: path.join(out, "code-script.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "code-script-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  step("Code: the tree filters by name; a picked file shows with line numbers and its language's colours (light, dark)");
 
   // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");
