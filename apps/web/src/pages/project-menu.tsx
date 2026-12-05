@@ -10,8 +10,9 @@ import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Trash2 } from "../icons.ts";
 import { FileHistoryDialog } from "./file-history.tsx";
-import { intoProject, MediaPicker, type Picked } from "./media-picker.tsx";
-import { projectPath, publishProjects } from "../shell.tsx";
+import { intoProject, MediaPicker } from "./media-picker.tsx";
+import { projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
+import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
 import { Button, Dialog, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
@@ -26,16 +27,6 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const [renaming, setRenaming] = useState(false);
   const [history, setHistory] = useState(false);
   const [choosingIcon, setChoosingIcon] = useState(false);
-  // From this project, another (copied in) or this computer, as OhMyGame's appearance settings.
-  const setIcon = async (item: Picked | File) => {
-    setChoosingIcon(false);
-    try {
-      await projectClient(project.root).run("project_icon", { image: await intoProject(project.root, item) });
-      await refresh();
-    } catch (cause) {
-      toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" });
-    }
-  };
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const here = () => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
@@ -118,13 +109,88 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
         />
       ) : null}
       {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
-      {choosingIcon ? (
-        <MediaPicker title={t("mediaPicker.chooseIcon")} root={project.root} kinds={["image"]} accept={(file) => ICON_FILE.test(file)} upload="image/png,image/jpeg,image/webp,image/gif" onClose={() => setChoosingIcon(false)} onPick={([item]) => void setIcon(item!)} />
-      ) : null}
+      {choosingIcon ? <IconDialog project={project} onClose={() => setChoosingIcon(false)} /> : null}
       {confirmDialog}
     </>
   );
   return { menu, dialogs };
+}
+
+/**
+ * The project's icon, applied as it's chosen, as OhMyGame's appearance settings: one of the default icons on one of
+ * its backgrounds, or a picture from this project, another (copied in) or this computer.
+ */
+function IconDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const shown = projectSymbol(project.name, project.symbol);
+  const ownPicture = Boolean(project.icon);
+  const change = async (input: Record<string, unknown>) => {
+    setBusy(true);
+    try {
+      await projectClient(project.root).run("project_icon", input);
+      await refresh();
+    } catch (cause) {
+      toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (picking) {
+    return (
+      <MediaPicker
+        title={t("mediaPicker.chooseIcon")}
+        root={project.root}
+        kinds={["image"]}
+        accept={(file) => ICON_FILE.test(file)}
+        upload="image/png,image/jpeg,image/webp,image/gif"
+        onClose={() => setPicking(false)}
+        onPick={([item]) => {
+          setPicking(false);
+          void intoProject(project.root, item!).then((image) => change({ image }), (cause: unknown) => toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" }));
+        }}
+      />
+    );
+  }
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t("mediaPicker.changeIcon")}
+      footer={
+        <>
+          {ownPicture || project.symbol ? (
+            <Button variant="ghost" disabled={busy} onClick={() => void change({ clear: true })}>
+              {t("projectIcon.reset")}
+            </Button>
+          ) : null}
+          <Button icon={<Image size="sm" />} disabled={busy} onClick={() => setPicking(true)}>
+            {t("projectIcon.picture")}
+          </Button>
+        </>
+      }
+    >
+      <div className="project-icon-picker">
+        <div className="project-icon-symbols" role="radiogroup" aria-label={t("projectIcon.library")}>
+          {PROJECT_SYMBOLS.map((name) => {
+            const Symbol = SYMBOL_ICONS[name];
+            const label = t(`projectIcon.symbols.${name}`);
+            return (
+              <button key={name} type="button" role="radio" aria-checked={!ownPicture && shown.icon === name} aria-label={label} title={label} disabled={busy} className="project-icon-symbol" onClick={() => void change({ symbol: name, tone: shown.tone })}>
+                <Symbol size={18} aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
+        <div className="project-icon-tones" role="radiogroup" aria-label={t("projectIcon.tone")}>
+          {Array.from({ length: PROJECT_TONES }, (_, tone) => (
+            <button key={tone} type="button" role="radio" aria-checked={!ownPicture && shown.tone === tone} aria-label={t("projectIcon.toneOption", { number: tone + 1 })} disabled={busy} className="project-icon-tone" style={{ background: `var(--project-cover-bg-${tone})` }} onClick={() => void change({ symbol: shown.icon, tone })} />
+          ))}
+        </div>
+      </div>
+    </Dialog>
+  );
 }
 
 function Rename({ project, onClose, onRenamed }: { project: Project; onClose: () => void; onRenamed: (root: string) => Promise<void> }) {

@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { chosenCover, chosenIcon, PROJECT_FILE } from "./paths.ts";
+import { chosenCover, chosenIcon, chosenSymbol, PROJECT_FILE } from "./paths.ts";
 
 export interface ProjectRecord {
   root: string;
@@ -20,6 +20,8 @@ export interface ProjectListing extends ProjectRecord {
   cover?: string;
   /** The picture ohmygame.json names as its icon (`omg project icon`); the sidebar shows it before the cover. */
   icon?: string;
+  /** The library icon and background it chose (`omg project icon --symbol`), shown where it has no picture. */
+  symbol?: { icon?: string; tone?: number };
 }
 
 const FILE = "projects.json";
@@ -117,7 +119,8 @@ export class ProjectRegistry {
         const missing = !existsSync(path.join(record.root, PROJECT_FILE));
         const cover = missing ? undefined : ((await chosenCover(record.root)) ?? (await latestShot(record.root)));
         const icon = missing ? undefined : await chosenIcon(record.root);
-        return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}), ...(icon ? { icon } : {}) };
+        const symbol = missing ? undefined : await chosenSymbol(record.root);
+        return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}), ...(icon ? { icon } : {}), ...(symbol ? { symbol } : {}) };
       }),
     );
   }

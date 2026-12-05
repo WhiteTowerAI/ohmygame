@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ProjectRenamedEvent } from "@omg/protocol";
+import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectRenamedEvent } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -19,7 +19,7 @@ import { gitEntries } from "./git.ts";
 import { UPLOADS } from "../server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { chosenCover, chosenIcon, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
+import { chosenCover, chosenIcon, chosenSymbol, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
 import { PLUGIN_NAME } from "../plugins/manifest.ts";
 import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
 import { PROJECT_SKILLS } from "../skills/library.ts";
@@ -410,26 +410,51 @@ export function projectModule(): EngineModule {
       defineEntry({
         name: "project_icon",
         command: ["project", "icon"],
-        summary: "Choose the picture that marks the project in the sidebar",
-        description: `Names a picture in the project (png, jpg, webp or gif, best square) as its icon, written as \`icon\` in ${PROJECT_FILE}; the sidebar shows it before the cover. --clear goes back to the cover. With neither, says what the icon is now.`,
+        summary: "Choose what marks the project in the sidebar and on its card",
+        description: `Names a picture in the project (png, jpg, webp or gif, best square) as its icon, written as \`icon\` in ${PROJECT_FILE}; the sidebar shows it before the cover. Or picks one of the default icons (--symbol) and its background (--tone 0-${PROJECT_TONES - 1}), written as \`symbol\`; a project without a picture or cover shows it on its card too. A picture and a symbol replace each other. --clear goes back to the default. With none of these, says what the icon is now.`,
         risk: "write",
         scope: "project",
         positional: ["image"],
         input: Type.Object({
           image: Type.Optional(Type.String({ minLength: 1, description: "A picture inside the project" })),
-          clear: Type.Boolean({ default: false, description: "No icon of its own: the sidebar shows the cover" }),
+          symbol: Type.Optional(Type.Union(PROJECT_SYMBOLS.map((name) => Type.Literal(name)), { description: `One of the default icons: ${PROJECT_SYMBOLS.join(", ")}` })),
+          tone: Type.Optional(Type.Integer({ minimum: 0, maximum: PROJECT_TONES - 1, description: "The default icon's background" })),
+          clear: Type.Boolean({ default: false, description: "Back to the default: no picture, and a symbol picked from the name" }),
         }),
         async run(input, context) {
           const cwd = context.cwd ?? process.cwd();
           const root = await projectRoot(cwd);
-          if (input.image && input.clear) throw new EngineError("invalid_input", "Give a picture or --clear, not both.");
-          if (!input.image && !input.clear) {
+          const symbolGiven = input.symbol !== undefined || input.tone !== undefined;
+          if ([input.image, symbolGiven || undefined, input.clear || undefined].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Give a picture, a symbol and tone, or --clear: one of them.");
+          const describe = async () => {
             const chosen = await chosenIcon(root);
             const icon = chosen && path.relative(root, chosen).split(path.sep).join("/");
-            return { text: icon ? `The icon is ${icon}.` : "No icon of its own: the sidebar shows the cover. `omg project icon <image>` chooses one.", data: { root, ...(icon ? { icon } : {}) } };
+            const symbol = projectSymbol(path.basename(root), await chosenSymbol(root));
+            const text = icon ? `The icon is ${icon}.` : `The icon is the default ${symbol.icon} on background ${symbol.tone}.`;
+            return { text, data: { root, ...(icon ? { icon } : {}), symbol } };
+          };
+          if (!input.image && !symbolGiven && !input.clear) {
+            const now = await describe();
+            return now.data.icon ? now : { ...now, text: `${now.text} \`omg project icon <image>\` or \`--symbol\` chooses one.` };
           }
-          const icon = await setPicture(root, cwd, "icon", input.image);
-          return { text: icon ? `The icon is now ${icon}.` : "No icon of its own now: the sidebar shows the cover.", data: { root, ...(icon ? { icon } : {}) } };
+          const picture = input.image ? await projectPicture(root, cwd, input.image) : undefined;
+          await changeSettings(root, (settings) => {
+            if (input.clear) {
+              delete settings.icon;
+              delete settings.symbol;
+            } else if (picture) {
+              settings.icon = picture;
+              delete settings.symbol;
+            } else {
+              const saved = settings.symbol;
+              // A symbol this version can't read is left as it is, as compatibility.md says.
+              if (saved !== undefined && (!saved || typeof saved !== "object" || Array.isArray(saved))) throw new EngineError("conflict", `"symbol" in ${PROJECT_FILE} isn't one this version reads, so it was left as it is.`);
+              delete settings.icon;
+              settings.symbol = { ...(saved as object | undefined), ...(input.symbol ? { icon: input.symbol } : {}), ...(input.tone !== undefined ? { tone: input.tone } : {}) };
+            }
+          });
+          const now = await describe();
+          return { ...now, text: now.text.replace(/^The icon is/, "The icon is now") };
         },
       }),
       defineEntry({
@@ -547,10 +572,29 @@ function size(bytes: number): string {
 
 /**
  * Names `image` (relative to `cwd`) in ohmygame.json as the project's cover or icon, or takes the name out when
- * there is none; returns the picture as ohmygame.json now has it. Only a file that reads as an object is written
- * back, with everything else in it kept.
+ * there is none; returns the picture as ohmygame.json now has it.
  */
 async function setPicture(root: string, cwd: string, key: "cover" | "icon", image: string | undefined): Promise<string | undefined> {
+  const chosen = image ? await projectPicture(root, cwd, image) : undefined;
+  await changeSettings(root, (settings) => {
+    if (chosen) settings[key] = chosen;
+    else delete settings[key];
+  });
+  return chosen;
+}
+
+/** `image` (relative to `cwd`) as ohmygame.json names it, once it's known to be a picture inside the project. */
+async function projectPicture(root: string, cwd: string, image: string): Promise<string> {
+  const picture = await realpath(path.resolve(cwd, image)).catch(() => {
+    throw new EngineError("not_found", `There is no ${image}.`);
+  });
+  if (!picture.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${image} isn't in the project; copy it in first.`);
+  if (!COVER_IMAGE.test(picture) || !(await stat(picture)).isFile()) throw new EngineError("invalid_input", `${image} isn't a png, jpg, webp or gif picture.`);
+  return path.relative(root, picture).split(path.sep).join("/");
+}
+
+/** Changes ohmygame.json: only a file that reads as an object is written back, with everything else in it kept. */
+async function changeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
   const file = path.join(root, PROJECT_FILE);
   const text = await readFile(file, "utf8").catch(() => {
     throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
@@ -562,16 +606,6 @@ async function setPicture(root: string, cwd: string, key: "cover" | "icon", imag
     throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
   }
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
-  let chosen: string | undefined;
-  if (image) {
-    const picture = await realpath(path.resolve(cwd, image)).catch(() => {
-      throw new EngineError("not_found", `There is no ${image}.`);
-    });
-    if (!picture.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${image} isn't in the project; copy it in first.`);
-    if (!COVER_IMAGE.test(picture) || !(await stat(picture)).isFile()) throw new EngineError("invalid_input", `${image} isn't a png, jpg, webp or gif picture.`);
-    chosen = path.relative(root, picture).split(path.sep).join("/");
-    settings[key] = chosen;
-  } else delete settings[key];
+  change(settings);
   await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
-  return chosen;
 }

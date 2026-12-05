@@ -450,3 +450,29 @@ export interface PreviewChangedEvent {
   /** Up to 20, relative to the project. */
   files: string[];
 }
+
+/**
+ * A project's default icon library, as OhMyGame's: a project without a picture of its own shows one of these on one
+ * of `PROJECT_TONES` backgrounds, its choice (`"symbol"` in ohmygame.json, `omg project icon --symbol`) or one picked
+ * from its name. Keep the order: projects that haven't chosen keep theirs.
+ */
+export const PROJECT_SYMBOLS = [
+  "planet", "leaf", "ghost", "compass", "cat", "rocket", "cup", "gamepad",
+  "moon", "balloon", "book", "palette", "cloud-sun", "crown", "music", "box",
+  "camera", "star", "ufo", "sun", "lightbulb", "umbrella", "globe", "fire",
+] as const;
+export type ProjectSymbol = (typeof PROJECT_SYMBOLS)[number];
+/** How many backgrounds the library has. */
+export const PROJECT_TONES = 4;
+
+/** The symbol and tone a project shows: what it chose, else one picked from its name (FNV-1a, as OhMyGame's from its id). */
+export function projectSymbol(name: string, chosen?: { icon?: string; tone?: number }): { icon: ProjectSymbol; tone: number } {
+  let hash = 2166136261;
+  for (const character of name) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0;
+  const icon = PROJECT_SYMBOLS.find((symbol) => symbol === chosen?.icon);
+  const tone = chosen?.tone;
+  return {
+    icon: icon ?? PROJECT_SYMBOLS[hash % PROJECT_SYMBOLS.length]!,
+    tone: Number.isInteger(tone) && tone! >= 0 && tone! < PROJECT_TONES ? tone! : (hash >>> 16) % PROJECT_TONES,
+  };
+}

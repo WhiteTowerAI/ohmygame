@@ -6,22 +6,37 @@ import { navigate } from "./app.tsx";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
-import type { ProjectRenamedEvent } from "@omg/protocol";
+import { projectSymbol, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
 import { fileUrl, isLocal, listProjects, onEvents, type Project } from "./engine.ts";
 import { t } from "./i18n.ts";
 import {
   Balloon,
   Book,
+  Box,
+  Camera,
   Cat,
+  CloudSun,
   Compass,
+  Crown,
+  CupHot,
+  Fire,
   Gamepad2,
   GhostSmile,
+  Globe2,
   type IconComponent,
   Leaf,
+  Lightbulb,
+  Moon,
+  Music2,
+  Palette,
   PanelToggle,
   Search,
   Planet,
   Rocket,
+  Star,
+  Sun,
+  Ufo,
+  Umbrella,
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
 import { IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
@@ -265,25 +280,58 @@ export function PageHeader({ title, lead, actions }: { title: string; lead?: Rea
   );
 }
 
-const SYMBOLS: IconComponent[] = [Planet, Leaf, GhostSmile, Compass, Cat, Rocket, Gamepad2, Balloon, Book];
+/** The default icon library (`PROJECT_SYMBOLS`), by the names ohmygame.json saves, as OhMyGame's. */
+export const SYMBOL_ICONS: Record<ProjectSymbol, IconComponent> = {
+  planet: Planet,
+  leaf: Leaf,
+  ghost: GhostSmile,
+  compass: Compass,
+  cat: Cat,
+  rocket: Rocket,
+  cup: CupHot,
+  gamepad: Gamepad2,
+  moon: Moon,
+  balloon: Balloon,
+  book: Book,
+  palette: Palette,
+  "cloud-sun": CloudSun,
+  crown: Crown,
+  music: Music2,
+  box: Box,
+  camera: Camera,
+  star: Star,
+  ufo: Ufo,
+  sun: Sun,
+  lightbulb: Lightbulb,
+  umbrella: Umbrella,
+  globe: Globe2,
+  fire: Fire,
+};
+
+/** A library icon on its background, as OhMyGame's default template. */
+export function SymbolTile({ symbol, iconSize }: { symbol: { icon: ProjectSymbol; tone: number }; iconSize: number }) {
+  const Symbol = SYMBOL_ICONS[symbol.icon];
+  return (
+    <span className="project-cover-placeholder" style={{ background: `var(--project-cover-bg-${symbol.tone})` }}>
+      <Symbol size={iconSize} aria-hidden="true" />
+    </span>
+  );
+}
 
 /**
- * The project's latest playtest picture, or, before one, an icon on a tone picked by its name, as OhMyGame's
- * placeholder. `mark` is for the sidebar: the project's own icon comes first there, as OhMyGame's logo.
+ * The project's cover, or, without one, its library icon (`omg project icon --symbol`, else one picked from its name)
+ * as OhMyGame's placeholder. `mark` is for the sidebar: the project's own icon comes first there, as OhMyGame's logo,
+ * then a library icon it chose.
  */
 export function ProjectCover({ project, className, iconSize, mark = false }: { project: Project; className: string; iconSize: number; mark?: boolean }) {
   const [failed, setFailed] = useState<string>();
-  const picture = (mark && project.icon) || project.cover;
-  const hash = [...project.name].reduce((sum, character) => (sum * 31 + character.charCodeAt(0)) >>> 0, 7);
-  const Symbol = SYMBOLS[hash % SYMBOLS.length]!;
+  const picture = mark ? project.icon || (project.symbol ? undefined : project.cover) : project.cover;
   return (
     <span className={className} aria-hidden="true">
       {picture && failed !== picture ? (
         <img src={fileUrl(project.root, picture)} alt="" draggable={false} onError={() => setFailed(picture)} />
       ) : (
-        <span className="project-cover-placeholder" style={{ background: `var(--project-cover-bg-${hash % 4})` }}>
-          <Symbol size={iconSize} aria-hidden="true" />
-        </span>
+        <SymbolTile symbol={projectSymbol(project.name, project.symbol)} iconSize={iconSize} />
       )}
     </span>
   );

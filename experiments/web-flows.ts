@@ -2117,6 +2117,7 @@ try {
   await writePicture(path.join(work, "first", "art", "hero.png"), { width: 32, height: 32, data: new Uint8Array(32 * 32 * 4).map((_, index) => [79, 160, 120, 255][index % 4]!) });
   await page.click(".project-title-name button.project-name");
   await page.click("[role=menuitem]:has-text('Change icon')");
+  await page.getByRole("button", { name: "Choose a picture" }).click();
   const picker = page.locator(".ui-dialog:has-text('Choose an icon')");
   await picker.locator("button:has-text('title.png')").waitFor();
   await picker.locator("[role=combobox][aria-label=Project]").click();
@@ -2136,6 +2137,8 @@ try {
     await page.waitForTimeout(100);
   }
   if (!existsSync(path.join(work, "first", "art", "hero.png"))) throw new Error("Copying moved the other project's picture");
+  await page.keyboard.press("Escape");
+  await page.locator(".ui-dialog:has-text('Change icon')").waitFor({ state: "detached" });
   // Canvas → + → From assets: several at once, this project's files placed where they are.
   await page.click("[role=tab]:has-text('Canvas')");
   const pickedBefore = boardOf().board?.nodes.length ?? 0;
@@ -2174,6 +2177,50 @@ try {
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1440, height: 900 });
   step("Media picker: the icon from another project is copied in; the canvas's From assets places several; the chat attaches a project picture (dark, light, phone)");
+
+  {
+    // Change icon: one of the default icons on a background takes the picture's place, in the sidebar and on the card.
+    // Read while the engine writes it, the file can be half there: that counts as not yet.
+    const symbolOf = (): { icon?: string; symbol?: { icon?: string; tone?: number } } => {
+      try {
+        return JSON.parse(readFileSync(path.join(second, "ohmygame.json"), "utf8"));
+      } catch {
+        return { icon: "(being written)" };
+      }
+    };
+    const waitFor = async (check: () => boolean, what: string) => {
+      for (let tries = 0; !check(); tries++) {
+        if (tries > 30) throw new Error(what);
+        await page.waitForTimeout(100);
+      }
+    };
+    await page.click(".project-title-name button.project-name");
+    await page.click("[role=menuitem]:has-text('Change icon')");
+    const dialog = page.locator(".ui-dialog:has-text('Change icon')");
+    const icons = dialog.getByRole("radiogroup", { name: "Default icons" });
+    if ((await icons.getByRole("radio").count()) !== 24) throw new Error("The library hasn't 24 icons");
+    if (await icons.locator("[aria-checked=true]").count()) throw new Error("A library icon is checked while the project has a picture");
+    await icons.getByRole("radio", { name: "Rocket" }).click();
+    await waitFor(() => symbolOf().symbol?.icon === "rocket" && !symbolOf().icon, `The icon is ${JSON.stringify(symbolOf())}, not the rocket`);
+    await dialog.getByRole("radio", { name: "Background 4" }).click();
+    await waitFor(() => symbolOf().symbol?.tone === 3, `The background is ${symbolOf().symbol?.tone}, not 3`);
+    await icons.locator("[aria-checked=true][aria-label=Rocket]").waitFor();
+    await page.locator(".sidebar-app-cover .project-cover-placeholder[style*='bg-3']").first().waitFor();
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `project-icon-${scheme}.png`) });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "project-icon-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await dialog.getByRole("button", { name: "Reset" }).click();
+    await waitFor(() => !symbolOf().symbol && !symbolOf().icon, "Reset left the icon");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+  }
+  step("Project menu → Change icon: a default icon and background replace the picture in the sidebar; Reset goes back (dark, light, phone)");
 
   // Settings list what was shared, from here and elsewhere, and take one down.
   cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });

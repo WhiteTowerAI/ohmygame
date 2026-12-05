@@ -2019,3 +2019,63 @@ a.project-row-open {
   flex-direction: column;
   gap: var(--space-4);
 }
+
+/* The project menu's Change icon: the default icons and their backgrounds, as OhMyGame's appearance settings. */
+.project-icon-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.project-icon-symbols {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
+.project-icon-symbol {
+  display: grid;
+  aspect-ratio: 1;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.project-icon-symbol:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.project-icon-symbol[aria-checked="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+.project-icon-tones {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-1);
+}
+
+.project-icon-tone {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.project-icon-tone[aria-checked="true"] {
+  box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px var(--color-accent);
+}
+
+@media (max-width: 640px) {
+  .project-icon-symbols {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}

@@ -543,14 +543,31 @@ describe("with the engine", () => {
     expect(inGame("project", "cover", "--auto")).toMatchObject({ code: 0, stdout: "The cover is the latest playtest's last screenshot again." });
     expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general", title: "Kept" });
     // The icon, the same way: named in ohmygame.json, listed for the sidebar, --clear takes it out.
-    const iconOf = () => (JSON.parse(omg("projects", "--json").stdout) as { result: { data: { projects: { root: string; icon?: string }[] } } }).result.data.projects.find((project) => project.root === root)?.icon;
-    expect(inGame("project", "icon").stdout).toBe("No icon of its own: the sidebar shows the cover. `omg project icon <image>` chooses one.");
+    const listed = () => (JSON.parse(omg("projects", "--json").stdout) as { result: { data: { projects: { root: string; icon?: string; symbol?: { icon?: string; tone?: number } }[] } } }).result.data.projects.find((project) => project.root === root);
+    const iconOf = () => listed()?.icon;
+    expect(inGame("project", "icon").stdout).toBe("The icon is the default leaf on background 1. `omg project icon <image>` or `--symbol` chooses one.");
     expect(inGame("project", "icon", "notes.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("isn't a png, jpg, webp or gif") });
     expect(inGame("project", "icon", "art/moved.png")).toMatchObject({ code: 0, stdout: "The icon is now art/moved.png." });
     expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general", title: "Kept", icon: "art/moved.png" });
     expect([iconOf(), coverOf()]).toEqual([path.join(root, "art", "moved.png"), undefined]);
-    expect(inGame("project", "icon", "--clear").stdout).toBe("No icon of its own now: the sidebar shows the cover.");
+    // Or one of the default icons on a background, which takes the picture's place; a later version's values are kept.
+    expect(inGame("project", "icon", "--symbol", "dragon")).toMatchObject({ code: 2 });
+    expect(inGame("project", "icon", "--tone", "4")).toMatchObject({ code: 2 });
+    expect(inGame("project", "icon", "art/moved.png", "--symbol", "ufo")).toMatchObject({ code: 2, stderr: expect.stringContaining("one of them") });
+    expect(inGame("project", "icon", "--symbol", "ufo", "--tone", "3")).toMatchObject({ code: 0, stdout: "The icon is now the default ufo on background 3." });
+    expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general", title: "Kept", symbol: { icon: "ufo", tone: 3 } });
+    expect(listed()).toMatchObject({ symbol: { icon: "ufo", tone: 3 } });
     expect(iconOf()).toBeUndefined();
+    writeFileSync(projectFile, `${JSON.stringify({ type: "general", symbol: { icon: "dragon", tone: 2, glow: true } })}\n`);
+    expect(listed()).toMatchObject({ symbol: { tone: 2 } });
+    expect(inGame("project", "icon").stdout).toMatch(/^The icon is the default leaf on background 2\./);
+    expect(inGame("project", "icon", "--tone", "0")).toMatchObject({ code: 0, stdout: "The icon is now the default leaf on background 0." });
+    expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general", symbol: { icon: "dragon", tone: 0, glow: true } });
+    writeFileSync(projectFile, `${JSON.stringify({ type: "general", symbol: "dragon" })}\n`);
+    expect(inGame("project", "icon", "--symbol", "cat")).toMatchObject({ code: 1, stderr: expect.stringContaining("left as it is") });
+    expect(inGame("project", "icon", "--clear").stdout).toBe("The icon is now the default leaf on background 1.");
+    expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general" });
+    expect(listed()?.symbol).toBeUndefined();
     // What can't be read isn't written over.
     writeFileSync(projectFile, "{ not json");
     expect(inGame("project", "cover", "art/moved.png")).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't JSON") });

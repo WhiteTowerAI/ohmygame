@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
+import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../errors.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
@@ -38,6 +39,21 @@ export const chosenCover = (root: string) => chosenPicture(root, "cover");
 
 /** The picture ohmygame.json names as the project's icon (`"icon": "art/logo.png"`), as `chosenCover` reads the cover. */
 export const chosenIcon = (root: string) => chosenPicture(root, "icon");
+
+/**
+ * The library icon and background ohmygame.json chose (`"symbol": {"icon": "rocket", "tone": 2}`, `omg project icon
+ * --symbol`), keeping only what this version knows: an icon or tone from a later one counts as not chosen.
+ */
+export async function chosenSymbol(root: string): Promise<{ icon?: string; tone?: number } | undefined> {
+  const symbol = await projectSetting(root, "symbol");
+  if (!symbol || typeof symbol !== "object" || Array.isArray(symbol)) return undefined;
+  const { icon, tone } = symbol as { icon?: unknown; tone?: unknown };
+  const known = {
+    ...(PROJECT_SYMBOLS.some((name) => name === icon) ? { icon: icon as string } : {}),
+    ...(Number.isInteger(tone) && (tone as number) >= 0 && (tone as number) < PROJECT_TONES ? { tone: tone as number } : {}),
+  };
+  return Object.keys(known).length ? known : undefined;
+}
 
 /** What ohmygame.json says under `key`. */
 async function projectSetting(root: string, key: string): Promise<unknown> {
