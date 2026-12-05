@@ -608,3 +608,7 @@ M28 定的（研究见 [plugin-ecosystem](research/plugin-ecosystem.zh-CN.md)，
 - **页面组件用旧版发到 npm 的 `@ohmygame/plugin-ui`**，页面写法和旧版一样两行，桥换成 Next 的。
 - **作者工具是条目**：`omg plugin new|check|dev|publish`；插件项目是一种项目（`ohmygame.json` 的 `plugin`），打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。
 - **插件能起自己的程序**：`programs` 的 `@node`（跑 Next 的 Node）和 `@data/<路径>`（插件下载到自己数据目录的），`host.run` 分开给 `stdout`、`stderr`、能不报进度；`host.mcp` 让插件和 stdio 的 MCP 服务器说 `tools/list`、`tools/call`，引擎管起停（闲 10 分钟停），服务器的 stderr 不出引擎。插件条目能是 `public`，确认文字引擎替它写。TapTap Maker 就这样包着 Maker 自己的命令行。
+
+## 2026-12-06 订阅：引擎上的网关接云端已有的中转
+
+M29 任务 2 定的（[研究](research/subscription.zh-CN.md)）。云端已经有中转（New API，`api.ohmygame.ai`），`POST /api/credential` 用账号令牌换出这个账号的 key。Next 不把这个 key 交给任何 Agent：引擎在自己的本机端口上开 `/gateway/v1/*`，认引擎发的本机 key，转发时换上中转的 key。Pi、Claude Code、Codex 都指向网关（Pi 的 `models.json`、`ANTHROPIC_BASE_URL`、Codex 的 `-c model_providers`），只在用额度时给，不改人自己的配置。引擎端口每次启动不同，所以终端里的 Agent 用 `omg` 的启动器，不写进它们的配置文件。
