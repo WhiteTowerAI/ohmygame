@@ -275,6 +275,9 @@ export class Account implements AccountAccess {
     response.end(page);
   }
 
+  /** Called when this engine signs out, for what was kept for the account (the relay key). */
+  readonly onSignOut: (() => void)[] = [];
+
   /** Signs this engine out; other devices signed in to the account stay signed in. */
   async signOut(): Promise<{ wasSignedIn: boolean; serviceReached: boolean }> {
     const stored = this.#stored;
@@ -287,6 +290,7 @@ export class Account implements AccountAccess {
       serviceReached = cause instanceof AuthServiceError;
     }
     this.#write(undefined);
+    for (const listener of this.onSignOut) listener();
     return { wasSignedIn: true, serviceReached };
   }
 }

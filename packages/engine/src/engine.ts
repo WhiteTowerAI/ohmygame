@@ -21,6 +21,7 @@ import { EngineError } from "./errors.ts";
 import { createEngineServer, type AskInChat, type RouteHandler } from "./server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
+import { Gateway, gatewayEntries } from "./gateway.ts";
 
 export { ENGINE_VERSION } from "./version.ts";
 
@@ -128,7 +129,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   // Without a chat module there is no one to ask.
   const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
   const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, webDirectory: webDirectory(), routes, askInChat };
-  const server = createEngineServer({ ...shared, token, web, account });
+  const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
+  account.onSignOut.push(() => gateway.forget());
+  catalog.register(...gatewayEntries(gateway, () => url));
+  const server = createEngineServer({ ...shared, token, web, account, gateway });
   const lan: Lan = new Lan({
     devices: new Devices(home),
     makeServer: () => createEngineServer({ ...shared, lan }),

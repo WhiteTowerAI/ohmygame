@@ -12,6 +12,7 @@ import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "./account.ts";
+import type { Gateway } from "./gateway.ts";
 import { deviceCookie, type Lan } from "./lan.ts";
 import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
 
@@ -52,6 +53,8 @@ export interface ServerOptions {
   askInChat?: AskInChat;
   /** Takes the browser back from signing in, at /auth/callback/<id>; this computer's listener only. */
   account?: Account;
+  /** OhMyGame's model relay for agents, at /gateway/v1/; this computer's listener only. */
+  gateway?: Gateway;
 }
 
 export type AskInChat = (request: { chat: string; cwd: string | undefined; entry: EntryDescriptor; title: string; detail?: string; signal: AbortSignal }) => Promise<boolean>;
@@ -78,6 +81,12 @@ export function createEngineServer(options: ServerOptions): Server {
     const parts = url.pathname.split("/").filter(Boolean);
     // On the network, only the address phones were given: a page on another name that resolves here (DNS rebinding) gets nothing.
     if (options.lan && request.headers.host !== options.lan.host) return fail(response, new EngineError("not_found", "Unknown host"));
+    if (parts[0] === "gateway" && options.gateway) {
+      // A model's answer can stream for minutes: the engine isn't idle meanwhile.
+      const busy = setInterval(() => options.onActivity?.(), HEARTBEAT_MS);
+      response.on("close", () => clearInterval(busy));
+      return options.gateway.handle(request, response, url);
+    }
     if (parts[0] !== "v1") {
       if (request.method === "GET" && options.account && url.pathname.startsWith(CALLBACK_PATH)) return options.account.callback(url, response);
       if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));

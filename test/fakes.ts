@@ -98,7 +98,64 @@ export interface FakeCloud {
   others: { id: string; title: string; author: string; views: number; likes: number; cover?: Buffer }[];
   /** Set: listing is refused with this message, as the cloud may refuse a game. */
   refuseListing?: string;
+  /**
+   * The model relay (New API) at `${url}/relay/v1`, with the key `POST /api/credential` gives out now (change it to
+   * have the relay refuse the one given before), how many keys were given, whether the account's balance is spent,
+   * and every request the relay took.
+   */
+  relay: { key: string; credentials: number; broke: boolean; seen: { method: string; path: string; key?: string; body?: Record<string, any> }[] };
   close(): Promise<void>;
+}
+
+/** The relay's models: one for each format, and one that draws. */
+export const RELAY_MODELS = [
+  { id: "gpt-5.1", owned_by: "openai" },
+  { id: "claude-sonnet-4-5", owned_by: "anthropic" },
+  { id: "gpt-image-1", owned_by: "openai" },
+];
+
+/** New API's answers, in the three formats it speaks; streamed as each format streams, a few words at a time. */
+function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: ServerResponse, url: URL, sent: Record<string, any> | undefined): void {
+  const json = reply(response);
+  const key = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1];
+  const rest = url.pathname.slice("/relay/v1".length);
+  fake.relay.seen.push({ method: request.method!, path: rest, ...(key ? { key } : {}), ...(sent ? { body: sent } : {}) });
+  if (key !== fake.relay.key) return json(401, { error: { message: "Invalid token", type: "new_api_error" } });
+  if (request.method === "GET" && rest === "/models") return json(200, { object: "list", data: RELAY_MODELS });
+  if (fake.relay.broke) return json(403, { error: { message: "user quota is not enough", type: "insufficient_user_quota", code: "insufficient_user_quota" } });
+  const model = String(sent?.model ?? "");
+  const words = ["Hello ", "from ", "the ", "relay."];
+  const stream = sent?.stream === true;
+  const events = (lines: string[]) => {
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    let at = 0;
+    const next = () => {
+      if (at >= lines.length) return void response.end();
+      response.write(lines[at++]);
+      setTimeout(next, 20);
+    };
+    next();
+  };
+  if (request.method === "POST" && rest === "/chat/completions") {
+    if (!stream) return json(200, { id: "chat-1", object: "chat.completion", model, choices: [{ index: 0, message: { role: "assistant", content: words.join("") }, finish_reason: "stop" }] });
+    return events([...words.map((word) => `data: ${JSON.stringify({ id: "chat-1", object: "chat.completion.chunk", model, choices: [{ index: 0, delta: { content: word } }] })}\n\n`), "data: [DONE]\n\n"]);
+  }
+  if (request.method === "POST" && rest === "/responses") {
+    if (!stream) return json(200, { id: "resp-1", object: "response", model, status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: words.join("") }] }] });
+    return events([
+      ...words.map((word) => `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: word })}\n\n`),
+      `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { id: "resp-1", status: "completed", model } })}\n\n`,
+    ]);
+  }
+  if (request.method === "POST" && rest === "/messages") {
+    if (!stream) return json(200, { id: "msg-1", type: "message", role: "assistant", model, content: [{ type: "text", text: words.join("") }], stop_reason: "end_turn" });
+    return events([
+      `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg-1", type: "message", role: "assistant", model, content: [] } })}\n\n`,
+      ...words.map((word) => `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: word } })}\n\n`),
+      `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+    ]);
+  }
+  json(404, { error: { message: `Invalid URL (${request.method} ${url.pathname})`, type: "invalid_request_error" } });
 }
 
 /**
@@ -139,7 +196,13 @@ export async function fakeCloud(): Promise<FakeCloud> {
       response.writeHead(200, { "content-type": "image/png", "content-length": bytes.length });
       return void response.end(bytes);
     }
+    if (url.pathname.startsWith("/relay/v1/")) return relayAnswer(fake, request, response, url, received.length ? JSON.parse(received.toString()) : undefined);
     if (!/^Bearer access-\d+$/.test(request.headers.authorization ?? "")) return json(401, { error: { code: "unauthorized", message: "Sign in again" } });
+    // The account's key for the relay, as the cloud trades it (its account routes answer { data }).
+    if (request.method === "POST" && url.pathname === "/api/credential") {
+      fake.relay.credentials++;
+      return json(200, { data: { base_url: `${fake.url}/relay/v1`, api_key: fake.relay.key } });
+    }
     const shown = (game: FakeGame) => ({
       id: game.id,
       publisherId: FAKE_USER.id,
@@ -224,7 +287,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     json(404, { error: { code: "not_found", message: "No route" } });
   });
-  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], close: closing(server) };
+  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, close: closing(server) };
   return fake;
 }
 
