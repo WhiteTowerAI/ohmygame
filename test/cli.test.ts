@@ -451,7 +451,7 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "tiled", "tripo", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "tiled", "tripo", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [] });
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }] });
@@ -470,16 +470,19 @@ describe("with the engine", () => {
     rmSync(path.join(home, "pixel-sprites"), { recursive: true });
   });
 
-  test("the 3D, video and picture plugins: omg plugin add meshy tripo minimax volcengine openrouter, their models in omg models, and gen asks for the key", () => {
-    for (const name of ["meshy", "tripo"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.0`) });
+  test("the 3D, video and picture plugins: omg plugin add meshy tripo hyper3d minimax volcengine openrouter, their models in omg models, and gen asks for the key", () => {
+    for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.0`) });
     const models = omg("models", "3d");
     expect(models.stdout).toContain("meshy/latest");
     expect(models.stdout).toContain("meshy/meshy-t2.5");
     expect(models.stdout).toContain("tripo/P1-20260311");
+    expect(models.stdout).toContain("hyper3d/Gen-2.5-Medium");
     const gen = omg("gen", "3d", "a wooden crate", "--model", "tripo/P1-20260311", "--yes");
     expect(gen.code).not.toBe(0);
     expect(gen.stderr).toContain("omg plugin config tripo apiKey <value>");
-    for (const name of ["meshy", "tripo"]) expect(omg("plugin", "remove", name, "--yes").code).toBe(0);
+    const rodin = omg("gen", "3d", "a wooden crate", "--model", "hyper3d/Sketch", "--options", '{"pose":true}', "--yes");
+    expect(rodin.stderr).toContain("omg plugin config hyper3d apiKey <value>");
+    for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "remove", name, "--yes").code).toBe(0);
     // MiniMax's videos, each model also on its China service, and its own inputs through --options.
     expect(omg("plugin", "add", "minimax", "--yes").code).toBe(0);
     expect(omg("models", "video").stdout).toContain("minimax/MiniMax-H3-Max-cn");

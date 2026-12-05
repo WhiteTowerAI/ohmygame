@@ -523,7 +523,7 @@ describe("the Blender plugin", () => {
   });
 });
 
-describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volcengine, OpenRouter", () => {
+describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax, Volcengine, OpenRouter", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.0: 4 entries");
@@ -533,7 +533,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volceng
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
-    for (const name of ["meshy", "tripo"]) {
+    for (const name of ["meshy", "tripo", "hyper3d"]) {
       expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} 0.1.0: 1 entry`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
@@ -544,7 +544,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volceng
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
     expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.0: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
-    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "minimax video", "volcengine image", "volcengine video", "openrouter image", "openrouter video", "openrouter models"]));
+    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "hyper3d 3d", "minimax video", "volcengine image", "volcengine video", "openrouter image", "openrouter video", "openrouter models"]));
   });
 
   /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
@@ -668,6 +668,39 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volceng
     expect((await sent("tripo", "model", { prompt: "a crate" }, () => json({ code: 1001, message: "invalid key" }))).failed).toContain("Tripo turned the API key down");
     expect((await sent("tripo", "model", { prompt: "a crate", faces: 30_000 }, () => json({}))).failed).toBe("Tripo P1 makes 50 to 20,000 faces");
     expect((await sent("tripo", "model", {}, () => json({}))).failed).toBe("Give a prompt or a picture");
+  });
+
+  test("Hyper3D Rodin sends the pictures as a form, follows the job and downloads its GLB", async () => {
+    let form: Record<string, unknown> = {};
+    const fields = (init: RequestInit) => Object.fromEntries([...(init.body as FormData)].filter(([, value]) => typeof value === "string"));
+    const made = await sent("hyper3d", "model", { images: ["front.png", "side.jpg"], prompt: "a crate", model: "Gen-2.5-High", faces: 20_000, pbr: true }, (url, init) => {
+      if (url.endsWith("/rodin")) return ((form = fields(init)), json({ uuid: "u1", jobs: { uuids: ["j1", "j2"], subscription_key: "s1" } }));
+      if (url.endsWith("/status")) return json({ jobs: [{ uuid: "j1", status: "Done" }, { uuid: "j2", status: "Done" }] });
+      if (url.endsWith("/download")) return json({ list: [{ name: "preview.webp", url: "https://file.hyper3d.com/u1/preview.webp" }, { name: "base_basic_pbr.glb", url: "https://file.hyper3d.com/u1/base_basic_pbr.glb" }] });
+      return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+    });
+    expect(made.failed).toBeUndefined();
+    expect(made.requests.map((request) => [request.url, request.body])).toEqual([
+      ["https://api.hyper3d.com/api/v2/rodin", { images: 2, prompt: 1, tier: 1, texture_mode: 1, geometry_file_format: 1, mesh_mode: 1, quality_override: 1, material: 1 }],
+      ["https://api.hyper3d.com/api/v2/status", { subscription_key: "s1" }],
+      ["https://api.hyper3d.com/api/v2/download", { task_uuid: "u1" }],
+      ["https://file.hyper3d.com/u1/base_basic_pbr.glb", undefined],
+    ]);
+    expect(form).toEqual({ prompt: "a crate", tier: "Gen-2.5-High", texture_mode: "medium", geometry_file_format: "glb", mesh_mode: "Raw", quality_override: "20000", material: "PBR" });
+    expect(made.saved[0]).toMatch(/^rodin-Gen-2\.5-High-\d+\.glb$/);
+
+    // A prompt alone, untextured, on an older tier; a failed job, a refusal, a lost answer and the limits say so.
+    const text = await sent("hyper3d", "model", { prompt: "a crate", model: "Sketch", texture: false, pose: true }, (url, init) =>
+      url.endsWith("/rodin") ? ((form = fields(init)), json({ uuid: "u2", jobs: { subscription_key: "s2" } })) : json({ jobs: [{ status: "Generating" }, { status: "Failed" }] }),
+    );
+    expect(form).toEqual({ prompt: "a crate", TAPose: "true", tier: "Sketch", geometry_file_format: "glb", mesh_mode: "Raw", quality_override: "4000", material: "None" });
+    expect(text.failed).toBe("Hyper3D couldn't make this model.");
+    expect((await sent("hyper3d", "model", { images: ["a.png"] }, () => json({ error: "API_INSUFFICIENT_FUNDS" }))).failed).toBe("Hyper3D says the account has too few credits.");
+    expect((await sent("hyper3d", "model", { prompt: "a crate" }, () => new Response("{}", { status: 401 }))).failed).toContain("Hyper3D turned the API key down");
+    expect((await sent("hyper3d", "model", { prompt: "a crate" }, () => { throw new Error("socket hang up"); })).failed).toContain("check your Hyper3D dashboard");
+    expect((await sent("hyper3d", "model", { prompt: "a crate", model: "Regular", faces: 300_000 }, () => json({}))).failed).toBe("Rodin Gen 1/1.5 Regular makes 500 to 200,000 faces");
+    expect((await sent("hyper3d", "model", { images: ["a.webp"] }, () => json({}))).failed).toBe("Hyper3D takes PNG or JPEG pictures, not a.webp");
+    expect((await sent("hyper3d", "model", {}, () => json({}))).failed).toBe("Give a prompt or a picture");
   });
 
   test("MiniMax sends the prompt and frames as content, follows the task and downloads the video", async () => {
