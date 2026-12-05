@@ -346,24 +346,51 @@ export default [
         query: { type: "string", default: "" },
         collection: { enum: Object.keys(COLLECTIONS), default: "all" },
         page: { type: "integer", minimum: 1, default: 1 },
+        cursor: { type: "string", pattern: "^[0-9]+$", description: "The page, as an asset source's next" },
         thumbnails: { type: "boolean", default: false, description: "Add each sprite as a 64×64 PNG data URL, for the panel" },
       },
     },
     run: async (input, host) => {
       const loaded = await load(host);
       const found = find(loaded, input.query, input.collection);
-      const start = (input.page - 1) * PAGE_SIZE;
+      const number = input.cursor ? Math.max(1, Number(input.cursor)) : input.page;
+      const start = (number - 1) * PAGE_SIZE;
       const sprites = found.slice(start, start + PAGE_SIZE);
       const items = await Promise.all(
         sprites.map(async (sprite) => ({
           id: String(sprite),
           name: loaded.caption(sprite).slice(0, 200),
+          width: SPRITE,
+          height: SPRITE,
           ...(input.thumbnails ? { thumbnail: `data:image/png;base64,${spritePng(await pixels(host, loaded, sprite), 4).toString("base64")}` } : {}),
         })),
       );
       const lines = items.map((item) => `${item.id}  ${item.name}`);
-      if (start + PAGE_SIZE < found.length) lines.push(`More: --page ${input.page + 1}`);
-      return { text: lines.join("\n") || "No sprites match", data: { items, license: LICENSE, ...(start + PAGE_SIZE < found.length ? { next: input.page + 1 } : {}) } };
+      if (start + PAGE_SIZE < found.length) lines.push(`More: --page ${number + 1}`);
+      return { text: lines.join("\n") || "No sprites match", data: { items, license: LICENSE, ...(start + PAGE_SIZE < found.length ? { next: number + 1 } : {}) } };
+    },
+  },
+  {
+    name: "fetch",
+    summary: "Download a sprite into the plugin's folder, for omg assets add",
+    description: "omg assets add pixel-sprites:sprites <id> adds it to the project; this gives the file that becomes.",
+    risk: "read",
+    positional: ["id"],
+    input: {
+      type: "object",
+      properties: { id: { type: "string", pattern: "^[0-9]+$" } },
+      required: ["id"],
+    },
+    run: async (input, host) => {
+      const loaded = await load(host);
+      const sprite = Number(input.id);
+      if (sprite >= loaded.total) throw new Error(`${input.id} isn't a Pixel Art Atlas sprite`);
+      const name = fileName(loaded.caption(sprite), sprite);
+      // One file for each sprite, so two downloads at once don't meet.
+      const file = path.join(host.data, "fetched", `${sprite}.png`);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, spritePng(await pixels(host, loaded, sprite), 1));
+      return { text: `Downloaded ${name}`, data: { file, name, license: LICENSE } };
     },
   },
   {

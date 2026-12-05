@@ -58,7 +58,8 @@ const MAPPINGS: Record<string, Mapping | "hidden"> = {
   canvas_read: "hidden",
   canvas_edit: "hidden",
   canvas_initialize: "hidden",
-  asset_search: { command: ["assets", "search"], risk: "read", positional: ["query"] },
+  // Next searches plugins' asset sources itself (omg assets search, plugins/sources.ts).
+  asset_search: "hidden",
   web_fetch: { command: ["web", "fetch"], risk: "read", scope: "global", positional: ["url"] },
   fork_plugin: { command: ["plugin", "fork"], risk: "write", experimental: true },
   // These need the desktop app's windows; every H1 agent tried game_use and failed.
@@ -347,7 +348,7 @@ function toResult(result: McpToolResult): CallResult {
     if (unavailable) {
       const mapping = MAPPINGS[unavailable[1]!];
       const command = mapping && mapping !== "hidden" ? `omg ${mapping.command.join(" ")}` : unavailable[1];
-      const why = unavailable[2] || (unavailable[1] === "asset_search" ? "It needs an asset source plugin turned on in OhMyGame." : "");
+      const why = unavailable[2];
       throw new EngineError("unavailable", `${command} can't be used in this project.${why ? ` ${why}` : ""}`);
     }
     throw new EngineError("failed", text || "The OhMyGame tool failed");

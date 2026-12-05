@@ -28,6 +28,7 @@ import { newer } from "../update.ts";
 import { downloadPlugin, indexUrl, keptIndex, MAX_ARCHIVE_BYTES, type MarketPlugin, readIndex } from "./market.ts";
 import { pluginFiles, scaffold } from "./scaffold.ts";
 import { publishPlugin } from "./publish.ts";
+import { sourceEntries } from "./sources.ts";
 import { GitHubAccount } from "../github/account.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
@@ -362,6 +363,9 @@ export function pluginsModule(): EngineModule {
           loaded.set(name, { ...state, entries: entries.map((entry) => entry.descriptor.name), problems: [...problems] });
           problems.push(...catalog.replaceGroup(`plugin:${name}`, entries));
           state = { ...state, entries: entries.map((entry) => entry.descriptor.name).filter((entry) => catalog.get(entry)), problems };
+          for (const source of manifest.sources ?? [])
+            for (const entry of [source.search, source.fetch])
+              if (!state.entries.includes(`${entryPrefix(name)}_${entry}`)) problems.push(`Source ${source.id} uses ${entry}, which isn't one of its entries`);
         } catch (cause) {
           catalog.replaceGroup(`plugin:${name}`, []);
           state = { ...state, problems: [cause instanceof Error ? cause.message : String(cause)] };
@@ -663,6 +667,9 @@ export function pluginsModule(): EngineModule {
             seen.add(command);
           }
           if (manifest.web && !entries.some((entry) => entry.descriptor.name === `${entryPrefix(manifest.name)}_${manifest.web!.build}`)) problems.push(`"web" builds with ${manifest.web.build}, which isn't one of its entries`);
+          for (const source of manifest.sources ?? [])
+            for (const wanted of [source.search, source.fetch])
+              if (!entries.some((entry) => entry.descriptor.name === `${entryPrefix(manifest.name)}_${wanted}`)) problems.push(`Source ${source.id} uses ${wanted}, which isn't one of its entries`);
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           for (const value of specs) {
             const spec = checkEntry(value);
@@ -742,6 +749,8 @@ export function pluginsModule(): EngineModule {
       for (const key of missing) lines.push(`Needs ${key}: omg plugin config ${manifest.name} ${key} <value>`);
       return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, entries: result.entries, problems: result.problems, missingKeys: missing } };
     };
+
+    catalog.register(...sourceEntries({ catalog, loaded: () => [...loaded].map(([plugin, { manifest }]) => ({ plugin, manifest })), dataOf }));
 
     catalog.register(
       defineEntry({

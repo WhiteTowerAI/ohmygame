@@ -28,6 +28,7 @@
 - `skills`：一个文件夹，里面每个带 `SKILL.md` 的子文件夹是一个 [Skill](skills.zh-CN.md)。插件装着时每个对话的 Agent 都拿到，卸了就没了；「添加插件」的预览和 `omg plugin list` 列出来。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
+- `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`，和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
@@ -213,6 +214,24 @@ const call = (entry, input = {}) =>
 - **OhMyGame**（`ohmygame/<模型>`，M29）也是引擎自带的，登录了才有，跟着账号变：图片是中转里画图的模型（`ohmygame image`，花账号的额度；有参考图走 Images API 的 edits），3D 是云端每天的免费额度（`ohmygame 3d`，Hyper3D Rodin 的几档，只收图片不收提示词，`--options '{"polycount":10000}'`）。确认里说花的是账号额度，或今天免费的还剩几次；额度用完说去 account.ohmygame.ai 充值。存进 `.ohmygame/media/ohmygame/`。视频要先传参考图、接口是中转分支自己的，还没接。
 
 为什么不用单独的 `models` 条目：模型的选项本来就要写成输入参数，命令行、MCP、Agent 都靠它；再写一份清单会对不上。旧版把这些写在 manifest 里，宿主要懂几十个字段（H10）。
+
+## 素材来源（M31）
+
+```json
+"sources": [{
+  "id": "models", "title": "Sketchfab", "description": { "en": "…", "zh-CN": "…" },
+  "media": ["3d"], "search": "search", "fetch": "fetch",
+  "timeoutSeconds": 600, "cacheSeconds": 3600,
+  "collections": [{ "id": "all", "title": { "en": "All", "zh-CN": "全部" } }]
+}]
+```
+
+- `title`、`description`、分类的 `title` 可以是一句话，也可以是语言 → 话（要有 `en`），网页按界面语言挑。`media` 是 `image`、`video`、`audio`、`3d`（旧版的 `model` 当 `3d`）。`timeoutSeconds` 默认 120，`cacheSeconds` 默认 600（0 是不留）。
+- `search` 是插件的一个条目，收 `{ query, collection?, cursor?, thumbnails? }` 里它认的那些，答 `data: { items: [{ id, name, media?, thumbnail?, preview?, width?, height?, duration?, author?, license?, url? }], next?, license? }`。`thumbnail` 只认 https 或 `data:image/`，`url` 只认 https，文字去掉换行；顶上的 `license` 给没写许可的结果。
+- `fetch` 也是条目，收 `{ id, media? }`，把文件下到 `host.data` 里，答 `data: { file, name?, author?, license?, url? }`（`file` 相对 `host.data` 或绝对路径，出了插件的文件夹不认）。
+- `omg assets sources` 列出来源（`<插件>:<id>`）；`omg assets search <词> [--source …] [--collection …] [--cursor …]` 问一个（只有一个来源时不用写 `--source`，插件名也行），答案按 `cacheSeconds` 留着，对话里的 Agent 每个来源每分钟最多 10 次（人不限）；`omg assets add <来源> <id>` 先问，把 `fetch` 下的文件挪进项目的 `.ohmygame/media/sources/<插件>/`（同名不同内容加 `-2`），记进 `.ohmygame/assets.json` 的 `sourcedFrom`，许可要署名的（不是 CC0、公有领域）在 `CREDITS.md` 加一行；加过的再加给原来那个文件，不再下载。
+- 素材面板上多出「本项目」和每个来源的标签：分类、搜索、结果、「显示更多」，点开看作者、许可、来源页，「添加到项目」就是那一次同意。
+- 自带的：Pixel Sprites（`pixel-sprites:sprites`，CC0 不用署名）和 Sketchfab（`sketchfab:models`，只搜 CC0、CC BY、CC BY-SA 的可下载模型，GLB 不超过 100 MB；搜不用账号，下载要 `omg plugin config sketchfab apiToken <令牌>`）。和旧版比：旧版 Sketchfab 还有「用 Sketchfab 登录」，它的 OAuth 应用一直没注册，没搬；音频预览、可交互的 3D 预览（`embed`）没搬。
 
 ## 还没做
 

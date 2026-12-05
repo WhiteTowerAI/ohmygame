@@ -50,6 +50,7 @@ const TOOLS = [
   },
   { name: "inspect_media_models", description: "Inspect the effective generation model.", inputSchema: { type: "object", properties: { media: { type: "string" }, kind: { type: "string" }, model: { type: "object" }, alternatives: { type: "boolean" } }, required: ["media"] } },
   { name: "asset_search", description: "Search asset sources.", inputSchema: { type: "object", properties: { query: { type: "string" } } } },
+  { name: "web_fetch", description: "Fetch a page.", inputSchema: { type: "object", properties: { url: { type: "string" } } } },
   { name: "game_use", description: "Play the game in the desktop app.", inputSchema: { type: "object", properties: {} } },
   { name: "mystery_tool", description: "Something new in the old app. Works like generate_image.", inputSchema: { type: "object", properties: {} } },
   ...CANVAS_TOOLS,
@@ -125,7 +126,7 @@ async function call(session: { projectId?: string }, name: string, args: Record<
         : {};
     return text(JSON.stringify({ effective, ...(asked ? { model: models.find((model) => model.provider === asked.provider && model.id === asked.id) ?? null } : {}), ...alternatives }));
   }
-  if (name === "asset_search") return text(`Tool asset_search is not available for project ${project.name} (web-game).`, true);
+  if (name === "web_fetch") return text(`Tool web_fetch is not available for project ${project.name} (web-game). Turn on web access in OhMyGame.`, true);
   if (name === "generate_image") {
     const prompt = String(args.prompt);
     if (prompt.includes("fail")) return text("The provider refused the prompt", true);

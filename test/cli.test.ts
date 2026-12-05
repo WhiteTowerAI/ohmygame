@@ -589,7 +589,7 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "taptap-maker", "tiled", "tripo", "unity", "unreal", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "sketchfab", "taptap-maker", "tiled", "tripo", "unity", "unreal", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
     // What each is for groups them on the plugins page; one that says nothing has no categories.
     expect(available.find((plugin) => plugin.name === "godot")).toMatchObject({ displayName: "Godot", categories: ["engine"] });
@@ -600,10 +600,10 @@ describe("with the engine", () => {
     expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with Next \(omg plugin add <name>\):\n {2}aseprite {2}/);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "pixel-sprites"));
-    expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.1.1, which comes with Next: Search") });
-    expect(omg("plugin", "add", "pixel-sprites", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed pixel-sprites 0.1.1") });
+    expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.2.0, which comes with Next: Search") });
+    expect(omg("plugin", "add", "pixel-sprites", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed pixel-sprites 0.2.0") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.1.1 is the newest that comes with this Next." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.2.0 is the newest that comes with this Next." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: { name: string; source: string }[]; available: { name: string }[] } } }).result;
     expect(after.data.plugins).toMatchObject([{ name: "pixel-sprites", displayName: "Pixel Sprites", source: "pixel-sprites", categories: ["art"] }]);
     expect(after.data.available.map((plugin) => plugin.name)).not.toContain("pixel-sprites");
@@ -1194,6 +1194,43 @@ describe("with the engine", () => {
       expect(there("plugin", "add", plugin, "--yes").stdout).toContain("Installed editors 0.1.0: 1 entry");
       expect(there("editors", "run", "5.3")).toMatchObject({ code: 0, stdout: "UE 5.3: check" });
       expect(there("editors", "run", "5.5").stderr).toContain(`No 5.5; found ${toolsHome}/Epic/UE_5.4/editor, ${toolsHome}/Epic/UE_5.3/editor`);
+    } finally {
+      there("stop", "--no-start");
+    }
+  });
+
+  test("omg assets searches a plugin's asset source and adds a result after asking, with its credit", () => {
+    const sourcesHome = path.join(home, "sources-home");
+    const plugin = path.join(sourcesHome, "stock");
+    const game = path.join(sourcesHome, "game");
+    mkdirSync(plugin, { recursive: true });
+    mkdirSync(game);
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify({ name: "stock", displayName: "Stock", version: "0.1.0", description: "Pictures", entries: "entries.mjs", sources: [{ id: "pics", title: "Stock pictures", media: ["image"], search: "search", fetch: "fetch" }] }));
+    writeFileSync(
+      path.join(plugin, "entries.mjs"),
+      `import fs from "node:fs";
+      import path from "node:path";
+      export default [
+        { name: "search", summary: "Search", risk: "read", input: { type: "object", properties: { query: { type: "string" } } },
+          run: async (input) => ({ text: "found", data: { items: [{ id: "ship-1", name: input.query + " ship", author: "Ada", license: "CC BY 4.0" }] } }) },
+        { name: "fetch", summary: "Download", risk: "read", input: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+          run: async (input, host) => (fs.writeFileSync(path.join(host.data, "ship.png"), "png"), { text: "got", data: { file: "ship.png", name: "Ship.png" } }) },
+      ];\n`,
+    );
+    const there = (...args: string[]) => run({ home: sourcesHome, cwd: game }, args);
+    try {
+      expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
+      expect(there("assets", "sources")).toMatchObject({ code: 0, stdout: "Asset sources:\n  stock:pics  Stock pictures: image" });
+      const found = there("assets", "search", "red");
+      expect(found).toMatchObject({ code: 0, stdout: expect.stringContaining("ship-1  red ship, by Ada, CC BY 4.0") });
+      expect(found.stdout).toContain("Add one with omg assets add stock:pics <id>");
+      // Asks first.
+      expect(there("assets", "add", "stock:pics", "ship-1")).toMatchObject({ code: 7, stdout: expect.stringContaining("Add red ship from Stock pictures to this project. By Ada, CC BY 4.0.") });
+      expect(existsSync(path.join(game, "CREDITS.md"))).toBe(false);
+      expect(there("assets", "add", "stock:pics", "ship-1", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Added Ship.png from Stock pictures at .ohmygame/media/sources/stock/Ship.png.") });
+      expect(readFileSync(path.join(game, "CREDITS.md"), "utf8")).toContain("- `.ohmygame/media/sources/stock/Ship.png`: Ship.png by Ada, CC BY 4.0");
+      expect(there("project", "assets").stdout).toContain("Ship.png");
     } finally {
       there("stop", "--no-start");
     }

@@ -75,6 +75,9 @@ const KINDS: Record<string, AssetKind> = {
 };
 export type AssetKind = "image" | "audio" | "video" | "model";
 
+/** What a file is from its extension, when it is media. */
+export const assetKind = (file: string): AssetKind | undefined => KINDS[path.extname(file).toLowerCase()];
+
 export interface ProjectAsset extends ProjectFile {
   kind: AssetKind;
   /** In the game's folders; otherwise generated and kept in .ohmygame/media/. */

@@ -43,6 +43,7 @@ const SOURCES = [
   "community.css",
   "home.css",
   "new-game.css",
+  "library.css",
   "styles/shell.css",
   "styles/settings.css",
   "styles/pages.css",

@@ -68,7 +68,9 @@ describe("legacy bridge", () => {
     });
     // A model the old app doesn't know is still named; nothing is said to be free.
     expect(await cost("legacy_generate_image", { prompt: "a ship", imageModel: { provider: "acme", id: "x" } })).toMatchObject({ model: "x (acme)", free: false });
-    expect(engine.catalog.get("legacy_asset_search")!.cost).toBeUndefined();
+    expect(engine.catalog.get("legacy_web_fetch")!.cost).toBeUndefined();
+    // Next has its own asset sources.
+    expect(engine.catalog.get("legacy_asset_search")).toBeUndefined();
   });
 
   test("--save-as copies a generation into the project, keeping its extension", async () => {
@@ -121,8 +123,8 @@ describe("legacy bridge", () => {
   test("tools the project can't use say why, in Next's words", async () => {
     expect(await commands()).not.toContain("game use");
     await client().run("project_init", {});
-    await expect(client().run("legacy_asset_search", { query: "ship" })).rejects.toMatchObject({
-      body: { code: "unavailable", message: "omg assets search can't be used in this project. It needs an asset source plugin turned on in OhMyGame." },
+    await expect(client().run("legacy_web_fetch", { url: "https://example.com" })).rejects.toMatchObject({
+      body: { code: "unavailable", message: "omg web fetch can't be used in this project. Turn on web access in OhMyGame." },
     });
   });
 

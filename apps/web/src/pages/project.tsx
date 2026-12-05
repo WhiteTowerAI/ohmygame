@@ -57,6 +57,7 @@ import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
+import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -735,7 +736,25 @@ function useOpenFile(root: string): [(path: string) => void, ReactNode] {
 const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
 const IS_MAC = /Mac/.test(navigator.platform);
 
-function AssetsPanel({ root, cover, icon, assets, jobs }: { root: string; cover: string | undefined; icon: string | undefined; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] }) {
+type AssetsProps = { root: string; cover: string | undefined; icon: string | undefined; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] };
+
+/** The project's assets and, when installed plugins have them, a tab for each asset source (asset-sources.tsx). */
+function AssetsPanel(props: AssetsProps) {
+  const sources = useAssetSources();
+  const [tab, setTab] = useState("");
+  // A source whose plugin went away takes the panel back to the project.
+  const source = sources.find((each) => each.id === tab);
+  const tabs = sources.length ? <SourceTabs sources={sources} value={source?.id ?? ""} onChange={setTab} /> : null;
+  if (!source) return <ProjectAssets {...props} tabs={tabs} />;
+  return (
+    <div className="assets scroll-on-hover">
+      <div className="library-filter-row assets-filter-row">{tabs}</div>
+      <SourceBrowser key={source.id} root={props.root} source={source} onShow={() => setTab("")} />
+    </div>
+  );
+}
+
+function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & { tabs: ReactNode }) {
   const [openFile, dialog] = useOpenFile(root);
   const toast = useToast();
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
@@ -757,7 +776,16 @@ function AssetsPanel({ root, cover, icon, assets, jobs }: { root: string; cover:
     }
   };
   if (!assets) return null;
-  if (!assets.length && !jobs.length) return <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />;
+  const tabRow = tabs ? <div className="library-filter-row assets-filter-row">{tabs}</div> : null;
+  if (!assets.length && !jobs.length)
+    return tabRow ? (
+      <div className="assets scroll-on-hover">
+        {tabRow}
+        <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />
+      </div>
+    ) : (
+      <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />
+    );
   // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
   const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
   const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
@@ -804,6 +832,7 @@ function AssetsPanel({ root, cover, icon, assets, jobs }: { root: string; cover:
   };
   return (
     <div className="assets scroll-on-hover">
+      {tabRow}
       {assets.length > 0 && (
         <div className="assets-toolbar">
           {kinds.length > 1 && (
