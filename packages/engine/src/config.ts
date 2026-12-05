@@ -68,6 +68,10 @@ export const CONFIG_KEYS = {
     check: proxyProblem,
     show: shownProxy,
   },
+  "skills.url": {
+    description: "The Skills market's address (a pointer to its index); `off` turns the market off",
+    env: "OMG_SKILLS_URL",
+  },
   "ui.sidebar": {
     description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
     check: sidebarProblem,
