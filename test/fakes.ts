@@ -303,6 +303,32 @@ export interface FakeModel {
  *   <request>…call it X  (naming a project) answers {"name":"X"}
  * Anything else: "You said: <message>". Each answer reports 1,000 tokens in (800 from cache) and 50 out.
  */
+/** The game the fake model writes when asked to "make a dodge game": the arrow keys move a square. */
+const DODGE = `<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>Dodge</title></head>
+  <body style="margin:0;background:#111">
+    <canvas id="screen" width="320" height="240"></canvas>
+    <script>
+      const screen = document.getElementById("screen").getContext("2d");
+      window.game = { x: 150, frames: 0 };
+      addEventListener("keydown", (event) => {
+        if (event.key === "ArrowRight") game.x += 10;
+        if (event.key === "ArrowLeft") game.x -= 10;
+      });
+      (function frame() {
+        game.frames++;
+        screen.fillStyle = "#111";
+        screen.fillRect(0, 0, 320, 240);
+        screen.fillStyle = "#4ade80";
+        screen.fillRect(game.x, 200, 20, 20);
+        requestAnimationFrame(frame);
+      })();
+    </script>
+  </body>
+</html>
+`;
+
 /** A 1×1 PNG. */
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
@@ -352,6 +378,7 @@ export async function fakeModel(): Promise<FakeModel> {
     const naming = /<request>[\s\S]*call it ([^\n.<]+)/.exec(text);
     if (naming) return say(JSON.stringify({ name: naming[1]!.trim() }));
     if (text.includes("which model")) return say(`Model: ${sent.model}`);
+    if (text.includes("make a dodge game")) return afterTool ? say("Made it: the arrow keys move the green square.") : call("write", { path: "index.html", content: DODGE });
     if (text.includes("look at these")) return say(`You said: ${text} (pictures: ${parts.filter((part) => part.type === "image_url").length})`);
     if (text.includes("edit the notes")) return afterTool ? say("Wrote it.") : call("write", { path: "notes.txt", content: "hi\n" });
     if (text.includes("work slowly") && !afterTool) return call("bash", { command: "sleep 2" });
