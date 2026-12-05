@@ -9,6 +9,15 @@ import { t } from "../i18n.ts";
 import {
   ChatSquare,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  FileCode2,
+  FileDocument,
+  FilePlain,
+  FileStyle,
+  Globe2,
+  Music2,
   Film,
   Folder,
   FolderOpen,
@@ -38,7 +47,8 @@ import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, Med
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
-import { ModelDialog, viewable } from "./model-view.tsx";
+import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
+import { Markdown } from "../markdown.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
@@ -91,7 +101,7 @@ const PANELS: Record<BuiltIn, { icon: IconComponent; label: () => string }> = {
   canvas: { icon: GalleryWide, label: () => t("panels.canvas") },
   playtest: { icon: Running, label: () => t("panels.playtest") },
   assets: { icon: Image, label: () => t("panels.assets") },
-  files: { icon: Folder, label: () => t("panels.files") },
+  files: { icon: Code2, label: () => t("panels.files") },
 };
 /** A plugin's panel is named after the plugin: pixel-sprites is "Pixel sprites". */
 const panelOf = (id: PanelId) =>
@@ -127,6 +137,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [playError, setPlayError] = useState<string>();
   const [assets, setAssets] = useState<Asset[]>();
   const [files, setFiles] = useState<ProjectFile[]>();
+  const [codeFile, setCodeFile] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const chat = useChat(client, project.root);
@@ -313,10 +324,20 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
     assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
-    files: () => <FilesPanel root={project.root} files={files} />,
+    files: () => <CodePanel root={project.root} files={files} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
     chat: <ChatActions state={chat} />,
+    // OhMyGame's code panel opened the file in an editor; a page opens it in a tab of its own.
+    ...(codeFile && files?.some((file) => file.path === codeFile)
+      ? {
+          files: (
+            <IconButton size="sm" label={t("files.openInTab")} onClick={() => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer")}>
+              <ExternalLink size="md" />
+            </IconButton>
+          ),
+        }
+      : {}),
     game: (
       <div className="preview-controls">
         <IconButton size="sm" label={t("game.playtest")} onClick={() => void playtestNow()} disabled={playing}>
@@ -853,67 +874,242 @@ function AssetsPanel({ root, cover, icon, assets, jobs }: { root: string; cover:
 }
 
 interface FolderNode {
+  path: string;
   folders: Map<string, FolderNode>;
   files: ProjectFile[];
 }
 
-function FilesPanel({ root, files }: { root: string; files: ProjectFile[] | undefined }) {
-  const [openFile, dialog] = useOpenFile(root);
+const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const extensionOf = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+const MEDIA: Record<string, "image" | "audio" | "video"> = { png: "image", jpg: "image", jpeg: "image", webp: "image", gif: "image", svg: "image", mp3: "audio", ogg: "audio", wav: "audio", m4a: "audio", mp4: "video", webm: "video", mov: "video" };
+/** What the viewer reads at most; more shows "(truncated)". */
+const TEXT_LIMIT = 512 * 1024;
+
+/** A file's icon from its extension, tinted with the kind of file it is, as OhMyGame's code panel. Whole class names: the
+ * style copy keeps the classes the code names. */
+function fileIcon(name: string): { icon: IconComponent; tone: string } {
+  const extension = extensionOf(name);
+  if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "gd", "cs", "py"].includes(extension)) return { icon: FileCode2, tone: "tone-code" };
+  if (["css", "scss"].includes(extension)) return { icon: FileStyle, tone: "tone-video" };
+  if (["html", "htm"].includes(extension)) return { icon: Globe2, tone: "tone-data" };
+  if (["json", "toml", "yaml", "yml"].includes(extension)) return { icon: FileCode2, tone: "tone-audio" };
+  if (["md", "txt"].includes(extension)) return { icon: FileDocument, tone: "tone-document" };
+  if (MEDIA[extension] === "image") return { icon: Image, tone: "tone-image" };
+  if (MEDIA[extension] === "audio") return { icon: Music2, tone: "tone-audio" };
+  return { icon: FilePlain, tone: "tone-text" };
+}
+
+/**
+ * The project's files, as OhMyGame's code panel: a folding tree with a filter on the left, the picked file on the right
+ * (code with line numbers, Markdown read, media played, models turned). On a phone the file takes the panel, with a way back.
+ */
+function CodePanel({ root, files, selected, onSelect, onRefresh, narrow }: { root: string; files: ProjectFile[] | undefined; selected: string | undefined; onSelect: (path: string | undefined) => void; onRefresh: () => void; narrow: boolean }) {
+  const [filter, setFilter] = useState("");
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
+  useEffect(() => {
+    if (!selected?.includes("/")) return;
+    const parts = selected.split("/").slice(0, -1);
+    setOpen((current) => new Set([...current, ...parts.map((_, index) => parts.slice(0, index + 1).join("/"))]));
+  }, [selected]);
+  const [width, setWidth] = useState(240);
+  const view = useRef<HTMLDivElement>(null);
   const tree = useMemo(() => {
-    const top: FolderNode = { folders: new Map(), files: [] };
+    const top: FolderNode = { path: "", folders: new Map(), files: [] };
     for (const file of files ?? []) {
       let folder = top;
       for (const part of file.path.split("/").slice(0, -1)) {
-        if (!folder.folders.has(part)) folder.folders.set(part, { folders: new Map(), files: [] });
+        if (!folder.folders.has(part)) folder.folders.set(part, { path: folder.path ? `${folder.path}/${part}` : part, folders: new Map(), files: [] });
         folder = folder.folders.get(part)!;
       }
       folder.files.push(file);
     }
     return top;
   }, [files]);
+  const term = filter.trim().toLocaleLowerCase();
+  const rows = useMemo(() => treeRows(tree, term, open), [tree, term, open]);
+  const file = files?.find((each) => each.path === selected);
+  const toggle = (path: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
   if (!files) return null;
   if (!files.length) return <Empty fill title={t("files.none")} />;
+  const showFile = narrow && file;
   return (
-    <ul className="files scroll-on-hover">
-      <FolderRows root={root} folder={tree} depth={0} openFile={openFile} />
-      {dialog}
-    </ul>
+    <div className="code-view" ref={view} style={{ "--file-explorer-width": `${width}px` } as CSSProperties}>
+      <div className="file-explorer" hidden={!!showFile}>
+        <div className="file-explorer-filter">
+          <label className="file-filter">
+            <Search size="sm" aria-hidden="true" />
+            <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={t("files.filter")} aria-label={t("files.filterLabel")} />
+          </label>
+          <IconButton size="sm" label={t("files.refresh")} onClick={onRefresh}>
+            <RefreshCw size="xs" />
+          </IconButton>
+        </div>
+        <div className="file-tree scroll-on-hover" role="tree" aria-label={t("panels.files")}>
+          {rows.map(({ depth, folder, path, name }) => (
+            <div key={path} className="file-tree-row" role="treeitem" aria-expanded={folder ? !!term || open.has(path) : undefined} aria-selected={!folder && path === selected}>
+              <div
+                className={`file-tree-node${!folder && path === selected ? " file-tree-node-selected" : ""}`}
+                style={{ paddingLeft: depth * 12 }}
+                title={path}
+                onClick={() => (folder ? toggle(path) : onSelect(path))}
+              >
+                {folder ? (
+                  <button type="button" tabIndex={-1} className={`file-tree-toggle${term || open.has(path) ? " file-tree-toggle-open" : ""}`} aria-label={name}>
+                    <ChevronRight size="sm" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <span className="file-tree-spacer" />
+                )}
+                {folder ? (
+                  term || open.has(path) ? (
+                    <FolderOpen className="file-tree-folder-icon" size="sm" aria-hidden="true" />
+                  ) : (
+                    <Folder className="file-tree-folder-icon" size="sm" aria-hidden="true" />
+                  )
+                ) : (
+                  (() => {
+                    const { icon: Icon, tone } = fileIcon(name);
+                    return <Icon className={`file-tree-file-icon ${tone}`} size={14} aria-hidden="true" />;
+                  })()
+                )}
+                <span>{name}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      {!narrow && (
+        <div
+          className="file-explorer-resizer"
+          role="separator"
+          aria-label={t("files.resize")}
+          aria-orientation="vertical"
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.preventDefault();
+            const target = event.currentTarget;
+            target.setPointerCapture(event.pointerId);
+            const start = { x: event.clientX, width: target.previousElementSibling!.getBoundingClientRect().width, maximum: Math.min(480, view.current!.clientWidth - 241) };
+            const move = (moved: PointerEvent) => setWidth(Math.round(Math.max(140, Math.min(start.maximum, start.width + moved.clientX - start.x))));
+            const stop = () => {
+              target.removeEventListener("pointermove", move);
+              target.removeEventListener("lostpointercapture", stop);
+            };
+            target.addEventListener("pointermove", move);
+            target.addEventListener("lostpointercapture", stop);
+          }}
+        />
+      )}
+      <div className="file-content" aria-label={file?.path} hidden={narrow && !file}>
+        {file ? (
+          <>
+            {narrow && (
+              <div className="file-content-header">
+                <button type="button" className="file-content-back" onClick={() => onSelect(undefined)} aria-label={t("files.back")}>
+                  <ChevronLeft size="sm" aria-hidden="true" />
+                </button>
+                <span className="file-content-path">{file.path}</span>
+              </div>
+            )}
+            <FileView key={file.path} root={root} file={file} onOpen={(path) => onSelect(path)} />
+          </>
+        ) : (
+          <Empty fill icon={<FolderOpen size="md" />} title={t("files.pick")} />
+        )}
+      </div>
+    </div>
   );
 }
 
-function FolderRows({ root, folder, depth, openFile }: { root: string; folder: FolderNode; depth: number; openFile: (path: string) => void }) {
-  const indent = { paddingLeft: depth * 14 + 8 };
+/** The tree as the rows on screen: open folders' insides, or while filtering what matches and the folders it is in. */
+function treeRows(top: FolderNode, term: string, open: Set<string>): { depth: number; folder: boolean; path: string; name: string }[] {
+  const rows: { depth: number; folder: boolean; path: string; name: string }[] = [];
+  const matches = (name: string) => name.toLocaleLowerCase().includes(term);
+  const walk = (folder: FolderNode, depth: number, inMatch: boolean): boolean => {
+    let any = false;
+    for (const [name, inner] of [...folder.folders].sort(([left], [right]) => left.localeCompare(right))) {
+      const at = rows.length;
+      rows.push({ depth, folder: true, path: inner.path, name });
+      const self = !term || inMatch || matches(name);
+      const inside = term ? walk(inner, depth + 1, self) : open.has(inner.path) && walk(inner, depth + 1, true);
+      if (term && !self && !inside) rows.splice(at);
+      else any = true;
+    }
+    for (const file of [...folder.files].sort((left, right) => left.path.localeCompare(right.path))) {
+      const name = nameOf(file.path);
+      if (term && !inMatch && !matches(name)) continue;
+      rows.push({ depth, folder: false, path: file.path, name });
+      any = true;
+    }
+    return any;
+  };
+  walk(top, 0, false);
+  return rows;
+}
+
+/** One file as OhMyGame's code panel shows it. */
+function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onOpen: (path: string) => void }) {
+  const url = fileUrl(root, file.path);
+  const media = MEDIA[extensionOf(file.path)];
+  const [text, setText] = useState<{ content: string; truncated: boolean; binary: boolean } | "failed">();
+  useEffect(() => {
+    if (media || viewable(file.path)) return;
+    let current = true;
+    void fetch(url, { headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` } })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(String(response.status));
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const binary = bytes.subarray(0, 8000).includes(0);
+        const content = new TextDecoder().decode(bytes.subarray(0, TEXT_LIMIT));
+        if (current) setText({ content, truncated: file.size > TEXT_LIMIT, binary });
+      })
+      .catch(() => current && setText("failed"));
+    return () => {
+      current = false;
+    };
+  }, [url, media, file.path, file.size]);
+  if (media)
+    return (
+      <div className="workspace-media-preview">
+        {media === "image" ? <img src={url} alt={nameOf(file.path)} /> : media === "audio" ? <audio src={url} controls /> : <video src={url} controls />}
+      </div>
+    );
+  if (viewable(file.path))
+    return (
+      <div className="workspace-media-preview">
+        <ModelView url={url} label={nameOf(file.path)} />
+      </div>
+    );
+  if (!text) return <Empty fill icon={<Spinner size="md" />} title={t("files.loading")} />;
+  if (text === "failed") return <Empty fill tone="error" title={t("files.failed")} />;
+  if (text.binary) return <Empty fill title={t("files.binary")} />;
+  const note = text.truncated ? <p className="file-content-note">{t("files.truncated")}</p> : null;
+  if (extensionOf(file.path) === "md") {
+    const folder = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/") + 1) : "";
+    return (
+      <div className="file-content-markdown scroll-on-hover">
+        <Markdown text={text.content} root={root} onFile={(path) => onOpen(`${folder}${path}`)} />
+        {note}
+      </div>
+    );
+  }
+  // A file's final newline would show as an empty, numbered line.
+  const content = text.content.endsWith("\n") ? text.content.slice(0, -1) : text.content;
   return (
     <>
-      {[...folder.folders].map(([name, inner]) => (
-        <li key={name}>
-          <div className="files-row is-folder" style={indent}>
-            {name}/
-          </div>
-          <ul>
-            <FolderRows root={root} folder={inner} depth={depth + 1} openFile={openFile} />
-          </ul>
-        </li>
-      ))}
-      {folder.files.map((file) => (
-        <li key={file.path}>
-          <a
-            href={fileUrl(root, file.path)}
-            target="_blank"
-            rel="noreferrer"
-            className="files-row"
-            style={indent}
-            onClick={(event) => {
-              if (!viewable(file.path)) return;
-              event.preventDefault();
-              openFile(file.path);
-            }}
-          >
-            <span>{file.path.slice(file.path.lastIndexOf("/") + 1)}</span>
-            <small>{size(file.size)}</small>
-          </a>
-        </li>
-      ))}
+      <pre className="workspace-code workspace-code-plain">
+        <span className="workspace-code-gutter" aria-hidden="true">
+          {Array.from({ length: content.split("\n").length }, (_, index) => index + 1).join("\n")}
+        </span>
+        <code>{content}</code>
+      </pre>
+      {note}
     </>
   );
 }

@@ -670,6 +670,17 @@ try {
   await page.waitForSelector(".project-rail img[src*='crate.png']", { state: "detached" });
   step("Assets: Set as icon puts the picture in the project rail; Remove icon takes it out");
 
+  await page.click("[aria-label='Add panel']");
+  await page.click("[role=menuitem]:has-text('Code')");
+  await page.fill(".file-filter input", "jump");
+  await page.waitForSelector(".file-tree-node:has-text('jump.wav')");
+  if (await page.locator(".file-tree-node:has-text('index.html')").count()) throw new Error("The filter keeps files that don't match");
+  await page.fill(".file-filter input", "");
+  await page.click(".file-tree-node:has-text('index.html')");
+  await page.waitForSelector(".workspace-code code:has-text('<title>')");
+  await page.screenshot({ path: path.join(out, "code.png") });
+  step("Code: the tree filters by name; a picked file shows with line numbers");
+
   // A plugin with a panel: it calls its own entry through the page, and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
