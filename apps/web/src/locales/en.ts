@@ -474,6 +474,8 @@ export default {
     tryAgain: "Try again",
     openInBrowser: "Open in browser",
     more: "More game actions",
+    emptyTitle: "Preview will appear here",
+    emptyDescription: "Describe your game in the chat to create a playable build.",
   },
   gameTuning: {
     title: "Tune the game",

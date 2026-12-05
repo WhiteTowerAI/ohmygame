@@ -475,6 +475,8 @@ const zhCN: typeof en = {
     tryAgain: "重试",
     openInBrowser: "在浏览器中打开",
     more: "更多游戏操作",
+    emptyTitle: "预览会显示在这里",
+    emptyDescription: "在对话里描述你的游戏，就能生成可试玩的版本。",
   },
   gameTuning: {
     title: "调手感",

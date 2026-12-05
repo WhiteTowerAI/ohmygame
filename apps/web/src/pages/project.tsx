@@ -120,6 +120,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // A phone has no room for the rail: hidden until the title bar's button shows it.
   const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "1" || matchMedia("(max-width: 720px)").matches);
   const [preview, setPreview] = useState<string>();
+  // The project has no game page yet (an assets project, a game not made yet).
+  const [noPage, setNoPage] = useState(false);
   const [playtest, setPlaytest] = useState<Playtest | null>();
   const [playing, setPlaying] = useState(false);
   const [playError, setPlayError] = useState<string>();
@@ -165,8 +167,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     () =>
       client.run("preview", {}).then(
         (result) => {
-          const { url, lanUrl, built } = result.data as { url: string; lanUrl?: string; built?: true };
+          const { url, lanUrl, built, page } = result.data as { url: string; lanUrl?: string; built?: true; page?: boolean };
           setTunable(!built);
+          setNoPage(page === false);
           // A paired phone can't reach this computer's 127.0.0.1.
           setPreview(isLocal() ? url : (lanUrl ?? url));
           setPreviewError(undefined);
@@ -288,7 +291,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const views: Record<BuiltIn, () => ReactNode> = {
     chat: () => <ChatPane state={chat} placeholder={kind && kindPlaceholder(kind)} start={kind && kindStart(kind)} onOpenFile={openFile} />,
     game: () => (
-      <GamePanel title={project.name} preview={preview} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
+      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
         {tuning && tunable && (
           <TuningPanel
             client={client}
@@ -327,10 +330,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           placement="bottom-end"
           items={[
             ...(tunable ? [{ label: t("gameTuning.title"), icon: <SlidersHorizontal size="md" />, checked: tuning, onSelect: () => setTuning((open) => !open) }] : []),
-            ...(preview ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+            ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
           ]}
           trigger={(props) => (
-            <IconButton {...props} size="sm" label={t("game.more")} disabled={!tunable && !preview}>
+            <IconButton {...props} size="sm" label={t("game.more")} disabled={!tunable && (!preview || noPage)}>
               <MoreHorizontal size="md" />
             </IconButton>
           )}
@@ -415,7 +418,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 {failed}
               </span>
             )}
-            {preview && (
+            {preview && !noPage && (
               <span className="project-top-play">
                 <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
                   <Play size="md" />
@@ -623,7 +626,16 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
 }
 
 /** OhMyGame's game panel: the preview filling the panel. */
-function GamePanel({ title, preview, reloads, error, onRetry, children }: { title: string; preview?: string; reloads: number; error?: string; onRetry: () => void; children?: ReactNode }) {
+function GamePanel({ title, preview, empty, reloads, error, onRetry, children }: { title: string; preview?: string; empty: boolean; reloads: number; error?: string; onRetry: () => void; children?: ReactNode }) {
+  // As OhMyGame's empty preview: where the game will be, and how to get one.
+  if (empty && !error)
+    return (
+      <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
+        <div className="coding-workspace-preview-panel">
+          <Empty fill title={t("game.emptyTitle")} description={t("game.emptyDescription")} />
+        </div>
+      </section>
+    );
   if (error)
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>

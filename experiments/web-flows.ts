@@ -100,6 +100,14 @@ try {
   if (await page.locator(".projects-drop-overlay").count()) throw new Error("The drop overlay stayed");
   await page.keyboard.press("Escape");
   step("Projects: ZIP or folder opens the dialog, and a ZIP dropped on the page opens it with that ZIP");
+  // A project without a game page: the Game tab says where the game will be, not the server's Not found.
+  omg(["new", "sketches", "--kind", "assets"]);
+  await page.goto(new URL("/p/sketches", page.url()).href);
+  await page.getByRole("tab", { name: "Game", exact: true }).click();
+  await page.locator(".dock-area-center :text('Preview will appear here')").waitFor();
+  await page.screenshot({ path: path.join(out, "no-game.png") });
+  step("A project without a game page: the Game tab shows where the game will be");
+  await page.goto(new URL("/projects", page.url()).href);
   await page.click(".sidebar a[href='/']");
   await page.click(".new-game-card:has-text('Web Game')");
   await page.waitForURL(/\/p\/my-game$/);

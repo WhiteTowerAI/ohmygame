@@ -4,6 +4,7 @@
 import { existsSync, type FSWatcher, watch } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import path from "node:path";
 import { Type } from "typebox";
 import type { PreviewChangedEvent, PreviewTuningEvent, TuningScalar } from "@omg/protocol";
 import { defineEntry } from "../entry.ts";
@@ -244,7 +245,9 @@ export function previewModule(): EngineModule {
           }
           const build = await ensurePlayable(home, catalog, root, context);
           const preview = await previews.open(root, build?.folder);
-          return { text: preview.url, data: preview };
+          // No page to open yet (an assets project, a game not made yet): a page says so instead of showing Not found.
+          const page = existsSync(path.join(build?.folder ?? root, "index.html"));
+          return { text: page ? preview.url : `${preview.url} (there is no index.html yet)`, data: { ...preview, page } };
         },
       }),
     );

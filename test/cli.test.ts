@@ -320,7 +320,10 @@ describe("with the engine", () => {
     expect(omg("new", "sketches", "--kind", "assets")).toMatchObject({ code: 0, stdout: "Made sketches, assets made on the canvas, without a game: AGENTS.md, CLAUDE.md, ohmygame.json." });
     expect(readFileSync(path.join(home, "sketches/AGENTS.md"), "utf8")).toContain("This project is for assets, not a game");
     expect(readFileSync(path.join(home, "sketches/CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
+    // Without a game page the preview says so, for the Game tab to show an empty state rather than Not found.
+    expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false });
     expect(omg("new", "web-start", "--kind", "web").stdout).toContain("from the Canvas 2D template");
+    expect(JSON.parse(run({ home, cwd: path.join(home, "web-start") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: true });
     expect(omg("new", "both", "--kind", "general", "--template", "phaser")).toMatchObject({ code: 2, stderr: expect.stringContaining("only one") });
   });
 
