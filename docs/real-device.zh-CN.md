@@ -1,6 +1,8 @@
 # 真机验证清单（交给维护者）
 
-三份：[M4 手机和账号](#m4手机和账号)、[M5 干净电脑上安装](#m5干净电脑上安装)、[M6 对话和画布](#m6对话和画布)。
+四份：[M4 手机和账号](#m4手机和账号)、[M5 干净电脑上安装](#m5干净电脑上安装)、[M6 对话和画布](#m6对话和画布)、[M7 自己用 Next 做一个游戏](#m7自己用-next-做一个游戏)。界面里的名字照中文界面写。
+
+2026-12-05 和维护者走过一轮（M24 任务 18 标上）：每份下面写了哪些通过、哪些留到下次。
 
 ## M4：手机和账号
 
@@ -41,6 +43,8 @@ cd "$(mktemp -d)" && omg new real-test && cd real-test
 | 7 | `omg logout`，再 `omg login 你的邮箱`，收到邮件后 `omg login 你的邮箱 --code <码>` | 两步都成功 |
 | 8 | 手机上点右上角头像 | 同一个账号（手机用电脑的登录） |
 
+2026-12-05：5、6、7 通过；1–4、8 手机和电脑不在同一个 Wi-Fi，留到下次。
+
 ### 分享（即上架）
 
 分享和旧版的「发布」一样，会把游戏放进社区（M24 任务 13）。测试游戏在社区里只留到收尾的 `omg unshare`，做完这一节马上收尾。
@@ -49,9 +53,11 @@ cd "$(mktemp -d)" && omg new real-test && cd real-test
 | --- | --- | --- |
 | 9 | `omg share` | 预览：以你的名字放进社区、两个文件（`game.js`、`index.html`），不上传 |
 | 10 | `omg share --yes` | 链接只打一遍；手机打开能玩，按住屏幕能动 |
-| 11 | 网页项目页点「发布」 | 二维码和同一个链接；手机扫码打开 |
-| 12 | 改一下 `game.js`（比如颜色），手机上点「发布更新」 | 刷新链接看到改动 |
+| 11 | 网页项目页点「发布」 | 发布对话框里是游戏链接和二维码，链接和上一步一样；手机扫码打开 |
+| 12 | 改一下 `game.js`（比如颜色），手机上点「发布」→「发布更新」，在表单里再点「发布更新」 | 刷新链接看到改动 |
 | 13 | 社区页（Next 侧边栏「社区」或网站） | real-test 在里面 |
+
+2026-12-05：9–13 通过（那时「发布」还是一张小卡片，M24 任务 22 换成了旧版的发布对话框）。
 
 ### 收尾
 
@@ -122,15 +128,14 @@ rm -rf ~/Desktop/test-game ~/.ohmygame-next
 
 M6 任务 10：真手机上和 Agent 对话，真电脑上用画布。Claude 用假 Agent、假旧版守护进程在真浏览器里点过一遍（`experiments/web-flows.ts`），也在临时目录里跑过真 Claude Code、真 Codex（`experiments/H9/compare.ts`）和真旧版画布（`experiments/canvas-smoke.ts`）；这里看真手机上的输入、滚动、确认，和真鼠标拖画布的手感。大约 20 分钟。
 
-需要：本机装好并登录了 Claude Code 或 Codex（用你自己的；对话花的是它们的额度）；一份 OhMyGame 的仓库，装好依赖，给画布生成用。
+需要：本机装好并登录了 Claude Code 或 Codex（用你自己的；对话花的是它们的额度）。画布生图要一家图片服务商：装了 Codex 就能用 Codex Image（走 Codex 的订阅），或者在「插件」里装 fal、OpenAI 填上 key。不再需要旧版的仓库（M8 起生成不经旧版）。
 
 ### 准备
 
 ```sh
 cd ~/Git/ohmygame-next && bun install && bun run build:web && bun run build:cli
 alias omg="$PWD/crates/omg/target/release/omg"
-export OMG_HOME="$(mktemp -d)/home"     # 旧版守护进程的数据也在这里面，不碰旧版应用的数据
-omg config set legacy.root ~/Git/ohmygame
+export OMG_HOME="$(mktemp -d)/home"
 cd "$(mktemp -d)" && omg new chat-test && cd chat-test
 ```
 
@@ -140,19 +145,21 @@ cd "$(mktemp -d)" && omg new chat-test && cd chat-test
 
 | # | 做什么 | 应该看到 |
 | --- | --- | --- |
-| 1 | 往下滚到「Chat」，点输入框 | 页面不放大；键盘弹出时输入框还看得见 |
-| 2 | 发「把方块改成红色，跑起来看看」 | 文字一段段出来；工具调用折成一行「N steps · …」，点开能看每一步；做完游戏上方的预览是红色 |
-| 3 | 发「给游戏生成一张星空背景图」 | 出一张确认卡片（花钱的），有「No」「Always」「Yes」；点「Yes」后卡片缩成一行灰字，过一会图出现在「Assets」里 |
+| 1 | 点「对话」标签，点输入框 | 页面不放大；键盘弹出时输入框还看得见 |
+| 2 | 发「把方块改成红色，跑起来看看」 | 文字一段段出来；工具调用折成一行「N 步 · …」，点开能看每一步；做完游戏上方的预览是红色 |
+| 3 | 发「给游戏生成一张星空背景图」 | 出一张确认卡片（花钱的），有「拒绝」「始终允许」「允许」；点「允许」后卡片缩成一行灰字，过一会图出现在「素材」里 |
 | 4 | 发一条长任务，做到一半点发送键（这时是方块） | 停下来，写「Stopped.」 |
 | 5 | 电脑上 `omg chat send "现在几点"`（同一个对话） | 手机上这条消息和回复实时出现 |
 | 6 | 锁屏一分钟再打开 | 对话还在，没有重复或缺字 |
-| 7 | 栏顶点对话标题，切到别的对话再切回 | 两个对话都在，内容对 |
+| 7 | 点对话上方的标题，切到别的对话再切回 | 两个对话都在，内容对 |
 
-想试另一个 Agent：「New chat」时选 Codex（或 Claude Code），把第 2、3 步再做一遍。
+想试另一个 Agent：新对话时选 Codex（或 Claude Code），把第 2、3 步再做一遍。
+
+2026-12-05（Codex）：2–5、7 通过；1、6 手机那一轮再做。
 
 ### 电脑上编辑画布
 
-电脑浏览器 `omg open`，进 chat-test，左栏上方切到「Canvas」。
+电脑浏览器 `omg open`，进 chat-test，点右边面板的「画布」标签。
 
 | # | 做什么 | 应该看到 |
 | --- | --- | --- |
@@ -160,9 +167,11 @@ cd "$(mktemp -d)" && omg new chat-test && cd chat-test
 | 9 | 拖动节点、滚轮缩放、点「Fit」 | 跟手，不跳；松手后位置留着（刷新页面还在原处） |
 | 10 | 「+ Text」写一句话，从文字节点右边的点拖到图片节点左边的点 | 出现一条连线；刷新还在 |
 | 11 | 选中文字节点按 Delete | 节点和它的连线一起没了 |
-| 12 | 在右栏对话里说「在画布上加一个敌人的图片节点并生成」 | 先问花钱的确认；节点自己出现在画布上，然后出图，不用刷新 |
+| 12 | 在左边的对话里说「在画布上加一个敌人的图片节点并生成」 | 先问花钱的确认；节点自己出现在画布上，然后出图，不用刷新 |
 | 13 | 系统设置里切换浅色和深色 | 节点、连线、点状背景在两种模式下都看得清 |
-| 14 | 手机上打开同一个项目的「Canvas」 | 能看、能缩放、能点「Run」；拖不动、连不了线 |
+| 14 | 手机上打开同一个项目的「画布」标签 | 能看、能缩放、能点「Run」；拖不动、连不了线 |
+
+2026-12-05：8–13 通过（Agent 生成的星空图也作为节点出现在画布上）；14 手机那一轮再做。之后画布照旧版重做了（M24 任务 7、21），8–11 的按钮名以现在的画布为准。
 
 ### 收尾
 
@@ -189,7 +198,6 @@ M7 任务 11：用 Next 做一个你真想做的游戏，记下卡住、绕路�
 ```sh
 cd ~/Git/ohmygame-next && bun install && bun run build:web && bun run build:cli
 alias omg="$PWD/crates/omg/target/release/omg"    # 数据在默认的 ~/.ohmygame-next
-omg config set legacy.root ~/Git/ohmygame
 omg import                                         # 先看会搬什么：复制到 ~/Games，自己文件夹里的原地登记
 omg import --yes
 omg plugin add ~/Git/ohmygame-next/plugins/pixel-sprites --yes
@@ -204,7 +212,7 @@ omg open
 | 2 | 新建一个项目，在对话里让 Agent 做你想做的游戏 | 花钱的生成先问你；做完它自己试玩过 |
 | 3 | 「+」→「Pixel sprites」，搜几个词，点一个 | 第一次要等下载；精灵加进 `assets/sprites/`，Agent 能直接用 |
 | 4 | 画布上加图片节点、选模型和比例、运行、切版本、⌘Z | 和旧应用的画布用起来差不多 |
-| 5 | 「Share」 | 得到能玩的链接 |
+| 5 | 「发布」 | 得到能玩的链接；游戏在社区里，不想留就 `omg unshare --yes` |
 | 6 | 有 ElevenLabs 的 key 的话：`omg plugin add ~/Git/ohmygame-next/plugins/elevenlabs --yes`，`omg plugin config elevenlabs apiKey <key>`，`omg elevenlabs voices`，在项目里 `omg elevenlabs sound "coin pickup"` | 列出声音；音效存进项目（会花 ElevenLabs 的额度） |
 | 7 | 装了 Tiled 的话：`omg plugin add ~/Git/ohmygame-next/plugins/tiled --yes`，`omg new level --template tiled/phaser`，`omg tiled open maps/level.tmj`，改几格存上，`omg play`；再在 Tiled 里另存一份 `maps/cave.tmx`，`omg tiled export maps/cave.tmx` | `omg tiled status` 说出版本；游戏里是改过的地图；导出写出 `maps/cave.json` 并说「ready for Phaser」（Claude 没能跑真 Tiled：下载的程序不让起） |
 | 8 | 手机上打开设置页，找到「这台电脑」 | 每项一行，缺的带修法；手机上看得全（M12） |
@@ -219,6 +227,8 @@ omg open
 | 17 | 新建一个项目，在对话里说「做成两人联网的井字棋，两台电脑各一个人玩」 | Agent 用 `omg multiplayer setup`（不自己写服务器），用 `omg play --players 2` 自己试玩过（M23） |
 | 18 | 项目页的游戏里开一个房间；另一个浏览器（无痕窗口，或这台电脑上另一个浏览器）打开同一个预览地址，用邀请码加入，下完一局 | 两边都看到对方的棋，轮到谁一样，结果一样；手机经局域网打开时房间连不上是已知的（SDK 只认本机地址） |
 | 19 | 「发布」：卡片里有「多人房间（最多 2 人）随游戏一起上线」；发布后在两台手机上用链接各开一次，一台开房间、一台用邀请码加入，下完一局，然后 `omg unshare --yes` | 发布成功（没有「game service」相关的错）；两台手机在同一个房间里玩完（M23）；游戏从社区里没了 |
+
+2026-12-05：1–3 通过（`omg import` 复制了 19 个项目，1 个原地登记，3 个插件草稿没搬；3 个 TapTap Maker 项目 Next 还不能预览，见计划 M24 任务 16）。之后维护者定只留要人来做的：19（真云端、两台设备的多人发布）和手上有 key、有程序的 6、7、13–16；其余交给长期使用。
 
 ### 记下来
 
