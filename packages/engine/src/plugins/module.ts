@@ -8,8 +8,10 @@ import { existsSync } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { CallResult, Risk } from "@omg/protocol";
 import { Type } from "typebox";
-import { defineEntry, type Entry } from "../entry.ts";
+import { Default } from "typebox/value";
+import { type CallContext, defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { Check, EngineModule } from "../module.ts";
 import { findProject, projectRoot } from "../project/paths.ts";
@@ -57,7 +59,7 @@ interface Loaded {
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
 
 export function pluginsModule(): EngineModule {
-  return ({ home, catalog, log, loading, check }) => {
+  return ({ home, catalog, log, loading, check, ask }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -186,6 +188,45 @@ export function pluginsModule(): EngineModule {
       }
     };
 
+    /**
+     * `host.call` from a plugin's entry: its own entries and those its manifest "uses" lists, nothing else. What only
+     * reads runs; what writes only in the project the plugin's entry runs in. Anything that does more than the
+     * plugin's own entry said it would (spends from an entry that said it reads or writes, publishes, or asks first
+     * as installing does) waits for the person in the chat the call came from, and outside a chat is refused.
+     */
+    const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined): Promise<CallResult> => {
+      const own = wanted.startsWith(`${entryPrefix(name)}_`);
+      if (!own && !manifest.uses?.includes(wanted)) throw new Error(`host.call: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
+      const entry = catalog.get(wanted);
+      if (!entry) throw new Error(`host.call: there is no entry ${wanted}${own ? "" : " in this engine"}`);
+      const { risk, scope, command } = entry.descriptor;
+      if (risk === "write" && scope !== "project") throw new Error(`host.call: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
+      if (scope === "project" && !project) throw new Error(`host.call: ${wanted} works on a project, and this call isn't in one`);
+      const input = Default(entry.schema, given ?? {});
+      catalog.validate(entry, input);
+      const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress };
+      const preview = entry.preview ? await entry.preview(input, inner) : undefined;
+      const beyond = risk === "public" || (risk === "paid" && caller !== "paid");
+      if (preview || beyond) {
+        const shown = `omg ${command.join(" ")}`;
+        if (!context.chat) throw new EngineError("invalid_input", `${name} wanted to run ${shown}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
+        const cost = entry.cost ? await entry.cost(input, inner).catch(() => undefined) : undefined;
+        const verb = risk === "public" ? "Make public" : risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
+        const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
+        context.progress("Waiting for the person to answer in the chat");
+        const yes = await ask({ chat: context.chat, cwd: inner.cwd, entry: entry.descriptor, title: `${verb}: ${shown} (for ${manifest.displayName ?? name})`, ...(detail ? { detail } : {}), signal: context.signal });
+        if (!yes) throw new EngineError("failed", `The person said no to ${shown} in the chat.`);
+      }
+      return entry.run(input, inner);
+    };
+
+    /** The entries a plugin calls, with their commands where this engine has them. */
+    const usesOf = (manifest: Manifest | undefined) =>
+      (manifest?.uses ?? []).map((wanted) => {
+        const entry = catalog.get(wanted)?.descriptor;
+        return { name: wanted, ...(entry ? { command: entry.command.join(" "), risk: entry.risk } : {}) };
+      });
+
     const toEntries = (name: string, manifest: Manifest, runner: PluginProcess, specs: unknown[]): { entries: Entry[]; problems: string[] } => {
       const entries: Entry[] = [];
       const problems: string[] = [];
@@ -239,6 +280,11 @@ export function pluginsModule(): EngineModule {
                   const executable = at ?? found[0]!;
                   // In the project, or (outside one: `godot --version`) the temp folder.
                   return runProgram(executable, request, project ?? os.tmpdir(), signal, (line) => context.progress(line));
+                },
+                call: async (wanted, given) => {
+                  const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project);
+                  saved.push(...(result.files ?? []));
+                  return result;
                 },
                 which: async (program, all) => {
                   const known = manifest.programs[program];
@@ -345,6 +391,7 @@ export function pluginsModule(): EngineModule {
         // A bundled plugin's source is its name; a folder's is a path, a release's owner/repo.
         `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with Next" : ` from ${source}`}: ${manifest.description}`,
         `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${about}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
+        ...(manifest.uses?.length ? [`Calls: ${usesOf(manifest).map((each) => (each.command ? `omg ${each.command}` : `${each.name} (not in this engine)`)).join(", ")}`] : []),
         ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${about})`).join("; ")}, in the project's folder`] : []),
         manifest.entries ? "Its code runs on this computer, uses the internet and can read only its own folder. Install plugins you trust." : "It has no code.",
       ].join("\n");
@@ -358,7 +405,7 @@ export function pluginsModule(): EngineModule {
       /** Set when there's a newer version to put in place. */
       staged?: Staged;
       /** New keys, keys sent to more hosts than before (key → the new hosts), and new programs. */
-      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[] };
+      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[]; uses: string[] };
       /** Why there's nothing to do, when there isn't. */
       note: string;
     }
@@ -379,7 +426,7 @@ export function pluginsModule(): EngineModule {
         for (const [name, installed] of Object.entries(state.plugins)) {
           if (only ? name !== only : installed.source !== name) continue;
           const source = updateSource(name, installed);
-          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [] } };
+          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [], uses: [] } };
           if (!source) {
             plans.push({ ...unchanged, note: `${name} came from ${installed.source}: add that folder again to update it (omg plugin add ${JSON.stringify(installed.source)}).` });
             continue;
@@ -413,6 +460,7 @@ export function pluginsModule(): EngineModule {
                   .filter(([, added]) => added.length),
               ),
               programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
+              uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
             },
             note: "",
           });
@@ -426,13 +474,14 @@ export function pluginsModule(): EngineModule {
 
     const describeUpdate = (plan: UpdatePlan) => {
       if (!plan.staged) return plan.note;
-      const { secrets, keyHosts, programs } = plan.changes;
+      const { secrets, keyHosts, programs, uses } = plan.changes;
       const keys = plan.staged.manifest.secrets;
       return [
         `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with Next" : ` from ${plan.source}`}: ${plan.staged.manifest.description}`,
         ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${keys[key]!.about}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
         ...Object.entries(keyHosts).map(([key, hosts]) => `${key} is now also sent to ${hosts.join(", ")}`),
         ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
+        ...(uses.length ? [`Now calls: ${uses.map((wanted) => { const entry = catalog.get(wanted)?.descriptor; return entry ? `omg ${entry.command.join(" ")}` : wanted; }).join(", ")}`] : []),
         "Its keys and settings stay.",
       ].join("\n");
     };
@@ -492,6 +541,7 @@ export function pluginsModule(): EngineModule {
                 programs: Object.keys(manifest.programs),
                 secrets: Object.keys(manifest.secrets),
                 ...keyFacts(manifest),
+                uses: usesOf(manifest),
                 code: Boolean(manifest.entries),
                 ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                 ...(templates.length ? { templates } : {}),
@@ -602,6 +652,7 @@ export function pluginsModule(): EngineModule {
               skills: skillsOf(path.join(folder, name), current?.manifest.skills),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
               ...keyFacts(current?.manifest),
+              uses: usesOf(current?.manifest),
               problems: current?.problems ?? ["Not loaded"],
             };
           });
@@ -616,6 +667,7 @@ export function pluginsModule(): EngineModule {
                   version: manifest.version,
                   description: manifest.description,
                   ...keyFacts(manifest),
+                  uses: usesOf(manifest),
                   programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(about)) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   skills: skillsOf(folder, manifest.skills),
@@ -651,7 +703,7 @@ export function pluginsModule(): EngineModule {
         name: "plugin_ui",
         command: ["plugin", "ui"],
         summary: "The HTML of one of a plugin's pages, for the web UI to show",
-        description: "Its first page when --page is left out. The web UI shows a page in a sandboxed frame that can call only the plugin's own entries.",
+        description: "Its first page when --page is left out. The web UI shows a page in a sandboxed frame that can call the plugin's own entries and those its manifest uses, as host.call can.",
         risk: "read",
         scope: "global",
         positional: ["plugin"],
@@ -662,7 +714,7 @@ export function pluginsModule(): EngineModule {
           const page = input.page === undefined ? pages[0] : pages.find((each) => each.id === input.page);
           if (!page) throw new EngineError("not_found", input.page === undefined || !pages.length ? `${input.plugin} has no pages` : `${input.plugin} has no page ${input.page}; it has ${pages.map((each) => each.id).join(", ")}`, { next: "omg plugin list" });
           const html = await readFile(path.join(folder, input.plugin, page.file), "utf8");
-          return { text: `${input.plugin}'s ${page.id} page (${page.place}), ${html.length} characters of HTML`, data: { html, entries: current!.entries, page: page.id, place: page.place } };
+          return { text: `${input.plugin}'s ${page.id} page (${page.place}), ${html.length} characters of HTML`, data: { html, entries: current!.entries, uses: current!.manifest.uses ?? [], page: page.id, place: page.place } };
         },
       }),
       defineEntry({

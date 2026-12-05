@@ -11,7 +11,7 @@ import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ChevronLeft, CirclePlus, Globe2, MoreHorizontal, RefreshCw, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { ChevronLeft, CirclePlus, Code, Globe2, MoreHorizontal, RefreshCw, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, Tabs, useConfirm, useModal } from "../ui/index.ts";
@@ -43,6 +43,7 @@ interface Installed {
   keyNotes: Record<string, string>;
   /** Where each key is sent, and nowhere else. */
   keyHosts: Record<string, string[]>;
+  uses?: Used[];
   problems: string[];
   /** A newer version that comes with this Next. */
   update?: string;
@@ -57,7 +58,17 @@ interface Update {
   /** Keys it had, sent to more hosts: key → the new ones. */
   keyHosts: Record<string, string[]>;
   programs: string[];
+  uses: string[];
 }
+
+/** An entry a plugin calls: its command, when this engine has it. */
+interface Used {
+  name: string;
+  command?: string;
+}
+
+/** What a plugin's AsksList shows for the entries it calls. */
+const usedCommands = (uses: Used[] | undefined) => (uses ?? []).map((each) => (each.command ? `omg ${each.command}` : each.name));
 
 /** A plugin that comes with Next and isn't installed. */
 interface Available {
@@ -69,6 +80,7 @@ interface Available {
   categories?: string[];
   keyNotes: Record<string, string>;
   keyHosts: Record<string, string[]>;
+  uses?: Used[];
   programs: { name: string; about: string; found: boolean }[];
   templates?: { name: string; title: string }[];
   ui?: boolean;
@@ -84,6 +96,7 @@ interface Preview {
   programs?: string[];
   keyNotes: Record<string, string>;
   keyHosts: Record<string, string[]>;
+  uses?: Used[];
   code: boolean;
   templates?: { name: string; title: string }[];
 }
@@ -423,10 +436,11 @@ const keyNote = (plugin: { keyNotes: Record<string, string>; keyHosts?: Record<s
   [plugin.keyNotes[key], plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
 
 /** What a plugin asks for, as OhMyGame's PluginCapabilityList: its own code first (which can use the internet), then programs. */
-function AsksList({ code, programs }: { code: boolean; programs: string[] }) {
+function AsksList({ code, programs, uses }: { code: boolean; programs: string[]; uses: string[] }) {
   const rows = [
     ...(code ? [{ key: "native", icon: <TriangleAlert size={15} />, label: t("plugins.capNative") }] : []),
     ...(programs.length ? [{ key: "processes", icon: <Terminal size={15} />, label: t("plugins.capProcesses"), items: programs }] : []),
+    ...(uses.length ? [{ key: "uses", icon: <Code size={15} />, label: t("plugins.capUses"), items: uses }] : []),
     ...(code ? [{ key: "network", icon: <Globe2 size={15} />, label: t("plugins.capNetwork") }] : []),
   ];
   if (!rows.length) return null;
@@ -516,6 +530,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
           ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
           ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
+          ...(changes.uses.length ? [t("plugins.updateUses", { entries: changes.uses.join(", ") })] : []),
           t("plugins.updateKeeps"),
         ];
         const description = lines.map((line) => <span key={line} className="plugin-update-line">{line}</span>);
@@ -582,7 +597,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
             <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} />
-            <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} />
+            <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} />
           </div>
           {keys.length ? (
             <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
@@ -644,7 +659,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
         <div className="plugin-layout">
           <div className="plugin-main">
             <AddsList entries={[]} templates={plugin.templates} ui={plugin.ui} />
-            <AsksList code programs={plugin.programs.map((program) => program.name)} />
+            <AsksList code programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
                 <h2>{t("plugins.keys")}</h2>
@@ -815,6 +830,12 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
               <>
                 <dt>{t("plugins.runs")}</dt>
                 <dd>{preview.programs.join(", ")}</dd>
+              </>
+            ) : null}
+            {preview.uses?.length ? (
+              <>
+                <dt>{t("plugins.calls")}</dt>
+                <dd>{usedCommands(preview.uses).join(", ")}</dd>
               </>
             ) : null}
             <dt>{t("plugins.keys")}</dt>

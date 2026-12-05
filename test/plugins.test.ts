@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
-import { pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
+import { defineEntry, type EngineModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let source: string;
@@ -284,14 +285,14 @@ describe("updating", () => {
     // Up to date: nothing to say yes to.
     expect((await client().run("plugin_update", {})).text).toBe("demo 0.1.0 is the newest that comes with this Next.");
 
-    // A newer Next brings demo 0.2.0, which sends its key to one more host and has one more key.
-    writePlugin(path.join(shipped, "demo"), { ...manifest, version: "0.2.0", secrets: { apiKey: { about: "The demo key", hosts: ["127.0.0.1", "example.test"] }, region: { about: "Where it runs", hosts: ["example.test"] } } });
+    // A newer Next brings demo 0.2.0, which sends its key to one more host, has one more key and calls an entry.
+    writePlugin(path.join(shipped, "demo"), { ...manifest, version: "0.2.0", uses: ["project_files"], secrets: { apiKey: { about: "The demo key", hosts: ["127.0.0.1", "example.test"] }, region: { about: "Where it runs", hosts: ["example.test"] } } });
     expect((await client().run("plugin_list", {})).text).toContain("  0.2.0 comes with this Next: omg plugin update demo");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
     const preview = (await client().run("plugin_update", {}).catch((cause: unknown) => cause)) as ConfirmRequired;
     expect(preview).toBeInstanceOf(ConfirmRequired);
-    expect(preview.confirm.text).toBe("Update demo 0.1.0 → 0.2.0, which comes with Next: A plugin for tests\nNew keys: region (Where it runs; sent only to example.test)\napiKey is now also sent to example.test\nIts keys and settings stay.");
-    expect(preview.confirm.data).toEqual({ updates: [{ name: "demo", from: "0.1.0", to: "0.2.0", source: "demo", secrets: ["region"], keyHosts: { apiKey: ["example.test"] }, programs: [] }] });
+    expect(preview.confirm.text).toBe("Update demo 0.1.0 → 0.2.0, which comes with Next: A plugin for tests\nNew keys: region (Where it runs; sent only to example.test)\napiKey is now also sent to example.test\nNow calls: omg project files\nIts keys and settings stay.");
+    expect(preview.confirm.data).toEqual({ updates: [{ name: "demo", from: "0.1.0", to: "0.2.0", source: "demo", secrets: ["region"], keyHosts: { apiKey: ["example.test"] }, programs: [], uses: ["project_files"] }] });
     const updated = await client().run("plugin_update", { name: "demo" }, { yes: true });
     expect(updated.text).toContain("Updated demo 0.1.0 → 0.2.0: 6 entries");
     expect(updated.text).toContain("Needs region: omg plugin config demo region <value>");
@@ -432,6 +433,88 @@ describe("running", () => {
     writeFileSync(path.join(game, "note.txt"), "from the project");
     expect((await client().run("demo_upload", { file: "note.txt" })).text).toBe("multipart/form-data with the file");
     await expect(client().run("demo_upload", { file: "../private.txt" })).rejects.toMatchObject({ body: { message: expect.stringContaining("must be a path inside the project") } });
+  });
+});
+
+describe("host.call", () => {
+  /** What the chat was asked, and what it answers next. */
+  let asked: string[];
+  let answer: boolean;
+  // Entries of each kind for a plugin to call, and a chat that answers.
+  const probes: EngineModule = ({ catalog, askInChat }) => {
+    const probe = (name: string, risk: "read" | "write" | "paid" | "public", scope: "project" | "global", preview?: true) =>
+      defineEntry({
+        name: `probe_${name}`,
+        command: ["probe", name],
+        summary: `A ${risk} entry`,
+        risk: risk as "read",
+        scope,
+        input: Type.Object({ word: Type.String({ default: "hi" }) }),
+        ...(preview ? { preview: async () => ({ text: "It would install something" }) } : {}),
+        run: async (input, context) => {
+          const files = name === "write" ? [path.join(context.cwd!, "made.txt")] : [];
+          for (const file of files) writeFileSync(file, input.word);
+          return { text: `${name} ${input.word}${context.cwd ? " in the project" : ""}`, ...(files.length ? { files } : {}) };
+        },
+      });
+    catalog.register(probe("read", "read", "global"), probe("write", "write", "project"), probe("setting", "write", "global"), probe("spend", "paid", "project"), probe("share", "public", "project", true), probe("install", "write", "project", true), probe("other", "read", "global"));
+    askInChat(async ({ title }) => (asked.push(title), answer));
+    return { stop: async () => {} };
+  };
+  const CALLER = `export default [
+    { name: "call", summary: "Calls another entry", risk: "read", scope: "project", input: { type: "object", properties: { entry: { type: "string" }, with: { type: "object" } }, required: ["entry"] },
+      run: async (input, host) => { const result = await host.call(input.entry, input.with ?? {}); return { text: "got " + result.text }; } },
+    { name: "spend", summary: "Spends, as it says", risk: "paid", scope: "project", input: { type: "object", properties: {} },
+      run: async (_, host) => "got " + (await host.call("probe_spend")).text },
+  ];`;
+  /** Runs caller_call as an agent in chat c1 would, or (without a chat) as the person. */
+  const call = async (entry: string, input: Record<string, unknown> = {}, chat?: string) => {
+    const response = await fetch(`${engine!.url}/v1/call/caller_call`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine!.token}`, "content-type": "application/json", [CWD_HEADER]: encodeURIComponent(game), ...(chat ? { [CHAT_HEADER]: chat } : {}) },
+      body: JSON.stringify({ entry, with: input }),
+    });
+    const body = (await response.json()) as { ok: boolean; result?: { text: string; files?: string[] }; error?: { message: string } };
+    return body.ok ? body.result! : body.error!.message;
+  };
+
+  test("runs the entries the manifest uses: reads, the project's writes, and asks the chat before spending, publishing or installing", async () => {
+    asked = [];
+    answer = true;
+    const caller = path.join(home, "caller");
+    writePlugin(caller, { name: "caller", version: "0.1.0", description: "Calls other entries", uses: ["probe_read", "probe_write", "probe_setting", "probe_spend", "probe_share", "probe_install", "probe_missing"], entries: "./entries.mjs" }, CALLER);
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), probes] });
+    const preview = (await client().run("plugin_add", { source: caller }).catch((cause: unknown) => cause)) as ConfirmRequired;
+    expect(preview.confirm.text).toContain("Calls: omg probe read, omg probe write, omg probe setting, omg probe spend, omg probe share, omg probe install, probe_missing (not in this engine)");
+    expect(preview.confirm.data).toMatchObject({ uses: [{ name: "probe_read", command: "probe read", risk: "read" }, expect.anything(), expect.anything(), expect.anything(), expect.anything(), expect.anything(), { name: "probe_missing" }] });
+    await client().run("plugin_add", { source: caller }, { yes: true });
+
+    expect(await call("probe_read", { word: "yo" })).toMatchObject({ text: "got read yo in the project" });
+    // A write lands in the project the plugin's entry runs in, and its files are the plugin's result's.
+    expect(await call("probe_write")).toMatchObject({ text: "got write hi in the project", files: [path.join(game, "made.txt")] });
+    expect(await call("probe_setting")).toContain("probe_setting changes things outside a project");
+    expect(await call("probe_other")).toContain(`probe_other isn't in the plugin's "uses"`);
+    expect(await call("probe_missing")).toContain("there is no entry probe_missing in this engine");
+    expect(await call("probe_read", { word: 3 })).toMatch(/word/);
+    // Spending from an entry that said it reads: the person, not the plugin, says yes, and only in a chat.
+    expect(await call("probe_spend")).toContain("plugins ask only in a chat");
+    expect(asked).toEqual([]);
+    expect(await call("probe_spend", {}, "c1")).toMatchObject({ text: "got spend hi in the project" });
+    expect(await call("probe_share", {}, "c1")).toMatchObject({ text: "got share hi in the project" });
+    expect(await call("probe_install", {}, "c1")).toMatchObject({ text: "got install hi in the project" });
+    expect(asked).toEqual(["Spend credits: omg probe spend (for caller)", "Make public: omg probe share (for caller)", "Allow: omg probe install (for caller)"]);
+    answer = false;
+    expect(await call("probe_spend", {}, "c1")).toContain("The person said no to omg probe spend in the chat");
+    // An entry that says it spends was said yes to already: what it spends on doesn't ask again.
+    asked = [];
+    expect((await client().run("caller_spend", {})).text).toBe("got spend hi in the project");
+    expect(asked).toEqual([]);
+  });
+
+  test("a manifest's uses must be entry names", async () => {
+    writePlugin(source, { ...manifest, uses: ["Not An Entry"] });
+    await start();
+    await expect(client().run("plugin_add", { source }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining('"uses" must list up to 50 entry names') } });
   });
 });
 

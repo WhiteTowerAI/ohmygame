@@ -866,22 +866,24 @@ try {
   await page.screenshot({ path: path.join(out, "code.png") });
   step("Code: the tree filters by name; a picked file shows with line numbers");
 
-  // A plugin with a panel: it calls its own entry through the page, and nothing else.
+  // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
-  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/board.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/board.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head></head><body><p id=own></p><p id=other></p><script>
+    `<!doctype html><html><head></head><body><p id=own></p><p id=other></p><p id=used></p><button id=spend>Spend</button><p id=spent></p><script>
       let asked = 0; const waiting = new Map();
       addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply.id); waiting.delete(reply.id); done(reply); });
-      const call = (entry) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input: {} }, "*"); });
+      const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
       call("notes_say").then((reply) => (own.textContent = reply.result.text));
       call("project_files").then((reply) => (other.textContent = reply.message));
+      call("test_echo", { message: "hi" }).then((reply) => (used.textContent = reply.result ? "used: " + reply.result.text : reply.message));
+      spend.onclick = () => { const id = ++asked; waiting.set(id, (reply) => (spent.textContent = reply.result ? reply.result.text : reply.message)); parent.postMessage({ omg: "call", id, entry: "test_slow", input: { ms: 1 } }, "*"); };
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
     </script></body></html>`,
   );
@@ -920,6 +922,7 @@ try {
   await page.waitForSelector(".ui-dialog :text('example.com')");
   await page.waitForSelector(".ui-dialog :text('Its code runs on this computer')");
   await page.waitForSelector(".ui-dialog dd:has-text('Notebook')");
+  await page.waitForSelector(".ui-dialog dd:has-text('omg test slow')");
   await page.screenshot({ path: path.join(out, "plugin-add.png") });
   await page.click(".ui-dialog button:has-text('Install')");
   await page.waitForURL(/\/plugins\/notes$/);
@@ -932,14 +935,26 @@ try {
   await page.click(".plugin-main [role=tab]:has-text('About')");
   await page.waitForSelector(".plugin-store-adds :text('Notebook')");
   await page.screenshot({ path: path.join(out, "plugins.png") });
-  step("Plugins: Discover groups what comes with Next; Add shows what a plugin reaches and its templates first, installs, and takes its key, which the page doesn't show again");
+  step("Plugins: Discover groups what comes with Next; Add shows a plugin's keys, the commands it uses and its templates first, installs, and takes its key, which the page doesn't show again");
   await page.goto(back);
   await openPanel(page, "Notes");
   const panel = page.frameLocator("iframe.plugin-panel");
   await panel.locator("#own:has-text('Hello from second')").waitFor();
-  await panel.locator("#other:has-text(\"The notes page can only call notes's own entries\")").waitFor();
+  await panel.locator("#other:has-text(\"The notes page can only call notes's own entries and those its manifest uses\")").waitFor();
+  await panel.locator("#used:has-text('used:')").waitFor();
+  // A used entry that spends: the person says yes over the page first.
+  await panel.locator("#spend").click();
+  await page.waitForSelector(".ui-dialog :text('notes wants to spend credits')");
+  await page.waitForSelector(".ui-dialog :text('omg test slow')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "plugin-panel-spend.png") });
+  await page.click(".ui-dialog button:has-text('Cancel')");
+  await panel.locator("#spent:has-text('The person said no')").waitFor();
+  await panel.locator("#spend").click();
+  await page.click(".ui-dialog button:has-text('Allow')");
+  await panel.locator("#spent:has-text('Done after 1 ms')").waitFor();
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
-  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and can't call others");
+  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, and can't call others");
   // Its other pages show where they say: in the sidebar, in Settings and on Home.
   await page.click(".project-rail .sidebar-brand");
   await page.click(".sidebar a:has-text('Notes board')");

@@ -22,6 +22,7 @@
 - `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg providers`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
 - 旧写法（密钥是一句说明，另有 `network` 列出主机）还能装：每个密钥当作能发往 `network` 里所有的主机。Next 第一次发布前去掉。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
+- `uses`：插件代码（`host.call`）和页面要调的别的条目，写完整名字：`["canvas_gen", "project_files"]`，引擎的、别的插件的都行，最多 50 个。装的时候预览和插件页列出它们的命令。本插件自己的条目不用写。规则见下面 `host.call`。
 - `pages`：插件的页面，每个是一个自带样式和脚本的 HTML 文件，最多 8 个：`[{ "id": "board", "place": "sidebar", "file": "ui/board.html", "title": "Board" }]`。`place` 说放在哪：`sidebar`（侧边栏多一项，点开是一整页）、`settings`（设置里「插件」下一个分区）、`project`（项目页「+」菜单里的一个面板，`area` 定它开在哪个区：`left`、`center`、`right`、`bottom`，默认中间）、`home`（首页一张卡片）。`title` 不写就用插件的名字。装上就出现，卸了就没。见下面「页面」。只要密钥的插件不用写设置页：密钥在「设置 › 服务商 › 插件密钥」里填。旧的 `ui` 不再认，装的时候会报错并给出改成 `pages` 的写法。
 - `templates`：一个文件夹，里面每个子文件夹是一个 `omg new` 的模板，见下面「模板」。
 - `skills`：一个文件夹，里面每个带 `SKILL.md` 的子文件夹是一个 [Skill](skills.zh-CN.md)。插件装着时每个对话的 Agent 都拿到，卸了就没了；「添加插件」的预览和 `omg plugin list` 列出来。
@@ -65,11 +66,12 @@ export default [
 - `host.project`：项目的路径，不在项目里时没有。
 - `host.run(program, args, { timeoutMs?, background?, env? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output }`（输出最后 4 万字）；输出的最后一行自动当进度。在项目文件夹里跑（不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。`at` 见下一条。
 - `host.which(program, { all? })`：程序在哪，没有是 `null`；`all: true` 给出找到的每一个（按 `find` 的顺序，`*` 那段新的在前），插件按项目要的版本挑。
+- `host.call(entry, input)`：调 `uses` 里的条目或本插件自己的，返回 `{ text, data?, files? }`，它的 `files` 也算进这次结果。只读的直接跑；写的只能是 `scope: "project"` 的，在这次调用的项目里跑，改项目以外东西的（装插件、改设置）拒绝。比插件自己的条目说的更多的（`read` 或 `write` 的条目去调花钱的，任何公开发布的，要先确认的比如装东西）要人点头：调用来自对话时，在那个对话里弹确认卡（和 Agent 自己调时一样）；不在对话里就拒绝，说让人自己跑。`risk: "paid"` 的条目调花钱的不再问，人已经同意过它花钱。没在 `uses` 里的拒绝。
 - `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
 
 ## 页面
 
-每个页面的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目**。项目面板里的调用在当前项目里跑；侧边栏、设置和首页上没有项目，只能用 `scope: "global"` 的条目：
+每个页面的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目和 `uses` 里的**，规则和 `host.call` 一样，只是花钱、公开发布、要先确认的，在页面上弹确认框问人。项目面板里的调用在当前项目里跑；侧边栏、设置和首页上没有项目，只能用 `scope: "global"` 的条目：
 
 ```js
 let asked = 0;
@@ -90,8 +92,6 @@ const call = (entry, input = {}) =>
   });
 // call("palette_make", { color: "#336699" })
 ```
-
-要 `--yes` 的条目（预览）在页面里会报错，页面只适合不用确认的条目。
 
 页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时页面重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
 

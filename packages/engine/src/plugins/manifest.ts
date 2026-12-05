@@ -31,6 +31,8 @@ export interface Manifest {
   templates?: string;
   /** A folder of Skills, one folder each with a SKILL.md, which every chat's agent gets while the plugin is installed. */
   skills?: string;
+  /** Other entries (the engine's, another plugin's) its code and pages call, by name, such as "canvas_gen". */
+  uses?: string[];
   /** Programs on this computer `host.run` may start: name → what it is and where to look for it. */
   programs: Record<string, Program>;
   /** Games this plugin builds for the web: a project with the file `when` at its top plays from `folder`, which the entry `build` makes. */
@@ -156,6 +158,9 @@ export async function readManifest(folder: string): Promise<Manifest> {
     if (page.title !== undefined && (typeof page.title !== "string" || !page.title.trim() || page.title.length > 40)) throw bad(`${at} "title" must be a name of up to 40 characters`);
     if (page.area !== undefined && (page.place !== "project" || !AREAS.includes(page.area))) throw bad(`${at} "area" is for project pages: one of ${AREAS.join(", ")}`);
   }
+  const uses = raw.uses ?? [];
+  if (!Array.isArray(uses) || uses.length > 50 || !uses.every((name) => typeof name === "string" && ENTRY_NAME.test(name)) || new Set(uses).size !== uses.length)
+    throw bad(`${MANIFEST} "uses" must list up to 50 entry names, each once, such as "canvas_gen"`);
   let icon: string | undefined;
   if (raw.icon !== undefined) {
     if (typeof raw.icon !== "string" || !ICON_TYPES[path.extname(raw.icon).toLowerCase()]) throw bad(`${MANIFEST} "icon" must be the path of an .svg, .png or .webp file`);
@@ -190,7 +195,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const known = categories.filter((category) => CATEGORIES.includes(category));
   if (raw.displayName !== undefined && (typeof raw.displayName !== "string" || !raw.displayName.trim() || raw.displayName.length > 60)) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters`);
   const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : undefined;
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */

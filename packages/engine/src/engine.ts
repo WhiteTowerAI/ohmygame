@@ -169,6 +169,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       onCall: (listener) => void callListeners.push(listener),
       route: (name, handler) => void routes.set(name, handler),
       askInChat: (handler) => void (asker = handler),
+      ask: askInChat,
       lan,
       account,
       check: (source) => void checks.push(source),

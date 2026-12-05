@@ -1,8 +1,8 @@
 // Runs one plugin's code in its own Node process. Node's permission model lets it read only its own folder: no
 // other files, no child processes. It can't be kept off the network, so the guarantee is about keys: the plugin
-// never holds one. `host.fetch` goes through the engine, which only reaches the hosts the manifest lists and
-// puts `{{secret:name}}` in for the plugin there. `host.run` too: the engine starts the programs the manifest lists
-// (Godot, say), in the project's folder.
+// never holds one. `host.fetch` goes through the engine, which puts `{{secret:name}}` in only for that key's hosts.
+// `host.run` too: the engine starts the programs the manifest lists (Godot, say), in the project's folder. And
+// `host.call`: the engine runs the entries the manifest's "uses" lists, under the rules in plugins/module.ts.
 import { type ChildProcess, spawn } from "node:child_process";
 import type { CallResult } from "@omg/protocol";
 import { EngineError } from "../errors.ts";
@@ -73,6 +73,7 @@ process.on("message", async (message) => {
     write: (file, body) => ask({ type: "write", run, file: String(file), body: bytes(body) }),
     run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
     which: (program, options = {}) => ask({ type: "which", run, program: String(program), all: options.all === true }),
+    call: (entry, input = {}) => ask({ type: "call", run, entry: String(entry), input }),
   };
   try {
     const entry = byName.get(message.entry);
@@ -134,6 +135,8 @@ export interface RunHooks {
   write(file: string, body: Uint8Array): Promise<string>;
   exec(request: ExecRequest, signal: AbortSignal): Promise<ExecAnswer>;
   which(program: string, all: boolean): Promise<string | string[] | null>;
+  /** Runs another entry (one the manifest's "uses" lists, or the plugin's own) and answers its result. */
+  call(entry: string, input: unknown): Promise<CallResult>;
 }
 
 type Message =
@@ -148,7 +151,8 @@ type Message =
   | { type: "list"; run: number; id: number; folder: string }
   | { type: "write"; run: number; id: number; file: string; body?: Uint8Array }
   | ({ type: "exec"; run: number; id: number } & ExecRequest)
-  | { type: "which"; run: number; id: number; program: string; all?: boolean };
+  | { type: "which"; run: number; id: number; program: string; all?: boolean }
+  | { type: "call"; run: number; id: number; entry: string; input?: unknown };
 
 interface Running {
   hooks: RunHooks;
@@ -284,6 +288,7 @@ export class PluginProcess {
     else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array()));
     else if (message.type === "exec") void answer(running.hooks.exec({ program: message.program, args: Array.isArray(message.args) ? message.args.map(String) : [], options: message.options ?? {} }, running.hooks.signal));
     else if (message.type === "which") void answer(running.hooks.which(message.program, message.all === true));
+    else if (message.type === "call") void answer(running.hooks.call(String(message.entry), message.input ?? {}));
   }
 }
 

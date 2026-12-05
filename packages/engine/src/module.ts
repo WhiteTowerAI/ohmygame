@@ -38,6 +38,8 @@ export interface ModuleContext {
   route(name: string, handler: RouteHandler): void;
   /** Answers paid and public calls made from a chat (the chat module). */
   askInChat(handler: AskInChat): void;
+  /** Asks the person in a chat, as for an agent's paid call there; false when no chat module answers. */
+  ask: AskInChat;
   /** The local network listener, for serving paired devices too. */
   lan: LanAccess;
   /** The signed-in account, for calling the cloud. */
