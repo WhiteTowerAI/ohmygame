@@ -268,7 +268,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       </Suspense>
     ),
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
-    assets: () => <AssetsPanel root={project.root} cover={project.cover} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
+    assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
     files: () => <FilesPanel root={project.root} files={files} />,
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
@@ -528,7 +528,7 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
                   title={project.name}
                   onClick={(event) => follow(event, projectPath(project))}
                 >
-                  <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} />
+                  <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
                 </a>
               );
             })}
@@ -662,7 +662,7 @@ function useOpenFile(root: string): [(path: string) => void, ReactNode] {
 const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
 const IS_MAC = /Mac/.test(navigator.platform);
 
-function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: string | undefined; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] }) {
+function AssetsPanel({ root, cover, icon, assets, jobs }: { root: string; cover: string | undefined; icon: string | undefined; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] }) {
   const [openFile, dialog] = useOpenFile(root);
   const toast = useToast();
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
@@ -675,9 +675,9 @@ function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: strin
       toast({ title: t("assets.revealFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
     }
   };
-  const setCover = async (input: { image?: string; auto?: boolean }) => {
+  const setPicture = async (entry: "project_cover" | "project_icon", input: { image?: string; auto?: boolean; clear?: boolean }) => {
     try {
-      await projectClient(root).run("project_cover", input);
+      await projectClient(root).run(entry, input);
       publishProjects(await listProjects());
     } catch (cause) {
       toast({ title: t("assets.coverFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
@@ -699,9 +699,15 @@ function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: strin
         <div className="asset-grid">
           {items.map((asset) => {
             const isCover = cover === `${root}/${asset.path}`;
+            const isIcon = icon === `${root}/${asset.path}`;
             const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
             const items = [
-              ...(canCover ? [isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setCover({ auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setCover({ image: asset.path }) }] : []),
+              ...(canCover
+                ? [
+                    isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { image: asset.path }) },
+                    isIcon ? { label: t("assets.clearIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { clear: true }) } : { label: t("assets.setIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { image: asset.path }) },
+                  ]
+                : []),
               // Finder opens on the computer running the engine: of no use from a phone.
               ...(local ? [{ label: IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void reveal(asset.path) }] : []),
             ];
@@ -713,7 +719,7 @@ function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: strin
                   name={inGame ? asset.path : asset.path.slice(asset.path.lastIndexOf("/") + 1)}
                   meta={size(asset.size)}
                   ratio="1 / 1"
-                  badge={isCover ? t("assets.cover") : undefined}
+                  badge={[isCover && t("assets.cover"), isIcon && t("assets.icon")].filter(Boolean).join(" · ") || undefined}
                   onClick={() => openFile(asset.path)}
                 />
               </ContextMenu>

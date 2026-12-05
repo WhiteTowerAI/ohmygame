@@ -81,6 +81,8 @@ try {
     writeFileSync(path.join(game, "assets/jump.wav"), wav);
     // A chosen cover, so the card and the assets show one.
     omg(["project", "cover", "assets/ship.png"], game);
+    // And an icon of its own, which the sidebar shows instead of the cover.
+    omg(["project", "icon", "assets/meteor.png"], game);
     seedChat(game);
     seedCanvas(game);
   }

@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { chosenCover, PROJECT_FILE } from "./paths.ts";
+import { chosenCover, chosenIcon, PROJECT_FILE } from "./paths.ts";
 
 export interface ProjectRecord {
   root: string;
@@ -18,6 +18,8 @@ export interface ProjectListing extends ProjectRecord {
   missing: boolean;
   /** The picture ohmygame.json names (`omg project cover`), else the last screenshot of the latest playtest. */
   cover?: string;
+  /** The picture ohmygame.json names as its icon (`omg project icon`); the sidebar shows it before the cover. */
+  icon?: string;
 }
 
 const FILE = "projects.json";
@@ -114,7 +116,8 @@ export class ProjectRegistry {
       records.map(async (record) => {
         const missing = !existsSync(path.join(record.root, PROJECT_FILE));
         const cover = missing ? undefined : ((await chosenCover(record.root)) ?? (await latestShot(record.root)));
-        return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}) };
+        const icon = missing ? undefined : await chosenIcon(record.root);
+        return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}), ...(icon ? { icon } : {}) };
       }),
     );
   }

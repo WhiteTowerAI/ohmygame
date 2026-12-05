@@ -384,6 +384,9 @@ const zhCN: typeof en = {
     cover: "封面",
     setCover: "设为封面",
     autoCover: "改用最近试玩的画面",
+    setIcon: "设为图标",
+    clearIcon: "移除图标",
+    icon: "图标",
     coverFailed: "没能换封面",
     kinds: "种类",
     kind: {

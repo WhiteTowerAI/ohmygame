@@ -444,6 +444,17 @@ try {
   await page.screenshot({ path: path.join(out, "assets-filtered.png") });
   step("Assets: the kinds and the search narrow the list; Show in Finder shows the file");
 
+  await page.fill(".assets-search input", "crate");
+  await page.click("text=crate.png", { button: "right" });
+  await page.click("[role=menuitem]:has-text('Set as icon')");
+  await page.waitForSelector(".project-rail img[src*='crate.png']");
+  if (JSON.parse(readFileSync(path.join(work, "second/ohmygame.json"), "utf8")).icon !== ".ohmygame/media/imported/crate.png") throw new Error("The icon isn't in ohmygame.json");
+  await page.waitForSelector(".assets .ui-media-badge:has-text('Icon')");
+  await page.click("text=crate.png", { button: "right" });
+  await page.click("[role=menuitem]:has-text('Remove icon')");
+  await page.waitForSelector(".project-rail img[src*='crate.png']", { state: "detached" });
+  step("Assets: Set as icon puts the picture in the project rail; Remove icon takes it out");
+
   // A plugin with a panel: it calls its own entry through the page, and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });

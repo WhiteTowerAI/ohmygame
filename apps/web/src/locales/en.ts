@@ -383,6 +383,9 @@ export default {
     cover: "Cover",
     setCover: "Set as cover",
     autoCover: "Use the latest playtest as cover",
+    setIcon: "Set as icon",
+    clearIcon: "Remove icon",
+    icon: "Icon",
     coverFailed: "Couldn't change the cover",
     kinds: "Kinds",
     kind: {

@@ -352,7 +352,7 @@ describe("with the engine", () => {
     run({ home, cwd: after }, ["preview", "--stop"]);
   });
 
-  test("omg project cover names a picture in ohmygame.json, keeping the rest; --auto goes back to the playtest", () => {
+  test("omg project cover and icon name a picture in ohmygame.json, keeping the rest; --auto and --clear take it out", () => {
     expect(omg("new", "covered").code).toBe(0);
     const root = path.join(home, "covered");
     const inGame = (...args: string[]) => run({ home, cwd: root }, args);
@@ -378,6 +378,15 @@ describe("with the engine", () => {
 
     expect(inGame("project", "cover", "--auto")).toMatchObject({ code: 0, stdout: "The cover is the latest playtest's last screenshot again." });
     expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general", title: "Kept" });
+    // The icon, the same way: named in ohmygame.json, listed for the sidebar, --clear takes it out.
+    const iconOf = () => (JSON.parse(omg("projects", "--json").stdout) as { result: { data: { projects: { root: string; icon?: string }[] } } }).result.data.projects.find((project) => project.root === root)?.icon;
+    expect(inGame("project", "icon").stdout).toBe("No icon of its own: the sidebar shows the cover. `omg project icon <image>` chooses one.");
+    expect(inGame("project", "icon", "notes.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("isn't a png, jpg, webp or gif") });
+    expect(inGame("project", "icon", "art/moved.png")).toMatchObject({ code: 0, stdout: "The icon is now art/moved.png." });
+    expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general", title: "Kept", icon: "art/moved.png" });
+    expect([iconOf(), coverOf()]).toEqual([path.join(root, "art", "moved.png"), undefined]);
+    expect(inGame("project", "icon", "--clear").stdout).toBe("No icon of its own now: the sidebar shows the cover.");
+    expect(iconOf()).toBeUndefined();
     // What can't be read isn't written over.
     writeFileSync(projectFile, "{ not json");
     expect(inGame("project", "cover", "art/moved.png")).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't JSON") });

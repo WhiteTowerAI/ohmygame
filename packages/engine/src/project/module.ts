@@ -15,7 +15,7 @@ import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { UPLOADS } from "../server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { chosenCover, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
+import { chosenCover, chosenIcon, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 
@@ -332,30 +332,33 @@ export function projectModule(): EngineModule {
             const text = chosen ? `The cover is ${relative(chosen)}.` : cover ? `The cover is the latest playtest's last screenshot: ${cover}` : "No cover yet: play the game (`omg play`) or choose a picture with `omg project cover <image>`.";
             return { text, data: { root, ...(chosen ? { cover: relative(chosen) } : {}), from: chosen ? "chosen" : cover ? "playtest" : "none" } };
           }
-          const file = path.join(root, PROJECT_FILE);
-          // Only a file that reads as an object is written back, with everything else in it kept.
-          const text = await readFile(file, "utf8").catch(() => {
-            throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
-          });
-          let settings: Record<string, unknown>;
-          try {
-            settings = JSON.parse(text) as Record<string, unknown>;
-          } catch {
-            throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
-          }
-          if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
-          let cover: string | undefined;
-          if (input.image) {
-            const picture = await realpath(path.resolve(cwd, input.image)).catch(() => {
-              throw new EngineError("not_found", `There is no ${input.image}.`);
-            });
-            if (!picture.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${input.image} isn't in the project; copy it in first.`);
-            if (!COVER_IMAGE.test(picture) || !(await stat(picture)).isFile()) throw new EngineError("invalid_input", `${input.image} isn't a png, jpg, webp or gif picture.`);
-            cover = relative(picture);
-            settings.cover = cover;
-          } else delete settings.cover;
-          await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
+          const cover = await setPicture(root, cwd, "cover", input.image);
           return { text: cover ? `The cover is now ${cover}.` : "The cover is the latest playtest's last screenshot again.", data: { root, ...(cover ? { cover } : {}), from: cover ? "chosen" : "playtest" } };
+        },
+      }),
+      defineEntry({
+        name: "project_icon",
+        command: ["project", "icon"],
+        summary: "Choose the picture that marks the project in the sidebar",
+        description: `Names a picture in the project (png, jpg, webp or gif, best square) as its icon, written as \`icon\` in ${PROJECT_FILE}; the sidebar shows it before the cover. --clear goes back to the cover. With neither, says what the icon is now.`,
+        risk: "write",
+        scope: "project",
+        positional: ["image"],
+        input: Type.Object({
+          image: Type.Optional(Type.String({ minLength: 1, description: "A picture inside the project" })),
+          clear: Type.Boolean({ default: false, description: "No icon of its own: the sidebar shows the cover" }),
+        }),
+        async run(input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const root = await projectRoot(cwd);
+          if (input.image && input.clear) throw new EngineError("invalid_input", "Give a picture or --clear, not both.");
+          if (!input.image && !input.clear) {
+            const chosen = await chosenIcon(root);
+            const icon = chosen && path.relative(root, chosen).split(path.sep).join("/");
+            return { text: icon ? `The icon is ${icon}.` : "No icon of its own: the sidebar shows the cover. `omg project icon <image>` chooses one.", data: { root, ...(icon ? { icon } : {}) } };
+          }
+          const icon = await setPicture(root, cwd, "icon", input.image);
+          return { text: icon ? `The icon is now ${icon}.` : "No icon of its own now: the sidebar shows the cover.", data: { root, ...(icon ? { icon } : {}) } };
         },
       }),
       defineEntry({
@@ -464,4 +467,35 @@ export function projectModule(): EngineModule {
 
 function size(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Names `image` (relative to `cwd`) in ohmygame.json as the project's cover or icon, or takes the name out when
+ * there is none; returns the picture as ohmygame.json now has it. Only a file that reads as an object is written
+ * back, with everything else in it kept.
+ */
+async function setPicture(root: string, cwd: string, key: "cover" | "icon", image: string | undefined): Promise<string | undefined> {
+  const file = path.join(root, PROJECT_FILE);
+  const text = await readFile(file, "utf8").catch(() => {
+    throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
+  });
+  let settings: Record<string, unknown>;
+  try {
+    settings = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
+  }
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
+  let chosen: string | undefined;
+  if (image) {
+    const picture = await realpath(path.resolve(cwd, image)).catch(() => {
+      throw new EngineError("not_found", `There is no ${image}.`);
+    });
+    if (!picture.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${image} isn't in the project; copy it in first.`);
+    if (!COVER_IMAGE.test(picture) || !(await stat(picture)).isFile()) throw new EngineError("invalid_input", `${image} isn't a png, jpg, webp or gif picture.`);
+    chosen = path.relative(root, picture).split(path.sep).join("/");
+    settings[key] = chosen;
+  } else delete settings[key];
+  await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
+  return chosen;
 }

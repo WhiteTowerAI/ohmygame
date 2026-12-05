@@ -130,10 +130,10 @@ export function PageFrame({ active, children }: { active: "projects" | "plugins"
                 .map((project) =>
                   collapsed ? (
                     <a key={project.root} href={projectPath(project)} className="sidebar-app" aria-label={project.name} title={project.name} onClick={(event) => follow(event, projectPath(project))}>
-                      <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} />
+                      <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
                     </a>
                   ) : (
-                    <SidebarItem key={project.root} icon={<ProjectCover project={project} className="sidebar-cover" iconSize={12} />} label={project.name} href={projectPath(project)} />
+                    <SidebarItem key={project.root} icon={<ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />} label={project.name} href={projectPath(project)} />
                   ),
                 )}
             </div>
@@ -193,15 +193,19 @@ export function PageHeader({ title, lead, actions }: { title: string; lead?: Rea
 
 const SYMBOLS: IconComponent[] = [Planet, Leaf, GhostSmile, Compass, Cat, Rocket, Gamepad2, Balloon, Book];
 
-/** The project's latest playtest picture, or, before one, an icon on a tone picked by its name, as OhMyGame's placeholder. */
-export function ProjectCover({ project, className, iconSize }: { project: Project; className: string; iconSize: number }) {
-  const [failed, setFailed] = useState(false);
+/**
+ * The project's latest playtest picture, or, before one, an icon on a tone picked by its name, as OhMyGame's
+ * placeholder. `mark` is for the sidebar: the project's own icon comes first there, as OhMyGame's logo.
+ */
+export function ProjectCover({ project, className, iconSize, mark = false }: { project: Project; className: string; iconSize: number; mark?: boolean }) {
+  const [failed, setFailed] = useState<string>();
+  const picture = (mark && project.icon) || project.cover;
   const hash = [...project.name].reduce((sum, character) => (sum * 31 + character.charCodeAt(0)) >>> 0, 7);
   const Symbol = SYMBOLS[hash % SYMBOLS.length]!;
   return (
     <span className={className} aria-hidden="true">
-      {project.cover && !failed ? (
-        <img src={fileUrl(project.root, project.cover)} alt="" draggable={false} onError={() => setFailed(true)} />
+      {picture && failed !== picture ? (
+        <img src={fileUrl(project.root, picture)} alt="" draggable={false} onError={() => setFailed(picture)} />
       ) : (
         <span className="project-cover-placeholder" style={{ background: `var(--project-cover-bg-${hash % 4})` }}>
           <Symbol size={iconSize} aria-hidden="true" />

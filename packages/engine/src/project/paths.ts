@@ -31,15 +31,20 @@ export const COVER_IMAGE = /\.(png|jpe?g|webp|gif)$/i;
  * The picture ohmygame.json names as the project's cover (`"cover": "art/title.png"`), as a full path, when it's
  * there: a cover pointing outside the project or at a file since deleted counts as none.
  */
-export async function chosenCover(root: string): Promise<string | undefined> {
+export const chosenCover = (root: string) => chosenPicture(root, "cover");
+
+/** The picture ohmygame.json names as the project's icon (`"icon": "art/logo.png"`), as `chosenCover` reads the cover. */
+export const chosenIcon = (root: string) => chosenPicture(root, "icon");
+
+async function chosenPicture(root: string, key: "cover" | "icon"): Promise<string | undefined> {
   const text = await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined);
-  let cover: unknown;
+  let picture: unknown;
   try {
-    cover = text === undefined ? undefined : (JSON.parse(text) as { cover?: unknown }).cover;
+    picture = text === undefined ? undefined : (JSON.parse(text) as Record<string, unknown>)[key];
   } catch {
     return undefined;
   }
-  if (typeof cover !== "string" || !COVER_IMAGE.test(cover)) return undefined;
-  const file = path.resolve(root, cover);
+  if (typeof picture !== "string" || !COVER_IMAGE.test(picture)) return undefined;
+  const file = path.resolve(root, picture);
   return file.startsWith(`${root}${path.sep}`) && existsSync(file) ? file : undefined;
 }
