@@ -64,6 +64,21 @@ try {
       mkdirSync(path.dirname(path.join(game, file)), { recursive: true });
       await writePicture(path.join(game, file), sprite(color));
     }
+    // A sound, so the assets have more than one kind to filter by: a tenth of a second of silence.
+    const wav = Buffer.alloc(44 + 1600);
+    wav.write("RIFF", 0);
+    wav.writeUInt32LE(36 + 1600, 4);
+    wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24);
+    wav.writeUInt32LE(16000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36);
+    wav.writeUInt32LE(1600, 40);
+    writeFileSync(path.join(game, "assets/jump.wav"), wav);
     // A chosen cover, so the card and the assets show one.
     omg(["project", "cover", "assets/ship.png"], game);
     seedChat(game);

@@ -10,6 +10,7 @@ import {
   ChatSquare,
   ChevronDown,
   Folder,
+  FolderOpen,
   GalleryWide,
   Gamepad2,
   Image,
@@ -25,7 +26,7 @@ import {
 } from "../icons.ts";
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
-import { Button, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, useToast } from "../ui/index.ts";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -644,9 +645,22 @@ function useOpenFile(root: string): [(path: string) => void, ReactNode] {
 }
 
 /** `cover` is the card's picture: a chosen one is an asset here, marked and with a menu to go back to the playtest's. */
+const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
+const IS_MAC = /Mac/.test(navigator.platform);
+
 function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: string | undefined; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] }) {
   const [openFile, dialog] = useOpenFile(root);
   const toast = useToast();
+  const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
+  const [query, setQuery] = useState("");
+  const local = isLocal();
+  const reveal = async (file: string) => {
+    try {
+      await projectClient(root).run("project_reveal", { file });
+    } catch (cause) {
+      toast({ title: t("assets.revealFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
+    }
+  };
   const setCover = async (input: { image?: string; auto?: boolean }) => {
     try {
       await projectClient(root).run("project_cover", input);
@@ -657,8 +671,13 @@ function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: strin
   };
   if (!assets) return null;
   if (!assets.length && !jobs.length) return <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />;
+  // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
+  const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
+  const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
+  const words = query.trim().toLowerCase();
+  const shown = assets.filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words)));
   const group = (title: string, inGame: boolean) => {
-    const items = assets.filter((asset) => asset.inGame === inGame);
+    const items = shown.filter((asset) => asset.inGame === inGame);
     if (!items.length) return null;
     return (
       <section className="asset-group">
@@ -667,12 +686,13 @@ function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: strin
           {items.map((asset) => {
             const isCover = cover === `${root}/${asset.path}`;
             const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+            const items = [
+              ...(canCover ? [isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setCover({ auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setCover({ image: asset.path }) }] : []),
+              // Finder opens on the computer running the engine: of no use from a phone.
+              ...(local ? [{ label: IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void reveal(asset.path) }] : []),
+            ];
             return (
-              <ContextMenu
-                key={asset.path}
-                disabled={!canCover}
-                items={[isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setCover({ auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setCover({ image: asset.path }) }]}
-              >
+              <ContextMenu key={asset.path} disabled={!items.length} items={items}>
                 <MediaTile
                   src={asset.kind === "image" ? fileUrl(root, asset.path) : undefined}
                   category={asset.kind}
@@ -691,11 +711,31 @@ function AssetsPanel({ root, cover, assets, jobs }: { root: string; cover: strin
   };
   return (
     <div className="assets scroll-on-hover">
+      {assets.length > 0 && (
+        <div className="assets-toolbar">
+          {kinds.length > 1 && (
+            <Tabs
+              variant="pills"
+              label={t("assets.kinds")}
+              value={shownKind}
+              onChange={setKind}
+              tabs={[
+                { value: "all" as const, label: t("assets.kind.all"), count: assets.length },
+                ...kinds.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} />, count: assets.filter((asset) => asset.kind === each).length })),
+              ]}
+            />
+          )}
+          <div className="assets-search">
+            <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
+          </div>
+        </div>
+      )}
       {jobs.map((job) => (
         <Job key={job.id} subject={job.subject} startedAt={job.startedAt} />
       ))}
       {group(t("assets.inGame"), true)}
       {group(t("assets.generated"), false)}
+      {assets.length > 0 && !shown.length && <Empty title={t("assets.noMatch")} />}
       {dialog}
     </div>
   );

@@ -47,6 +47,8 @@ const env: Record<string, string | undefined> = {
   // The fake old daemon, whose models the canvas also runs, and a fake Codex for Codex Image.
   OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, path.join(root, "test/fixtures/fake-legacy.ts")]),
   OMG_CODEX: path.join(work, "codex"),
+  // Show in Finder runs this open (xdg-open elsewhere), which writes down what it was given instead.
+  PATH: `${path.join(work, "bin")}${path.delimiter}${process.env.PATH}`,
 };
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
@@ -54,6 +56,8 @@ const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd,
 const step = (message: string) => console.log(`ok   ${message}`);
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
+mkdirSync(path.join(work, "bin"));
+for (const name of ["open", "xdg-open"]) writeFileSync(path.join(work, "bin", name), `#!/bin/sh\necho "$@" > ${JSON.stringify(path.join(work, "revealed.txt"))}\n`, { mode: 0o755 });
 writeFileSync(env.OMG_CODEX!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
 
 try {
@@ -347,6 +351,24 @@ try {
   await image.locator(".canvas-node-versions small:has-text('/3')").waitFor({ timeout: 20_000 });
   await page.click("[role=tab]:has-text('Game')");
   step("Canvas: Run selected asks once for both, then runs the image and the one reading it");
+
+  // A sound beside the generated pictures, so there are kinds to pick between.
+  writeFileSync(path.join(work, "second/jump.wav"), "RIFF");
+  await page.click("[aria-label='Add panel']");
+  await page.click("[role=menuitem]:has-text('Assets')");
+  await page.waitForSelector(".assets-toolbar [role=tab]:has-text('Audio')");
+  await page.click(".assets-toolbar [role=tab]:has-text('Audio')");
+  if ((await page.locator(".assets .ui-media-preview").count()) !== 1) throw new Error("Audio shows other kinds too");
+  await page.click(".assets-toolbar [role=tab]:has-text('All')");
+  await page.fill(".assets-search input", "no such asset");
+  await page.waitForSelector(".assets :text('No assets match')");
+  await page.fill(".assets-search input", "jump");
+  await page.click("text=jump.wav", { button: "right" });
+  await page.click(`[role=menuitem]:has-text('${process.platform === "darwin" ? "Show in Finder" : "Show in folder"}')`);
+  for (let wait = 0; !existsSync(path.join(work, "revealed.txt")) && wait < 50; wait++) await page.waitForTimeout(100);
+  if (!readFileSync(path.join(work, "revealed.txt"), "utf8").includes("second")) throw new Error("Show in Finder didn't show the file");
+  await page.screenshot({ path: path.join(out, "assets-filtered.png") });
+  step("Assets: the kinds and the search narrow the list; Show in Finder shows the file");
 
   // A plugin with a panel: it calls its own entry through the page, and nothing else.
   const notes = path.join(work, "notes-plugin");

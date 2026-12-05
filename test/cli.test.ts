@@ -462,6 +462,27 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg project reveal shows a project file in the file manager, and nothing outside the project", () => {
+    // Its own engine, whose PATH has a fake open (macOS) and xdg-open (elsewhere) that write down what they were given.
+    const revealHome = path.join(home, "reveal-home");
+    const bin = path.join(revealHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    const told = path.join(revealHome, "told.txt");
+    for (const name of ["open", "xdg-open"]) writeFileSync(path.join(bin, name), `#!/bin/sh\necho "$@" > ${JSON.stringify(told)}\n`, { mode: 0o755 });
+    const there = (cwd: string, ...args: string[]) => run({ home: revealHome, cwd, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
+    try {
+      expect(there(revealHome, "new", "shown").code).toBe(0);
+      const game = path.join(revealHome, "shown");
+      expect(there(game, "project", "reveal", "game.js")).toMatchObject({ code: 0, stdout: "Showed game.js." });
+      for (let wait = 0; !existsSync(told) && wait < 50; wait++) execFileSync("sleep", ["0.1"]);
+      expect(readFileSync(told, "utf8").trim()).toBe(process.platform === "darwin" ? `-R ${path.join(game, "game.js")}` : game);
+      expect(there(game, "project", "reveal", "../told.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("../told.txt isn't in the project.") });
+      expect(there(game, "project", "reveal", "missing.png")).toMatchObject({ code: 1, stderr: expect.stringContaining("There is no missing.png in the project.") });
+    } finally {
+      run({ home: revealHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("the Tiled plugin's template plays its map, and the map checks without Tiled", () => {
     // Its own engine, with no tiled on its PATH: a .tmj map needs none.
     const tiledHome = path.join(home, "tiled-home");

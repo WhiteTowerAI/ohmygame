@@ -1,6 +1,7 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
+import { spawn } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -417,6 +418,36 @@ export function projectModule(): EngineModule {
           };
           const text = assets.length ? [...group("In the game", true), ...group("Generated", false)].join("\n") : "No pictures, sounds, videos or models yet.";
           return { text, data: { root, assets } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_reveal",
+        command: ["project", "reveal"],
+        summary: "Show a project file in Finder",
+        description: "Opens the folder that holds a file of the project, the file selected, in Finder (Explorer on Windows, the file manager elsewhere). On the computer running the engine only.",
+        risk: "read",
+        scope: "project",
+        positional: ["file"],
+        input: Type.Object({ file: Type.String({ description: "A file of the project, relative to it" }) }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const file = path.resolve(root, input.file);
+          if (file !== root && !file.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${input.file} isn't in the project.`);
+          if (!existsSync(file)) throw new EngineError("not_found", `There is no ${input.file} in the project.`);
+          const [command, ...args] =
+            process.platform === "darwin" ? ["open", "-R", file] : process.platform === "win32" ? ["explorer", `/select,${file}`] : ["xdg-open", path.dirname(file)];
+          await new Promise<void>((resolve, reject) => {
+            const child = spawn(command!, args, { stdio: "ignore", detached: true });
+            child.once("error", () => reject(new EngineError("unavailable", `${command} couldn't be started to show the file.`)));
+            child.once("spawn", () => {
+              child.unref();
+              resolve();
+            });
+          });
+          const relative = path.relative(root, file).split(path.sep).join("/");
+          return { text: `Showed ${relative}.`, data: { root, file: relative } };
         },
       }),
     );
