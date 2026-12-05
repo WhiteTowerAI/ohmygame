@@ -211,10 +211,16 @@ a:is(.sidebar-item, .sidebar-brand, .sidebar-app, .project-card-open, .ui-icon-b
   overflow: auto;
 }
 
-/* A phone's one area holds every panel: its tabs take the row; OhMyGame keeps 40% for the toolbar. */
+/* A phone's one area holds every panel: its tabs take what the front panel's controls leave, and scroll. OhMyGame
+   keeps 40% for the toolbar, whose controls then run under the tabs. */
 @media (max-width: 720px) {
   .dock-tab-list {
+    flex: 1 1 auto;
     max-width: none;
+  }
+
+  .dock-toolbar {
+    flex: none;
   }
 }
 

@@ -1,7 +1,7 @@
-// One project, in OhMyGame's project frame (project-frame.tsx, panel-layout.tsx): the rail of projects, the title
-// bar with the project's name and Share, and two areas of tabbed panels: the chat on the left, the game, the
-// canvas and whatever else is open beside it. OhMyGame's panels can be dragged between four areas; here the two
-// areas are fixed and the chat's width drags. On a phone the panels share one area, the game first.
+// One project, in OhMyGame's project frame (project-frame.tsx): the rail of projects, the title bar with the
+// project's name and Share, and the panels in four areas that tabs drag between (panels.tsx): the chat on the left,
+// the game, the canvas and whatever else is open in the middle until moved. On a phone the panels share one area,
+// the game first.
 import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
@@ -20,12 +20,9 @@ import {
   Folder,
   FolderOpen,
   Image,
-  Maximize,
-  Minimize,
   MoreHorizontal,
   PanelToggle,
   Play,
-  Plus,
   CirclePlus,
   ExternalLink,
   Search,
@@ -34,7 +31,6 @@ import {
   Share2,
   SlidersHorizontal,
   Spinner,
-  X,
   type IconComponent,
 } from "../icons.ts";
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
@@ -47,7 +43,7 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { BUILT_INS, builtInPanel, isClosable, isPluginPanel, type PanelDef, type PanelId, pluginPanel } from "./panels.ts";
+import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, isPluginPanel, type Layout, loadLayout, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 
@@ -87,9 +83,7 @@ interface ProjectFile {
   size: number;
 }
 
-const EXTRAS_KEY = "ohmygame:project-panels";
 const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
-const CHAT_WIDTH_KEY = "ohmygame:chat-width";
 
 export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const projects = useProjects();
@@ -177,44 +171,35 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     loadContents();
   }, [loadPreview, loadPlaytest, loadContents]);
 
-  // Which panels are open, and which one each area shows.
-  const [extras, setExtras] = useState<PanelId[]>(() => {
-    try {
-      return (JSON.parse(localStorage.getItem(EXTRAS_KEY) ?? "[]") as PanelId[]).filter(isClosable);
-    } catch {
-      return [];
-    }
-  });
-  const [center, setCenter] = useState<PanelId>(kind === "assets" ? "canvas" : "game");
-  const [phoneActive, setPhoneActive] = useState<PanelId>(kind === "assets" ? "canvas" : "game");
-  // One area filling the body, as OhMyGame's Maximize; the other stays mounted out of sight.
-  const [maximized, setMaximized] = useState<"left" | "center">();
-  const [mounted, setMounted] = useState(new Set<PanelId>(["chat", "game", ...(kind === "assets" ? (["canvas"] as const) : [])]));
-  const show = (id: PanelId) => {
-    setMounted((set) => (set.has(id) ? set : new Set(set).add(id)));
-    if (isClosable(id) && !extras.includes(id)) {
-      const next = [...extras, id];
-      setExtras(next);
-      localStorage.setItem(EXTRAS_KEY, JSON.stringify(next));
-    }
-    if (narrow) setPhoneActive(id);
-    else if (id !== "chat") setCenter(id);
+  // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
+  const front: PanelId = kind === "assets" ? "canvas" : "game";
+  const [layout, setLayout] = useState<Layout>(() => loadLayout(project.root, defaultLayout(front)));
+  const changeLayout = (next: Layout) => {
+    setLayout(next);
+    saveLayout(project.root, next);
   };
-  const close = (id: PanelId) => {
-    const next = extras.filter((each) => each !== id);
-    setExtras(next);
-    localStorage.setItem(EXTRAS_KEY, JSON.stringify(next));
-    if (center === id) setCenter("game");
-    if (phoneActive === id) setPhoneActive("game");
+  const [phoneActive, setPhoneActive] = useState<PanelId>(front);
+  // One area filling the body for a while, as OhMyGame's Maximize; the others stay mounted out of sight.
+  const [maximized, setMaximized] = useState<AreaId>();
+  const show = (id: PanelId) => {
+    setLayout((current) => {
+      const next = showPanel(current, id);
+      saveLayout(project.root, next);
+      return next;
+    });
+    // The area it is in may be hidden behind a maximized one.
+    setMaximized(undefined);
+    if (narrow) setPhoneActive(id);
   };
   // Something generating lands in Assets: open it, without taking the place of what is shown.
   useEffect(() => {
-    if (jobs.length && !extras.includes("assets")) {
-      const next = [...extras, "assets" as const];
-      setExtras(next);
-      setMounted((set) => new Set(set).add("assets"));
-    }
-  }, [jobs.length, extras]);
+    if (jobs.length)
+      setLayout((current) => {
+        const next = addPanel(current, "assets");
+        if (next !== current) saveLayout(project.root, next);
+        return next;
+      });
+  }, [jobs.length, project.root]);
 
   const playtestNow = async (record = false) => {
     setPlaying(true);
@@ -276,7 +261,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>();
   const phoneBeside = useRef<PanelId>(phoneActive);
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
-  const canvasShown = narrow ? phoneBeside.current === "canvas" : center === "canvas" && maximized !== "left";
+  const canvasShown = narrow ? phoneBeside.current === "canvas" : visiblePanels(layout, maximized).includes("canvas");
 
   // Plugins with a panel, for the + menu.
   const [pluginPanels, setPluginPanels] = useState<string[]>();
@@ -361,52 +346,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
-    ...(pluginPanels ?? extras.filter(isPluginPanel).map((id) => id.slice(7))).map((plugin) => pluginPanel(plugin, () => <PluginPanel client={client} plugin={plugin} />)),
+    ...(pluginPanels ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).map((id) => id.slice(7)))).map((plugin) => pluginPanel(plugin, () => <PluginPanel client={client} plugin={plugin} />)),
   ];
-  const panelById = new Map(registry.map((panel) => [panel.id, panel]));
-  const tab = (panel: PanelDef): Tab => ({ id: panel.id, label: panel.heading ?? panel.title, icon: panel.icon, badge: panel.badge, closable: panel.closable });
-  const addMenu = (
-    <DropdownMenu
-      placement="bottom-end"
-      items={registry
-        .filter((panel) => panel.closable)
-        .map(({ id, title, icon: Icon }) => ({ label: title, icon: <Icon size="md" />, onSelect: () => show(id) }))}
-      trigger={(props) => (
-        <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
-          <Plus size="md" />
-        </IconButton>
-      )}
-    />
-  );
-  const area = (name: "left" | "center", ids: PanelId[], active: PanelId, select: (id: PanelId) => void, extra?: ReactNode) => {
-    const shown = ids.flatMap((id) => panelById.get(id) ?? []);
-    // A panel left open whose plugin is gone: the area's first one shows instead.
-    if (!shown.some((panel) => panel.id === active)) active = shown[0]?.id ?? active;
-    return (
-      <DockArea
-        name={name}
-        tabs={shown.map(tab)}
-        active={active}
-        onSelect={(id) => (setMounted((set) => (set.has(id) ? set : new Set(set).add(id))), select(id))}
-        onClose={close}
-        add={name === "center" ? addMenu : undefined}
-        toolbar={panelById.get(active)?.toolbar}
-        extra={maximized ? undefined : extra}
-        maximize={narrow ? undefined : { on: maximized === name, toggle: () => setMaximized((now) => (now ? undefined : name)) }}
-        hidden={!narrow && !!maximized && maximized !== name}
-      >
-        {shown.map((panel) => (
-          <div key={panel.id} role="tabpanel" aria-label={panel.title} className="dock-panel" hidden={panel.id !== active}>
-            {/* Hidden, not unmounted: the game keeps running, the chat keeps following, the canvas keeps its place. */}
-            <div className="dock-mount">
-              <div className="dock-view">{mounted.has(panel.id) || panel.id === active ? panel.content() : null}</div>
-            </div>
-          </div>
-        ))}
-      </DockArea>
-    );
-  };
-
   return (
     <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
       <Rail current={project} projects={projects} />
@@ -460,136 +401,19 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       {projectMenu.dialogs}
       {fileDialog}
       <div className="project-body">
-        {narrow ? (
-          <div className="dock" style={{ gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)" }}>
-            {area("center", ["game", "chat", "canvas", ...extras], phoneActive, setPhoneActive)}
-          </div>
-        ) : (
-          <ChatColumns maximized={maximized}>
-            {(resizer) => (
-              <>
-                {area("left", ["chat"], "chat", () => {}, resizer)}
-                {area("center", ["game", "canvas", ...extras], center, setCenter)}
-              </>
-            )}
-          </ChatColumns>
-        )}
+        <Dock
+          layout={layout}
+          panels={registry}
+          onChange={changeLayout}
+          onReset={() => changeLayout(defaultLayout(front))}
+          maximized={maximized}
+          onMaximize={setMaximized}
+          phone={narrow}
+          phoneActive={phoneActive}
+          onPhoneSelect={setPhoneActive}
+        />
       </div>
     </div>
-  );
-}
-
-/** The two areas side by side; the chat's edge drags its width, which is kept. */
-function ChatColumns({ maximized, children }: { maximized?: "left" | "center"; children: (resizer: ReactNode) => ReactNode }) {
-  const [width, setWidth] = useState(() => Number(localStorage.getItem(CHAT_WIDTH_KEY)) || 380);
-  const dock = useRef<HTMLDivElement>(null);
-  const drag = (event: React.PointerEvent<HTMLDivElement>) => {
-    const left = dock.current!.getBoundingClientRect().left;
-    const handle = event.currentTarget;
-    handle.setPointerCapture(event.pointerId);
-    let latest = width;
-    const move = (moved: PointerEvent) => setWidth((latest = Math.round(Math.min(640, Math.max(280, moved.clientX - left)))));
-    const up = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      localStorage.setItem(CHAT_WIDTH_KEY, String(latest));
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-  };
-  const resizer = (
-    <div
-      className="dock-resizer dock-resizer-left"
-      role="separator"
-      tabIndex={0}
-      aria-orientation="vertical"
-      aria-label={t("panels.resizeChat")}
-      aria-valuenow={width}
-      onPointerDown={drag}
-      onDoubleClick={() => (setWidth(380), localStorage.removeItem(CHAT_WIDTH_KEY))}
-    />
-  );
-  return (
-    <div
-      ref={dock}
-      className="dock"
-      style={
-        (maximized
-          ? { gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: `"${maximized}"` }
-          : { gridTemplateColumns: `minmax(160px, ${width}px) minmax(320px, 1fr)`, gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: '"left center"' }) as CSSProperties
-      }
-    >
-      {children(resizer)}
-    </div>
-  );
-}
-
-interface Tab {
-  id: PanelId;
-  label: string;
-  icon: IconComponent;
-  badge?: number;
-  closable: boolean;
-}
-
-function DockArea({
-  name,
-  tabs,
-  active,
-  onSelect,
-  onClose,
-  add,
-  toolbar,
-  extra,
-  maximize,
-  hidden = false,
-  children,
-}: {
-  name: "left" | "center";
-  tabs: Tab[];
-  active: PanelId;
-  onSelect: (id: PanelId) => void;
-  onClose: (id: PanelId) => void;
-  add?: ReactNode;
-  toolbar?: ReactNode;
-  extra?: ReactNode;
-  maximize?: { on: boolean; toggle: () => void };
-  hidden?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <section className={`dock-area dock-area-${name}`} style={{ gridArea: name === "left" ? "left" : undefined, display: hidden ? "none" : undefined }}>
-      <div className={`dock-tabs${tabs.length === 1 ? " is-single" : ""}`}>
-        <div className="dock-tab-list" role="tablist">
-          {tabs.map(({ id, label, icon: Icon, badge, closable }) => (
-            <div key={id} className={`dock-tab${id === active ? " is-active" : ""}`}>
-              <button type="button" role="tab" aria-selected={id === active} tabIndex={id === active ? 0 : -1} className="dock-tab-button" onClick={() => onSelect(id)} onDoubleClick={maximize?.toggle}>
-                <span className="dock-tab-icon" aria-hidden="true">
-                  <Icon size="md" />
-                </span>
-                <span className="dock-tab-label">{label}</span>
-                {badge ? <span className="dock-tab-badge">{badge}</span> : null}
-              </button>
-              {closable && (
-                <button type="button" className="dock-tab-close" aria-label={t("panels.close", { name: label })} onClick={() => onClose(id)}>
-                  <X size="sm" />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-        {add}
-        {/* There even when empty: it takes the room, so Maximize stays at the end, as OhMyGame's. */}
-        <div className="dock-toolbar">{toolbar ? <div className="dock-view-toolbar">{toolbar}</div> : null}</div>
-        {maximize ? (
-          <IconButton size="sm" className="dock-maximize" label={t(maximize.on ? "panels.restore" : "panels.maximize")} onClick={maximize.toggle}>
-            {maximize.on ? <Minimize size="md" /> : <Maximize size="md" />}
-          </IconButton>
-        ) : null}
-      </div>
-      <div className="dock-body">{children}</div>
-      {extra}
-    </section>
   );
 }
 

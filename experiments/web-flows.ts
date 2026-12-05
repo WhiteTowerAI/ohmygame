@@ -54,6 +54,14 @@ if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
 const step = (message: string) => console.log(`ok   ${message}`);
+type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>["newPage"]>>;
+/** Brings a panel forward: its tab where it is open, else the middle area's + menu. */
+const openPanel = async (page: Page, name: string) => {
+  const tab = page.getByRole("tab", { name, exact: true });
+  if (await tab.count()) return tab.click();
+  await page.click(".dock-area-center button[aria-label='Add panel']");
+  await page.click(`[role=menuitem]:has-text('${name}')`);
+};
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
 mkdirSync(path.join(work, "bin"));
@@ -128,6 +136,38 @@ try {
   await page.click(".dock-area-left button[aria-label=Restore]");
   await page.locator(".dock-area-center").waitFor();
   step("Maximize fills the page with the chat; Restore brings the game back");
+  // Panels drag between four areas, as OhMyGame's: the Game tab to the right side, which a drag shows; the game
+  // keeps running, the page remembers it, and the tab's menu puts the default back.
+  const secondPreview = omg(["preview"], path.join(work, "second"));
+  const secondFrame = () => page.frames().find((frame) => frame.url().startsWith(secondPreview));
+  for (let tries = 0; !secondFrame() && tries < 50; tries++) await page.waitForTimeout(100);
+  await secondFrame()!.evaluate("window.notMoved = true");
+  const gameTab = page.locator(".dock-area-center .dock-tab:has-text('Game')");
+  const tabBox = (await gameTab.boundingBox())!;
+  await page.mouse.move(tabBox.x + tabBox.width / 2, tabBox.y + tabBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(tabBox.x + tabBox.width / 2 + 30, tabBox.y + tabBox.height / 2 + 30, { steps: 4 });
+  const zone = page.locator(".dock-zone-right");
+  await zone.waitFor();
+  await page.screenshot({ path: path.join(out, "drag-panel.png") });
+  const zoneBox = (await zone.boundingBox())!;
+  await page.mouse.move(zoneBox.x + zoneBox.width / 2, zoneBox.y + zoneBox.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await page.locator(".dock-area-right .dock-tab:has-text('Game')").waitFor();
+  if (!(await secondFrame()?.evaluate("window.notMoved === true"))) throw new Error("Moving the Game panel reloaded the game");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `four-areas-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.reload();
+  await page.locator(".dock-area-right .dock-tab:has-text('Game')").waitFor();
+  await page.click(".dock-area-right .dock-tab:has-text('Game')", { button: "right" });
+  await page.click(".ui-menu [role=menuitem]:has-text('Restore default layout')");
+  await page.locator(".dock-area-center .dock-tab:has-text('Game')").waitFor();
+  if (await page.locator(".dock-area-right").isVisible()) throw new Error("The right area stayed after the default came back");
+  step("The Game tab drags to the right side without reloading the game; the project keeps it; the tab's menu restores the default");
 
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });
@@ -734,8 +774,7 @@ try {
 
   // A sound beside the generated pictures, so there are kinds to pick between.
   writeFileSync(path.join(work, "second/jump.wav"), "RIFF");
-  await page.click("[aria-label='Add panel']");
-  await page.click("[role=menuitem]:has-text('Assets')");
+  await openPanel(page, "Assets");
   await page.waitForSelector(".assets-toolbar [role=tab]:has-text('Audio')");
   await page.click(".assets-toolbar [role=tab]:has-text('Audio')");
   if ((await page.locator(".assets .ui-media-preview").count()) !== 1) throw new Error("Audio shows other kinds too");
@@ -761,8 +800,7 @@ try {
   await page.waitForSelector(".project-rail img[src*='crate.png']", { state: "detached" });
   step("Assets: Set as icon puts the picture in the project rail; Remove icon takes it out");
 
-  await page.click("[aria-label='Add panel']");
-  await page.click("[role=menuitem]:has-text('Code')");
+  await openPanel(page, "Code");
   await page.fill(".file-filter input", "jump");
   await page.waitForSelector(".file-tree-node:has-text('jump.wav')");
   if (await page.locator(".file-tree-node:has-text('index.html')").count()) throw new Error("The filter keeps files that don't match");
@@ -823,8 +861,7 @@ try {
   await page.screenshot({ path: path.join(out, "plugins.png") });
   step("Plugins: Discover groups what comes with Next; Add shows what a plugin reaches and its templates first, installs, and takes its key, which the page doesn't show again");
   await page.goto(back);
-  await page.click("button[aria-label='Add panel']");
-  await page.click("[role=menuitem]:has-text('Notes')");
+  await openPanel(page, "Notes");
   const panel = page.frameLocator("iframe.plugin-panel");
   await panel.locator("#own:has-text('Hello from second')").waitFor();
   await panel.locator("#other:has-text(\"The notes panel can only call notes's own entries\")").waitFor();
