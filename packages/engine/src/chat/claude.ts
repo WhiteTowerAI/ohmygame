@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
@@ -130,16 +130,41 @@ function resultText(content: unknown): string {
 /** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
 const STREAM_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"];
 
+/**
+ * Built-in commands that work in `claude -p` and mean something in a chat (tried with Claude Code 2.1.336): the
+ * rest are for its terminal (`/color`, `/config`) or ours to do elsewhere (`/model`, `/clear`).
+ */
+const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage"]);
+
 /** Claude Code's models, from its answer to `initialize`: no model request is made. */
-function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+  const listed: Message[] = (await initialize(program, first, start)).models ?? [];
+  return listed
+    .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
+    .map((model) => ({ id: model.value, title: model.displayName, ...(typeof model.description === "string" ? { description: model.description } : {}), ...(model.value === "default" ? { default: true } : {}) }));
+}
+
+/** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
+async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
+  const listed: Message[] = (await initialize(program, first, start)).commands ?? [];
+  return listed
+    .filter((command) => typeof command.name === "string" && command.name && (!command.builtin || CLAUDE_BUILT_INS.has(command.name)))
+    .map((command) => {
+      const description = typeof command.menuDescription === "string" && command.menuDescription ? command.menuDescription : command.description;
+      return { name: command.name, ...(typeof description === "string" && description ? { description } : {}), ...(typeof command.argumentHint === "string" && command.argumentHint ? { argument: command.argumentHint } : {}) };
+    });
+}
+
+/** Claude Code's answer to `initialize` on a short-lived process: no model request is made. */
+function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<Message> {
   return new Promise((resolve, reject) => {
     const child = spawn(program, [...first, ...STREAM_ARGS], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
-    const finish = (error?: Error, models?: ChatModel[]) => {
+    const finish = (error?: Error, answer?: Message) => {
       clearTimeout(timer);
       child.kill();
       if (error) reject(error);
-      else resolve(models!);
+      else resolve(answer!);
     };
     const timer = setTimeout(() => finish(new Error("Claude Code didn't list its models in time.")), MODELS_TIMEOUT_MS);
     child.once("error", (cause) => finish(new Error(`Could not run Claude Code (${program}): ${cause.message}. Install it, or set OMG_CLAUDE to where it is.`)));
@@ -155,13 +180,8 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
       }
       if (message.type !== "control_response" || message.response?.request_id !== "models") return;
       if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
-      const listed: Message[] = Array.isArray(message.response.response?.models) ? message.response.response.models : [];
-      finish(
-        undefined,
-        listed
-          .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
-          .map((model) => ({ id: model.value, title: model.displayName, ...(typeof model.description === "string" ? { description: model.description } : {}), ...(model.value === "default" ? { default: true } : {}) })),
-      );
+      const answer: Message = message.response.response ?? {};
+      finish(undefined, { models: Array.isArray(answer.models) ? answer.models : [], commands: Array.isArray(answer.commands) ? answer.commands : [] });
     });
     child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`);
   });
@@ -186,6 +206,10 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     models(start) {
       const [program, ...first] = options.command ?? [claudePath()];
       return listModels(program!, first, start);
+    },
+    commands(start) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      return listCommands(program!, first, start);
     },
     answer(answer) {
       const [program, ...first] = options.command ?? [claudePath()];

@@ -181,6 +181,17 @@ export interface ChatModel {
   default?: boolean;
 }
 
+/**
+ * A `/` command a chat's agent runs when a message starts with it: its Skills, the person's own commands, and the
+ * few built-in ones that work outside its terminal. `name` is what follows the `/`.
+ */
+export interface ChatCommand {
+  name: string;
+  description?: string;
+  /** What to write after it, as the agent says, e.g. `[instructions]`. */
+  argument?: string;
+}
+
 /** `waiting`: a confirm item needs an answer. `off`: no agent process right now; the next message starts one. */
 export type ChatStatus = "off" | "idle" | "working" | "waiting";
 export type ChatAnswer = "yes" | "always" | "no";

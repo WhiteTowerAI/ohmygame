@@ -7,7 +7,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
@@ -79,20 +79,46 @@ const short = (text: unknown) => {
   return trimmed.length > 300 ? `${trimmed.slice(0, 299)}…` : trimmed;
 };
 
-/** Codex's models for this person, from `model/list` on a short-lived app-server: no model request is made. */
-async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+/** Runs `ask` against a short-lived app-server, which only answers requests: no model request is made. */
+async function asking<T>(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, what: string, ask: (request: (method: string, params: Message) => Promise<Message>) => Promise<T>): Promise<T> {
   const child = spawn(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
   const failed = new Promise<never>((_resolve, reject) => {
     child.once("error", (cause) => reject(new Error(`Could not run Codex (${program}): ${cause.message}. Install it, or set OMG_CODEX to where it is.`)));
-    child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its models.`)));
+    child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its ${what}.`)));
   });
   failed.catch(() => {});
   const session = new CodexSession(child, program, start, { session() {}, text() {}, tool() {}, confirm: async () => "no", ended() {}, exited() {} }, false);
   try {
+    return await ask((method, params) => Promise.race([session.request(method, params), failed]));
+  } finally {
+    await session.close();
+  }
+}
+
+/** The person's enabled Skills for `cwd`, from `skills/list`. */
+async function enabledSkills(request: (method: string, params: Message) => Promise<Message>, cwd: string): Promise<Message[]> {
+  const listed = await request("skills/list", { cwds: [cwd] });
+  const entries: Message[] = Array.isArray(listed.data) ? listed.data : [];
+  return entries.flatMap((entry) => (Array.isArray(entry.skills) ? (entry.skills as Message[]) : [])).filter((skill) => skill.enabled !== false && typeof skill.name === "string" && typeof skill.path === "string");
+}
+
+/** Codex's `/` commands: its Skills (codex-cli 0.172.0's app-server has no others a client can run). */
+function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
+  return asking(program, first, start, "Skills", async (request) =>
+    (await enabledSkills(request, start.cwd)).map((skill) => {
+      const description = [skill.interface?.shortDescription, skill.shortDescription, skill.description].find((text) => typeof text === "string" && text);
+      return { name: String(skill.name), ...(description ? { description: String(description) } : {}) };
+    }),
+  );
+}
+
+/** Codex's models for this person, from `model/list`. */
+function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+  return asking(program, first, start, "models", async (request) => {
     const models: ChatModel[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
-      const listed = await Promise.race([session.request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) }), failed]);
+      const listed = await request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) });
       for (const model of Array.isArray(listed.data) ? (listed.data as Message[]) : [])
         if (typeof model.id === "string" && !model.hidden)
           models.push({ id: model.id, title: typeof model.displayName === "string" ? model.displayName : model.id, ...(typeof model.description === "string" ? { description: model.description } : {}), ...(model.isDefault ? { default: true } : {}) });
@@ -100,9 +126,7 @@ async function listModels(program: string, first: string[], start: Omit<StartOpt
       if (!cursor) break;
     }
     return models;
-  } finally {
-    await session.close();
-  }
+  });
 }
 
 /** From github.com/openai/codex: npm works wherever Node does (Homebrew: `brew install --cask codex`). */
@@ -120,6 +144,10 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     models(start) {
       const [program, ...first] = options.command ?? [codexPath()];
       return listModels(program!, first, start);
+    },
+    commands(start) {
+      const [program, ...first] = options.command ?? [codexPath()];
+      return listCommands(program!, first, start);
     },
     answer(answer) {
       const [program, ...first] = options.command ?? [codexPath()];
@@ -238,11 +266,14 @@ class CodexSession {
 
   send(message: UserMessage): void {
     this.#stopWanted = false;
-    const text = message.text + attachedNote(message.images, this.#cwd);
-    const input = [{ type: "text", text, text_elements: [] }, ...message.images.map((file) => ({ type: "localImage", path: file }))];
     void (async () => {
       try {
         const threadId = await this.#ready;
+        // `/<skill> …` runs one of its Skills, as `$<skill> …` with the Skill attached does in Codex's own app.
+        const command = /^\/(\S+)/.exec(message.text);
+        const skill = command ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
+        const text = (skill ? `$${message.text.slice(1)}` : message.text) + attachedNote(message.images, this.#cwd);
+        const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
         this.#base = this.#total;
         // A model given for a turn stays the thread's from then on.
         const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: message.model } : {}) });

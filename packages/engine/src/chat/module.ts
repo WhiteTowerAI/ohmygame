@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -30,6 +30,8 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 4;
 /** How long an agent's list of models is kept before asking it again. */
 const MODELS_TTL_MS = 10 * 60_000;
+/** Commands change as the person adds Skills, so they are asked again sooner. */
+const COMMANDS_TTL_MS = 30_000;
 
 export interface ChatOptions {
   /** The agents chats can use, by name; the first is the default. */
@@ -109,6 +111,7 @@ export class Chats {
   /** Names for projects their first message named while an agent was working there; taken when the work ends. */
   readonly #names = new Map<string, string>();
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
+  readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
 
   constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
     this.#drivers = options.drivers;
@@ -174,6 +177,19 @@ export class Chats {
     // A failure is asked again next time.
     models.catch(() => this.#models.delete(agent));
     return models;
+  }
+
+  /** The `/` commands `agent` runs in `project`; none when its driver can't say. */
+  commands(agent: string, project: string): Promise<ChatCommand[]> {
+    const driver = this.#driver(agent);
+    if (!driver.commands) return Promise.resolve([]);
+    const at = key(project, agent);
+    const known = this.#commands.get(at);
+    if (known && Date.now() - known.at < COMMANDS_TTL_MS) return known.commands;
+    const commands = driver.commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+    this.#commands.set(at, { at: Date.now(), commands });
+    commands.catch(() => this.#commands.delete(at));
+    return commands;
   }
 
   #driver(agent: string | undefined): AgentDriver {
@@ -881,6 +897,29 @@ export function chatModule(options: ChatOptions): EngineModule {
           }
           const text = models.length ? models.map((model) => `${model.id.padEnd(16)}  ${model.title}${model.default ? " (default)" : ""}${model.description ? `: ${model.description}` : ""}`).join("\n") : `${titleOf(agent)} lists no models.`;
           return { text, data: { agent, models } };
+        },
+      }),
+      defineEntry({
+        name: "chat_commands",
+        command: ["chat", "commands"],
+        summary: "List the / commands a chat's agent runs in this project",
+        description: "Its Skills, the person's own commands and the built-in ones that work in a chat, asked from the agent's own program (no model request). A message that starts with `/<name>` runs one.",
+        risk: "read",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({ agent: agentInput }),
+        async run(input, call) {
+          const agent = input.agent ?? chats.defaultAgent ?? "";
+          let commands: ChatCommand[];
+          try {
+            commands = await chats.commands(agent, await project(call.cwd));
+          } catch (cause) {
+            if (cause instanceof EngineError) throw cause;
+            throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
+          }
+          const width = Math.max(0, ...commands.map((command) => command.name.length + 1));
+          const text = commands.length ? commands.map((command) => `${`/${command.name}`.padEnd(width)}  ${oneLine(command.description ?? "", 100)}`.trimEnd()).join("\n") : `${titleOf(agent)} has no / commands here.`;
+          return { text, data: { agent, commands } };
         },
       }),
       defineEntry({

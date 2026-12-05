@@ -5378,6 +5378,107 @@ summary.work-summary:hover {
   color: var(--color-text);
 }
 
+.composer-command-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  box-sizing: border-box;
+  display: flex;
+  max-height: 400px;
+  flex-direction: column;
+  padding: var(--space-1);
+  overflow-y: auto;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
+}
+
+.composer-context-menu-section {
+  padding: 6px 8px 4px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-context-menu button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.composer-context-menu button.is-selected {
+  background: var(--color-hover);
+}
+
+.composer-context-menu-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  color: var(--color-text-tertiary);
+}
+
+.composer-context-menu button > span:not(.composer-context-menu-icon) {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-context-menu-command {
+  font-family: var(--font-mono);
+}
+
+.composer-context-menu small {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-context-menu-empty {
+  padding: 8px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.composer-context-menu-foot {
+  position: sticky;
+  bottom: calc(-1 * var(--space-1));
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin: 2px calc(-1 * var(--space-1)) calc(-1 * var(--space-1));
+  padding: 6px 12px 8px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.composer-context-menu-foot kbd:not(:first-child) {
+  margin-left: 6px;
+}
+
 .prompt-box-project {
   min-height: 148px;
   padding: 15px 15px 12px 17px;

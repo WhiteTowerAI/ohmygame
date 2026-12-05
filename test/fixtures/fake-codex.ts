@@ -10,7 +10,8 @@
 // A thread started with the image instructions (Codex Image) draws one picture instead: "refuse" makes none,
 // "slow" waits to be stopped ("slow1500" 1.5 s); its revised prompt says the prompt and the pictures that came. A
 // prompt naming a size ("1536×1024") gets a picture that size, blue with a one-pixel red border; others a 1×1.
-// Anything else: "You said: <message>", and the pictures (localImage) if any came. `model/list` gives two models
+// Anything else: "You said: <message>", and the pictures (localImage) and Skills if any came. `skills/list` gives
+// /wave (and a turned-off one) for any folder. `model/list` gives two models
 // on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -195,9 +196,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const input: Message[] = params.input ?? [];
       const text = input.filter((part) => part.type === "text").map((part) => part.text).join("\n");
       const pictures = input.filter((part) => part.type === "localImage").map((part) => (existsSync(part.path) ? path.basename(part.path) : `missing ${part.path}`));
-      void turn(params.threadId, turnId, text, pictures);
+      const skills = input.filter((part) => part.type === "skill").map((part) => `${part.name} at ${part.path}`);
+      void turn(params.threadId, turnId, skills.length ? `${text} (skills: ${skills.join(", ")})` : text, pictures);
       return;
     }
+    case "skills/list":
+      return reply({
+        data: (params.cwds ?? [cwd]).map((folder: string) => ({
+          cwd: folder,
+          errors: [],
+          skills: [
+            { name: "wave", description: "Waves back. Use when the person waves.", interface: { shortDescription: "Waves back" }, enabled: true, path: `${folder}/.agents/skills/wave/SKILL.md`, scope: "repo" },
+            { name: "off", description: "Turned off", enabled: false, path: "/off/SKILL.md", scope: "user" },
+          ],
+        })),
+      });
     case "turn/interrupt":
       interrupted = true;
       // An interrupt also cancels a question still open.

@@ -130,7 +130,10 @@ needs a yes, a `confirm` item waits for whichever frontend answers first
 (`chat_answer`). Chats are kept in the project's `.ohmygame/chats/`, left out
 of git, previews and shares. `omg chat models` lists an agent's models (asked
 from its own program, without a model request); `--model` on `chat start` or
-`chat send` picks one for the chat from then on. `--images <file>` (or a
+`chat send` picks one for the chat from then on. `omg chat commands` lists the
+`/` commands the agent runs in this project (its Skills, your own commands and
+the built-in ones that work outside its terminal); a message starting with
+`/<name>` runs one. `--images <file>` (or a
 `data:` URL from a browser, up to 4, 5 MB each) sends pictures; they are kept
 in the chat's folder and the agent is told where. A turn that changes files
 ends with a changes item: `omg chat diff [item] [file]` shows what it did, line
@@ -147,6 +150,14 @@ the engine, so it gets `omg mcp` for this chat, and the same questions come
 to the chat. An agent can't answer a chat's questions. Answering `always` to
 a spending question lets that command spend for the rest of the chat (until
 the engine restarts); publishing asks every time.
+
+Pi (`--agent pi`) comes with OhMyGame and runs as `pi --mode rpc` with its
+settings, models and sessions in the engine's `pi/` folder, not your own
+`~/.pi`; keys reach it only through its environment. OhMyGame's Pi extension
+asks in the chat what Codex would ask: reads, edits inside the project and one
+`omg` command on its own go ahead, other commands and edits elsewhere wait for
+a yes. Sending a queued message now puts it into Pi's running turn instead of
+stopping it. `OMG_PI` points at another `pi`.
 
 The canvas (experimental) is OhMyGame's own: the same `canvas/` files, so a
 project opens in both. While generation comes from the OhMyGame app's daemon,

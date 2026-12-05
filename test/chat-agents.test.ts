@@ -34,6 +34,13 @@ const AGENTS = [
     usage: { input: 120, cacheRead: 4000, cacheWrite: 300, output: 55, costUsd: 0.0123 },
     refusedSpend: "· Ran omg test slow 10 (failed)",
     models: ["default", "sonnet"],
+    // Its Skill and the built-ins that work in a chat; /color is for its terminal.
+    commands: [
+      { name: "wave", description: "Waves back. Use when the person waves." },
+      { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "<optional custom summarization instructions>" },
+      { name: "usage", description: "Show plan usage" },
+    ],
+    ranCommand: () => "You said: /wave hi",
     pictures: (files: string[], sizes: number[]) => `(pictures: image/png ${sizes[0]} B, image/jpeg ${sizes[1]} B)`,
     checkArgs(args: string[]) {
       expect(args.slice(0, 5)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
@@ -57,6 +64,9 @@ const AGENTS = [
     spent: /Codex: ohmygame said: Done after 10 ms$/,
     refusedSpend: "· Used OhMyGame: test_slow (failed)",
     models: ["gpt-6.2-sol", "gpt-6.2-astra"],
+    commands: [{ name: "wave", description: "Waves back" }],
+    // As Codex's own app sends a Skill: `$name` in the text, the Skill attached.
+    ranCommand: (project: string) => `You said: $wave hi (skills: wave at ${project}/.agents/skills/wave/SKILL.md)`,
     pictures: (files: string[]) => `(pictures: ${files.map((file) => path.basename(file)).join(", ")})`,
     checkArgs(args: string[]) {
       expect(args[0]).toBe("app-server");
@@ -172,6 +182,13 @@ describe.each(AGENTS)("$title", (agent) => {
 
     const refused = await client.run("chat_send", { text: "x", images: [path.join(temp, "notes.txt")] }).catch((cause: EngineCallError) => cause.body);
     expect(refused).toMatchObject({ code: "invalid_input", message: expect.stringContaining("isn't a PNG, JPEG, WebP or GIF picture") });
+  });
+
+  test("lists its / commands, and a message starting with one runs it", async () => {
+    const listed = await client.run("chat_commands", { agent: agent.name });
+    expect((listed.data as { commands: unknown[] }).commands).toEqual(agent.commands);
+    expect(listed.text.split("\n")[0]).toMatch(/^\/wave +Waves back/);
+    expect(texts((await send("/wave hi")).items).at(-1)).toBe(`agent:${agent.ranCommand(project)}`);
   });
 
   test("replies stream in, it starts as the chat needs, and a new process resumes its session", async () => {
@@ -438,6 +455,21 @@ describe("Pi", () => {
     const refused = await client.run("chat_send", { text: "fail please" }).catch((cause: EngineCallError) => cause.body);
     expect(refused).toMatchObject({ code: "failed", message: expect.stringContaining("The fake model refused.") });
     expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
+  });
+
+  test("lists its prompt templates and Skills as / commands, and runs them", async () => {
+    mkdirSync(path.join(temp, "home/pi/prompts"), { recursive: true });
+    writeFileSync(path.join(temp, "home/pi/prompts/greet.md"), "---\ndescription: Greets someone\n---\nSay hello to $1 politely.\n");
+    mkdirSync(path.join(project, ".agents/skills/wave"), { recursive: true });
+    writeFileSync(path.join(project, ".agents/skills/wave/SKILL.md"), "---\nname: wave\ndescription: Waves back\n---\nWave back.\n");
+    const { commands } = (await client.run("chat_commands", { agent: "pi" })).data as { commands: { name: string }[] };
+    // With the person's own Skills (~/.agents/skills) too, which this computer may have.
+    expect(commands).toEqual(expect.arrayContaining([{ name: "greet", description: "Greets someone" }, { name: "skill:wave", description: "Waves back" }]));
+    expect(commands.filter((command) => ["mcp", "llama"].includes(command.name))).toEqual([]);
+    // Pi expands them before the model sees the message.
+    expect(texts((await send("/greet Ada")).items).at(-1)).toBe("agent:You said: Say hello to Ada politely.");
+    await send("/skill:wave");
+    expect(JSON.stringify(model.requests.at(-1)!.messages.at(-1))).toContain("Wave back.");
   });
 
   test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {

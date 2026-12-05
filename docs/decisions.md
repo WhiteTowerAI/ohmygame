@@ -147,6 +147,21 @@ Newest first. Each entry: the decision, why, and what it replaces.
   the same tool and target while the process runs. The extension is the
   function's own source, written into Pi's folder on start, so the bundled
   engine carries no extra file.
+- **The `/` menu lists only commands that run in a chat (M25 task 6),
+  asked from each agent's program without a model request.** Tried for
+  real: Claude Code 2.1.336 runs a project command, a Skill and `/compact`,
+  `/context`, `/usage` in `claude -p`; its other built-ins are for its
+  terminal (`/color` answers but does nothing here), so only those three are
+  offered, with its Skills and commands (`initialize`'s `commands`). Codex
+  0.172.0's app-server runs no `/` commands, but takes a Skill as a turn
+  input: `/<skill>` goes as `$<skill>` with the Skill attached (`skills/list`,
+  enabled ones), as its own app does. Pi's `get_commands` (templates, Skills
+  as `skill:<name>`, extensions' commands) without the built-in extensions'
+  `/mcp`, `/llama`, which need its terminal's dialogs. Pi loads a project's
+  `.agents/skills` only once the project is trusted, which RPC can't ask and
+  would also run the project's `.pi` extensions, so Next passes that folder
+  with `--skill`. The engine keeps a list 30 seconds; the page asks once per
+  agent while open.
 - **"Send now" steers when the agent can (`steer`, `steers`).** A queued
   message sent now goes into the running turn, read after the agent's
   current step, instead of stopping it; both sends end with that turn.

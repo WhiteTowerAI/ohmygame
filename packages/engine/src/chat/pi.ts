@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-import type { ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { describeTool, toolStep } from "./claude.ts";
 import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, imageType, isFound, programVersion, runOnce } from "./driver.ts";
 
@@ -106,6 +106,15 @@ function extensionFile(folder: string): string {
   return file;
 }
 
+/**
+ * The project's Skills (`.agents/skills`), loaded by path: Pi loads a project's own resources only once it is
+ * trusted, which it can't ask about over RPC, and trusting would also run the project's `.pi` extensions.
+ */
+function projectSkills(cwd: string): string[] {
+  const folder = path.join(cwd, ".agents", "skills");
+  return existsSync(folder) ? ["--skill", folder] : [];
+}
+
 /** A chat model id as Pi's provider and model: `openai/gpt-5` → `openai`, `gpt-5`. Model ids may have slashes too. */
 function splitModel(id: string): { provider: string; modelId: string } {
   const at = id.indexOf("/");
@@ -191,12 +200,9 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const [program, ...first] = command();
       return programVersion(program!, [...first, "--version"]);
     },
-    async models(start) {
-      const [program, ...first] = command();
-      const child = spawn(program!, [...first, "--mode", "rpc", "--no-session"], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
-      const session = new PiSession(child, program!, { ...start, env: start.env }, QUIET);
-      try {
-        const [listed, state] = await Promise.all([session.request({ type: "get_available_models" }), session.request({ type: "get_state" })]);
+    models(start) {
+      return asking(command(), start, async (request) => {
+        const [listed, state] = await Promise.all([request({ type: "get_available_models" }), request({ type: "get_state" })]);
         const current = modelId(state.model);
         const models: Message[] = Array.isArray(listed.models) ? listed.models : [];
         return models.flatMap((model): ChatModel[] => {
@@ -204,9 +210,17 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
           if (!id) return [];
           return [{ id, title: typeof model.name === "string" && model.name ? model.name : model.id, description: String(model.provider), ...(id === current ? { default: true } : {}) }];
         });
-      } finally {
-        await session.close();
-      }
+      });
+    },
+    commands(start) {
+      // Its prompt templates, Skills (`skill:<name>`) and extensions' commands; not the built-in extensions' (`/mcp`,
+      // `/llama`), which work through dialogs of its terminal.
+      return asking(command(), start, async (request) => {
+        const listed: Message[] = (await request({ type: "get_commands" })).commands ?? [];
+        return listed
+          .filter((each) => typeof each.name === "string" && each.name && each.sourceInfo?.source !== "builtin")
+          .map((each): ChatCommand => ({ name: each.name, ...(typeof each.description === "string" && each.description ? { description: each.description } : {}) }));
+      });
     },
     answer(answer) {
       const [program, ...first] = command();
@@ -218,11 +232,22 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const env = piEnv(start.env);
       const sessions = path.join(env.PI_CODING_AGENT_DIR!, "sessions");
       const resume = start.resume ? sessionFile(sessions, start.resume, start.cwd) : undefined;
-      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), "--append-system-prompt", INSTRUCTIONS];
+      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...projectSkills(start.cwd), "--append-system-prompt", INSTRUCTIONS];
       const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
     },
   };
+}
+
+/** Runs `ask` against a short-lived Pi that keeps no session: no model request is made. */
+async function asking<T>([program, ...first]: string[], start: Omit<StartOptions, "resume" | "model">, ask: (request: (command: Message) => Promise<Message>) => Promise<T>): Promise<T> {
+  const child = spawn(program!, [...first, "--mode", "rpc", "--no-session", ...projectSkills(start.cwd)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
+  const session = new PiSession(child, program!, start, QUIET);
+  try {
+    return await ask((record) => session.request(record));
+  } finally {
+    await session.close();
+  }
 }
 
 const QUIET: DriverSink = { session() {}, text() {}, tool() {}, confirm: async () => "no", ended() {}, exited() {} };

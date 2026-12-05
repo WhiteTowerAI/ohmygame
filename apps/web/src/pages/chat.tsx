@@ -2,16 +2,16 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import type { EngineClient } from "@omg/client";
-import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
+import type { ChatAnswer, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Pencil, Plus, Spinner, Stop, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Pencil, Plus, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
-import { Button, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
+import { Button, DropdownMenu, Empty, IconButton, Kbd, type MenuEntry } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { boardName } from "./canvas-boards.tsx";
 
@@ -51,6 +51,7 @@ export function useChat(client: EngineClient, root: string) {
   /** The model picked for the next message: a new chat's, or a change to the shown chat's. Undefined: as it is. */
   const [picked, setPicked] = useState<{ chat?: string; model: string }>();
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>({});
+  const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
   const [items, setItems] = useState<ChatItem[]>([]);
   const [status, setStatus] = useState<ChatStatus>("off");
   /** Messages waiting for the agent's turn to end. */
@@ -157,6 +158,16 @@ export function useChat(client: EngineClient, root: string) {
     );
   }, [client, agent, models]);
 
+  // Asked when "/" is typed, once for each agent while the page is open: Skills added later need a reload.
+  const loadCommands = useCallback(() => {
+    if (!agent || commands[agent]) return;
+    setCommands((known) => ({ ...known, [agent]: "loading" }));
+    client.run("chat_commands", { agent }).then(
+      (result) => setCommands((known) => ({ ...known, [agent]: (result.data as { commands: ChatCommand[] }).commands })),
+      () => setCommands((known) => ({ ...known, [agent]: "failed" })),
+    );
+  }, [client, agent, commands]);
+
   /** `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about. */
   const send = async (text: string, images: string[] = [], focus?: CanvasFocus) => {
     setFailed(undefined);
@@ -198,6 +209,9 @@ export function useChat(client: EngineClient, root: string) {
     model,
     models: agent ? models[agent] : undefined,
     loadModels,
+    /** The `/` commands the agent runs here, once asked for. */
+    commands: agent ? commands[agent] : undefined,
+    loadCommands,
     chooseModel: (id: string) => setPicked({ chat: current, model: id }),
     items,
     status,
@@ -822,6 +836,7 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const depth = useRef(0);
+  const slash = useSlashMenu(text, state);
   // Grows with what is written; the editor's own max-height caps it.
   useLayoutEffect(() => {
     const element = field.current;
@@ -867,6 +882,7 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
     setSending(false);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slash.onKeyDown(event, (picked) => setText(picked))) return;
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       void submit();
@@ -945,6 +961,7 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
             ))}
           </div>
         ) : null}
+        {slash.open ? <CommandMenu {...slash} onPick={(picked) => { setText(picked); field.current?.focus(); }} /> : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
             <textarea
@@ -955,6 +972,7 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
               placeholder={placeholder ?? t(busy ? "chat.followUp" : "chat.change")}
               autoFocus={placeholder !== undefined}
               aria-label={t("chat.message")}
+              {...(slash.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(slash.items[slash.selected] ? { "aria-activedescendant": `chat-command-${slash.selected}` } : {}) } : {})}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={onKeyDown}
             />
@@ -1000,6 +1018,101 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
           </div>
         </div>
       </form>
+    </div>
+  );
+}
+
+/**
+ * The `/` menu, as OhMyGame's: while the message is `/` and one word, the agent's commands that hold the word, those
+ * starting with it first. Picking one writes `/<name> ` to go on writing; the agent runs it when the message goes.
+ */
+function useSlashMenu(text: string, state: ChatState) {
+  const typed = /^\/(\S*)$/.exec(text);
+  const [closedFor, setClosedFor] = useState<string>();
+  const [selected, setSelected] = useState(0);
+  const { loadCommands } = state;
+  useEffect(() => {
+    if (typed) loadCommands();
+  }, [Boolean(typed), loadCommands]);
+  const query = typed?.[1]!.toLowerCase() ?? "";
+  useEffect(() => setSelected(0), [query]);
+  const known = Array.isArray(state.commands) ? state.commands : [];
+  const items = known.filter((command) => command.name.toLowerCase().includes(query)).sort((a, b) => Number(!a.name.toLowerCase().startsWith(query)) - Number(!b.name.toLowerCase().startsWith(query)));
+  // An agent with no commands here shows no menu at all.
+  const open = Boolean(typed) && closedFor !== text && known.length > 0;
+  const at = Math.min(selected, Math.max(0, items.length - 1));
+  /** Handles the menu's keys; true when the key was its. */
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>, pick: (text: string) => void): boolean => {
+    if (!open || event.nativeEvent.isComposing) return false;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (items.length) setSelected((at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
+      return true;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setClosedFor(text);
+      return true;
+    }
+    // With nothing matching, Enter sends what was written.
+    if (((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") && items[at]) {
+      event.preventDefault();
+      pick(`/${items[at].name} `);
+      return true;
+    }
+    return false;
+  };
+  return { open, items, selected: at, onHover: setSelected, onKeyDown };
+}
+
+function CommandMenu({ items, selected, onHover, onPick }: { items: ChatCommand[]; selected: number; onHover: (index: number) => void; onPick: (text: string) => void }) {
+  const list = useRef<HTMLDivElement>(null);
+  // The chosen row stays in view as the arrow keys move through a long list.
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>(`#chat-command-${selected}`)?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
+  return (
+    <div ref={list} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={t("chat.commands")} onMouseDown={(event) => event.preventDefault()}>
+      {items.length ? (
+        <>
+          <div className="composer-context-menu-section" role="presentation">
+            {t("chat.commands")}
+          </div>
+          {items.map((command, index) => (
+            <button
+              key={command.name}
+              id={`chat-command-${index}`}
+              type="button"
+              tabIndex={-1}
+              role="option"
+              aria-selected={selected === index}
+              className={selected === index ? "is-selected" : undefined}
+              title={[`/${command.name}`, command.argument, command.description].filter(Boolean).join(" · ")}
+              onMouseEnter={() => onHover(index)}
+              onClick={() => onPick(`/${command.name} `)}
+            >
+              <span className="composer-context-menu-icon">
+                <WandSparkles size="sm" />
+              </span>
+              <span className="composer-context-menu-command">/{command.name}</span>
+              <small>{command.description}</small>
+            </button>
+          ))}
+        </>
+      ) : (
+        <div className="composer-context-menu-empty" role="status">
+          {t("chat.commandsNoMatch")}
+        </div>
+      )}
+      <div className="composer-context-menu-foot" aria-hidden="true">
+        <Kbd>↑↓</Kbd>
+        {t("chat.commandKeys.select")}
+        <Kbd>↵</Kbd>
+        {t("chat.commandKeys.use")}
+        <Kbd>Esc</Kbd>
+        {t("chat.commandKeys.close")}
+      </div>
     </div>
   );
 }

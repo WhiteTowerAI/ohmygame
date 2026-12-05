@@ -6,8 +6,8 @@
 //   slow   streams a line every 20 ms until interrupted
 //   die    quits with an error
 //   which model  says the model it is on (from --model, then set_model)
-// Anything else: "You said: <message>", and the pictures' types if any came. `initialize` lists two models, as
-// Claude Code 2.1.336 does. FAKE_CLAUDE_ARGS names a file to write its arguments to.
+// Anything else: "You said: <message>", and the pictures' types if any came. `initialize` lists two models, and
+// commands (a Skill and built-ins, some only for its terminal) as Claude Code 2.1.336 does. FAKE_CLAUDE_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -29,6 +29,13 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const waiting = new Map<string, (response: Message) => void>();
 let interrupted = false;
 let model = args.includes("--model") ? args[args.indexOf("--model") + 1]! : "default";
+const COMMANDS = [
+  { name: "wave", description: "Waves back. Use when the person waves.", argumentHint: "" },
+  { name: "compact", description: "Free up context by summarizing the conversation so far", argumentHint: "<optional custom summarization instructions>", builtin: true, hostLineRunsOwn: true },
+  { name: "color", description: "Set the prompt bar color for this session", argumentHint: "[red|blue]", builtin: true },
+  { name: "debug", description: "Enable debug logging for this session and help diagnose issues", argumentHint: "[issue description]", builtin: true },
+  { name: "usage", description: "Show session cost, plan usage, and what's contributing to your limits", argumentHint: "", builtin: true, menuDescription: "Show plan usage" },
+];
 const MODELS = [
   { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks" },
   { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks" },
@@ -113,7 +120,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (message.type === "control_request") {
     if (message.request.subtype === "interrupt") interrupted = true;
     if (message.request.subtype === "set_model") model = message.request.model;
-    const response = message.request.subtype === "initialize" ? { models: MODELS } : message.request.subtype === "set_model" ? { model } : {};
+    const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS } : message.request.subtype === "set_model" ? { model } : {};
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     // An interrupt also answers a question still open, as Claude Code cancels it.
     if (interrupted)

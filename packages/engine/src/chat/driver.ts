@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -68,6 +68,11 @@ export interface AgentDriver {
   start(options: StartOptions, sink: DriverSink): DriverSession;
   /** The models the agent offers this person, asked without a model request (so without cost). */
   models(options: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]>;
+  /**
+   * Optional: the `/` commands that work in a chat in `options.cwd`, asked without a model request. A message that
+   * starts with `/<name>` runs one; the driver passes it as its agent takes it.
+   */
+  commands?(options: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]>;
   /** Whether its program is on this computer; asked each time, so installing one needs no restart. Absent: always. */
   installed?(): boolean;
   /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */

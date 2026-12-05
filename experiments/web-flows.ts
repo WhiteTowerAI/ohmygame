@@ -174,6 +174,44 @@ try {
   if (await page.locator(".composer-image").count()) throw new Error("The sent picture stayed in the composer");
   step("Chat: the model menu changes the chat's model; a picture goes with the message");
 
+  // The / menu lists the agent's commands (the fake has /wave and /compact), narrows as the word is typed, and
+  // writes the picked one into the box; the agent runs it when the message goes.
+  await page.fill(field, "/");
+  await page.waitForSelector("#chat-commands [role=option]:has-text('/wave')");
+  await page.waitForSelector("#chat-commands [role=option]:has-text('/compact')");
+  await page.screenshot({ path: path.join(out, "chat-commands.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(out, "chat-commands-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  const desk = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click("text=Chat >> visible=true");
+  // The phone's chat is its own composer.
+  await page.fill(`${field} >> visible=true`, "/");
+  await page.waitForSelector("#chat-commands >> visible=true");
+  await page.screenshot({ path: path.join(out, "chat-commands-phone.png") });
+  await page.setViewportSize(desk);
+  await page.fill(field, "/");
+  await page.waitForSelector("#chat-commands");
+  await page.press(field, "w");
+  if ((await page.locator("#chat-commands [role=option]").count()) !== 1) throw new Error("/w didn't narrow the commands to /wave");
+  await page.press(field, "Enter");
+  if ((await page.inputValue(field)) !== "/wave ") throw new Error(`Picking /wave wrote ${JSON.stringify(await page.inputValue(field))}`);
+  await page.waitForSelector("#chat-commands", { state: "detached" });
+  await page.type(field, "at the crowd");
+  await page.press(field, "Enter");
+  await page.waitForSelector("text=You said: /wave at the crowd");
+  // Escape closes it; with nothing matching, Enter sends what was written.
+  await page.fill(field, "/");
+  await page.waitForSelector("#chat-commands");
+  await page.press(field, "Escape");
+  await page.waitForSelector("#chat-commands", { state: "detached" });
+  await page.fill(field, "/nothing");
+  await page.waitForSelector("#chat-commands:has-text('No matching items')");
+  await page.fill(field, "");
+  step("Chat: / lists the agent's commands, narrows as typed, and the picked one runs with the message (light, dark, phone)");
+
   await page.fill(field, "use a tool, then ask");
   await page.press(field, "Enter");
   await page.waitForSelector(".approval-card");
