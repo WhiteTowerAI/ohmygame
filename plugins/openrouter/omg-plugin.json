@@ -1,0 +1,8 @@
+{
+  "name": "openrouter",
+  "version": "0.1.0",
+  "description": "Pictures and videos from the many models on OpenRouter, on your OpenRouter account",
+  "secrets": { "apiKey": "OpenRouter API key, from openrouter.ai/settings/keys" },
+  "network": ["openrouter.ai"],
+  "entries": "./entries.mjs"
+}

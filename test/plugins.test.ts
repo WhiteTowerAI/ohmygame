@@ -523,7 +523,7 @@ describe("the Blender plugin", () => {
   });
 });
 
-describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volcengine", () => {
+describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volcengine, OpenRouter", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.0: 4 entries");
@@ -542,7 +542,9 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volceng
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
     expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.1.0: 2 entries");
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
-    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "minimax video", "volcengine image", "volcengine video"]));
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.0: 3 entries");
+    await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
+    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "minimax video", "volcengine image", "volcengine video", "openrouter image", "openrouter video", "openrouter models"]));
   });
 
   /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
@@ -743,6 +745,47 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volceng
     expect(await refused({ model: "doubao-seedance-2-0-260128", imagesAs: "reference", images: Array.from({ length: 10 }, (_, index) => `${index}.png`) })).toBe("Doubao Seedance 2.0 takes up to 9 reference pictures");
     expect((await sent("volcengine", "video", { prompt: "waves" }, (url) => (url.endsWith("/tasks") ? json({ id: "t" }) : json({ status: "expired" })))).failed).toBe("Volcengine Ark: the video expired");
     expect((await sent("volcengine", "image", { prompt: "a castle" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine apiKey <value>");
+  });
+
+  test("OpenRouter: pictures in one request, videos as a job checked against its catalog, any model by id", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+    const picture = await sent("openrouter", "image", { prompt: "a castle", aspectRatio: "16:9", images: ["a.png"] }, () => json({ data: [{ b64_json: png, media_type: "image/png" }] }));
+    expect(picture.requests[0]).toEqual({
+      url: "https://openrouter.ai/api/v1/images",
+      method: "POST",
+      body: { model: "openai/gpt-image-2.5-flare", prompt: "a castle", aspect_ratio: "16:9", input_references: [{ type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) } }] },
+    });
+    expect(picture.saved[0]).toMatch(/^gpt-image-2\.5-flare-\d+\.png$/);
+    const named = await sent("openrouter", "image", { prompt: "a castle", other: "black-forest-labs/flux.2-pro" }, () => new Response(JSON.stringify({ error: { message: "Model is down" } }), { status: 503 }));
+    expect((named.requests[0]!.body as { model: string }).model).toBe("black-forest-labs/flux.2-pro");
+    expect(named.failed).toBe("OpenRouter: Model is down");
+    expect((await sent("openrouter", "image", { prompt: "a castle", other: "not a model" }, () => json({}))).failed).toContain('"not a model" isn\'t an OpenRouter model id');
+
+    const catalog = { data: [{ id: "google/veo-3.1", name: "Veo 3.1", description: "Text and image-to-video", supported_durations: [4, 6, 8], supported_resolutions: ["720p", "1080p"], supported_aspect_ratios: ["16:9", "9:16"] }, { id: "bytedance/seedance-2.0-mini", name: "Seedance 2.0 Mini", description: "Fast", supported_durations: [5, 10], supported_resolutions: ["480p"], supported_aspect_ratios: ["16:9"], supported_frame_images: ["first_frame", "last_frame"] }] };
+    let polls = 0;
+    const video = await sent("openrouter", "video", { prompt: "the knight runs", model: "google/veo-3.1", images: ["a.png", "b.png"] }, (url) => {
+      if (url.endsWith("/videos/models")) return json(catalog);
+      if (url.endsWith("/videos")) return json({ id: "job-1", polling_url: "https://elsewhere.example/poll" });
+      if (url.endsWith("/videos/job-1")) return polls++ ? json({ status: "completed", unsigned_urls: ["https://storage.example/v.mp4"] }) : new Response("busy", { status: 502 });
+      return new Response(new Uint8Array([0, 0, 0, 0x20]));
+    });
+    expect(video.failed).toBeUndefined();
+    expect(video.requests[1]).toEqual({ url: "https://openrouter.ai/api/v1/videos", method: "POST", body: { model: "google/veo-3.1", prompt: "the knight runs", duration: 4, resolution: "720p", aspect_ratio: "16:9", input_references: [expect.objectContaining({ type: "image_url" }), expect.objectContaining({ type: "image_url" })] } });
+    // A failed status check is tried again; the video comes from OpenRouter, not the other address it gave.
+    expect(video.requests.map((request) => request.url).slice(2)).toEqual(["https://openrouter.ai/api/v1/videos/job-1", "https://openrouter.ai/api/v1/videos/job-1", "https://openrouter.ai/api/v1/videos/job-1/content"]);
+    expect(video.saved[0]).toMatch(/^veo-3\.1-\d+\.mp4$/);
+
+    const frames = await sent("openrouter", "video", { prompt: "waves", images: ["a.png"] }, (url) => (url.endsWith("/models") ? json(catalog) : json({})));
+    expect(frames.requests[1]!.body).toMatchObject({ model: "bytedance/seedance-2.0-mini", duration: 5, resolution: "480p", frame_images: [expect.objectContaining({ frame_type: "first_frame" })] });
+    const refused = (input: Record<string, unknown>) => sent("openrouter", "video", { prompt: "waves", ...input }, () => json(catalog)).then((result) => result.failed);
+    expect(await refused({ seconds: 6 })).toBe("Seedance 2.0 Mini makes 5, 10 seconds");
+    expect(await refused({ images: ["a.png"], imagesAs: "reference" })).toBe("Seedance 2.0 Mini takes pictures only as frames");
+    expect(await refused({ images: ["a.png", "b.png", "c.png"] })).toBe("Seedance 2.0 Mini takes up to 2 pictures as frames");
+    expect(await refused({ other: "openai/sora-3" })).toContain("OpenRouter has no video model openai/sora-3");
+
+    const listed = await sent("openrouter", "models", { kind: "video" }, () => json(catalog));
+    expect((listed.result as { text: string }).text).toBe("bytedance/seedance-2.0-mini  Seedance 2.0 Mini  5/10 s, 480p, pictures as frames\ngoogle/veo-3.1  Veo 3.1  4/6/8 s, 720p/1080p, pictures as references");
+    expect((await sent("openrouter", "models", {}, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config openrouter apiKey <value>");
   });
 
   test("OpenAI generates with a size for the ratio, and edits with pictures", async () => {

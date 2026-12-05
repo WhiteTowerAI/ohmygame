@@ -487,7 +487,8 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 还在等维护者自用；记录一来就排到最前。把旧版剩下的媒体模型商补齐，照 M20 的做法：先读旧版的代码（只读）定范围，一家一个插件（同一家的放进已有插件），测试只用假服务。
 
-- [ ] **1. OpenRouter 出图**：读旧版 `openrouter-media.ts`，做 `plugins/openrouter`：用 OpenRouter 的出图模型（旧版怎么列模型、怎么发参考图就怎么做），`provides: image`。插件测试、cli 测试覆盖。
+- [x] **1. OpenRouter 出图**：读旧版 `openrouter-media.ts`，做 `plugins/openrouter`：用 OpenRouter 的出图模型（旧版怎么列模型、怎么发参考图就怎么做），`provides: image`。插件测试、cli 测试覆盖。
+  - 完成：`plugins/openrouter`，三个条目。读旧版才知道它的 OpenRouter 不只出图，也出视频，所以一起做了：`omg openrouter image`（`/images` 一次请求，参考图 `input_references`）、`omg openrouter video`（`/videos` 起任务，先查 `/videos/models` 里这个模型收的秒数、清晰度、画幅和图片当首尾帧还是参考，照旧版读法；轮询连不上或 5xx 时重试三次；视频总从 OpenRouter 的 `/content` 下，不去它给的别的地址，所以插件只用 `openrouter.ai`）、`omg openrouter models [--kind video]`（列出 OpenRouter 现在有的模型）。OpenRouter 的模型常变，`--model` 只放旧版优先的几个（GPT Image 2.5 Flare、Gemini 3.1 Flash Image、Seedream 5.0 Lite；Seedance 2.0 Mini、2.5、Veo 3.1），别的用 `other`（`--options '{"other":"…"}'`）。请求带旧版的 OhMyGame 署名头。插件测试、cli 测试覆盖。
 - [ ] **2. Hyper3D Rodin**：读旧版 `hyper3d-provider.ts` 和它的模型列表，做 `plugins/hyper3d`：文字或图片出 GLB，`provides: 3d`。插件测试、cli 测试覆盖。
 - [ ] **3. 火山引擎的声音**：读旧版 `volcengine-tts-provider.ts`、`volcengine-seed-audio-provider.ts`、`doubao-speech-provider.ts`，给 `plugins/volcengine` 加 `audio` 条目（语音，音效或音乐看旧版有什么），`provides: audio`，`--kind` 照 ElevenLabs 插件的用法。插件测试、cli 测试覆盖。
 - [ ] **4. 真机（交给维护者）**：新插件各用真密钥跑一次最便宜的生成；加上 M20 第 4 项。
