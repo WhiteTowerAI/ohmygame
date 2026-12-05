@@ -148,11 +148,11 @@
 
       const button = (key, label, variant = "secondary", disabled = false) =>
         `<omg-button data-key="${key}" variant="${variant}"${state.busy === key ? " busy" : ""}${disabled || (state.busy && state.busy !== key) ? " disabled" : ""}>${escape(label)}</omg-button>`;
-      const failure = () => (state.error ? `<omg-banner tone="danger">${escape(state.error)}</omg-banner>` : "");
+      const failure = () => (state.error ? `<omg-banner tone="bad">${escape(state.error)}</omg-banner>` : "");
 
       function setup(status) {
         const step = (number, heading, done, current, body) =>
-          `<omg-step number="${number}" heading="${escape(heading)}" state="${done ? "done" : current ? "current" : "upcoming"}"${current ? " open" : ""}>${current ? body : ""}</omg-step>`;
+          `<omg-step number="${number}" heading="${escape(heading)}" state="${done ? "done" : current ? "current" : "pending"}"${current ? " open" : ""}>${current ? body : ""}</omg-step>`;
         const prepared = status.connection !== "needs-setup";
         const signedIn = status.connection === "ready";
         const projects = state.projects ?? [];
@@ -175,7 +175,7 @@
 
       function connected(status) {
         const preview = state.preview ?? { status: "stopped" };
-        const tone = { running: "success", stopped: "neutral", missing: "warning", error: "danger" }[preview.status] ?? "neutral";
+        const tone = { running: "good", stopped: "neutral", missing: "warning", error: "bad" }[preview.status] ?? "neutral";
         const actions =
           preview.status === "missing"
             ? button("install", text.install, "primary")
@@ -202,7 +202,7 @@
         const status = state.status;
         if (!status)
           root.innerHTML = state.error
-            ? `<omg-section><omg-banner tone="danger" heading="${escape(text.failed)}">${escape(state.error)}</omg-banner><omg-stack direction="row">${button("retry", text.retry)}</omg-stack></omg-section>`
+            ? `<omg-section><omg-banner tone="bad" heading="${escape(text.failed)}">${escape(state.error)}</omg-banner><omg-stack direction="row">${button("retry", text.retry)}</omg-stack></omg-section>`
             : `<omg-section><p class="hint">${escape(text.checking)}</p></omg-section>`;
         else root.innerHTML = status.connection === "ready" && status.project ? connected(status) : setup(status);
       }

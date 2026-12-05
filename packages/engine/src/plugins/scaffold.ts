@@ -165,11 +165,43 @@ can't start processes or read the engine's environment.
 
 ## Pages
 
-Self-contained HTML in a sandboxed frame. Link OhMyGame's page components and styles with these two lines in \`<head>\`,
-then use \`<omg-page>\`, \`<omg-section>\`, \`<omg-input>\`, \`<omg-command-button command="<entry>" input='{...}'>\` (its
-result comes as the \`omg-command-result\` event). A page calls entries with \`parent.postMessage({ omg: "call", id, entry,
-input }, "*")\` and hears \`{ omg: "result" | "error", id }\` back. Scripts go inside the page; nothing loads from \`src\`.
-Colours are CSS variables (\`--color-surface\`, \`--color-text\`, \`--color-accent\`...), so pages follow light and dark.
+Self-contained HTML in a sandboxed frame with no origin: scripts and styles go inside the page (nothing loads from
+\`src\` or \`href\` but the two lines below). Put these two lines in \`<head>\` for OhMyGame's components and styles:
+
+\`\`\`html
+<link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
+<script type="module" src="/_ohmygame/ui/1/index.js"></script>
+\`\`\`
+
+The components (attributes after each name):
+- Layout: \`omg-page heading description wide\`, \`omg-section heading description\` (slot \`actions\`),
+  \`omg-stack direction="row|column" gap="0|1|2|3|4|6" align justify wrap\` (a column unless \`direction="row"\`),
+  \`omg-grid min columns gap\`, \`omg-card heading description\`, \`omg-list\` of \`omg-list-item heading description\`,
+  \`omg-divider label\`.
+- Buttons: \`omg-button variant="secondary|primary|ghost|danger" disabled busy\` (one primary per view), and
+  \`omg-command-button command input variant quiet concurrent\`: runs the entry \`command\` (its full name,
+  \`<plugin>_<entry>\` with \`-\` as \`_\`) with \`input\` (JSON text, or the \`input\` property) when clicked, busy while it runs,
+  its failure shown beside it. Events: \`omg-command-result\` (\`event.detail.result\` is \`{ text, data? }\`),
+  \`omg-command-error\` (\`event.detail.error\`), \`omg-command-start\` (cancel it to not run); they bubble.
+- Fields (read \`.value\` or \`.checked\`; \`input\` and \`change\` events): \`omg-input label value type placeholder hint error\`,
+  \`omg-textarea label value rows\`, \`omg-select label value\` and \`omg-segmented label value\` with \`<option>\` children,
+  \`omg-switch label checked\`, \`omg-checkbox label checked\`, \`omg-slider label min max step value\`.
+- State: \`omg-status tone="neutral|good|warning|bad|busy"\`, \`omg-badge tone="neutral|info|good|warning|bad"\`,
+  \`omg-banner tone="info|good|warning|bad" heading\`, \`omg-empty heading description\`, \`omg-progress label value max\`,
+  \`omg-log\` (lines of text), \`omg-steps\` of \`omg-step heading state="pending|current|done|error"\`.
+
+Plain HTML and your own \`<style>\` work as well. Colours are CSS variables, so pages follow light and dark:
+\`--color-surface\`, \`--color-surface-raised\`, \`--color-fill\`, \`--color-border\`, \`--color-text\`, \`--color-text-secondary\`,
+\`--color-accent\`, \`--color-success\`, \`--color-danger\`, \`--font-sans\`, \`--font-mono\`, \`--radius-md\`. \`<html lang>\` is the app's
+language (\`en\` or \`zh-CN\`).
+
+From a script, call an entry with \`parent.postMessage({ omg: "call", id, entry, input }, "*")\` and listen for the
+\`message\` whose \`data.id\` is that id: \`{ omg: "result", result }\` or \`{ omg: "error", message }\`. A page calls its own
+plugin's entries and those in \`uses\` only.
+
+To try a page: once the plugin is in use (\`omg plugin dev plugin\`), the Plugin panel shows it, reloaded on every
+save; \`omg plugin ui <name> --json\` gives its HTML as the frame gets it. A page has no address to open in a browser.
+This Skill and the files in \`plugin/\` are all a plugin needs: Next's own source isn't part of it.
 
 ## What \`omg plugin new\` writes
 

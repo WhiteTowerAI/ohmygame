@@ -187,6 +187,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [phoneActive, setPhoneActive] = useState<PanelId>(front);
   // A plugin project (its ohmygame.json names the plugin's folder) opens on its Plugin panel the first time.
   const [pluginProject, setPluginProject] = useState(kind === "plugin");
+  // What the chat asks for: the kind it was made as, and a plugin project's whenever it opens.
+  const chatKind = kind ?? (pluginProject ? "plugin" : undefined);
   useEffect(() => {
     void client
       .run("project_plugin", {})
@@ -335,7 +337,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
     plugin: () => <PluginBuilder client={client} />,
-    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={kind && kindStart(kind)} onOpenFile={openFile} />,
+    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={chatKind && kindStart(chatKind)} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})}>
         {tuning && tunable && (
@@ -485,7 +487,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         {createPortal(
           <ChatInput
             state={chat}
-            placeholder={kind && kindPlaceholder(kind)}
+            placeholder={chatKind && kindPlaceholder(chatKind)}
             focus={canvasShown ? canvasFocus : undefined}
             picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
           />,
