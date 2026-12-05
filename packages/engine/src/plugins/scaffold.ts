@@ -200,8 +200,10 @@ From a script, call an entry with \`parent.postMessage({ omg: "call", id, entry,
 plugin's entries and those in \`uses\` only.
 
 To try a page: once the plugin is in use (\`omg plugin dev plugin\`), the Plugin panel shows it, reloaded on every
-save; \`omg plugin ui <name> --json\` gives its HTML as the frame gets it. A page has no address to open in a browser.
-This Skill and the files in \`plugin/\` are all a plugin needs: Next's own source isn't part of it.
+save. To see it yourself, \`omg plugin shot <name>\` draws it with OhMyGame's components, light and dark, saves PNGs
+in \`.ohmygame/shots/\` to look at, and lists what went wrong on it (script errors, calls that failed); \`--page\`,
+\`--width\` (480 by default), \`--language zh-CN\`. A page has no address of its own to open in a browser. This Skill
+and the files in \`plugin/\` are all a plugin needs: don't look for Next's own source or its \`node_modules\`.
 
 ## What \`omg plugin new\` writes
 

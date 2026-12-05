@@ -665,7 +665,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 照[大块的设计](foundation.zh-CN.md)「订阅」一节。目标：只登录 OhMyGame 就能用。云端的中转已经有了（2026-12-05 读 `ohmygame-cloud`）：带账号令牌 `POST /api/credential` 换出 NewAPI 中转的地址（`https://api.ohmygame.ai/v1`）和一个 `sk-` key，余额和 30 天用量在 `GET /api/usage`，免费的 3D 额度在 `/v1/cloud/*`。先读它们再定写法；只对假中转测，花真额度的交给维护者。
 
-- [ ] **1. 插件页面截图**（M28 留下的）：一个条目把插件的页面在 OhMyGame 的组件和颜色下画出来存成 PNG（深色、浅色，能给尺寸），Agent 能看到自己写的页面长什么样；写插件的 Skill 说怎么用，也说清楚不用读 Next 的源码。测试。
+- [x] **1. 插件页面截图**（M28 留下的）：一个条目把插件的页面在 OhMyGame 的组件和颜色下画出来存成 PNG（深色、浅色，能给尺寸），Agent 能看到自己写的页面长什么样；写插件的 Skill 说怎么用，也说清楚不用读 Next 的源码。测试。 2026-12-06 完成：`omg plugin shot <插件>`（条目 `plugin_shot`，只读）：引擎用无头浏览器以 `omg open` 的一次性码登录网页，打开只放这一个页面的 `/shot/plugin/<名>/<页>`（在项目里跑带上项目，页面的调用在项目里跑），等框架加载完、页面没有在等的调用（框架上标 `data-calls`）再截，深浅色各一张（`--appearance`、`--width` 默认 480、`--height`、`--language`、`--out`），存进项目的 `.ohmygame/shots/` 或引擎目录的 `shots/`；同时列出页面上的脚本错误和失败的调用（页面的调用失败时网页也打到控制台）。一次约 2 秒。写插件的 Skill 和插件文档说了怎么用，Skill 也写明别去找 Next 的源码和 `node_modules`。测试：没有的页面不开浏览器就报；`web-flows.ts` 在项目里截 tinter（两张、在项目里、没有问题），再给页面加一个脚本错误和一个没声明的调用，截图报出这两条。64 步全过。
 - [ ] **2. 读中转**：云端（只读）的 `/api/credential`、`/api/usage`、免费云端模型的接口，NewAPI 中转提供的格式（Chat Completions、Responses、Anthropic Messages、模型列表、图片），旧版怎么用它们。写进 `docs/research/subscription.zh-CN.md`，定网关的地址、本机怎么认、换出的 key 存哪、模型列表从哪来、三个 Agent 各怎么指过来。
 - [ ] **3. 网关**：引擎上的网关（只认本机和引擎发的本机 key），转发时换上账号换出的 key（存在机密里，中转不认时重换一次），流式原样转；账号令牌和中转的 key 不进 Agent、配置文件、日志。假中转测三种格式、流式、换 key、没登录。
 - [ ] **4. Pi 用账号额度**：服务商页有「OhMyGame」一项（登录了就能用，显示余额）；Pi 的配置里一个 `ohmygame` 服务商指向网关，模型照中转的列表；没别的 key 时默认它。真 Pi 对假中转测。

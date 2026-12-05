@@ -542,6 +542,12 @@ textarea.prompt-editor {
   border: 0;
   background: var(--color-surface);
 }
+/* One page alone, for `omg plugin shot`: the whole window, as wide as the picture asked for. */
+.plugin-shot {
+  position: fixed;
+  inset: 0;
+  background: var(--color-surface);
+}
 /* A plugin's whole page fills the sheet beside the sidebar; its Settings section and Home card get a frame. */
 .plugin-page-whole {
   display: flex;

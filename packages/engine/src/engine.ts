@@ -20,6 +20,7 @@ import { useProxy } from "./network.ts";
 import { EngineError } from "./errors.ts";
 import { createEngineServer, type AskInChat, type RouteHandler } from "./server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
+import { pluginShotEntry } from "./plugins/shot.ts";
 
 export { ENGINE_VERSION } from "./version.ts";
 
@@ -120,6 +121,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const routes = new Map<string, RouteHandler>();
   let url = "";
   catalog.register(...webEntries(web, () => url));
+  catalog.register(pluginShotEntry(catalog, web, () => url));
   const account = new Account(home, config, options.fetch);
   catalog.register(...accountEntries(account, () => url, openBrowser));
   let asker: AskInChat | undefined;

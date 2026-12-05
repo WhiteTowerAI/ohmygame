@@ -126,7 +126,7 @@ const call = (entry, input = {}) =>
 - 页面脚本不能用 `src` 引别的文件（页面没有源），自己的脚本写在页面里。
 - 旧版的桥（`connect()`、`host.request` 读项目文件、进度）Next 没有：用到它的组件（`omg-image` 读项目文件）会显示出错。
 
-试页面：`omg plugin ui <插件> --page <id>` 打印它的 HTML（不写 `--page` 是第一个）；`omg open` 打开网页去看它放的地方。条目先用命令行试。
+试页面：`omg plugin ui <插件> --page <id>` 打印它的 HTML（不写 `--page` 是第一个）；`omg plugin shot <插件>` 在无头浏览器里用 OhMyGame 的组件和颜色把它画出来，存深浅两张 PNG（在项目里跑存进项目的 `.ohmygame/shots/`，页面的调用也在这个项目里跑；否则在引擎目录的 `shots/`），并列出页面上的脚本错误和失败的调用，`--width`（默认 480）、`--height`、`--appearance`、`--language`、`--out`，Agent 写完页面能自己看；`omg open` 打开网页去看它放的地方。条目先用命令行试。
 
 ## 做插件
 

@@ -197,6 +197,8 @@ describe("installing", () => {
     expect((await client().run("plugin_ui", { plugin: "paged", page: "panel" })).data).toMatchObject({ html: "<p>panel</p>", page: "panel", place: "project" });
     await expect(client().run("plugin_ui", { plugin: "paged", page: "nope" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("board, panel") } });
     await expect(client().run("plugin_ui", { plugin: "demo" })).rejects.toMatchObject({ body: { code: "not_found" } });
+    // A picture of a page that isn't there fails before a browser starts.
+    await expect(client().run("plugin_shot", { plugin: "paged", page: "nope" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("board, panel") } });
     const broken = path.join(home, "broken");
     const rejects = (pages: unknown, field: string) => {
       writePlugin(broken, { ...manifest, name: "broken", pages });

@@ -71,6 +71,8 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
   const [appearance, setAppearance] = useState(document.documentElement.dataset.appearance);
+  // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
+  const [calls, setCalls] = useState(0);
   // A plugin linked with `omg plugin dev` loaded again: its page is read anew.
   const [reloads, setReloads] = useState(0);
   useEffect(() => onNewEvents((event) => event.type === "plugin.changed" && (event.data as { name?: string }).name === plugin && setReloads((count) => count + 1)), [plugin]);
@@ -102,9 +104,13 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
       const answer = (body: Record<string, unknown>) => window.postMessage({ ...body, id: message.id }, "*");
       const entry = message.entry;
       const used = typeof entry === "string" && (page.uses ?? []).includes(entry);
-      if (typeof entry !== "string" || (!page.entries.includes(entry) && !used))
-        return answer({ omg: "error", message: `The ${plugin} page can only call ${plugin}'s own entries and those its manifest uses` });
+      if (typeof entry !== "string" || (!page.entries.includes(entry) && !used)) {
+        const refused = `The ${plugin} page can only call ${plugin}'s own entries and those its manifest uses`;
+        console.error(`${plugin} page: ${String(entry)} failed: ${refused}`);
+        return answer({ omg: "error", message: refused });
+      }
       const input = message.input ?? {};
+      setCalls((count) => count + 1);
       try {
         if (used) {
           const descriptor = (await client.catalog()).entries.find((each) => each.name === entry);
@@ -124,7 +130,12 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
           answer({ omg: "result", result: await client.run(entry, input, { yes: true }) });
         }
       } catch (cause) {
-        answer({ omg: "error", message: cause instanceof Error ? cause.message : String(cause) });
+        const failure = cause instanceof Error ? cause.message : String(cause);
+        // For the browser's console, and `omg plugin shot`, which reports what the page couldn't do.
+        console.error(`${plugin} page: ${String(entry)} failed: ${failure}`);
+        answer({ omg: "error", message: failure });
+      } finally {
+        setCalls((count) => count - 1);
       }
     };
     addEventListener("message", listen);
@@ -140,7 +151,7 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
     );
   return (
     <>
-      <iframe key={appearance} ref={frame} className="plugin-panel" title={plugin} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html)} />
+      <iframe key={appearance} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html)} />
       {confirmDialog}
     </>
   );

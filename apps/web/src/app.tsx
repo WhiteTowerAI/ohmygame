@@ -1,15 +1,16 @@
 // The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community,
 // /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (a plugin's section is
-// plugin:<name>:<page>).
+// plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
-import { engine } from "./engine.ts";
+import { engine, projectClient } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
 import { Login } from "./pages/login.tsx";
 import { Home } from "./pages/home.tsx";
 import { Pair } from "./pages/pair.tsx";
 import { Project } from "./pages/project.tsx";
 import { PluginPage } from "./pages/plugin-page.tsx";
+import { PluginPanel } from "./pages/plugin-panel.tsx";
 import { Plugins } from "./pages/plugins.tsx";
 import { Skills } from "./pages/skills.tsx";
 import { Projects } from "./pages/projects.tsx";
@@ -59,6 +60,15 @@ export function App() {
   const plugins = /^\/plugins(?:\/([^/]+))?\/?$/.exec(path);
   const settings = /^\/settings(?:\/([^/]+))?\/?$/.exec(path);
   const pluginPage = /^\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
+  const shot = /^\/shot\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
+  if (shot) {
+    const root = new URLSearchParams(location.search).get("root");
+    return (
+      <main className="plugin-shot">
+        <PluginPanel client={root ? projectClient(root) : engine} plugin={decodeURIComponent(shot[1]!)} page={decodeURIComponent(shot[2]!)} />
+      </main>
+    );
+  }
   const settingsSection = settings?.[1] && decodeURIComponent(settings[1]);
   rememberOutsideSettings(path);
   return (
