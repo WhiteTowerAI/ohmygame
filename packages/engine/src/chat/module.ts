@@ -27,6 +27,8 @@ import { type AgentDriver, type AgentInstall, type AgentLimit, type DriverSessio
 import { CONTINUE, LIMIT_MARGIN_MS, Later, laterTime } from "./later.ts";
 import { readBoard, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
+import { ProjectRegistry } from "../project/registry.ts";
+import { dayIn, describeUsageRows, usageRows } from "./usage.ts";
 import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, deleteChat, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
 
 export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
@@ -873,7 +875,7 @@ export class Chats {
           this.#flush(chat);
           if (outcome.stopped) this.#add(chat, { kind: "note", text: "Stopped." });
           if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
-          if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage });
+          if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
           // Let go before the turn ends, so a queued message starts the agent again with the new key.
           if (chat.restart) this.#letGo(chat);
@@ -1283,6 +1285,35 @@ export function chatModule(options: ChatOptions): EngineModule {
     const modelInput = Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The agent's model, by its id (see `omg chat models`); kept for the chat's later messages" }));
 
     context.catalog.register(
+      defineEntry({
+        name: "usage_stats",
+        command: ["usage"],
+        summary: "Show the tokens agents used in chats on this computer, by model and project",
+        description:
+          'Adds up what each turn\'s agent reported in the chats of every project on the projects list: the last --days days (0 for all), the models and projects that used the most, and the agents\' time. --json has every day\'s rows for the whole history, by project, agent and model ("" for the agent\'s default); --time-zone sets which day a turn falls on, this computer\'s by default. The API-price figure is the agent\'s own; a subscription isn\'t charged it.',
+        risk: "read",
+        scope: "global",
+        input: Type.Object({
+          days: Type.Integer({ minimum: 0, maximum: 3660, default: 30, description: "How many days back the summary covers, today included; 0 for all" }),
+          timeZone: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "An IANA time zone, such as Asia/Shanghai" })),
+        }),
+        async run(input) {
+          let today: string;
+          try {
+            today = dayIn(input.timeZone)(new Date());
+          } catch {
+            throw new EngineError("invalid_input", `${input.timeZone} isn't a time zone.`);
+          }
+          const projects = (await ProjectRegistry.for(context.home).list()).filter((project) => !project.missing);
+          const rows = usageRows(
+            projects.map((project) => project.root),
+            input.timeZone,
+          );
+          const names = Object.fromEntries(projects.map((project) => [project.root, project.name]));
+          const agents = Object.fromEntries(Object.entries(options.drivers).map(([id, driver]) => [id, driver.title]));
+          return { text: describeUsageRows(rows, input.days, today, names, agents), data: { rows, today, projects: projects.map((project) => ({ root: project.root, name: project.name })), agents } };
+        },
+      }),
       defineEntry({
         name: "chats",
         command: ["chats"],

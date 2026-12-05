@@ -31,6 +31,7 @@ import { Providers } from "./providers.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
 import { WebSearch } from "./search-settings.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
+import { TokenUsage } from "./usage.tsx";
 
 export const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
@@ -694,6 +695,7 @@ function Account() {
           ))}
         </Group>
       ) : null}
+      <TokenUsage />
       {confirmDialog}
     </>
   );

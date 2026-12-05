@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { chatModule, fakeDriver, previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
+import { appendItem, createChat } from "../packages/engine/src/chat/store.ts";
+import { usageRows } from "../packages/engine/src/chat/usage.ts";
 import type { ChatItem, ChatSummary, EngineEvent, JobState } from "../packages/protocol/src/index.ts";
 
 let temp: string;
@@ -479,6 +481,29 @@ describe("chats", () => {
     expect(laterTime("30m", now, none).at).toBe(now + 30 * 60_000);
     expect(laterTime("1d", now, none).at).toBe(now + 24 * 3600_000);
     for (const wrong of ["0m", "400d", "25:00", "tomorrow"]) expect(() => laterTime(wrong, now, none)).toThrow(/isn't a time to send at/);
+  });
+
+  test("usage adds up by day in the asked time zone, model and project; a turn's time leaves out waiting for an answer", () => {
+    createChat(project, { id: "u1", agent: "fake", title: "Usage", createdAt: "2026-12-05T15:00:00Z", model: "big" });
+    const spent = { input: 100, output: 10, cacheRead: 50, cacheWrite: 0 };
+    const items: ChatItem[] = [
+      { id: "a", at: "2026-12-05T15:00:00Z", kind: "user", text: "one" },
+      { id: "b", at: "2026-12-05T15:01:00Z", kind: "confirm", title: "Pay?", always: true, answer: "yes" },
+      { id: "c", at: "2026-12-05T15:31:00Z", kind: "agent", text: "done" },
+      { id: "d", at: "2026-12-05T15:32:00Z", kind: "usage", usage: spent },
+      { id: "e", at: "2026-12-05T17:00:00Z", kind: "user", text: "two" },
+      { id: "f", at: "2026-12-05T17:05:00Z", kind: "usage", usage: { ...spent, costUsd: 0.5 }, model: "small" },
+    ];
+    for (const item of items) appendItem(project, "u1", item);
+    // 15:32Z and 17:05Z are the 5th in London and the 6th in Shanghai; the older turn counts under the chat's model.
+    expect(usageRows([project], "Europe/London").map((row) => [row.date, row.model, row.turns, row.durationMs, row.costUsd])).toEqual([
+      ["2026-12-05", "big", 1, 2 * 60_000, 0],
+      ["2026-12-05", "small", 1, 5 * 60_000, 0.5],
+    ]);
+    expect(usageRows([project], "Asia/Shanghai").map((row) => [row.date, row.project, row.agent, row.input])).toEqual([
+      ["2026-12-05", project, "fake", 100],
+      ["2026-12-06", project, "fake", 100],
+    ]);
   });
 
   test("chats outlive the engine; the record skips a line cut short", async () => {

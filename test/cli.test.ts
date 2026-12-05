@@ -1013,6 +1013,12 @@ describe("with the engine", () => {
     // What a turn spent, when the agent says: under the turn, and added up under the chat.
     expect(run({ home, cwd: game }, ["chat", "send", "count this"]).stdout).toBe("Fake agent: You said: count this\n  # 12k tokens in (10k from cache), 340 out");
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").at(-1)).toBe("Used 12k tokens in (10k from cache), 340 out, over 1 turn that reported it.");
+    // Settings › Account's usage: every project's turns, added up by day, agent, model and project.
+    expect(run({ home }, ["usage"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Last 30 days: 12\.3k tokens over 1 turn on 1 day; 12k in \(83% from cache\), 340 out; 0 min of agent time\.\nBy model:\n {2}.+ · .+ {2}12\.3k {2}100%\nBy project:\n {2}.+ {2}12\.3k {2}100%\n?$/) });
+    const usage = JSON.parse(run({ home }, ["usage", "--time-zone", "Asia/Shanghai", "--json"]).stdout).result.data;
+    expect(usage).toMatchObject({ rows: [{ project: realpathSync(game), input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340, turns: 1 }], today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
+    expect(usage.rows[0].date).toBe(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date()));
+    expect(run({ home }, ["usage", "--time-zone", "Mars/Olympus"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Mars/Olympus isn't a time zone.") });
     // While the agent works, a message waits in the queue; send-now stops the turn for it.
     const slow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) execFileSync("sleep", ["0.05"]);

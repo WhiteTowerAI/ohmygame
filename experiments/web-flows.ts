@@ -2169,6 +2169,43 @@ try {
   await page.waitForSelector(".settings-share-link:text-is('Elsewhere')", { state: "detached" });
   if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
   step("Settings: the account, its credits and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
+
+  // Token usage: a turn now, and an older chat's turns over the year, added up in the browser's time zone.
+  omg(["chat", "send", "count please"], path.join(work, "first"));
+  const usageChat = path.join(work, "lantern", ".ohmygame", "chats");
+  mkdirSync(usageChat, { recursive: true });
+  const daysAgo = (days: number, minutes = 0) => new Date(Date.now() - days * 86_400_000 + minutes * 60_000).toISOString();
+  const usageLines: unknown[] = [{ meta: { version: 1, id: "usagedemo", agent: "fake", title: "Earlier", createdAt: daysAgo(200), model: "fake-large" } }];
+  for (const [index, days] of [1, 2, 3, 12, 40, 41, 90, 200].entries()) {
+    usageLines.push({ item: { id: `u${index}`, at: daysAgo(days), kind: "user", text: "more" } });
+    usageLines.push({ item: { id: `t${index}`, at: daysAgo(days, 6), kind: "usage", usage: { input: 2000 * (index + 1), output: 900, cacheRead: 40_000, cacheWrite: 1000 } } });
+  }
+  writeFileSync(path.join(usageChat, "usagedemo.jsonl"), usageLines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+  await page.reload();
+  const usage = page.locator("section[aria-label='Token usage']");
+  await usage.locator(".ui-stat:has-text('Total tokens'):has-text('5 turns')").waitFor();
+  if ((await usage.locator(".usage-heatmap .usage-heatmap-cell").count()) !== 53 * 7) throw new Error("The heatmap isn't a year of days");
+  if ((await usage.locator(".usage-heatmap .usage-heatmap-cell:not(.is-level-0)").count()) !== 9) throw new Error("The heatmap doesn't mark the nine days with usage");
+  await usage.locator("text=Current streak 4 days").waitFor();
+  await page.waitForSelector("section[aria-label='By model'] .usage-row:has-text('fake-large'):has-text('Fake agent')");
+  await page.waitForSelector("section[aria-label='By project'] .usage-row:has-text('lantern')");
+  await page.waitForSelector("section[aria-label='By project'] .usage-row:has-text('first')");
+  await usage.getByRole("radio", { name: "All time" }).click();
+  await usage.locator(".ui-stat:has-text('Total tokens'):has-text('9 turns')").waitFor();
+  await page.locator("section[aria-label='By project']").scrollIntoViewIfNeeded();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `settings-usage-${scheme}.png`) });
+  }
+  // On a phone the heatmap scrolls, starting at today; the rows keep the name and the figures.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("section[aria-label='By model']").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  if (!(await page.evaluate('(() => { const map = document.querySelector(".usage-heatmap"); return map.scrollWidth > map.clientWidth && map.scrollLeft + map.clientWidth >= map.scrollWidth - 1; })()'))) throw new Error("On a phone the heatmap doesn't start at today");
+  await page.screenshot({ path: path.join(out, "settings-usage-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  step("Settings → Account: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
   // Signed in, OhMyGame's models are there for Pi with no key: the relay's chat ones, through the engine's gateway.
   await page.click(".settings-nav-item:has-text('Providers')");
   await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('2 models, paid from your account · $4.50 left'):has-text('Connected')");

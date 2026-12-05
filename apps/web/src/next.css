@@ -1839,3 +1839,176 @@ a.project-row-open {
 }
 .media-picker-empty { margin: var(--space-6) 0; color: var(--color-text-secondary); text-align: center; }
 .media-picker-count { color: var(--color-text-secondary); font-size: var(--text-sm); }
+
+/* Settings › Account's token usage, as OhMyGame's settings.css draws it. */
+.usage-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.usage-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.usage-heatmap-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
+.usage-heatmap-head,
+.usage-heatmap-legend {
+  display: flex;
+  align-items: center;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.usage-heatmap-head {
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.usage-heatmap-facts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-heatmap-head > span:first-child {
+  white-space: nowrap;
+}
+
+/* A year of weeks fills a wide page; on a phone the cells keep a size to see and the weeks scroll. */
+.usage-heatmap {
+  display: flex;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.usage-heatmap-week {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 9px;
+}
+
+.usage-heatmap-cell {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+}
+
+.usage-heatmap-cell.is-level-1 { background: color-mix(in srgb, var(--color-accent) 30%, transparent); }
+.usage-heatmap-cell.is-level-2 { background: color-mix(in srgb, var(--color-accent) 55%, transparent); }
+.usage-heatmap-cell.is-level-3 { background: color-mix(in srgb, var(--color-accent) 80%, transparent); }
+.usage-heatmap-cell.is-level-4 { background: var(--color-accent); }
+.usage-heatmap-cell.is-future { visibility: hidden; }
+
+/* The chosen period stands out; days before it fade back. */
+.usage-heatmap:has(.is-in-range) .usage-heatmap-cell:not(.is-in-range) {
+  opacity: 0.45;
+}
+
+.usage-heatmap-legend {
+  justify-content: flex-end;
+  gap: 3px;
+  font-size: var(--text-xs);
+}
+
+.usage-heatmap-legend .usage-heatmap-cell {
+  width: 10px;
+}
+
+.usage-heatmap-legend > span:first-child {
+  margin-right: 3px;
+}
+
+.usage-heatmap-legend > span:last-child {
+  margin-left: 3px;
+}
+
+.usage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(60px, 140px) 64px 40px;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-row-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.usage-row-name strong {
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-row-name > span {
+  flex-shrink: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.usage-row-meter {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--color-border);
+}
+
+.usage-row-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+}
+
+.usage-row-tokens {
+  text-align: right;
+}
+
+.usage-row-share {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+/* On a phone the name and the figures need the row; the share says what the meter did. */
+@media (max-width: 600px) {
+  .usage-row {
+    grid-template-columns: minmax(0, 1fr) auto 40px;
+  }
+
+  .usage-row-meter {
+    display: none;
+  }
+
+  .usage-row-name > span {
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

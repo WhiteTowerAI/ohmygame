@@ -238,8 +238,11 @@ export type ChatItem = { id: string; at: string } & (
    * last undo or redo left as they were.
    */
   | { kind: "changes"; checkpoint: string; files: { path: string; change: "added" | "modified" | "removed" }[]; count: number; undone?: boolean; kept?: number }
-  /** What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none. */
-  | { kind: "usage"; usage: ChatUsage }
+  /**
+   * What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none.
+   * `model`: the model the chat had picked, by the agent's id; absent for the agent's default and in older chats.
+   */
+  | { kind: "usage"; usage: ChatUsage; model?: string }
   /**
    * The chat went back to before user item `from` (`chat_edit`): the items from `from` up to this one are folded, kept
    * to read but no longer the conversation, and their file changes were undone. `edited`: the message was changed;
