@@ -963,7 +963,20 @@ try {
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "code-script-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
-  step("Code: the tree filters by name; a picked file shows with line numbers and its language's colours (light, dark)");
+  // On a phone the file takes the panel; with no right-click, its header has the file's actions.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('.dock-tab-label:text-is("Code") >> visible=true');
+  await page.waitForSelector(".file-content-header .file-content-path:text-is('" + script + "') >> visible=true");
+  await page.waitForSelector(".workspace-code code .token.keyword >> visible=true");
+  await page.click(`button[aria-label='More for ${script}'] >> visible=true`);
+  await page.waitForSelector("[role=menuitem]:has-text('Rename')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "code-phone.png") });
+  await page.keyboard.press("Escape");
+  await page.click("button[aria-label='Back to files'] >> visible=true");
+  await page.waitForSelector(".file-tree >> visible=true");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  step("Code: the tree filters by name; a picked file shows with line numbers and its language's colours (light, dark); on a phone it takes the panel and its header has the file's actions");
 
   // As OhMyGame's: the More button (and right-click) makes files, right-click renames and deletes; deleting can be undone.
   await page.click(".file-explorer-filter button[aria-label='More file actions']");
@@ -1041,10 +1054,18 @@ try {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "code-changes-dark.png") });
+  // On a phone the comparison takes the panel, with a way back to the list.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector(".git-diff-content .turn-change-line-added:has-text('Faster on the bend') >> visible=true");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "code-changes-phone-dark.png") });
+  await page.click(".file-content-header button.file-content-back >> visible=true");
+  await page.waitForSelector(".git-change-row:has-text('levels.json') >> visible=true");
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ colorScheme: "light" });
   if (execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: second }).toString()) throw new Error("Looking at the changes staged something");
   await page.click(".file-explorer-views button:has-text('Files')");
-  step("Code: in a Git repository, Changes lists what changed since the last commit and compares it; the tree marks changed and new files (light, dark)");
+  step("Code: in a Git repository, Changes lists what changed since the last commit and compares it; the tree marks changed and new files (light, dark, phone)");
 
   // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");

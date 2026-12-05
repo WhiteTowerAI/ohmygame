@@ -934,6 +934,7 @@ export default {
     back: "Back to files",
     openInTab: "Open in a new tab",
     more: "More file actions",
+    fileActions: "More for {{name}}",
     newFile: "New file",
     newFolder: "New folder",
     name: "Name",

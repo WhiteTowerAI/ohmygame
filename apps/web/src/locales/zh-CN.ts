@@ -935,6 +935,7 @@ const zhCN: typeof en = {
     back: "返回文件列表",
     openInTab: "在新标签页打开",
     more: "更多文件操作",
+    fileActions: "{{name}} 的更多操作",
     newFile: "新建文件",
     newFolder: "新建文件夹",
     name: "名称",

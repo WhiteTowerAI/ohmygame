@@ -170,6 +170,10 @@ a:is(.sidebar-item, .sidebar-brand, .sidebar-app, .project-card-open, .ui-icon-b
   justify-content: flex-start;
 }
 
+.file-content-header:has(> .file-content-back) > .file-content-path {
+  flex: 1;
+}
+
 .project-status.is-error {
   max-width: 320px;
   overflow: hidden;

@@ -119,7 +119,7 @@ describe("chats", () => {
     const list = (await client.run("chats")).data as { chats: ChatSummary[]; agents: { name: string }[] };
     expect(list.chats.map((chat) => chat.id)).toEqual([turn.chat.id]);
     expect(list.agents.map((agent) => agent.name)).toEqual(["fake"]);
-    expect((await client.run("chat_show")).text).toBe(`Chat ${turn.chat.id} with Fake agent (idle): hello there\nYou: hello there\nFake agent: You said: hello there`);
+    expect((await client.run("chat_show")).text).toBe(`Chat ${turn.chat.id} with Fake agent (idle): hello there\nYou [1]: hello there\nFake agent: You said: hello there`);
 
     // The next message goes to the same chat; --agent starts another.
     expect((await send("again")).chat.id).toBe(turn.chat.id);
@@ -146,7 +146,7 @@ describe("chats", () => {
     expect(texts(turn.items)[1]).toBe(
       'agent:You said: make this bigger\n\n(The person picked these elements in the game preview:\n- <button> "Start" on page /; CSS path: #menu > button.start; box in page pixels: x 10, y 20, 120×33\n- <canvas> on page /level.html; CSS path: canvas; box in page pixels: x 0, y 0, 800×600\nFind them in the project\'s source from the text, classes and structure; elements a script creates have no markup of their own.)',
     );
-    expect((await client.run("chat_show")).text).toContain('You: make this bigger [picked in the game: <button> "Start", <canvas>]');
+    expect((await client.run("chat_show")).text).toContain(']: make this bigger [picked in the game: <button> "Start", <canvas>]');
     // What a page can't have made: a tag that isn't one.
     await expect(send("and this", { elements: [{ ...start, tag: "<script>" }] })).rejects.toThrow();
   });
@@ -303,7 +303,7 @@ describe("chats", () => {
     expect(texts(edited.items)).toEqual(["rewound:", "user:recall now", "agent:I remember: hello | recall now"]);
     expect(edited.items[0]).toMatchObject({ kind: "rewound", from: one.id, edited: true });
     const shown = await client.run("chat_show");
-    expect(shown.text.split("\n").slice(1)).toEqual(["You: hello", "Fake agent: You said: hello", `  ↺ Went back to before [${one.id}] and sent the message changed; what came after is folded above`, "You: recall now", "Fake agent: I remember: hello | recall now"]);
+    expect(shown.text.split("\n").slice(1)).toEqual([`You [${hello.id}]: hello`, "Fake agent: You said: hello", `  ↺ Went back to before [${one.id}] and sent the message changed; what came after is folded above`, `You [${edited.items[1]!.id}]: recall now`, "Fake agent: I remember: hello | recall now"]);
     expect((shown.data as { folded: string[] }).folded).toHaveLength(Number(edited.items[0]!.id) - Number(one.id));
     // A folded message can't be gone back to again.
     expect(await failure(client.run("chat_edit", { item: one.id }))).toMatchObject({ code: "not_found" });

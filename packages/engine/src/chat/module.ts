@@ -1005,7 +1005,8 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
 export function describeItem(item: ChatItem, agent: string): string {
   switch (item.kind) {
     case "user":
-      return `You: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.skill ? " [save as a Skill]" : ""}`;
+      // Numbered, as `omg chat edit` and `branch` take it.
+      return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.skill ? " [save as a Skill]" : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":

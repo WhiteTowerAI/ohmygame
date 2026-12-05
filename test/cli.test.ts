@@ -971,7 +971,7 @@ describe("with the engine", () => {
     mkdirSync(game);
     writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
     expect(run({ home, cwd: game }, ["chat", "send", "use a tool"])).toMatchObject({ code: 0, stdout: "· Ran omg status\nFake agent: You said: use a tool" });
-    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/^Chat [a-z0-9]+ with Fake agent \(idle\): use a tool\nYou: use a tool\n/);
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/^Chat [a-z0-9]+ with Fake agent \(idle\): use a tool\nYou \[1\]: use a tool\n/);
     // A tool's item says what it did for a page to word in its own language.
     expect(JSON.parse(run({ home, cwd: game }, ["chat", "show", "--json"]).stdout).result.data.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Ran omg status", step: { action: "command", target: "omg status" } }));
     expect(run({ home, cwd: game }, ["chat", "answer", "7", "yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no question 7") });
@@ -1006,7 +1006,7 @@ describe("with the engine", () => {
     // Going back to the first message, changed: the rest is folded and its files put back; a branch is a new chat.
     expect(run({ home, cwd: game }, ["chat", "edit", "1", "recall this", "--conflicts", "overwrite"])).toMatchObject({ code: 0, stdout: "↺ Went back to before [1] and sent the message changed; what came after is folded above\nFake agent: I remember: recall this" });
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
-    expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").slice(1, 4)).toEqual([expect.stringContaining("↺ Went back to before [1]"), "You: recall this", "Fake agent: I remember: recall this"]);
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").slice(1, 4)).toEqual([expect.stringContaining("↺ Went back to before [1]"), expect.stringMatching(/^You \[\d+\]: recall this$/), "Fake agent: I remember: recall this"]);
     expect(run({ home, cwd: game }, ["chat", "branch"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Started chat [a-z0-9]+: use a tool \(branch\)$/) });
     // A message for later is listed with the chat, and taken out by its id.
     const later = run({ home, cwd: game }, ["chat", "later", "2h", "check the build"]);
@@ -1029,7 +1029,7 @@ describe("with the engine", () => {
     expect(readFileSync(path.join(named, "index.html"), "utf8")).toContain("<title>Star Dodge</title>");
     expect(existsSync(path.join(named, ".ohmygame/unnamed"))).toBe(false);
     expect(run({ home }, ["projects"]).stdout).toContain(`Star Dodge  ${named}`);
-    expect(run({ home, cwd: named }, ["chat", "show"]).stdout).toContain("You: a space game, call it Star Dodge");
+    expect(run({ home, cwd: named }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: a space game, call it Star Dodge/);
     // Only the first message names it, and a message without a goal leaves the name as it is.
     expect(run({ home, cwd: home }, ["new", "name-kept", "--kind", "assets", "--auto-name"]).code).toBe(0);
     const kept = path.join(home, "name-kept");

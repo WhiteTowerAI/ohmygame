@@ -941,7 +941,7 @@ function CodePanel({ root, files, folders, git, actions, selected, onSelect, onR
           <IconButton size="sm" label={t("files.refresh")} onClick={onRefresh}>
             <RefreshCw size="xs" />
           </IconButton>
-          {/* Right-click has these too; a phone has no right-click. */}
+          {/* Right-click has these too; a phone has no right-click (a picked file's header has its own). */}
           <DropdownMenu
             placement="bottom-end"
             items={actions.menu()}
@@ -1060,6 +1060,16 @@ function CodePanel({ root, files, folders, git, actions, selected, onSelect, onR
                   <ChevronLeft size="sm" aria-hidden="true" />
                 </button>
                 <span className="file-content-path">{file.path}</span>
+                {/* What right-click has in the tree: a phone has no right-click. */}
+                <DropdownMenu
+                  placement="bottom-end"
+                  items={actions.menu({ path: file.path, folder: false })}
+                  trigger={(props) => (
+                    <IconButton {...props} size="sm" label={t("files.fileActions", { name: file.path.slice(file.path.lastIndexOf("/") + 1) })}>
+                      <MoreHorizontal size="xs" />
+                    </IconButton>
+                  )}
+                />
               </div>
             )}
             <FileView key={file.path} root={root} file={file} onOpen={(path) => onSelect(path)} />
