@@ -3,6 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, r
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
+import { McpClients, mcpClientEntries } from "./mcp-clients.ts";
 import { Account, accountEntries } from "./account.ts";
 import { EntryCatalog } from "./catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./config.ts";
@@ -128,10 +129,12 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   catalog.register(pluginShotEntry(catalog, web, () => url));
   const account = new Account(home, config, options.fetch);
   catalog.register(...accountEntries(account, () => url, openBrowser));
+  const mcpClients = new McpClients(home, config);
+  catalog.register(...mcpClientEntries(mcpClients, home));
   let asker: AskInChat | undefined;
   // Without a chat module there is no one to ask.
   const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
-  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, webDirectory: webDirectory(), routes, askInChat };
+  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, askInChat };
   const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
   // Pi's OhMyGame provider follows the account; its address follows this engine's.
   // Chats with Pi that wait start again with them, and the pages that list models read them again.

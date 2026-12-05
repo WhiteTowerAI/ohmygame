@@ -88,6 +88,10 @@ export const CONFIG_KEYS = {
     description: "Where new projects go when no folder is given: Home and Projects in the web UI, and `omg import`; when unset, beside the newest project, else ~/Games",
     path: true,
   },
+  "mcp.server": {
+    description: "on (the default) lets outside agents use OhMyGame through `omg mcp`; off refuses their calls (a chat's own agents aren't affected)",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "mcp.server is on or off"),
+  },
   "search.enabled": {
     description: "on (the default) lets `omg search` look things up on the web; off turns it off",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "search.enabled is on or off"),

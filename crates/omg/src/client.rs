@@ -1,13 +1,15 @@
 //! HTTP calls to the engine.
 
 use crate::output::{CliError, Exit};
-use crate::protocol::{Endpoint, CHAT_HEADER, CWD_HEADER};
+use crate::protocol::{Endpoint, CHAT_HEADER, CWD_HEADER, MCP_CLIENT_HEADER};
 use serde_json::Value;
 use std::time::Duration;
 
 pub struct Client {
     endpoint: Endpoint,
     agent: ureq::Agent,
+    /// The outside MCP client `omg mcp` calls for, named to the engine.
+    mcp_client: Option<String>,
 }
 
 /// What became of a request.
@@ -27,7 +29,12 @@ impl Client {
             // The engine holds a call for up to `wait`; leave room for the answer.
             .timeout_read(wait + Duration::from_secs(30))
             .build();
-        Client { endpoint, agent }
+        Client { endpoint, agent, mcp_client: None }
+    }
+
+    pub fn for_mcp_client(mut self, name: Option<String>) -> Self {
+        self.mcp_client = name;
+        self
     }
 
     pub fn set_endpoint(&mut self, endpoint: Endpoint) {
@@ -40,6 +47,10 @@ impl Client {
             .request(method, &format!("{}{}", self.endpoint.url, path))
             .set("authorization", &format!("Bearer {}", self.endpoint.token))
             .set("content-type", "application/json");
+        let request = match &self.mcp_client {
+            Some(name) => request.set(MCP_CLIENT_HEADER, &percent_encode(name)),
+            None => request,
+        };
         let request = match std::env::var("OMG_CHAT") {
             Ok(chat) if !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_alphanumeric()) => request.set(CHAT_HEADER, &chat),
             _ => request,

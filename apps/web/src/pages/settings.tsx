@@ -17,7 +17,7 @@ import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice,
 import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
-import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, Search, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
+import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, Search, Server, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
 import { Alert, Avatar, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, notificationsAvailable } from "../run-alerts.ts";
@@ -29,6 +29,7 @@ import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { Providers } from "./providers.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
+import { McpServer } from "./mcp-server-settings.tsx";
 import { WebSearch } from "./search-settings.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
 import { TokenUsage } from "./usage.tsx";
@@ -66,12 +67,12 @@ export function Group({ title, description, actions, bare = false, label, childr
   );
 }
 
-export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "search" | "mcp" | "network" | "account" | "computer" | "about";
+export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "search" | "mcp" | "mcpServer" | "network" | "account" | "computer" | "about";
 
 export const SETTINGS_NAV: { heading?: () => string; items: { section: SettingsSection; icon: IconComponent }[] }[] = [
   { items: [{ section: "general", icon: SettingsMinimal }, { section: "appearance", icon: PaletteIcon }] },
   { heading: () => t("settings.nav.ai"), items: [{ section: "agents", icon: Cpu }, { section: "providers", icon: Key }, { section: "search", icon: Search }] },
-  { heading: () => t("settings.nav.connections"), items: [{ section: "mcp", icon: Plug }, { section: "network", icon: Routing }] },
+  { heading: () => t("settings.nav.connections"), items: [{ section: "mcp", icon: Plug }, { section: "mcpServer", icon: Server }, { section: "network", icon: Routing }] },
   { heading: () => t("settings.nav.accountGroup"), items: [{ section: "account", icon: User }, { section: "computer", icon: Monitor }, { section: "about", icon: InfoCircle }] },
 ];
 const SECTIONS = SETTINGS_NAV.flatMap((group) => group.items.map((item) => item.section));
@@ -152,6 +153,7 @@ export function Settings({ section }: { section?: SettingsSection | PluginSectio
               {shown === "providers" ? <Providers /> : null}
               {shown === "search" ? <WebSearch /> : null}
               {shown === "mcp" ? <McpConnections /> : null}
+              {shown === "mcpServer" ? <McpServer /> : null}
               {shown === "network" ? <Network /> : null}
               {shown === "account" ? <Account /> : null}
               {shown === "computer" ? <Computer /> : null}

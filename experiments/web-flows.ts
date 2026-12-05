@@ -1803,6 +1803,38 @@ try {
   await page.waitForSelector(".settings-row:has-text('No connections yet')");
   step("Settings → MCP connections: adds a server by command, its variable kept as a secret; turned off and on, edited keeping the value, deleted (dark, light, phone)");
 
+  {
+    // Settings → MCP Server: an outside client that called is listed; the commands connect Claude Code, Codex and others.
+    const lines = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "2.1" } } },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "status", arguments: {} } },
+    ];
+    execFileSync(omgBinary, ["mcp"], { cwd: work, env, input: lines.map((line) => JSON.stringify(line)).join("\n") + "\n", encoding: "utf8" });
+    await page.click(".settings-nav-item:has-text('MCP Server')");
+    await page.waitForSelector(".settings-row:has-text('Claude Code'):has-text('1 tool call')");
+    await page.waitForSelector(".ui-code-block:has-text('claude mcp add --scope user ohmygame')");
+    await page.waitForSelector(".ui-code-block:has-text('codex mcp add ohmygame')");
+    if (!(await page.locator(".ui-code-block:has-text('OMG_HOME=')").count())) throw new Error("A home other than the default isn't given to other clients");
+    await page.screenshot({ path: path.join(out, "mcp-server.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "mcp-server-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "mcp-server-phone.png") });
+    await page.setViewportSize(settingsSize);
+    // Off: the connect commands go, and the engine refuses outside calls.
+    await page.click("[role=switch][aria-label='MCP Server']");
+    await page.waitForSelector(".ui-code-block", { state: "detached" });
+    if (omg(["config", "get", "mcp.server"]).trim() !== "off") throw new Error("The switch didn't turn mcp.server off");
+    const refused = execFileSync(omgBinary, ["mcp"], { cwd: work, env, input: lines.map((line) => JSON.stringify(line)).join("\n") + "\n", encoding: "utf8" });
+    if (!refused.includes("turned off on this computer")) throw new Error("With the server off, an outside call went through");
+    await page.click("[role=switch][aria-label='MCP Server']");
+    await page.waitForSelector(".ui-code-block:has-text('codex mcp add ohmygame')");
+    step("Settings → MCP Server: an outside client that called is listed; commands connect Claude Code, Codex and other clients; off refuses their calls (light, dark, phone)");
+  }
+
   // Web search, as OhMyGame's: who answers, falling back, optional keys; a custom MCP server by its address and token.
   await page.click(".settings-nav-item:has-text('Web search')");
   await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();

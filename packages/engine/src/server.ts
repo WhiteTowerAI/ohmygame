@@ -5,7 +5,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CHAT_HEADER, CWD_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { CHAT_HEADER, CWD_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { EngineError, errorBody } from "./errors.ts";
@@ -41,6 +41,8 @@ export interface ServerOptions {
   settled?: (ms: number) => Promise<void>;
   /** Called as each call starts. */
   onCall?: (entry: EntryDescriptor, cwd: string | undefined) => void;
+  /** A call from an outside agent through `omg mcp`, by the client's name; throws to refuse it. */
+  onMcpClient?: (client: string) => void;
   /** Browser sign-in; without it only the bearer token works. */
   web?: WebAccess;
   /** The built web UI, served outside /v1/. */
@@ -158,6 +160,17 @@ export function createEngineServer(options: ServerOptions): Server {
     const chatHeader = request.headers[CHAT_HEADER];
     const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
     const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), home: options.home };
+    // A chat's own agents use `omg mcp` too; only those outside a chat are counted, or refused when it is off.
+    const mcpHeader = request.headers[MCP_CLIENT_HEADER];
+    if (!chat && typeof mcpHeader === "string" && mcpHeader) {
+      let client: string;
+      try {
+        client = decodeURIComponent(mcpHeader);
+      } catch {
+        client = mcpHeader;
+      }
+      options.onMcpClient?.([...client].filter((character) => character >= " ").join("").slice(0, 80) || "MCP client");
+    }
     // An agent in a chat can't say yes for the person: spending, publishing and anything else that previews
     // (installing a plugin) wait for them in the chat.
     const askFirst = chat && options.askInChat && (entry.descriptor.risk === "paid" || entry.descriptor.risk === "public" || entry.preview) ? options.askInChat : undefined;

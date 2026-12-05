@@ -2012,3 +2012,10 @@ a.project-row-open {
     white-space: nowrap;
   }
 }
+
+/* Settings › MCP Server's commands, as OhMyGame's settings form spaces them. */
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}

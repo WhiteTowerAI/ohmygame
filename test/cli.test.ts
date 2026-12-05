@@ -1507,4 +1507,28 @@ describe("omg mcp", () => {
     child.stdin!.end();
     await new Promise((resolve) => child.once("exit", resolve));
   }, 30_000);
+
+  test("Settings › MCP Server: the clients that called are listed by name; mcp.server off refuses them, not a chat's agents", async () => {
+    const { child, request, callTool } = await session();
+    await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Zed Agent", version: "1" } });
+    await callTool("test_echo", { message: "a" });
+    await callTool("test_echo", { message: "b" });
+    const listed = JSON.parse(run({ home }, ["mcp-clients", "--json"]).stdout).result.data;
+    expect(listed).toMatchObject({ enabled: true, connect: { args: ["mcp"] }, setup: ["omg setup claude", "omg setup codex"], clients: [{ name: "Zed Agent", calls: 2 }, { name: "test" }] });
+    expect(run({ home }, ["mcp-clients"]).stdout).toMatch(/^OhMyGame's MCP server is on\.\nConnect Claude Code or Codex: omg setup claude, omg setup codex\.\nAny other MCP client: .+ mcp/);
+    expect(run({ home }, ["config", "set", "mcp.server", "off"]).code).toBe(0);
+    const refused = await callTool("test_echo", { message: "c" });
+    expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("OhMyGame's MCP server is turned off on this computer") }] });
+    expect(JSON.parse(run({ home }, ["mcp-clients", "--json"]).stdout).result.data.clients[0].calls).toBe(2);
+    // A chat's own agent (OMG_CHAT) still gets through.
+    const inChat = await session({ OMG_CHAT: "abc123" });
+    await inChat.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
+    expect((await inChat.callTool("test_echo", { message: "d" })).isError).toBeUndefined();
+    expect(run({ home }, ["config", "set", "mcp.server", "on"]).code).toBe(0);
+    expect(JSON.parse(run({ home }, ["mcp-clients", "--json"]).stdout).result.data.clients.map((client: { name: string }) => client.name)).toEqual(["Zed Agent", "test"]);
+    for (const each of [child, inChat.child]) {
+      each.stdin!.end();
+      await new Promise((resolve) => each.once("exit", resolve));
+    }
+  }, 30_000);
 });

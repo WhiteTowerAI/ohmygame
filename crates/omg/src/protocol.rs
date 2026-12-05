@@ -10,6 +10,8 @@ pub const CATALOG_FILE: &str = "catalog.json";
 pub const CWD_HEADER: &str = "x-omg-cwd";
 /// Names the engine chat an agent runs in (from `OMG_CHAT`): its paid and public calls wait for the person there.
 pub const CHAT_HEADER: &str = "x-omg-chat";
+/// Names the outside MCP client `omg mcp` serves, percent-encoded: Settings › MCP Server lists them.
+pub const MCP_CLIENT_HEADER: &str = "x-omg-mcp-client";
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Endpoint {

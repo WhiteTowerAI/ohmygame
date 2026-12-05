@@ -34,13 +34,15 @@ Public actions only preview unless you pass yes: true; show the preview to the p
 struct State {
     home: PathBuf,
     wait: Duration,
+    /// The name the client gave in `initialize`, sent with each call so Settings › MCP Server can list it.
+    client: Mutex<Option<String>>,
     catalog: Mutex<Option<Catalog>>,
     out: Mutex<std::io::Stdout>,
 }
 
 pub fn serve(home: &Path) -> i32 {
     let wait = crate::env_wait(WAIT);
-    let state = Arc::new(State { home: home.to_owned(), wait, catalog: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
+    let state = Arc::new(State { home: home.to_owned(), wait, client: Mutex::new(None), catalog: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
     let stdin = std::io::stdin();
     let mut workers = Vec::new();
     for line in stdin.lock().lines() {
@@ -80,12 +82,16 @@ fn handle(state: &State, message: &Value) {
     let Some(id) = message.get("id").cloned() else { return }; // A notification.
     let params = &message["params"];
     let result = match message["method"].as_str().unwrap_or("") {
-        "initialize" => Ok(json!({
+        "initialize" => Ok({
+            let name = params["clientInfo"]["name"].as_str().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("MCP client");
+            *state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.chars().take(80).collect());
+            json!({
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": "ohmygame", "version": env!("CARGO_PKG_VERSION") },
             "instructions": instructions(state.wait),
-        })),
+            })
+        }),
         "ping" => Ok(json!({})),
         "tools/list" => tools(state).map(|tools| json!({ "tools": tools })),
         "tools/call" => Ok(call(state, params["name"].as_str().unwrap_or(""), params.get("arguments").cloned().unwrap_or(json!({})))),
@@ -151,7 +157,8 @@ fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
 }
 
 fn call(state: &State, name: &str, mut arguments: Value) -> Value {
-    let connect = || engine::connect(&state.home, true).map(|endpoint| Client::new(endpoint, state.wait)).map_err(|error| error.message);
+    let named = || state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let connect = || engine::connect(&state.home, true).map(|endpoint| Client::new(endpoint, state.wait).for_mcp_client(named())).map_err(|error| error.message);
     if let Some(action) = name.strip_prefix("job_") {
         let Some(id) = arguments["job_id"].as_str().map(str::to_owned) else { return failure("job_id is required", None) };
         let client = match connect() {
