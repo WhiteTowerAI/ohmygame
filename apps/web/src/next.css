@@ -971,6 +971,26 @@ a.settings-nav-item {
   margin-bottom: var(--space-4);
 }
 
+/* Pi without a model: signing in and adding a key, side by side; under the words on a phone. */
+.projects-missing .ui-alert-action {
+  display: flex;
+  gap: var(--space-2);
+}
+
+@media (max-width: 720px) {
+  .projects-missing .ui-alert {
+    flex-wrap: wrap;
+  }
+
+  .projects-missing .ui-alert-text {
+    flex: 1 1 calc(100% - 16px - var(--space-2));
+  }
+
+  .projects-missing .ui-alert-action {
+    margin-left: calc(var(--space-2) + 16px);
+  }
+}
+
 /* Starting from a game's ZIP or folder: a dashed box that takes a drop, or shows what was chosen. */
 .new-project-drop {
   display: flex;

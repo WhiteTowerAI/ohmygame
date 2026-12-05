@@ -3,10 +3,11 @@
 // no type filter or column. New projects start on Home.
 import { type DragEvent, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { ago, engine, type Project, upload } from "../engine.ts";
+import { ago, engine, onNewEvents, type Project, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
+import { openSignIn } from "./account.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Select, Tooltip } from "../ui/index.ts";
 import { KINDS, kindName, startProject } from "./home.tsx";
@@ -449,7 +450,12 @@ export function useChecks(): Check[] | undefined {
         .catch(() => {});
     check();
     addEventListener("focus", check);
-    return () => removeEventListener("focus", check);
+    // Signed in, OhMyGame's models arrive a moment later.
+    const stop = onNewEvents((event) => event.type === "providers.changed" && check());
+    return () => {
+      removeEventListener("focus", check);
+      stop();
+    };
   }, []);
   return checks;
 }
@@ -466,9 +472,20 @@ export function Missing({ checks }: { checks: Check[] | undefined }) {
         tone="danger"
         title={key ? t("projects.keyMissing") : t("projects.computerMissing")}
         action={
-          <Button size="sm" onClick={() => navigate(key ? "/settings/providers" : "/settings/computer")}>
-            {key ? t("projects.keyMissingAdd") : t("projects.computerMissingSee")}
-          </Button>
+          key ? (
+            <>
+              <Button size="sm" variant="primary" onClick={openSignIn}>
+                {t("sidebar.signIn")}
+              </Button>
+              <Button size="sm" onClick={() => navigate("/settings/providers")}>
+                {t("projects.keyMissingAdd")}
+              </Button>
+            </>
+          ) : (
+            <Button size="sm" onClick={() => navigate("/settings/computer")}>
+              {t("projects.computerMissingSee")}
+            </Button>
+          )
         }
       >
         {key ? t("projects.keyMissingHint") : missing.map((check) => checkTitle(check.name)).join(" · ")}

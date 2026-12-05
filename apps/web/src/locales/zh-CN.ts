@@ -91,8 +91,8 @@ const zhCN: typeof en = {
     updated: "使用",
     computerMissing: "这台电脑缺 Next 要用的东西",
     computerMissingSee: "看看缺什么",
-    keyMissing: "Pi 还要一个密钥才能对话",
-    keyMissingHint: "填一个语言模型的密钥，比如 OpenAI 或 DeepSeek。",
+    keyMissing: "Pi 还要一个模型才能对话",
+    keyMissingHint: "登录就能用 OhMyGame 的模型，或者填一个语言模型的密钥，比如 OpenAI 或 DeepSeek。",
     keyMissingAdd: "填密钥",
     search: "搜索项目",
     open: "打开 {{name}}",
@@ -225,7 +225,7 @@ const zhCN: typeof en = {
       engine: "{{version}}，{{platform}}（Node {{node}}）；数据在 {{home}}",
       agents: {
         none: "这台电脑上一个都没有，对话开不了",
-        noKey: "只有 {{found}}，还没有语言模型的 key，对话开不了",
+        noKey: "只有 {{found}}，还没有语言模型，对话开不了",
         all: "{{found}}",
         some: "{{found}}（没装 {{missing}}，有一个就够）",
       },
@@ -266,7 +266,7 @@ const zhCN: typeof en = {
     },
     checkFix: {
       agents: {
-        noKey: "在设置 → 服务商里填一个 key。",
+        noKey: "登录 OhMyGame 用它的模型，或在设置 → 服务商里填一个 key。",
       },
       playtests: {
         missing: "让 OMG_BROWSER 指向 Chrome 或 Chromium，或者去掉它。",

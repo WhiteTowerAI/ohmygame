@@ -918,7 +918,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       // Pi alone, with no key for a language model: there, but no chat can start.
       const keyless = agents.filter((agent) => agent.here && agent.driver.providerKeys);
       if (keyless.length === here.length && !piHasKey(context.home))
-        return [{ name: "Agents", status: "fail", detail: `only ${here.join(", ")} is here, and it has no key for a language model yet, so chats can't start`, fix: "Add a key in Settings → Providers.", commands: [{ command: "omg provider key <provider> <key>" }], code: "agents.noKey", values: { found: here.join(", ") } }];
+        return [{ name: "Agents", status: "fail", detail: `only ${here.join(", ")} is here, and it has no language model yet, so chats can't start`, fix: "Sign in to OhMyGame to use its models, or add a key in Settings → Providers.", commands: [{ command: "omg login" }, { command: "omg provider key <provider> <key>" }], code: "agents.noKey", values: { found: here.join(", ") } }];
       const absent = missing.map((agent) => agent.driver.title).join(", ");
       const values: Record<string, string> = missing.length ? { found: here.join(", "), missing: absent } : { found: here.join(", ") };
       return [{ name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (not installed: ${absent}; one is enough)` : ""}`, code: missing.length ? "agents.some" : "agents.all", values }];

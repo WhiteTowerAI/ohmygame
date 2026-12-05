@@ -683,7 +683,7 @@ describe("Pi", () => {
     await engine.close();
     rmSync(path.join(temp, "home/pi"), { recursive: true });
     await start();
-    expect(await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "failed", message: "Pi has no model to use yet: add a key for a language model provider in Settings → Providers (or omg provider key), then send the message again." });
+    expect(await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "failed", message: "Pi has no model to use yet: sign in to OhMyGame to use its models (omg login), or add a key for a language model provider in Settings → Providers (omg provider key), then send the message again." });
     const agentsCheck = async () => ((await client.run("doctor")).data as { checks: { name: string; status: string; code?: string }[] }).checks.find((check) => check.name === "Agents");
     expect(await agentsCheck()).toMatchObject({ status: "fail", code: "agents.noKey" });
 

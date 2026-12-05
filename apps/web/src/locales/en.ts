@@ -90,8 +90,8 @@ export default {
     updated: "Used",
     computerMissing: "This computer lacks something Next needs",
     computerMissingSee: "See what",
-    keyMissing: "Pi needs a key to chat",
-    keyMissingHint: "Add one for a language model, such as OpenAI or DeepSeek.",
+    keyMissing: "Pi needs a model to chat",
+    keyMissingHint: "Sign in to use OhMyGame's, or add a key for one such as OpenAI or DeepSeek.",
     keyMissingAdd: "Add a key",
     search: "Search projects",
     open: "Open {{name}}",
@@ -224,7 +224,7 @@ export default {
       engine: "{{version}} on {{platform}} (Node {{node}}); its data is in {{home}}",
       agents: {
         none: "None is on this computer, so chats can't start",
-        noKey: "{{found}} is here but has no key for a language model yet, so chats can't start",
+        noKey: "{{found}} is here but has no language model yet, so chats can't start",
         all: "{{found}}",
         some: "{{found}} (not installed: {{missing}}; one is enough)",
       },
@@ -265,7 +265,7 @@ export default {
     },
     checkFix: {
       agents: {
-        noKey: "Add a key in Settings → Providers.",
+        noKey: "Sign in to OhMyGame to use its models, or add a key in Settings → Providers.",
       },
       playtests: {
         missing: "Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
