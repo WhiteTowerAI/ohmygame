@@ -21,8 +21,12 @@ import {
   ReactFlowProvider,
   useEdgesState,
   useNodesState,
+  useNodesInitialized,
   useReactFlow,
+  useNodesStore,
   useViewport,
+  useViewportStore,
+  type Viewport,
 } from "@xyflow/react";
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
@@ -161,7 +165,6 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
   const [nodes, setNodes, onNodesChange] = useNodesState<Shown>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const flow = useReactFlow<Shown, Edge>();
-  const fitted = useRef(false);
   const surface = useRef<HTMLDivElement>(null);
   const say = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
 
@@ -194,13 +197,6 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
       clearTimeout(timer);
     };
   }, [load, root, boardId]);
-
-  // Fit the board once it first has nodes.
-  useEffect(() => {
-    if (fitted.current || !nodes.length) return;
-    fitted.current = true;
-    requestAnimationFrame(() => void flow.fitView({ padding: 0.15, maxZoom: 1 }));
-  }, [nodes.length, flow]);
 
   const current = data?.board?.id;
   const edit = useCallback(
@@ -348,7 +344,7 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
         const to = flow.screenToFlowPosition({ x: box.right, y: box.bottom });
         const shown = flow.getNodes().filter((node) => added.includes(node.id));
         const hidden = shown.some((node) => node.position.x < from.x || node.position.y < from.y || node.position.x + (node.measured?.width ?? WIDTH) > to.x || node.position.y + (node.measured?.height ?? WIDTH) > to.y);
-        if (hidden) void flow.fitView({ nodes: shown.map((node) => ({ id: node.id })), maxZoom: flow.getZoom(), padding: 0.2 });
+        if (hidden) void flow.fitView({ nodes: shown.map((node) => ({ id: node.id })), maxZoom: flow.getZoom(), padding: FIT_PADDING });
       });
     } catch (cause) {
       say(cause);
@@ -506,11 +502,12 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
             )}
             <ZoomMenu />
           </Panel>
+          <FirstFit key={data?.board?.id} />
         </ReactFlow>
         {/* Always there, as OhMyGame's: it names the board even when there is one. */}
         {data && board && current && (
           <div className="canvas-board-picker">
-            <BoardMenu client={client} boards={data.boards} current={current} onPick={(id) => ((fitted.current = false), setBoardId(id))} onFailed={say} />
+            <BoardMenu client={client} boards={data.boards} current={current} onPick={setBoardId} onFailed={say} />
           </div>
         )}
         <input
@@ -566,6 +563,55 @@ function ZoomVariable({ target }: { target: React.RefObject<HTMLDivElement | nul
   return null;
 }
 
+/** OhMyGame's fits leave a fifth of the view around the nodes (`padding: 0.2` in React Flow 12); 13 counts a number in pixels. */
+const FIT_PADDING = "10%";
+const FIT_SETTLE_MS = 600;
+const FIT_LIMIT_MS = 5000;
+const sameView = (a: Viewport, b: Viewport) => Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.zoom - b.zoom) < 0.001;
+
+/**
+ * As OhMyGame's InitialCanvasView: fits a board when it is shown. Pictures and text size their nodes as they load,
+ * so it fits again each time a node's size changes, until the sizes settle, the person moves the view, or a few
+ * seconds pass. Keyed by the board, so another board fits too.
+ */
+function FirstFit() {
+  const initialized = useNodesInitialized();
+  const width = useViewportStore((state) => state.width);
+  const height = useViewportStore((state) => state.height);
+  const sizes = useNodesStore((state) => {
+    let key = "";
+    for (const node of state.nodeLookup.values()) key += `${node.id}:${node.measured.width ?? 0}x${node.measured.height ?? 0};`;
+    return key;
+  });
+  const { fitView, getViewport } = useReactFlow();
+  const fitted = useRef<Viewport>(undefined);
+  const done = useRef(false);
+  const settle = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const limit = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const finish = useCallback(() => {
+    done.current = true;
+    clearTimeout(settle.current);
+    clearTimeout(limit.current);
+  }, []);
+  useEffect(() => finish, [finish]);
+  useEffect(() => {
+    if (done.current || !initialized || width <= 0 || height <= 0) return;
+    if (fitted.current && !sameView(getViewport(), fitted.current)) return finish();
+    let disposed = false;
+    void fitView({ padding: FIT_PADDING, maxZoom: 1 }).then((ok) => {
+      if (disposed || done.current || !ok) return;
+      limit.current ??= setTimeout(finish, FIT_LIMIT_MS);
+      fitted.current = getViewport();
+      clearTimeout(settle.current);
+      settle.current = setTimeout(finish, FIT_SETTLE_MS);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [initialized, width, height, sizes, fitView, getViewport, finish]);
+  return null;
+}
+
 function ZoomMenu() {
   const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
   const { zoom } = useViewport();
@@ -577,7 +623,7 @@ function ZoomMenu() {
         { label: t("canvas.zoomOut"), icon: <Minus size="sm" />, onSelect: () => void zoomOut() },
         "separator",
         { label: t("canvas.actualSize"), onSelect: () => void zoomTo(1) },
-        { label: t("canvas.fit"), icon: <Maximize size="sm" />, onSelect: () => void fitView({ padding: 0.15, maxZoom: 1 }) },
+        { label: t("canvas.fit"), icon: <Maximize size="sm" />, onSelect: () => void fitView({ padding: FIT_PADDING, maxZoom: 1 }) },
       ]}
       trigger={(props) => (
         <button {...props} type="button" className="canvas-zoom-value" aria-label={t("canvas.zoom")}>
