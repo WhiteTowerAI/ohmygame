@@ -1439,3 +1439,27 @@ button.project-name > svg {
 .game-tuning-panel .ui-alert-action {
   margin-left: calc(16px + var(--space-2));
 }
+
+/* Projects as a list: OhMyGame's columns without the type (projects have none here). */
+.projects-list {
+  --projects-list-columns: 56px minmax(0, 1fr) 140px 32px;
+}
+
+.project-row-open {
+  grid-template-columns: 56px minmax(0, 1fr) 140px;
+}
+
+a.project-row-open {
+  color: inherit;
+  text-decoration: none;
+}
+
+@media (max-width: 720px) {
+  .projects-list {
+    --projects-list-columns: 56px minmax(0, 1fr) 32px;
+  }
+
+  .project-row-open {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+}

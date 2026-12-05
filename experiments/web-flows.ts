@@ -85,6 +85,21 @@ try {
   await page.click("[role=menuitem]:has-text('ZIP or folder')");
   await page.waitForSelector(".ui-dialog .new-project-drop");
   await page.keyboard.press("Escape");
+  // A ZIP dropped anywhere on the page opens the dialog with it.
+  const zip = await page.evaluateHandle(`(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["PK"], "racer.zip", { type: "application/zip" }));
+    return transfer;
+  })()`);
+  await page.dispatchEvent(".projects-import-region", "dragenter", { dataTransfer: zip });
+  await page.locator(".projects-drop-overlay:has-text('Drop a folder or ZIP')").waitFor();
+  await page.screenshot({ path: path.join(out, "projects-drop.png") });
+  await page.dispatchEvent(".projects-import-region", "drop", { dataTransfer: zip });
+  await page.waitForSelector(".ui-dialog .new-project-drop:has-text('racer.zip')");
+  if ((await page.getByRole("textbox", { name: "Folder" }).inputValue()).split("/").pop() !== "racer") throw new Error("The dropped ZIP didn't name the folder");
+  if (await page.locator(".projects-drop-overlay").count()) throw new Error("The drop overlay stayed");
+  await page.keyboard.press("Escape");
+  step("Projects: ZIP or folder opens the dialog, and a ZIP dropped on the page opens it with that ZIP");
   await page.click(".sidebar a[href='/']");
   await page.click(".new-game-card:has-text('Web Game')");
   await page.waitForURL(/\/p\/my-game$/);

@@ -70,13 +70,13 @@ function Group({ title, description, actions, bare = false, label, children }: {
 
 export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "network" | "account" | "computer" | "about";
 
-const NAV: { heading?: () => string; items: { section: SettingsSection; icon: IconComponent }[] }[] = [
+export const SETTINGS_NAV: { heading?: () => string; items: { section: SettingsSection; icon: IconComponent }[] }[] = [
   { items: [{ section: "general", icon: SettingsMinimal }, { section: "appearance", icon: PaletteIcon }] },
   { heading: () => t("settings.nav.ai"), items: [{ section: "agents", icon: Cpu }, { section: "providers", icon: Key }] },
   { heading: () => t("settings.nav.connections"), items: [{ section: "network", icon: Routing }] },
   { heading: () => t("settings.nav.accountGroup"), items: [{ section: "account", icon: User }, { section: "computer", icon: Monitor }, { section: "about", icon: InfoCircle }] },
 ];
-const SECTIONS = NAV.flatMap((group) => group.items.map((item) => item.section));
+const SECTIONS = SETTINGS_NAV.flatMap((group) => group.items.map((item) => item.section));
 export const isSettingsSection = (value: string | undefined): value is SettingsSection => SECTIONS.includes(value as SettingsSection);
 
 /** The page Settings was opened from, for the way back. */
@@ -98,7 +98,7 @@ export function Settings({ section }: { section?: SettingsSection }) {
               <ArrowLeft size="sm" />
               <span>{t("settings.backToApp")}</span>
             </button>
-            {NAV.map((group, index) => (
+            {SETTINGS_NAV.map((group, index) => (
               <div className="settings-nav-group" key={index}>
                 {group.heading ? <div className="settings-nav-heading">{group.heading()}</div> : null}
                 {group.items.map(({ section: item, icon: Icon }) => (

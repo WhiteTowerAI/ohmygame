@@ -1,13 +1,14 @@
-// The project list, as OhMyGame's Projects page (projects.tsx, project-card.tsx): a search and "New project" above
-// cards with the latest playtest's picture, newest use first. New projects start on Home.
-import { type DragEvent, type FormEvent, useEffect, useRef, useState } from "react";
+// The project list, as OhMyGame's Projects page (projects.tsx, project-card.tsx): a search, the sort, grid or list,
+// and "New project" above cards (or rows) with the latest playtest's picture. Projects have no type here, so there is
+// no type filter or column. New projects start on Home.
+import { type DragEvent, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { ago, engine, type Project, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Archive, FolderOpen, MoreHorizontal, Plus, Spinner } from "../icons.ts";
+import { Archive, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
-import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput } from "../ui/index.ts";
+import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Select, Tooltip } from "../ui/index.ts";
 import { KINDS, kindName, startProject } from "./home.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
@@ -17,14 +18,46 @@ import { type Check, checkTitle } from "./settings.tsx";
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
   const [query, setQuery] = useState("");
-  const [importing, setImporting] = useState(false);
+  // The from-file dialog, open with what was dropped on the page when that is how it opened.
+  const [importing, setImporting] = useState<{ source?: Source } | false>(false);
+  const [dropping, setDropping] = useState(false);
+  const dragDepth = useRef(0);
   const [error, setError] = useState<string>();
   const checks = useChecks();
 
-  const shown = projects?.filter((project) => project.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const [sort, chooseSort] = useState<Sort>(() => (localStorage.getItem(SORT_KEY) === "name" ? "name" : "updated"));
+  const [layout, chooseLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "grid"));
+  const shown = projects
+    ?.filter((project) => project.name.toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((left, right) => (sort === "name" ? left.name.localeCompare(right.name, language()) : right.lastUsedAt.localeCompare(left.lastUsedAt)));
   return (
     <PageFrame active="projects">
-      <div className="projects-import-region page-wide">
+      {/* As OhMyGame's: a folder or ZIP dropped anywhere on the page opens the from-file dialog with it. */}
+      <div
+        className="projects-import-region page-wide"
+        onDragEnter={(event) => {
+          if (importing || !hasFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          dragDepth.current++;
+          setDropping(true);
+        }}
+        onDragOver={(event) => {
+          if (importing || !hasFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        }}
+        onDragLeave={() => {
+          dragDepth.current = Math.max(0, dragDepth.current - 1);
+          if (!dragDepth.current) setDropping(false);
+        }}
+        onDrop={(event) => {
+          if (importing || !hasFiles(event.dataTransfer)) return;
+          event.preventDefault();
+          dragDepth.current = 0;
+          setDropping(false);
+          void droppedSource(event.dataTransfer).then((dropped) => (typeof dropped === "string" ? setError(dropped) : (setError(undefined), setImporting({ source: dropped }))));
+        }}
+      >
         <PageHeader
           title={t("sidebar.projects")}
           lead={
@@ -35,11 +68,35 @@ export function Projects({ paid }: { paid: Set<string> }) {
           actions={
             <div className="projects-controls">
               <Generating paid={paid} />
+              <Select<Sort>
+                label={t("projects.sort")}
+                value={sort}
+                onChange={(next) => {
+                  chooseSort(next);
+                  localStorage.setItem(SORT_KEY, next);
+                }}
+                options={[
+                  { value: "updated", label: t("projects.recentlyUpdated") },
+                  { value: "name", label: t("projects.byName") },
+                ]}
+              />
+              <SegmentedControl<Layout>
+                label={t("projects.layout")}
+                value={layout}
+                onChange={(next) => {
+                  chooseLayout(next);
+                  localStorage.setItem(LAYOUT_KEY, next);
+                }}
+                options={[
+                  { value: "grid", label: <LayoutIcon label={t("projects.grid")}><LayoutGrid size="sm" /></LayoutIcon> },
+                  { value: "list", label: <LayoutIcon label={t("projects.list")}><List size="sm" /></LayoutIcon> },
+                ]}
+              />
               <DropdownMenu
                 placement="bottom-end"
                 items={[
                   ...KINDS.map((each) => ({ label: kindName(each.kind), icon: <each.icon size="sm" />, onSelect: () => projects && startProject(each.kind, projects).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause))) })),
-                  { label: t("home.fromFile"), icon: <FolderOpen size="sm" />, onSelect: () => setImporting(true) },
+                  { label: t("home.fromFile"), icon: <FolderOpen size="sm" />, onSelect: () => setImporting({}) },
                 ]}
                 trigger={(props) => (
                   <Button {...props} variant="primary" icon={<Plus size="sm" />}>
@@ -60,15 +117,36 @@ export function Projects({ paid }: { paid: Set<string> }) {
           <Empty title={t("projects.empty")} />
         ) : shown!.length === 0 ? (
           <Empty title={t("projects.noMatch", { query: query.trim() })} />
-        ) : (
+        ) : layout === "grid" ? (
           <div className="projects-grid">
             {shown!.map((project) => (
               <ProjectCard key={project.root} project={project} />
             ))}
           </div>
+        ) : (
+          <div className="projects-list" role="list" aria-label={t("sidebar.projects")}>
+            <div className="projects-list-head" aria-hidden="true">
+              <span />
+              <span>{t("projects.name")}</span>
+              <span>{t("projects.updated")}</span>
+            </div>
+            {shown!.map((project) => (
+              <div key={project.root} role="listitem">
+                <ProjectRow project={project} />
+              </div>
+            ))}
+          </div>
         )}
+        {dropping ? (
+          <div className="projects-drop-overlay" role="status">
+            <div className="projects-drop-message">
+              <Import size={28} />
+              <span>{t("projects.importDropHint")}</span>
+            </div>
+          </div>
+        ) : null}
       </div>
-      {importing && projects && <NewProject suggested={suggestFolder(projects)} onClose={() => setImporting(false)} />}
+      {importing && projects && <NewProject suggested={suggestFolder(projects)} dropped={importing.source} onClose={() => setImporting(false)} />}
     </PageFrame>
   );
 }
@@ -126,6 +204,69 @@ export function ProjectCard({ project }: { project: Project }) {
   );
 }
 
+type Sort = "updated" | "name";
+type Layout = "grid" | "list";
+const SORT_KEY = "omg.projects-sort";
+const LAYOUT_KEY = "omg.projects-layout";
+
+/** An icon-only segment, named for screen readers and in a tooltip. */
+function LayoutIcon({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip content={label}>
+      <span className="projects-layout-icon" role="img" aria-label={label}>
+        {children}
+      </span>
+    </Tooltip>
+  );
+}
+
+/** A project as a row of the list layout (OhMyGame's ProjectRow), without the type column. */
+function ProjectRow({ project }: { project: Project }) {
+  const { menu, dialogs } = useProjectMenu(project);
+  const inside = (
+    <>
+      <span className="project-card-preview" aria-hidden="true">
+        <ProjectCover project={project} className="project-card-cover" iconSize={18} />
+      </span>
+      <span className="project-card-title">
+        <span className="project-card-name" title={project.name}>
+          {project.name}
+        </span>
+      </span>
+      <span className="project-row-time" title={project.missing ? project.root : new Date(project.lastUsedAt).toLocaleString(language())}>
+        {project.missing ? t("projects.missing") : ago(project.lastUsedAt)}
+      </span>
+    </>
+  );
+  return (
+    <>
+      <ContextMenu items={menu}>
+        <div className={`project-row${project.missing ? " is-missing" : ""}`}>
+          {project.missing ? (
+            <div className="project-row-open">{inside}</div>
+          ) : (
+            <a className="project-row-open" href={projectPath(project)} aria-label={t("projects.open", { name: project.name })} onClick={(event) => follow(event, projectPath(project))}>
+              {inside}
+            </a>
+          )}
+          <span className="project-row-actions">
+            <DropdownMenu
+              placement="bottom-end"
+              items={menu}
+              trigger={(props) => (
+                <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: project.name })}>
+                  <MoreHorizontal size="md" />
+                </IconButton>
+              )}
+            />
+          </span>
+        </div>
+      </ContextMenu>
+      {dialogs}
+    </>
+  );
+}
+
 /** Beside the newest project, else ~/Games. */
 export function suggestFolder(projects: Project[]): string {
   const latest = projects.find((project) => !project.missing);
@@ -139,38 +280,49 @@ export function suggestFolder(projects: Project[]): string {
 /** A game to start from, dropped or picked: a ZIP as it is, or a folder's files, packed when the project is made. */
 type Source = { name: string; zip: File } | { name: string; files: PickedFile[] };
 
+const hasFiles = (transfer: DataTransfer) => [...transfer.types].includes("Files");
+
+/** The folder or ZIP in a drop, or the message saying why it isn't one. */
+async function droppedSource(transfer: DataTransfer): Promise<Source | string> {
+  const items = [...transfer.items].filter((each) => each.kind === "file");
+  if (items.length !== 1) return t("projects.importDropOne");
+  const entry = items[0]!.webkitGetAsEntry();
+  const file = items[0]!.getAsFile();
+  try {
+    if (entry?.isDirectory) return { name: entry.name, files: await filesInEntry(entry as FileSystemDirectoryEntry) };
+    if (file && /\.zip$/i.test(file.name)) return { name: file.name, zip: file };
+    return t("newProject.dropWhat");
+  } catch (cause) {
+    return cause instanceof Error && cause.message === "tooMany" ? t("newProject.tooMany") : String(cause);
+  }
+}
+
 const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /** A project from a game's ZIP or folder (`omg new --from`), as OhMyGame's 选择项目; new games start from Home's kinds. */
-export function NewProject({ suggested, onClose }: { suggested: string; onClose: () => void }) {
-  const [folder, setFolder] = useState(suggested);
-  const [source, setSource] = useState<Source>();
+export function NewProject({ suggested, dropped, onClose }: { suggested: string; dropped?: Source; onClose: () => void }) {
+  const named = (chosen: Source) => `${suggested.slice(0, suggested.lastIndexOf("/") + 1)}${chosen.name.replace(/\.zip$/i, "").replace(/[^\w.-]+/g, "-") || "my-game"}`;
+  const [folder, setFolder] = useState(dropped ? named(dropped) : suggested);
+  const [source, setSource] = useState<Source | undefined>(dropped);
   const [over, setOver] = useState(false);
   const zipInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   // The folder is named after the game, until the person names it.
-  const [named, setNamed] = useState(false);
+  const [renamed, setRenamed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const choose = (chosen: Source) => {
     setSource(chosen);
     setError(undefined);
-    if (!named) setFolder(`${suggested.slice(0, suggested.lastIndexOf("/") + 1)}${chosen.name.replace(/\.zip$/i, "").replace(/[^\w.-]+/g, "-") || "my-game"}`);
+    if (!renamed) setFolder(named(chosen));
   };
   // A ZIP or a folder dropped anywhere on the dialog.
   const drop = async (event: DragEvent) => {
     event.preventDefault();
     setOver(false);
-    const item = [...event.dataTransfer.items].find((each) => each.kind === "file");
-    const entry = item?.webkitGetAsEntry();
-    const file = item?.getAsFile();
-    try {
-      if (entry?.isDirectory) choose({ name: entry.name, files: await filesInEntry(entry as FileSystemDirectoryEntry) });
-      else if (file && /\.zip$/i.test(file.name)) choose({ name: file.name, zip: file });
-      else setError(t("newProject.dropWhat"));
-    } catch (cause) {
-      setError(cause instanceof Error && cause.message === "tooMany" ? t("newProject.tooMany") : String(cause));
-    }
+    const dropped = await droppedSource(event.dataTransfer);
+    if (typeof dropped === "string") setError(dropped);
+    else choose(dropped);
   };
 
   const submit = async (event: FormEvent) => {
@@ -274,7 +426,7 @@ export function NewProject({ suggested, onClose }: { suggested: string; onClose:
               {...field}
               value={folder}
               onChange={(event) => {
-                setNamed(true);
+                setRenamed(true);
                 setFolder(event.target.value);
               }}
               spellCheck={false}

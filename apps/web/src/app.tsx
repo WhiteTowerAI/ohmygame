@@ -1,5 +1,6 @@
 // The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community, /plugins[/<name>] and /settings[/<section>].
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { CommandMenuHost } from "./command-menu.tsx";
 import { engine } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
 import { Login } from "./pages/login.tsx";
@@ -70,6 +71,7 @@ export function App() {
         <Home />
       )}
       <SignInHost />
+      <CommandMenuHost />
     </>
   );
 }

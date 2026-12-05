@@ -3,6 +3,7 @@
 // Narrow windows (a phone) always get the collapsed column, as there.
 import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
+import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import type { ProjectRenamedEvent } from "@omg/protocol";
 import { fileUrl, listProjects, onEvents, type Project } from "./engine.ts";
@@ -23,6 +24,7 @@ import {
   PanelToggle,
   Plug,
   PlugBold,
+  Search,
   UsersGroupRounded,
   UsersGroupRoundedBold,
   Planet,
@@ -125,15 +127,22 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
             <BrandLogo size={collapsed ? 32 : 22} />
             <span>OhMyGame</span>
           </a>
+          {/* Expanded, search is an icon at the brand row's end; collapsed, it heads the icons. */}
           {collapsed ? null : (
-            <IconButton size="sm" label={t("sidebar.collapse")} onClick={() => setCollapsed(true)}>
-              <PanelToggle size="md" />
-            </IconButton>
+            <>
+              <IconButton size="sm" label={t("sidebar.search")} title={`${t("sidebar.search")} ${shortcut("k")}`} onClick={openCommandMenu}>
+                <Search size="md" />
+              </IconButton>
+              <IconButton size="sm" label={t("sidebar.collapse")} onClick={() => setCollapsed(true)}>
+                <PanelToggle size="md" />
+              </IconButton>
+            </>
           )}
         </div>
-        {collapsed && !narrow ? (
+        {collapsed ? (
           <div className="sidebar-group">
-            <SidebarItem icon={<PanelToggle size="md" />} label={t("sidebar.expand")} onClick={() => setCollapsed(false)} />
+            {narrow ? null : <SidebarItem icon={<PanelToggle size="md" />} label={t("sidebar.expand")} onClick={() => setCollapsed(false)} />}
+            <SidebarItem icon={<Search size="md" />} label={t("sidebar.search")} onClick={openCommandMenu} />
           </div>
         ) : null}
         <div className="sidebar-group">
