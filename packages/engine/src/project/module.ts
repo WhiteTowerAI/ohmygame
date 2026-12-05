@@ -18,6 +18,9 @@ import { UPLOADS } from "../server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { chosenCover, chosenIcon, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
+import { PLUGIN_NAME } from "../plugins/manifest.ts";
+import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
+import { PROJECT_SKILLS } from "../skills/library.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 
@@ -28,7 +31,7 @@ export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./pat
  * here: the project doesn't remember it, and the project page follows what is in the folder. Notes for agents go
  * in AGENTS.md, which Codex reads, and CLAUDE.md points Claude Code at it.
  */
-export const STARTS: Record<string, { summary: string; template?: string; notes?: string }> = {
+export const STARTS: Record<string, { summary: string; template?: string; notes?: string; plugin?: true }> = {
   web: { summary: "a small playable web game to replace", template: DEFAULT_TEMPLATE },
   general: {
     summary: "a game whose engine isn't chosen yet",
@@ -38,7 +41,19 @@ export const STARTS: Record<string, { summary: string; template?: string; notes?
     summary: "assets made on the canvas, without a game",
     notes: "This project is for assets, not a game: images, sprites, video, audio and 3D models, made with `omg gen` and kept on the canvas (`omg canvas`). Don't make a game here unless the person asks for one.",
   },
+  plugin: {
+    summary: "an OhMyGame plugin to make, in plugin/",
+    notes:
+      "This project makes an OhMyGame Next plugin: it is the folder plugin/, made by `omg plugin new`. Change it into what the person asks for, naming it for what it does, and follow the ohmygame-plugin Skill: `omg plugin check plugin` after each change, `omg plugin dev plugin` once to use it as it is (every save loads it again; the Plugin panel shows its commands and pages), and `omg plugin publish plugin` only when the person asks. Keep the plugin's files inside plugin/.",
+    plugin: true,
+  },
 };
+
+/** The folder of a plugin project's plugin, inside the project. */
+const PLUGIN_FOLDER = "plugin";
+
+/** Files by path, each under `folder`. */
+const prefixed = (files: Record<string, string>, folder: string) => Object.fromEntries(Object.entries(files).map(([file, text]) => [path.join(folder, file), text]));
 
 async function markUnnamed(root: string): Promise<void> {
   await mkdir(path.join(root, path.dirname(UNNAMED_FILE)), { recursive: true });
@@ -215,8 +230,17 @@ export function projectModule(): EngineModule {
           }
           if (start && !start.template) {
             await mkdir(root, { recursive: true });
-            await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+            await writeFile(path.join(root, PROJECT_FILE), start.plugin ? `${JSON.stringify({ type: "plugin", plugin: PLUGIN_FOLDER }, null, 2)}\n` : PROJECT_FILE_TEXT);
             await writeNotes(root, start.notes);
+            if (start.plugin) {
+              // Named after the folder when that can be a plugin's name; the agent names it for what it does.
+              const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
+              const name = PLUGIN_NAME.test(word) && word.length <= 40 && !catalog.document().entries.some((entry) => entry.command[0] === word) ? word : "my-plugin";
+              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill() })) {
+                await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+                await writeFile(path.join(root, file), text);
+              }
+            }
             if (input.autoName) await markUnnamed(root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             await remember(await realpath(root), true);

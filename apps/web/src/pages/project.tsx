@@ -46,9 +46,10 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
+import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
+import { PluginBuilder } from "./plugin-builder.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -176,13 +177,28 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [loadPreview, loadPlaytest, loadContents]);
 
   // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
-  const front: PanelId = kind === "assets" ? "canvas" : "game";
+  const front: PanelId = kind === "plugin" ? "plugin" : kind === "assets" ? "canvas" : "game";
   const [layout, setLayout] = useState<Layout>(() => loadLayout(project.root, defaultLayout(front)));
   const changeLayout = (next: Layout) => {
     setLayout(next);
     saveLayout(project.root, next);
   };
   const [phoneActive, setPhoneActive] = useState<PanelId>(front);
+  // A plugin project (its ohmygame.json names the plugin's folder) opens on its Plugin panel the first time.
+  const [pluginProject, setPluginProject] = useState(kind === "plugin");
+  useEffect(() => {
+    void client
+      .run("project_plugin", {})
+      .then((result) => {
+        if (!(result.data as { plugin: unknown }).plugin) return;
+        setPluginProject(true);
+        if (hasOwnLayout(project.root)) return;
+        changeLayout(defaultLayout("plugin"));
+        setPhoneActive("plugin");
+      })
+      .catch(() => {});
+    // Once a project; the layout is the person's after that.
+  }, [client, project.root]);
   // One area filling the body for a while, as OhMyGame's Maximize; the others stay mounted out of sight.
   const [maximized, setMaximized] = useState<AreaId>();
   // Where panels open when they aren't in the layout, as the registry has it (plugin pages say so themselves).
@@ -316,6 +332,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const floating = !narrow && chat.chats !== undefined && (chat.ready.length > 0 || chat.chats.length > 0) && !visiblePanels(layout, maximized).includes("chat");
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
+    plugin: () => <PluginBuilder client={client} />,
     chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={kind && kindStart(kind)} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking}>
@@ -384,7 +401,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // Every panel this project can show, the built-in ones and plugins' alike. Until the plugins' pages are listed, the
   // ones left open count as there.
   const registry: PanelDef[] = [
-    ...BUILT_INS.map((id) =>
+    ...BUILT_INS.filter((id) => id !== "plugin" || pluginProject).map((id) =>
       builtInPanel(id, views[id], {
         toolbar: toolbars[id],
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
@@ -433,15 +450,18 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 </a>
               </span>
             )}
-            <Suspense
-              fallback={
-                <Button variant="primary" size="sm" icon={<Share2 size="sm" />} onClick={() => (setShareWanted(true), shareClicked())}>
-                  {t("share.button")}
-                </Button>
-              }
-            >
-              <Share client={client} root={project.root} openAtFirst={shareWanted} />
-            </Suspense>
+            {/* A plugin project publishes its plugin from the Plugin panel; there is no game to share. */}
+            {pluginProject ? null : (
+              <Suspense
+                fallback={
+                  <Button variant="primary" size="sm" icon={<Share2 size="sm" />} onClick={() => (setShareWanted(true), shareClicked())}>
+                    {t("share.button")}
+                  </Button>
+                }
+              >
+                <Share client={client} root={project.root} openAtFirst={shareWanted} />
+              </Suspense>
+            )}
           </div>
         </div>
       </header>

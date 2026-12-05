@@ -162,7 +162,7 @@ const SHELF = 8;
 const HUES = ["doc", "image", "video", "audio", "model", "code", "data"];
 
 /** A plugin's tile: its icon, or without one the name's first letter on a tone picked by it, as OhMyGame's PluginGlyph. */
-function PluginTile({ name, icon, large = false }: { name: string; icon?: string; large?: boolean }) {
+export function PluginTile({ name, icon, large = false }: { name: string; icon?: string; large?: boolean }) {
   let hash = 0;
   for (const character of name) hash = (hash * 31 + character.codePointAt(0)!) >>> 0;
   const size = large ? 40 : 24;
@@ -466,11 +466,11 @@ function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { 
 }
 
 /** What a key is, and the only hosts it is sent to. */
-const keyNote = (plugin: { keyNotes: Record<string, string>; keyHosts?: Record<string, string[]> }, key: string) =>
+export const keyNote = (plugin: { keyNotes: Record<string, string>; keyHosts?: Record<string, string[]> }, key: string) =>
   [plugin.keyNotes[key], plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
 
 /** What a plugin asks for, as OhMyGame's PluginCapabilityList: its own code first (which can use the internet), then programs. */
-function AsksList({ code, programs, uses }: { code: boolean; programs: string[]; uses: string[] }) {
+export function AsksList({ code, programs, uses }: { code: boolean; programs: string[]; uses: string[] }) {
   const rows = [
     ...(code ? [{ key: "native", icon: <TriangleAlert size={15} />, label: t("plugins.capNative") }] : []),
     ...(programs.length ? [{ key: "processes", icon: <Terminal size={15} />, label: t("plugins.capProcesses"), items: programs }] : []),

@@ -14,7 +14,7 @@ import { Default } from "typebox/value";
 import { type CallContext, defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { Check, EngineModule } from "../module.ts";
-import { findProject, projectRoot } from "../project/paths.ts";
+import { chosenPlugin, findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { skillsOf } from "../skills/library.ts";
 import { providerKeys, sharedProvider } from "../providers.ts";
@@ -344,6 +344,8 @@ export function pluginsModule(): EngineModule {
         state = { ...state, process: runner };
         try {
           const { entries, problems } = toEntries(name, manifest, runner, await runner.entries());
+          // Loaded before the catalog says it changed, so what reads the plugin then finds it.
+          loaded.set(name, { ...state, entries: entries.map((entry) => entry.descriptor.name), problems: [...problems] });
           problems.push(...catalog.replaceGroup(`plugin:${name}`, entries));
           state = { ...state, entries: entries.map((entry) => entry.descriptor.name).filter((entry) => catalog.get(entry)), problems };
         } catch (cause) {
@@ -907,6 +909,51 @@ export function pluginsModule(): EngineModule {
         },
       }),
       defineEntry({
+        name: "project_plugin",
+        command: ["project", "plugin"],
+        summary: "The plugin a plugin project makes: its manifest, whether omg plugin dev has it linked, its commands and pages",
+        description: "A plugin project (omg new --kind plugin) keeps its plugin in the folder ohmygame.json names (\"plugin\": \"plugin\"). Says what the manifest says, and whether the plugin is linked from that folder (omg plugin dev plugin), with the entries and problems it loaded with; another plugin of its name installed from elsewhere is named.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({}),
+        run: async (_input, context) => {
+          const root = await projectRoot(context.cwd!);
+          const found = await chosenPlugin(root);
+          if (!found) return { text: 'This project doesn\'t make a plugin: its ohmygame.json names no "plugin" folder.', data: { plugin: null } };
+          const relative = path.relative(root, found);
+          let manifest: Manifest;
+          try {
+            manifest = await readManifest(found);
+          } catch (cause) {
+            const problem = cause instanceof Error ? cause.message : String(cause);
+            return { text: `${relative}/ isn't a plugin yet: ${problem}`, data: { plugin: { folder: found, relative, problem } } };
+          }
+          const installed = (await readState()).plugins[manifest.name];
+          const linked = Boolean(installed?.dev && installed.source === (await realpath(found)));
+          const current = linked ? loaded.get(manifest.name) : undefined;
+          const icon = await iconOf(found, manifest);
+          const plugin = {
+            folder: found,
+            relative,
+            name: manifest.name,
+            ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+            version: manifest.version,
+            description: manifest.description,
+            ...(icon ? { icon } : {}),
+            ...keyFacts(manifest),
+            uses: usesOf(manifest),
+            programs: Object.keys(manifest.programs),
+            pages: pagesOf(manifest),
+            linked,
+            ...(installed && !linked ? { installedFrom: installed.source } : {}),
+            entries: current?.entries ?? [],
+            problems: current?.problems ?? [],
+          };
+          const state = linked ? `linked (omg plugin dev ${relative}): ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.problems.length ? `, problems: ${plugin.problems.join("; ")}` : ""}` : installed ? `not linked; a ${manifest.name} from ${installed.source} is installed` : `not linked: omg plugin dev ${relative}`;
+          return { text: `${manifest.name} ${manifest.version} in ${relative}/, ${state}`, data: { plugin } };
+        },
+      }),
+      defineEntry({
         name: "plugin_dev",
         command: ["plugin", "dev"],
         summary: "Install a plugin's folder as it is, to work on it: saving a file loads it again",
@@ -947,6 +994,7 @@ export function pluginsModule(): EngineModule {
             await writeState(state);
             const result = await load(manifest.name);
             watchDev(manifest.name, root);
+            publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems });
             const lines = [`Linked ${manifest.name} ${manifest.version} from ${root}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help). Saving a file loads it again; omg plugin remove ${manifest.name} unlinks it and keeps the folder.`];
             for (const problem of result.problems) lines.push(`Problem: ${problem}`);
             return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, folder: root, entries: result.entries, problems: result.problems } };

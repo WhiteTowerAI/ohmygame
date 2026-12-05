@@ -6,7 +6,7 @@ import { useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, type Project } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { FolderOpen, GalleryWide, Gamepad2, Globe2, Spinner } from "../icons.ts";
+import { FolderOpen, GalleryWide, Gamepad2, Globe2, Plug, Spinner } from "../icons.ts";
 import { PageFrame, projectPath, useProjects } from "../shell.tsx";
 import { Button } from "../ui/index.ts";
 import { Missing, NewProject, ProjectCard, suggestFolder, useChecks } from "./projects.tsx";
@@ -15,14 +15,16 @@ import { PluginPanel } from "./plugin-panel.tsx";
 import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
 import assetCanvas from "../project-types/asset-canvas.webp";
+import pluginPicture from "../project-types/plugin.webp";
 
-export type Kind = "web" | "general" | "assets";
+export type Kind = "web" | "general" | "assets" | "plugin";
 /** OhMyGame's names for the three, which its words are kept under. */
-const WORDS: Record<Kind, string> = { web: "web-game", general: "general", assets: "asset-canvas" };
+const WORDS: Record<Kind, string> = { web: "web-game", general: "general", assets: "asset-canvas", plugin: "plugin" };
 export const KINDS: { kind: Kind; picture: string; icon: typeof Globe2 }[] = [
   { kind: "web", picture: webGame, icon: Globe2 },
   { kind: "general", picture: general, icon: Gamepad2 },
   { kind: "assets", picture: assetCanvas, icon: GalleryWide },
+  { kind: "plugin", picture: pluginPicture, icon: Plug },
 ];
 export const kindName = (kind: Kind) => t(`projectType.${WORDS[kind]}`);
 const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}`);
@@ -30,7 +32,7 @@ const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}`);
 export const kindPlaceholder = (kind: Kind) => t(`newGame.placeholder.${WORDS[kind]}`);
 /** What an empty chat says in a project of this kind, as OhMyGame's. */
 export const kindStart = (kind: Kind) => t(`chat.start.${WORDS[kind]}`);
-export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets";
+export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin";
 
 /** Makes a project of `kind` beside the latest one and opens it; the project page reads `?kind=` once, for its first panel and the chat's words. */
 export async function startProject(kind: Kind, projects: Project[]): Promise<void> {

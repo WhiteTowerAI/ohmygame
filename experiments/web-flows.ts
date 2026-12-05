@@ -84,7 +84,7 @@ try {
   // No project yet: Home asks what to make, over the three kinds' cards; nothing is missing (the test entries' fake agent).
   await page.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
   await page.waitForSelector(".home-first h1:has-text('What game do you want to make?')");
-  if ((await page.locator(".new-game-card").count()) !== 3) throw new Error("Home doesn't show the three kinds");
+  if ((await page.locator(".new-game-card").count()) !== 4) throw new Error("Home doesn't show the four kinds");
   if (await page.locator(".projects-missing").count()) throw new Error("Home says this computer lacks something");
   await page.screenshot({ path: path.join(out, "home-first.png") });
   step("No project yet: Home asks what to make, with the three kinds' cards");
@@ -1012,6 +1012,41 @@ try {
   await tinter.locator("#said:has-text('Saved again')").waitFor();
   omg(["plugin", "remove", "tinter", "--yes"]);
   step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which shows anew when its file is saved");
+  // A plugin project, from Home: the Plugin panel in front; once in use, its command runs from a form made from its
+  // schema and its page shows; Publish asks to sign in to GitHub first.
+  const beforePluginProject = page.url();
+  await page.click(".project-rail .sidebar-brand");
+  await page.click(".new-game-card:has-text('Plugin')");
+  await page.waitForSelector(".plugin-builder .plugin-head h1");
+  await page.waitForSelector(".plugin-builder :text('Not in use')");
+  await page.screenshot({ path: path.join(out, "plugin-project-new.png") });
+  await page.click(".plugin-builder button:has-text('Use')");
+  await page.waitForSelector(".plugin-builder :text('In use')");
+  await page.click(".plugin-builder-command button:has-text('Try')");
+  await page.fill(".plugin-builder-form input", "Ada");
+  await page.click(".plugin-builder-form button:has-text('Run')");
+  await page.waitForSelector(".plugin-builder-answer :text('Hello, Ada!')");
+  await page.frameLocator(".plugin-builder-page iframe.plugin-panel").locator("#said[role=status]").waitFor();
+  await page.click(".plugin-builder button:has-text('Check')");
+  await page.waitForSelector(".plugin-builder :text('Check passed')");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugin-project-${scheme}.png`) });
+  }
+  await page.click(".plugin-builder button:has-text('Publish')");
+  await page.waitForSelector(".ui-dialog :text('Sign in with GitHub')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "plugin-project-publish.png") });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "plugin-project-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const pluginName = JSON.parse(omg(["plugin", "list", "--json"])).result.data.plugins.find((each: { dev?: boolean }) => each.dev).name as string;
+  omg(["plugin", "remove", pluginName, "--yes"]);
+  await page.goto(beforePluginProject);
+  step("A plugin project from Home opens on its Plugin panel: in use, its command runs from a form and its page shows; Check passes; Publish asks to sign in (dark, light, phone)");
   // Its other pages show where they say: in the sidebar, in Settings and on Home.
   await page.click(".project-rail .sidebar-brand");
   await page.click(".sidebar a:has-text('Notes board')");

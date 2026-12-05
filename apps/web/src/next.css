@@ -600,6 +600,120 @@ textarea.prompt-editor {
   height: 240px;
 }
 
+/* A plugin project's Plugin panel: the plugin page's layout, padded on the panel's surface, as a container so its
+   side column drops under the rest when the panel is narrow. */
+.plugin-builder {
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-6);
+  background: var(--color-surface);
+  container-type: inline-size;
+  overscroll-behavior: contain;
+}
+
+.plugin-builder-version {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+}
+
+.plugin-builder-output {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.plugin-builder-commands {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  list-style: none;
+}
+
+.plugin-builder-command + .plugin-builder-command {
+  border-top: 1px solid var(--color-border);
+}
+
+.plugin-builder-command-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+}
+
+.plugin-builder-command-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-sm);
+}
+
+.plugin-builder-command-text code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.plugin-builder-command-text span {
+  color: var(--color-text-secondary);
+}
+
+.plugin-builder-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.plugin-builder-form-actions {
+  display: flex;
+}
+
+.plugin-builder-answer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-fill);
+  font-size: var(--text-xs);
+}
+
+.plugin-builder-answer > span {
+  color: var(--color-text-secondary);
+}
+
+.plugin-builder-answer.is-failed .plugin-builder-output {
+  color: var(--color-danger);
+}
+
+/* A page as it shows in the app: framed, at a panel's height. */
+.plugin-builder-page {
+  height: 360px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+@container (max-width: 720px) {
+  .plugin-builder .plugin-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A narrow Plugin panel: its buttons go under the name. */
+@container (max-width: 540px) {
+  .plugin-builder .plugin-head-actions {
+    grid-column: 1 / -1;
+  }
+}
+
 /* A narrow Discover dialog: its buttons go under the name, which then has the line up to the close button. */
 @container (max-width: 540px) {
   .discover-dialog .plugin-head {

@@ -672,6 +672,31 @@ describe("working on a plugin", () => {
     }
   });
 
+  test("a plugin project keeps its plugin in plugin/ with a Skill for its agent; project plugin says whether it is linked", async () => {
+    await start();
+    const made = await client(home).run("project_new", { folder: "Lamp Maker", kind: "plugin" });
+    const root = path.join(home, "Lamp Maker");
+    expect(made.data).toMatchObject({ kind: "plugin", files: expect.arrayContaining(["AGENTS.md", "CLAUDE.md", "ohmygame.json", "plugin"]) });
+    expect(JSON.parse(readFileSync(path.join(root, "ohmygame.json"), "utf8"))).toEqual({ type: "plugin", plugin: "plugin" });
+    expect(JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8"))).toMatchObject({ name: "lamp-maker", pages: [{ id: "panel", place: "project" }] });
+    const skill = readFileSync(path.join(root, ".agents", "skills", "ohmygame-plugin", "SKILL.md"), "utf8");
+    expect(skill).toContain("name: ohmygame-plugin");
+    expect(skill).toContain('"name": "palette"');
+    expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain("omg plugin check plugin");
+
+    const before = await client(root).run("project_plugin", {});
+    expect(before.text).toContain("lamp-maker 0.1.0 in plugin/, not linked: omg plugin dev plugin");
+    expect(before.data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: false, entries: [], pages: [{ id: "panel", place: "project" }] } });
+    await client(root).run("plugin_check", { folder: "plugin" });
+    await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
+    expect((await client(root).run("plugin_ui", { plugin: "lamp-maker", page: "panel" })).data).toMatchObject({ page: "panel", place: "project" });
+    // A broken manifest says what is wrong; a project that isn't a plugin project says so.
+    writeFileSync(path.join(root, "plugin", "omg-plugin.json"), "{");
+    expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", problem: expect.stringContaining("not valid JSON") } });
+    expect((await client(game).run("project_plugin", {})).data).toEqual({ plugin: null });
+  });
+
   test("every plugin that comes with Next checks", async () => {
     await start();
     const root = path.resolve(import.meta.dirname, "../plugins");

@@ -134,6 +134,12 @@ const call = (entry, input = {}) =>
 - `omg plugin dev <文件夹>`：把文件夹链接进已装的插件（不复制），存一下文件（隐藏文件和 `node_modules` 除外）过一会儿就重新加载：条目、页面、Skill 都跟着文件夹，版本号也跟着清单。开着的页面收到 `plugin.changed` 事件后重新读。和 `add` 一样先显示密钥和主机，带 `--yes` 才链接；同名的已装插件被替换。引擎重启后照样盯着。`omg plugin remove <名字>` 只拆链接，文件夹留着；`omg plugin update` 对它只说「改文件就行」。
 - `omg plugin publish <文件夹> [--repository]`：先照 `check` 查（有问题就停），再用 `omg github login` 登的账号发到公开仓库 `<login>/<名字>`（`--repository` 换个仓库名）：文件（隐藏文件和 `node_modules` 不算）提交到默认分支，上次发过、这次没有的文件删掉（隐藏文件和 LICENSE 留着），加 topic `ohmygame-next-plugin`，发 Release `v<版本>`，附上打好的 `<名字>-<版本>.tar.gz`（顶上一个 `<名字>/` 文件夹）。同一个版本只发一次，要再发就改 `version`；上次停在 Release 建好、包没传上的，再跑一次补上。同名仓库不是这个插件（顶上没有名字相同的 `omg-plugin.json`）就不动。发完 `omg plugin add <login>/<仓库>` 就能装；Next 的插件索引跑起来后以 `<login>/<名字>` 列出。
 
+### 插件项目
+
+`omg new <文件夹> --kind plugin`（或首页的「插件」）建一个专门做插件的项目：`ohmygame.json` 写 `"type": "plugin"`、`"plugin": "plugin"`，插件照 `omg plugin new --page` 搭在 `plugin/` 里，名字是项目文件夹名。项目的 AGENTS.md 和 CLAUDE.md 说插件在哪、怎么查和试；`.agents/skills/ohmygame-plugin/SKILL.md` 是写插件的 Skill（清单、条目、`host`、页面，附上 `new` 写的文件做例子）。`omg project plugin` 说这个项目的插件在哪、装上没有。
+
+在网页里打开是左边对话、右边「插件」面板：头上是名字、版本、说明和「检查」「使用」（`plugin dev`）「发布」（没登 GitHub 先登）；检查的结果在下面。用上以后列出命令，每个能填表试跑（表从 `input` 的 schema 来：文字、数字、开关、选项，别的写 JSON），还有它的页面；旁边是它要的权限、密钥和来源。清单不做表单，让 Agent 改。插件项目没有「游戏」「分享」，也不跟别的项目的面板布局。
+
 ## 模板
 
 `templates` 指向的文件夹里，每个名字是小写字母、数字和 `-` 的子文件夹，带一个 `template.json`，就是一个模板，和引擎自带的（`canvas`、`phaser`、`three`）一样：

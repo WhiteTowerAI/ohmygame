@@ -8,7 +8,7 @@ import { ChatSquare, Code2, GalleryWide, Gamepad2, ICON_SIZES, Image, Maximize, 
 import { t } from "../i18n.ts";
 import { ContextMenu, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
 
-export type BuiltIn = "chat" | "game" | "canvas" | "playtest" | "assets" | "files";
+export type BuiltIn = "chat" | "game" | "canvas" | "playtest" | "assets" | "files" | "plugin";
 /** A built-in panel, or a plugin's (`plugin:<name>`). */
 export type PanelId = BuiltIn | `plugin:${string}`;
 
@@ -34,6 +34,7 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
   playtest: { icon: Running, title: () => t("panels.playtest") },
   assets: { icon: Image, title: () => t("panels.assets") },
   files: { icon: Code2, title: () => t("panels.files") },
+  plugin: { icon: Plug, title: () => t("panels.plugin") },
 };
 
 export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];
@@ -96,11 +97,11 @@ const GAP = 8;
 /** Where a panel opens when it isn't in the layout: the chat on the left, the rest in the middle. */
 export const homeOf = (id: PanelId): AreaId => (id === "chat" ? "left" : "center");
 
-/** The chat on the left, the game and the canvas in the middle with `front` in front. */
+/** The chat on the left, the game and the canvas in the middle with `front` in front; a plugin project's Plugin panel alone. */
 export function defaultLayout(front: PanelId): Layout {
   return {
     left: { panels: ["chat"], active: "chat", size: SIZES.left },
-    center: { panels: ["game", "canvas"], active: front, size: 0 },
+    center: { panels: front === "plugin" ? ["plugin"] : ["game", "canvas"], active: front, size: 0 },
     right: { panels: [], size: SIZES.right },
     bottom: { panels: [], size: SIZES.bottom },
   };
@@ -163,16 +164,21 @@ function readLayout(key: string): Layout | undefined {
   }
 }
 
+/** Whether this project has kept a layout of its own. */
+export const hasOwnLayout = (project: string) => readLayout(`${LATEST_KEY}:${project}`) !== undefined;
+
 export function loadLayout(project: string, fallback: Layout): Layout {
   const own = readLayout(`${LATEST_KEY}:${project}`);
   if (own) return own;
   const latest = readLayout(LATEST_KEY);
-  if (!latest) return fallback;
+  // A plugin project's layout isn't a game's.
+  if (!latest || fallback.center.active === "plugin") return fallback;
   return Object.fromEntries(
     AREAS.map((area) => {
-      const { panels } = latest[area];
+      // The Plugin panel belongs to plugin projects.
+      const panels: PanelId[] = latest[area].panels.filter((panel) => panel !== "plugin");
       const front = fallback[area].active;
-      return [area, { ...latest[area], active: front && panels.includes(front) ? front : panels[0] }];
+      return [area, { ...latest[area], panels, active: front && panels.includes(front) ? front : panels[0] }];
     }),
   ) as Layout;
 }

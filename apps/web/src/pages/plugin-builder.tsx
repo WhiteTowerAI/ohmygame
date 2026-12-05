@@ -1,0 +1,429 @@
+// A plugin project's Plugin panel, as OhMyGame's Plugin Builder overview (plugin-builder.tsx): the plugin its agent
+// writes in plugin/, with Check (`omg plugin check`), Use (`omg plugin dev`: linked, it loads again on every save)
+// and Publish (`omg plugin publish`, from the person's GitHub). Once in use its commands can be tried with a form made
+// from their input schema, and its pages show as they will in the app. What it asks for is listed beside them.
+import type { EntryDescriptor } from "@omg/protocol";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { copyText } from "../clipboard.ts";
+import { onNewEvents, type projectClient } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { CircleCheck, ExternalLink, Play, Plug, Spinner, Upload } from "../icons.ts";
+import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Select, Tabs, Textarea, useConfirm } from "../ui/index.ts";
+import { PluginPanel } from "./plugin-panel.tsx";
+import { AsksList, keyNote, PluginTile } from "./plugins.tsx";
+
+type Client = ReturnType<typeof projectClient>;
+
+/** What `project_plugin` says about the project's plugin. */
+interface ProjectPlugin {
+  folder: string;
+  relative: string;
+  /** The manifest doesn't read; nothing else is known. */
+  problem?: string;
+  name: string;
+  displayName?: string;
+  version: string;
+  description: string;
+  icon?: string;
+  keyNotes: Record<string, string>;
+  keyHosts: Record<string, string[]>;
+  uses: { name: string; command?: string }[];
+  programs: string[];
+  pages: { id: string; place: string; title?: string }[];
+  linked: boolean;
+  installedFrom?: string;
+  entries: string[];
+  problems: string[];
+}
+
+type Schema = { type?: string | string[]; enum?: unknown[]; description?: string; default?: unknown; properties?: Record<string, Schema>; required?: string[] };
+
+const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+
+export function PluginBuilder({ client }: { client: Client }) {
+  const [plugin, setPlugin] = useState<ProjectPlugin | null>();
+  const [commands, setCommands] = useState<EntryDescriptor[]>([]);
+  const [busy, setBusy] = useState<"check" | "use">();
+  const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
+  const [failed, setFailed] = useState<string>();
+  const [publishing, setPublishing] = useState(false);
+  const [page, setPage] = useState<string>();
+
+  const load = useCallback(async () => {
+    try {
+      const found = ((await client.run("project_plugin", {})).data as { plugin: ProjectPlugin | null }).plugin;
+      setPlugin(found);
+      if (found?.linked) {
+        const names = new Set(found.entries);
+        setCommands((await client.catalog()).entries.filter((entry) => names.has(entry.name)));
+      } else setCommands([]);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, [client]);
+  useEffect(() => void load(), [load]);
+  // Saved files load again (a linked plugin), and the agent's turns change the folder: read it again after each.
+  useEffect(() => onNewEvents((event) => (event.type === "plugin.changed" || event.type === "catalog.changed" || (event.type === "chat.status" && (event.data as { status?: string }).status === "idle")) && void load()), [load]);
+
+  if (plugin === undefined) return failed ? <Empty title={t("pluginBuilder.noPlugin")} description={failed} /> : <Spinner size="md" />;
+  if (plugin === null) return <Empty title={t("pluginBuilder.noPlugin")} description={t("pluginBuilder.noPluginHint")} />;
+  if (plugin.problem) return <Empty title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
+
+  const title = plugin.displayName ?? plugin.name;
+  const pages = plugin.pages.filter((each) => each.place === "project" || each.place === "sidebar" || each.place === "settings" || each.place === "home");
+  const shownPage = pages.find((each) => each.id === page) ?? pages[0];
+
+  const check = async () => {
+    setBusy("check");
+    setFailed(undefined);
+    try {
+      const result = await client.run("plugin_check", { folder: plugin.folder });
+      // What to run next is what this panel's buttons do.
+      setChecked({ ok: true, text: result.text.split("\n").filter((line) => !line.startsWith("Next:")).join("\n") });
+    } catch (cause) {
+      setChecked({ ok: false, text: failure(cause).split("\n").filter((line) => !line.startsWith("Next:")).join("\n") });
+    }
+    setBusy(undefined);
+  };
+  const use = async () => {
+    setBusy("use");
+    setFailed(undefined);
+    try {
+      // The panel has shown what it keeps and where each goes; that is what `omg plugin dev` asks before --yes.
+      await client.run("plugin_dev", { folder: plugin.folder }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    setBusy(undefined);
+  };
+
+  return (
+    <div className="plugin-builder scroll-on-hover">
+      <div className="plugin-page">
+        <header className="plugin-head">
+          <PluginTile name={title} icon={plugin.icon} large />
+          <div>
+            <h1>
+              <span>{title}</span>
+              <span className="plugins-mono plugin-builder-version">v{plugin.version}</span>
+            </h1>
+            <p>{plugin.description}</p>
+          </div>
+          <div className="plugin-head-actions">
+            <Button icon={busy === "check" ? <Spinner size="sm" /> : <CircleCheck size="sm" />} disabled={!!busy} onClick={() => void check()}>
+              {t("pluginBuilder.check")}
+            </Button>
+            {plugin.linked ? null : (
+              <Button icon={busy === "use" ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={!!busy} onClick={() => void use()}>
+                {t("pluginBuilder.use")}
+              </Button>
+            )}
+            <Button variant="primary" icon={<Upload size="sm" />} disabled={!!busy} onClick={() => setPublishing(true)}>
+              {t("pluginBuilder.publish")}
+            </Button>
+          </div>
+        </header>
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+        {checked ? (
+          <Alert tone={checked.ok ? "success" : "danger"} title={checked.ok ? t("pluginBuilder.checkPassed") : t("pluginBuilder.checkFailed")}>
+            <pre className="plugin-builder-output">{checked.text}</pre>
+          </Alert>
+        ) : null}
+        {plugin.linked ? (
+          plugin.problems.length ? (
+            <Alert tone="danger" title={t("pluginBuilder.problems")}>
+              {plugin.problems.join("\n")}
+            </Alert>
+          ) : null
+        ) : (
+          <Alert tone="info" title={t("pluginBuilder.notInUse")}>
+            {plugin.installedFrom ? t("pluginBuilder.replaces", { name: plugin.name, source: plugin.installedFrom }) : null}
+          </Alert>
+        )}
+        <div className="plugin-layout">
+          <div className="plugin-main">
+            {plugin.linked ? (
+              <section className="plugins-section" aria-label={t("pluginBuilder.commands")}>
+                <h2>{t("pluginBuilder.commands")}</h2>
+                {commands.length ? (
+                  <ul className="plugin-builder-commands">
+                    {commands.map((entry) => (
+                      <TryCommand key={entry.name} client={client} entry={entry} />
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="plugins-note">{t("pluginBuilder.noCommands")}</p>
+                )}
+              </section>
+            ) : null}
+            {pages.length && plugin.linked ? (
+              <section className="plugins-section" aria-label={t("pluginBuilder.pages")}>
+                <h2>{t("pluginBuilder.pages")}</h2>
+                {pages.length > 1 ? <Tabs label={t("pluginBuilder.pages")} value={shownPage!.id} tabs={pages.map((each) => ({ value: each.id, label: each.title ?? title }))} onChange={setPage} /> : null}
+                <div className="plugin-builder-page">
+                  <PluginPanel key={shownPage!.id} client={client} plugin={plugin.name} page={shownPage!.id} />
+                </div>
+              </section>
+            ) : null}
+          </div>
+          <aside className="plugin-side" aria-label={t("plugins.information")}>
+            <AsksList code programs={plugin.programs} uses={plugin.uses.map((each) => (each.command ? `omg ${each.command}` : each.name))} />
+            {Object.keys(plugin.keyNotes).length ? (
+              <section className="plugins-section" aria-label={t("plugins.keys")}>
+                <h2>{t("plugins.keys")}</h2>
+                <dl className="plugin-props">
+                  {Object.keys(plugin.keyNotes).map((key) => (
+                    <Fragment key={key}>
+                      <dt className="plugins-mono">{key}</dt>
+                      <dd>{keyNote(plugin, key)}</dd>
+                    </Fragment>
+                  ))}
+                </dl>
+              </section>
+            ) : null}
+            <dl className="plugin-props">
+              <dt>{t("plugins.source")}</dt>
+              <dd className="plugins-mono">{plugin.relative}/</dd>
+              <dt>{t("plugins.version")}</dt>
+              <dd className="plugins-mono">v{plugin.version}</dd>
+            </dl>
+            {plugin.linked ? <p className="plugins-note">{t("pluginBuilder.inUse")}</p> : null}
+          </aside>
+        </div>
+      </div>
+      {publishing ? <PublishPlugin client={client} plugin={plugin} onClose={() => setPublishing(false)} /> : null}
+    </div>
+  );
+}
+
+/** A command, and a form made from its input schema to run it with; what it answers shows under it. */
+function TryCommand({ client, entry }: { client: Client; entry: EntryDescriptor }) {
+  const schema = entry.input as Schema;
+  const fields = Object.entries(schema.properties ?? {});
+  const [open, setOpen] = useState(false);
+  const [values, setValues] = useState<Record<string, unknown>>(() => Object.fromEntries(fields.map(([key, field]) => [key, field.default ?? (kindOf(field) === "json" ? "" : kindOf(field) === "boolean" ? false : "")])));
+  const [running, setRunning] = useState(false);
+  const [answer, setAnswer] = useState<{ ok: boolean; text: string }>();
+  const [confirm, confirmDialog] = useConfirm();
+  const command = entry.command.join(" ");
+
+  const run = async () => {
+    const input: Record<string, unknown> = {};
+    for (const [key, field] of fields) {
+      const value = values[key];
+      if (value === "" || value === undefined) continue;
+      const kind = kindOf(field);
+      if (kind === "json") {
+        try {
+          input[key] = JSON.parse(String(value));
+        } catch {
+          return setAnswer({ ok: false, text: t("pluginBuilder.notJson", { name: key }) });
+        }
+      } else input[key] = kind === "number" ? Number(value) : value;
+    }
+    if (entry.risk !== "read" && !(await confirm({ title: t("pluginBuilder.runTitle", { command }), description: entry.risk === "write" ? t("pluginBuilder.runWrites") : t("pluginBuilder.runSpends"), confirmLabel: t("pluginBuilder.run") }))) return;
+    setRunning(true);
+    try {
+      setAnswer({ ok: true, text: (await client.run(entry.name, input, { yes: true })).text });
+    } catch (cause) {
+      setAnswer({ ok: false, text: failure(cause) });
+    }
+    setRunning(false);
+  };
+
+  return (
+    <li className="plugin-builder-command">
+      <div className="plugin-builder-command-head">
+        <span className="plugin-builder-command-text">
+          <code>omg {command}</code>
+          <span>{entry.summary}</span>
+        </span>
+        <Button size="sm" variant="ghost" icon={<Play size="sm" />} aria-expanded={open} onClick={() => setOpen((now) => !now)}>
+          {t("pluginBuilder.tryIt")}
+        </Button>
+      </div>
+      {open ? (
+        <form
+          className="plugin-builder-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run();
+          }}
+        >
+          {fields.map(([key, field]) => {
+            const kind = kindOf(field);
+            const set = (value: unknown) => setValues((now) => ({ ...now, [key]: value }));
+            if (kind === "boolean") return <Checkbox key={key} checked={values[key] === true} label={key} description={field.description} onChange={set} />;
+            if (kind === "enum")
+              return (
+                <Field key={key} label={key} hint={field.description}>
+                  {(props) => <Select id={props.id} label={key} value={String(values[key] ?? "") || undefined} options={(field.enum ?? []).map((option) => ({ value: String(option), label: String(option) }))} onChange={set} />}
+                </Field>
+              );
+            return (
+              <Field key={key} label={kind === "json" ? t("pluginBuilder.json", { name: key }) : key} hint={field.description}>
+                {(props) =>
+                  kind === "json" ? (
+                    <Textarea {...props} rows={3} value={String(values[key] ?? "")} onChange={(event) => set(event.target.value)} />
+                  ) : (
+                    <Input {...props} type={kind === "number" ? "number" : "text"} required={schema.required?.includes(key)} value={String(values[key] ?? "")} onChange={(event) => set(event.target.value)} />
+                  )
+                }
+              </Field>
+            );
+          })}
+          <div className="plugin-builder-form-actions">
+            <Button type="submit" variant="primary" size="sm" disabled={running} icon={running ? <Spinner size="sm" /> : undefined}>
+              {t("pluginBuilder.run")}
+            </Button>
+          </div>
+          {answer ? (
+            <div className={`plugin-builder-answer${answer.ok ? "" : " is-failed"}`} role="status">
+              <span>{t("pluginBuilder.result")}</span>
+              <pre className="plugin-builder-output">{answer.text}</pre>
+            </div>
+          ) : null}
+        </form>
+      ) : null}
+      {confirmDialog}
+    </li>
+  );
+}
+
+/** How a property is filled in: text, a number, a switch, one of its values, or JSON for the rest. */
+function kindOf(field: Schema): "text" | "number" | "boolean" | "enum" | "json" {
+  if (Array.isArray(field.enum) && field.enum.length) return "enum";
+  const type = Array.isArray(field.type) ? field.type.find((each) => each !== "null") : field.type;
+  if (type === "string") return "text";
+  if (type === "number" || type === "integer") return "number";
+  if (type === "boolean") return "boolean";
+  return "json";
+}
+
+interface Account {
+  login?: string;
+  signIn?: { code: string; url: string };
+}
+
+/** Publishing to GitHub, as Skills publish: sign in with a code, then the repository and the release. */
+function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: ProjectPlugin; onClose: () => void }) {
+  const [account, setAccount] = useState<Account>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const [published, setPublished] = useState<{ id: string; release: string }>();
+  const waiting = Boolean(account?.signIn);
+  const read = () => client.run("github_status", {}).then((result) => setAccount(result.data as Account));
+  useEffect(() => {
+    read().catch((cause: unknown) => setFailed(failure(cause)));
+  }, []);
+  // The engine hears from GitHub when the code is entered; until then, ask it again.
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => void read().catch(() => {}), 2000);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
+  const act = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await action();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    setBusy(false);
+  };
+  const openGitHub = (signIn: NonNullable<Account["signIn"]>) => {
+    void copyText(signIn.code);
+    window.open(signIn.url, "_blank", "noopener");
+  };
+  const login = account?.login;
+  const footer = published ? (
+    <>
+      <Button icon={<ExternalLink size="sm" />} onClick={() => window.open(published.release, "_blank", "noopener")}>
+        {t("skillPublish.openRelease")}
+      </Button>
+      <Button variant="primary" onClick={onClose}>
+        {t("skillPublish.done")}
+      </Button>
+    </>
+  ) : (
+    <>
+      <Button variant="ghost" disabled={busy} onClick={onClose}>
+        {t("common.cancel")}
+      </Button>
+      {login ? (
+        <Button variant="primary" disabled={busy} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void act(async () => setPublished((await client.run("plugin_publish", { folder: plugin.folder }, { yes: true })).data as { id: string; release: string }))}>
+          {busy ? t("skillPublish.publishing") : t("skillPublish.publish")}
+        </Button>
+      ) : account?.signIn ? (
+        <Button variant="primary" icon={<ExternalLink size="sm" />} onClick={() => openGitHub(account.signIn!)}>
+          {t("skillPublish.openGitHub")}
+        </Button>
+      ) : account ? (
+        <Button
+          variant="primary"
+          disabled={busy}
+          onClick={() =>
+            void act(async () => {
+              const next = (await client.run("github_login", { background: true })).data as Account;
+              setAccount(next);
+              if (next.signIn) openGitHub(next.signIn);
+            })
+          }
+        >
+          {t("skillPublish.signIn")}
+        </Button>
+      ) : null}
+    </>
+  );
+  return (
+    <Dialog open size="sm" title={t("pluginBuilder.publishTitle")} onClose={() => !busy && onClose()} footer={footer}>
+      <div className="plugin-publish">
+        {published ? (
+          <div className="plugin-publish-done">
+            <CircleCheck size="lg" className="skill-publish-done-icon" />
+            <strong>{t("pluginBuilder.published", { name: plugin.displayName ?? plugin.name, version: plugin.version })}</strong>
+            <p>{t("pluginBuilder.publishedHint", { id: published.id })}</p>
+          </div>
+        ) : !account ? (
+          failed ? null : (
+            <p role="status" className="plugin-publish-note">
+              <Spinner size="sm" />
+            </p>
+          )
+        ) : account.signIn ? (
+          <div className="plugin-publish-code">
+            <p>{t("skillPublish.enterCode")}</p>
+            <div className="settings-device-code">{account.signIn.code}</div>
+            <p role="status" className="plugin-publish-note">
+              <Spinner size="sm" /> {t("skillPublish.waiting")}
+            </p>
+          </div>
+        ) : login ? (
+          <>
+            <div className="plugin-publish-account">
+              <Avatar name={login} size={28} />
+              <span className="plugin-publish-login">{login}</span>
+            </div>
+            <dl className="plugin-publish-facts">
+              <div>
+                <dt>{t("skillPublish.repository")}</dt>
+                <dd>
+                  github.com/{login}/{plugin.name}
+                </dd>
+              </div>
+            </dl>
+            <p className="plugin-publish-note">{t("pluginBuilder.summary", { version: plugin.version })}</p>
+          </>
+        ) : (
+          <div className="plugin-publish-intro">
+            <p>{t("pluginBuilder.signInHint")}</p>
+            <p className="plugin-publish-note">{t("skillPublish.signInNote")}</p>
+          </div>
+        )}
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+      </div>
+    </Dialog>
+  );
+}
