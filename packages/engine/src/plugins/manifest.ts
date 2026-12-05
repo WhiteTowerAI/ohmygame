@@ -37,7 +37,7 @@ export interface Manifest {
 
 export interface Program {
   about: string;
-  /** Names looked up on the PATH, or paths (`~/` is the home folder); the first found is used. */
+  /** Names looked up on the PATH, or paths (`~/` is the home folder, `*` any name in a part); the first found is used unless the plugin picks one. */
   find: string[];
 }
 

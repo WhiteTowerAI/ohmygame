@@ -71,7 +71,7 @@ process.on("message", async (message) => {
     read: (file) => ask({ type: "read", run, file: String(file) }),
     write: (file, body) => ask({ type: "write", run, file: String(file), body: bytes(body) }),
     run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
-    which: (program) => ask({ type: "which", run, program: String(program) }),
+    which: (program, options = {}) => ask({ type: "which", run, program: String(program), all: options.all === true }),
   };
   try {
     const entry = byName.get(message.entry);
@@ -114,7 +114,7 @@ export interface FetchAnswer {
 export interface ExecRequest {
   program: string;
   args: string[];
-  options: { timeoutMs?: number; background?: boolean; env?: Record<string, string> };
+  options: { timeoutMs?: number; background?: boolean; env?: Record<string, string>; at?: string };
 }
 
 /** A program's run: its exit code and the end of what it printed; or, started in the background, its pid. */
@@ -130,7 +130,7 @@ export interface RunHooks {
   read(file: string): Promise<Uint8Array>;
   write(file: string, body: Uint8Array): Promise<string>;
   exec(request: ExecRequest, signal: AbortSignal): Promise<ExecAnswer>;
-  which(program: string): Promise<string | null>;
+  which(program: string, all: boolean): Promise<string | string[] | null>;
 }
 
 type Message =
@@ -144,7 +144,7 @@ type Message =
   | { type: "read"; run: number; id: number; file: string }
   | { type: "write"; run: number; id: number; file: string; body?: Uint8Array }
   | ({ type: "exec"; run: number; id: number } & ExecRequest)
-  | { type: "which"; run: number; id: number; program: string };
+  | { type: "which"; run: number; id: number; program: string; all?: boolean };
 
 interface Running {
   hooks: RunHooks;
@@ -278,7 +278,7 @@ export class PluginProcess {
     else if (message.type === "read") void answer(running.hooks.read(message.file));
     else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array()));
     else if (message.type === "exec") void answer(running.hooks.exec({ program: message.program, args: Array.isArray(message.args) ? message.args.map(String) : [], options: message.options ?? {} }, running.hooks.signal));
-    else if (message.type === "which") void answer(running.hooks.which(message.program));
+    else if (message.type === "which") void answer(running.hooks.which(message.program, message.all === true));
   }
 }
 

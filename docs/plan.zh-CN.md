@@ -502,7 +502,8 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 还在等维护者自用；记录一来就排到最前。旧版的 Unity、Unreal 插件只是一份 Skill 加「在编辑器里开始」的按钮（Unreal 另接编辑器的 MCP）；Next 照 Godot 把要做的事做进条目，教 Agent 的写进模板或插件说明。本机没装这两个编辑器：测试用 PATH 上的假程序，真跑交给维护者。
 
-- [ ] **1. 找对版本的编辑器**：Unity 要和 `ProjectSettings/ProjectVersion.txt` 一样的版本，Unity Hub 按版本装在 `Hub/Editor/<版本>/`；Unreal 看 `.uproject` 的 `EngineAssociation`，装在 `Epic Games/UE_<版本>/`。`programs.find` 现在只认写死的路径：让引擎支持一个版本占位（或者让条目在找到的几个里挑），`omg <插件> status` 说要哪个版本、找到了哪些。engine 测试和 cli 测试覆盖。
+- [x] **1. 找对版本的编辑器**：Unity 要和 `ProjectSettings/ProjectVersion.txt` 一样的版本，Unity Hub 按版本装在 `Hub/Editor/<版本>/`；Unreal 看 `.uproject` 的 `EngineAssociation`，装在 `Epic Games/UE_<版本>/`。`programs.find` 现在只认写死的路径：让引擎支持一个版本占位（或者让条目在找到的几个里挑），`omg <插件> status` 说要哪个版本、找到了哪些。engine 测试和 cli 测试覆盖。
+  - 完成：`programs.find` 的路径里某一段可以有 `*`（同一段新的版本在前，按数字比较，`6000.0.23f1` 排在 `2022.3.10f1` 前），`host.which(程序, { all: true })` 列出找到的每一个，`host.run(…, { at })` 起其中挑的那个（不是找到的地方就报错，插件借它起不了别的程序）。没做成「版本占位」：插件自己读 `ProjectVersion.txt`、`.uproject` 来挑，引擎不用懂各家的版本写法；`status` 的「要哪个、找到哪些」放进第 2、3 项的插件。发现：条目的输入叫 `version` 会和全局的 `--version` 撞，装上时条目被拒（cli 测试才看出来）；Unity、Unreal 插件的输入别叫这个。engine 测试、cli 测试覆盖。
 - [ ] **2. Unity 插件**：读旧版的 `plugins/unity`（只读）；`plugins/unity`：`status`、`open`（后台起编辑器）、`check`（batch mode 编译，从日志里挑出 C# 错误和位置）、`test`（`-runTests`，报结果）、`export`（WebGL 构建，插件临时放一个编辑器脚本调 `BuildPipeline`，`web` 用它给预览和分享）。说明里写 Agent 该怎么用（`.meta` 跟着资源、不碰 `Library/`）。插件测试、cli 测试覆盖。
 - [ ] **3. Unreal 插件**：读旧版的 `plugins/unreal-engine`（只读）；`plugins/unreal`：`status`、`open`、`check`（`UnrealEditor-Cmd` 不开窗口编译蓝图，报错误）、`build`（有 C++ 时用 `Build.sh`/`Build.bat` 编译）。旧版接的编辑器 MCP 先不接（Next 的插件还没有 MCP 形式的条目），说明里写怎么让 Agent CLI 自己接。插件测试、cli 测试覆盖。
 - [ ] **4. 真机（交给维护者）**：装了 Unity、Unreal 的电脑上各跑一遍 `status`、`check`、`open`，Unity 跑一次 `export` 在预览里玩；加进[真机清单](real-device.zh-CN.md)。

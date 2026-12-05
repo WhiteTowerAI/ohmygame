@@ -635,6 +635,35 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("a plugin finds every installed version of an editor and runs the one it picks: omg <plugin> <entry>", () => {
+    const toolsHome = path.join(home, "tools-home");
+    for (const version of ["5.3", "5.4"]) {
+      mkdirSync(path.join(toolsHome, "Epic", `UE_${version}`), { recursive: true });
+      writeFileSync(path.join(toolsHome, "Epic", `UE_${version}`, "editor"), `#!/bin/sh\necho "UE ${version}: $*"\n`, { mode: 0o755 });
+    }
+    const plugin = path.join(toolsHome, "editors");
+    mkdirSync(plugin);
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify({ name: "editors", version: "0.1.0", description: "Runs the editor a project names", programs: { editor: { about: "An editor", find: [`${toolsHome}/Epic/UE_*/editor`] } }, entries: "entries.mjs" }));
+    writeFileSync(
+      path.join(plugin, "entries.mjs"),
+      `export default [{ name: "run", summary: "Run the version asked for", risk: "read", positional: ["release"], input: { type: "object", properties: { release: { type: "string" } }, required: ["release"] },
+        async run(input, host) {
+          const found = await host.which("editor", { all: true });
+          const at = found.find((place) => place.includes("UE_" + input.release + "/"));
+          if (!at) throw new Error("No " + input.release + "; found " + found.join(", "));
+          return (await host.run("editor", ["check"], { at })).output.trim();
+        } }];\n`,
+    );
+    const there = (...args: string[]) => run({ home: toolsHome }, args);
+    try {
+      expect(there("plugin", "add", plugin, "--yes").stdout).toContain("Installed editors 0.1.0: 1 entry");
+      expect(there("editors", "run", "5.3")).toMatchObject({ code: 0, stdout: "UE 5.3: check" });
+      expect(there("editors", "run", "5.5").stderr).toContain(`No 5.5; found ${toolsHome}/Epic/UE_5.4/editor, ${toolsHome}/Epic/UE_5.3/editor`);
+    } finally {
+      there("stop", "--no-start");
+    }
+  });
+
   test("omg doctor says what this computer lacks, and bundles a report without tokens", async () => {
     const doctorHome = path.join(home, "doctor-home");
     const plugin = path.join(doctorHome, "needs-tool");

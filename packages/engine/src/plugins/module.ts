@@ -17,7 +17,7 @@ import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { Secret } from "../secrets.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
-import { findProgram, runProgram } from "./programs.ts";
+import { findProgram, findPrograms, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcess, toResult } from "./runner.ts";
 import { netFetch } from "../network.ts";
 import { newer } from "../update.ts";
@@ -183,15 +183,19 @@ export function pluginsModule(): EngineModule {
                 exec: async (request, signal) => {
                   const program = manifest.programs[request.program];
                   if (!program) throw new Error(`host.run: ${request.program} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
-                  const executable = findProgram(program);
-                  if (!executable) throw new EngineError("unavailable", `${name} needs ${request.program} (${program.about}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
+                  const found = findPrograms(program);
+                  if (!found.length) throw new EngineError("unavailable", `${name} needs ${request.program} (${program.about}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
+                  // `at` picks one of the places found (a version of an editor), never anything else.
+                  const at = request.options.at;
+                  if (at !== undefined && !found.includes(at)) throw new Error(`host.run: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
+                  const executable = at ?? found[0]!;
                   // In the project, or (outside one: `godot --version`) the temp folder.
                   return runProgram(executable, request, project ?? os.tmpdir(), signal, (line) => context.progress(line));
                 },
-                which: async (program) => {
+                which: async (program, all) => {
                   const known = manifest.programs[program];
                   if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                  return findProgram(known) ?? null;
+                  return all ? findPrograms(known) : (findProgram(known) ?? null);
                 },
                 read: async (file) => {
                   const root = inProject(project, "host.read", file);

@@ -263,6 +263,35 @@ describe("running", () => {
     expect(readFileSync(path.join(home, "plugin-data", "demo", "cache.txt"), "utf8")).toBe("kept");
   });
 
+  test("a program's paths can have `*` in them: host.which lists every version found, newest first, and host.run starts the one picked", async () => {
+    // Editors side by side by version, as Unity Hub and the Epic launcher install them.
+    for (const version of ["2022.3.9f1", "6000.0.23f1", "2022.3.10f1"]) {
+      mkdirSync(path.join(home, "Hub", "Editor", version, "bin"), { recursive: true });
+      writeFileSync(path.join(home, "Hub", "Editor", version, "bin", "editor"), `#!/bin/sh\necho "editor ${version} $1"\n`, { mode: 0o755 });
+    }
+    mkdirSync(path.join(home, "Hub", "Editor", "broken"));
+    const tools = path.join(home, "tools");
+    writePlugin(
+      tools,
+      { name: "tools", version: "0.1.0", description: "Runs an editor", programs: { editor: { about: "An editor", find: ["no-such-editor-on-path", `${home}/Hub/Editor/*/bin/editor`] } }, entries: "./entries.mjs" },
+      `export default [
+        { name: "versions", summary: "Where the editors are", risk: "read", input: { type: "object", properties: {} },
+          run: async (_, host) => ({ text: (await host.which("editor")) + "", data: await host.which("editor", { all: true }) }) },
+        { name: "start", summary: "Run one", risk: "write", input: { type: "object", properties: { at: { type: "string" } } },
+          run: async (input, host) => (await host.run("editor", ["hello"], input.at ? { at: input.at } : {})).output.trim() },
+      ];`,
+    );
+    await client().run("plugin_add", { source: tools }, { yes: true });
+    const editor = (version: string) => path.join(home, "Hub", "Editor", version, "bin", "editor");
+    const versions = await client().run("tools_versions", {});
+    expect(versions.data).toEqual([editor("6000.0.23f1"), editor("2022.3.10f1"), editor("2022.3.9f1")]);
+    expect(versions.text).toBe(editor("6000.0.23f1"));
+    expect((await client().run("tools_start", {})).text).toBe("editor 6000.0.23f1 hello");
+    expect((await client().run("tools_start", { at: editor("2022.3.9f1") })).text).toBe("editor 2022.3.9f1 hello");
+    // Only a place it was found: not any program the plugin names.
+    await expect(client().run("tools_start", { at: "/bin/sh" })).rejects.toMatchObject({ body: { message: expect.stringContaining("/bin/sh isn't one of the places editor was found") } });
+  });
+
   test("host.read reads the project's files only, and a FormData body goes as multipart", async () => {
     writeFileSync(path.join(game, "note.txt"), "from the project");
     expect((await client().run("demo_upload", { file: "note.txt" })).text).toBe("multipart/form-data with the file");

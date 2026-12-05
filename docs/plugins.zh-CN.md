@@ -21,7 +21,7 @@
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
 - `ui`：一个自带样式和脚本的 HTML 文件，项目页「+」菜单里多一个以插件命名的面板。见下面「面板」。
 - `templates`：一个文件夹，里面每个子文件夹是一个 `omg new` 的模板，见下面「模板」。
-- `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录），用第一个找到的。见下面「起程序」。
+- `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目根上有 `when` 这个文件时，预览、`omg play`、`omg share` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
@@ -57,8 +57,9 @@ export default [
 - `host.progress(message, fraction?)`：任务进度，各个界面实时看到。
 - `host.signal`：任务取消时中止。
 - `host.project`：项目的路径，不在项目里时没有。
-- `host.run(program, args, { timeoutMs?, background?, env? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output }`（输出最后 4 万字）；输出的最后一行自动当进度。在项目文件夹里跑（不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。
-- `host.which(program)`：程序在哪，没有是 `null`。
+- `host.run(program, args, { timeoutMs?, background?, env? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output }`（输出最后 4 万字）；输出的最后一行自动当进度。在项目文件夹里跑（不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。`at` 见下一条。
+- `host.which(program, { all? })`：程序在哪，没有是 `null`；`all: true` 给出找到的每一个（按 `find` 的顺序，`*` 那段新的在前），插件按项目要的版本挑。
+- `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
 
 ## 面板
 

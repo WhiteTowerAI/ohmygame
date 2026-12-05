@@ -2,7 +2,7 @@
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
 import { spawn } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../errors.ts";
@@ -22,19 +22,53 @@ const runnable = (file: string) => {
   }
 };
 
-/** The first of the program's places that is there: names on the PATH, then paths. */
-export function findProgram(program: Program, env: NodeJS.ProcessEnv = process.env): string | undefined {
+/** Newest first: editors installed side by side are named by version (`2022.3.10f1`, `UE_5.4`). */
+const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric: true });
+
+/** The folders and files a path with `*` in some of its parts names, newest first in each such part. */
+function expand(pattern: string): string[] {
+  const [first, ...parts] = pattern.split("/");
+  let found = [first === "" ? "/" : first!];
+  for (const part of parts) {
+    if (!part.includes("*")) {
+      found = found.map((place) => path.join(place, part));
+      continue;
+    }
+    const match = new RegExp(`^${part.split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+    found = found.flatMap((place) => {
+      try {
+        return readdirSync(place).filter((name) => match.test(name) && !name.startsWith(".")).sort(newestFirst).map((name) => path.join(place, name));
+      } catch {
+        return [];
+      }
+    });
+  }
+  return found;
+}
+
+/**
+ * Every one of the program's places that is there, in the order `find` lists them: names on the PATH, then paths.
+ * A `*` in a path's part matches any name there (`/Applications/Unity/Hub/Editor/*\/Unity.app/…`), newest first, so
+ * a plugin can pick the version a project needs.
+ */
+export function findPrograms(program: Program, env: NodeJS.ProcessEnv = process.env): string[] {
   const folders = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const found: string[] = [];
   for (const place of program.find) {
     if (!place.includes("/")) {
-      const found = folders.map((folder) => path.join(folder, place)).find(runnable);
-      if (found) return found;
-    } else {
-      const file = place.startsWith("~/") ? path.join(os.homedir(), place.slice(2)) : place;
-      if (path.isAbsolute(file) && runnable(file)) return file;
+      const first = folders.map((folder) => path.join(folder, place)).find(runnable);
+      if (first) found.push(first);
+      continue;
     }
+    const file = place.startsWith("~/") ? path.join(os.homedir(), place.slice(2)) : place;
+    if (path.isAbsolute(file)) found.push(...(file.includes("*") ? expand(file) : [file]).filter(runnable));
   }
-  return undefined;
+  return [...new Set(found)];
+}
+
+/** The first of the program's places that is there. */
+export function findProgram(program: Program, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return findPrograms(program, env)[0];
 }
 
 /** This person's environment without the engine's own variables, plus the run's. */
