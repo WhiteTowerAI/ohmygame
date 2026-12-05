@@ -4,6 +4,19 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 ## 2026-12-05
 
+- **The big pieces are set in [foundation.zh-CN.md](foundation.zh-CN.md):**
+  Pi ships by default as the third agent, driven like the other two over
+  RPC; language-model providers are configuration handed to Pi, media
+  providers are plugins, one Providers page shows both; plugins get icons,
+  Skills and a GitHub index, and the builder is a plugin project in the web
+  UI; a Skills section in the sidebar; panels as flexible as OhMyGame's; a
+  subscription goes through a cloud relay speaking OpenAI and Anthropic
+  formats, reached by a local gateway that adds the account's token. Why:
+  the maintainer wants the foundations in place before small polish, and
+  people without a Claude or ChatGPT subscription to be able to use Next.
+  Replaces "no agent of our own" only in that Pi is shipped; the engine still
+  holds no agent code.
+
 - **Generation goes through entries with `provides`; a model's abilities are
   its entry's input schema.** `omg gen <media>` and `omg models <media>` become
   the engine's own entries: they list every `provides` entry's `model` enum
