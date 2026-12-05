@@ -176,6 +176,33 @@ describe("omg share", () => {
     expect(zipNames(cloud.games.get("game-1")!.deployments[1]!)).toContain("assets/meteor.png");
   });
 
+  test("a share takes a title and description, keeps them, and changes its page's name", async () => {
+    await client(home).run("project_new", { folder: "game" });
+    const first = await client().run("share", { title: "  Meteor Run ", description: "Dodge the rocks." }, { yes: true });
+    expect(first.text).toBe(`Shared "Meteor Run" in OhMyGame's community: https://ohmygame.example/g/game-1`);
+    expect(cloud.games.get("game-1")).toMatchObject({ title: "Meteor Run", description: "Dodge the rocks." });
+    // The dialog's fields start from what was shared.
+    const preview = (await client().run("share", {}).catch((cause: ConfirmRequired) => cause)) as ConfirmRequired;
+    expect(preview.confirm.data).toMatchObject({ title: "Meteor Run", description: "Dodge the rocks.", name: "game-1" });
+    // A new title alone keeps the description: the cloud would clear one left out.
+    await client().run("share", { title: "Meteor Run 2" }, { yes: true });
+    expect(cloud.games.get("game-1")).toMatchObject({ title: "Meteor Run 2", description: "Dodge the rocks." });
+    expect(cloud.seen.filter((request) => request.method === "PUT" && request.path === "/v1/games/game-1")).toHaveLength(1);
+
+    // The page name: checked first, without changing anything, then changed; the old address still leads there.
+    cloud.games.set("other", { id: "other", title: "Other", name: "taken-name", deployments: [] });
+    await expect(client().run("share_name", { name: "taken-name" })).rejects.toMatchObject({ body: { code: "conflict", message: "Another game has this name." } });
+    await expect(client().run("share_name", { name: "No!" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("3 to 32 lowercase letters") } });
+    await expect(client().run("share_name", { name: "admin" })).rejects.toMatchObject({ body: { message: "This name is reserved." } });
+    const check = (await client().run("share_name", { name: "Meteor-Run" }).catch((cause: ConfirmRequired) => cause)) as ConfirmRequired;
+    expect(check.confirm).toMatchObject({ text: 'Moves "Meteor Run 2" to https://ohmygame.example/g/meteor-run; https://ohmygame.example/g/game-1 keeps leading to it until it is renamed again.', data: { name: "meteor-run", available: true } });
+    expect(cloud.games.get("game-1")!.name).toBeUndefined();
+    const renamed = await client().run("share_name", { name: "meteor-run" }, { yes: true });
+    expect(renamed.text).toBe('"Meteor Run 2" is now at https://ohmygame.example/g/meteor-run');
+    expect(JSON.parse(readFileSync(path.join(game, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ name: "meteor-run", url: "https://ohmygame.example/g/meteor-run" });
+    expect((await client().run("share", {}, { yes: true })).text).toBe(`Shared a new version of "Meteor Run 2" in OhMyGame's community: https://ohmygame.example/g/meteor-run`);
+  });
+
   test("the cover goes where the cloud looks for it, drawn as WebP", async () => {
     await client(home).run("project_new", { folder: "game" });
     mkdirSync(path.join(game, "assets"));

@@ -179,69 +179,36 @@ a:is(.sidebar-item, .sidebar-brand, .sidebar-app, .project-card-open, .ui-icon-b
   white-space: nowrap;
 }
 
-/* Share, under its button in the title bar. */
-.share-anchor {
-  display: inline-flex;
+/* Publish: the dialog is OhMyGame's (publish-*, publication-*); these are the parts Next adds. */
+/* OhMyGame's fields sit in the dialog body; here the form wraps them, so it spaces them as the body does. */
+.publish-dialog .publish-form {
+  gap: var(--space-3);
 }
 
-.ui-popover.share-popover {
-  width: 320px;
-  max-height: none;
-  padding: var(--space-4);
-}
-
-.share-panel,
-.share-sign-in {
-  display: grid;
-  gap: var(--space-2);
+/* OhMyGame's 280px cover, which a phone's dialog can't fit beside the title. */
+.publication-summary > img {
+  width: min(280px, 45%);
 }
 
 .share-sign-in .sign-in-body {
   padding: 0;
 }
 
-.share-title {
-  overflow: hidden;
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.share-note,
-.share-error {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-}
-
-.share-error {
-  color: var(--color-danger);
-}
-
 .share-qr {
   display: grid;
   place-items: center;
-  margin-top: var(--space-1);
+  justify-self: center;
   padding: var(--space-3);
   border-radius: var(--radius-lg);
   background: #fff;
 }
 
-.share-link {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.share-link a {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.share-cover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: var(--space-3);
+  max-height: 60vh;
+  overflow: auto;
 }
 
 /* A phone's one area holds every panel: its tabs take the row; OhMyGame keeps 40% for the toolbar. */
@@ -1013,16 +980,6 @@ button.project-name > svg {
   width: 100%;
   font-size: var(--text-xs);
   color: var(--color-text-tertiary);
-}
-
-/* The cover the community and link previews will show. */
-.share-cover {
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
 }
 
 /* A text node written in place, in the note's own type. */

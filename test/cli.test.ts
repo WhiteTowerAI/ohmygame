@@ -114,6 +114,9 @@ describe("before the engine runs", () => {
       const shared = await runAsync({ home: other, cwd: moon, env }, ["share", "--yes"]);
       expect(shared).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Shared "Moon" in OhMyGame's community: https:\/\/ohmygame\.example\/g\/game-\d+$/) });
       expect([...cloud.games.values()].map((game) => game.listed)).toEqual([true]);
+      // Its page name changes after a look at whether it's free.
+      expect(await runAsync({ home: other, cwd: moon, env }, ["share-name", "moon-base"])).toMatchObject({ code: 7, stdout: expect.stringMatching(/^Moves "Moon" to https:\/\/ohmygame\.example\/g\/moon-base;/) });
+      expect(await runAsync({ home: other, cwd: moon, env }, ["share-name", "moon-base", "--yes"])).toMatchObject({ code: 0, stdout: '"Moon" is now at https://ohmygame.example/g/moon-base' });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();

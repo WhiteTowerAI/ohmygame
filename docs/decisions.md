@@ -203,6 +203,18 @@ Newest first. Each entry: the decision, why, and what it replaces.
   unlists. The CLI and MCP print a result's links and files after its text
   only when the text doesn't already give them, so the link shows once.
 
+- **A share's title and description go up with it, and its page name is
+  `omg share-name` (M24 task 22).** As OhMyGame's publish dialog: `omg share
+  --title --description` sets them on the first share (`POST /v1/games`) and,
+  for a game already in the cloud, with `PUT /v1/games/:id`, always both,
+  since a description left out is cleared there. `.ohmygame/share.json`
+  keeps them for the next share's form. The page name is its own `public`
+  entry: the preview asks `GET /v1/game-names/:name` and says whether the
+  name is taken, reserved or against the rules; `--yes` sets it (`PUT
+  /v1/games/:id/name`), and the old address keeps leading to the game until
+  the next rename. It is `share-name` rather than `share name` because a
+  command can't be both an entry and the start of another.
+
 - **`omg share` is a `public` entry: without `--yes` it previews, and the
   preview replaces `--dry-run`.** A shared game is on the internet for
   anyone, which is what `public` means ("visible to other

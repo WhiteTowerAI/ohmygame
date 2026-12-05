@@ -12,6 +12,10 @@ export interface CloudGame {
   id: string;
   publisherId: string;
   title: string;
+  /** What the community shows under the title; older clouds leave it out. */
+  description?: string;
+  /** The end of its page's address, `<site>/g/<name>`; older clouds leave it out. */
+  name?: string;
   /** The bare game. */
   playUrl: string;
   /** The page to send people to; older clouds leave it out. */
@@ -102,8 +106,23 @@ export class Cloud {
     return profile?.games ?? [];
   }
 
-  createGame(title: string, signal?: AbortSignal): Promise<CloudGame> {
-    return this.#request("/v1/games", { method: "POST", json: { title }, idempotencyKey: `game-${randomUUID()}`, signal });
+  createGame(title: string, description: string, signal?: AbortSignal): Promise<CloudGame> {
+    return this.#request("/v1/games", { method: "POST", json: { title, description }, idempotencyKey: `game-${randomUUID()}`, signal });
+  }
+
+  /** Both together: the cloud takes a description left out as none. */
+  updateGame(id: string, about: { title: string; description: string }, signal?: AbortSignal): Promise<CloudGame> {
+    return this.#request(`/v1/games/${encodeURIComponent(id)}`, { method: "PUT", json: about, signal });
+  }
+
+  /** A new name for the game's page; the one it had keeps leading to it until the next. */
+  setName(id: string, name: string, signal?: AbortSignal): Promise<CloudGame> {
+    return this.#request(`/v1/games/${encodeURIComponent(id)}/name`, { method: "PUT", json: { name }, signal });
+  }
+
+  /** Whether `name` could be the game's: free, or held by this game already. */
+  nameAvailability(name: string, gameId: string, signal?: AbortSignal): Promise<{ name: string; available: boolean; reason?: "invalid" | "reserved" | "taken" }> {
+    return this.#request(`/v1/game-names/${encodeURIComponent(name)}?${new URLSearchParams({ gameId })}`, { signal });
   }
 
   /** Uploads a zip as the game's new version; the same zip again is answered with the same deployment. */
@@ -172,6 +191,7 @@ export class CloudError extends Error {
     if (this.status === 413) return new EngineError("invalid_input", `The game is too large to share: ${this.message}`);
     if (this.status === 429 || this.status >= 500) return new EngineError("unavailable", this.message, { retryable: true });
     if (this.status === 400) return new EngineError("invalid_input", this.message);
+    if (this.status === 409) return new EngineError("conflict", this.message);
     return new EngineError("failed", this.message);
   }
 }

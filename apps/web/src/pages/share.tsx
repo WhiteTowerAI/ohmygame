@@ -1,35 +1,41 @@
-// "Publish" in the project's title bar, as OhMyGame's: `share` puts the game in the community, with the link anyone can
-// play and a QR code for phones. It reaches other people, so the engine previews it first (a public entry); the button
-// here is the confirmation. Loaded after the first screen (H3), with the QR code.
+// "Publish" in the project's title bar, as OhMyGame's publish dialog: the cover, name and description, then `share`
+// puts the game in the community; once it is there, its link (whose page name can change), a QR code for phones, and
+// Publish update. It reaches other people, so the engine previews it first (a public entry); the dialog's button is
+// the confirmation. Loaded after the first screen (H3), with the QR code.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import qrcode from "qrcode-generator";
-import { useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import { fileUrl } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
-import { t } from "../i18n.ts";
-import { Share2, Spinner } from "../icons.ts";
-import { Button, Popover } from "../ui/index.ts";
+import { language, t } from "../i18n.ts";
+import { Check, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, X } from "../icons.ts";
+import { Button, Dialog, Field, IconButton, Input, MediaTile, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
 
 interface Preview {
   title: string;
+  description: string;
+  /** The end of its page's address, once shared. */
+  name?: string;
   url?: string;
+  sharedAt?: string;
   source: "files" | "build" | "unbuilt";
   files: unknown[];
   bytes: number;
   build?: string;
   /** The picture the community shows for it, inside the project. */
   cover?: string;
+  /** Chosen in the project, or the latest playtest's last screenshot. */
+  coverFrom?: "chosen" | "playtest";
   /** Rooms set up on this computer, which go online with it. */
   multiplayer?: { mode: string; maxClients: number };
 }
 
-interface Shared {
-  title: string;
-  url: string;
-}
-
 const message = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+const code = (cause: unknown) => (cause as { body?: { code?: string } }).body?.code;
+const readable = (url: string) => url.replace(/^https?:\/\//, "");
+/** The cloud's rule for a page name. */
+const PAGE_NAME = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 
 function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -49,121 +55,402 @@ export function ShareButton({ onClick }: { onClick?: () => void }) {
 /** `openAtFirst`: clicked before this had loaded. */
 export function Share({ client, root, openAtFirst = false }: { client: EngineClient; root: string; openAtFirst?: boolean }) {
   const [open, setOpen] = useState(openAtFirst);
-  const anchor = useRef<HTMLSpanElement>(null);
   return (
     <>
-      <span ref={anchor} className="share-anchor">
-        <ShareButton onClick={() => setOpen((value) => !value)} />
-      </span>
-      <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-end" className="share-popover" label={t("share.button")}>
-        <SharePanel client={client} root={root} />
-      </Popover>
+      <ShareButton onClick={() => setOpen(true)} />
+      {open && <PublishDialog client={client} root={root} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-function SharePanel({ client, root }: { client: EngineClient; root: string }) {
+function PublishDialog({ client, root, onClose }: { client: EngineClient; root: string; onClose: () => void }) {
   const user = useUser();
   const [preview, setPreview] = useState<Preview>();
-  const [shared, setShared] = useState<Shared>();
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  // Changing a published game's details before publishing it again.
+  const [editing, setEditing] = useState(false);
+  const [published, setPublished] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
 
+  // Without yes the engine only says what would go: nothing is built or uploaded.
+  const look = useCallback(async () => {
+    try {
+      await client.run("share", {});
+      setFailed("The engine shared without asking.");
+    } catch (cause) {
+      if (!(cause instanceof ConfirmRequired)) return void setFailed(message(cause));
+      const data = cause.confirm.data as Preview;
+      setPreview(data);
+      return data;
+    }
+  }, [client]);
   useEffect(() => {
     if (!user) return;
-    // Without yes the engine only says what would go: nothing is built or uploaded.
-    client.run("share", {}).then(
-      () => setFailed("The engine shared without asking."),
-      (cause: unknown) => {
-        if (cause instanceof ConfirmRequired) {
-          const data = cause.confirm.data as Preview;
-          setPreview(data);
-          if (data.url) setShared({ title: data.title, url: data.url });
-        } else setFailed(message(cause));
-      },
-    );
-  }, [client, user]);
+    void look().then((data) => {
+      if (!data) return;
+      setTitle(data.title);
+      setDescription(data.description ?? "");
+    });
+  }, [user, look]);
 
-  if (user === undefined) return null;
-  // Signing in happens right here: a dialog would close this.
-  if (user === null)
-    return (
-      <div className="share-sign-in">
-        <strong className="share-title">{t("signIn.title")}</strong>
-        <SignInForm />
-      </div>
-    );
-
-  const share = async () => {
+  const publish = async (event: FormEvent) => {
+    event.preventDefault();
+    const typed = title.trim();
+    if (!typed || busy) return;
     setBusy(t("share.sharing"));
     setFailed(undefined);
     try {
-      const { data } = await client.run("share", {}, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
-      const result = data as Shared;
-      setShared({ title: result.title, url: result.url });
-      setPreview((current) => current && { ...current, url: result.url });
+      const { data } = await client.run("share", { title: typed, description: description.trim() }, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
+      // Only what the dialog shows: the result's cover says what went up, not the project's picture.
+      const { title: saved, description: about, name, url } = data as Pick<Preview, "title" | "description" | "name" | "url">;
+      setPreview((current) => current && { ...current, title: saved, description: about, ...(name ? { name } : {}), url, sharedAt: new Date().toISOString() });
+      setEditing(false);
+      setPublished(true);
     } catch (cause) {
       setFailed(message(cause));
     }
     setBusy(undefined);
   };
 
-  if (!preview) return <p className={failed ? "share-error" : "share-note"}>{failed ?? t("share.looking")}</p>;
+  const shown = preview?.url && !editing ? { ...preview, url: preview.url } : undefined;
+  const heading = shown ? (published ? t("share.gamePublished") : t("share.publishedGame")) : preview?.url ? t("share.again") : t("share.publishGame");
+  const close = () => {
+    if (!busy) onClose();
+  };
+
+  if (user === null)
+    return (
+      <Dialog open onClose={close} size="sm" className="publish-dialog" title={t("signIn.title")}>
+        <div className="share-sign-in">
+          <SignInForm />
+        </div>
+      </Dialog>
+    );
+  if (!preview || user === undefined)
+    return (
+      <Dialog open onClose={close} size="md" className="publish-dialog" title={t("share.publishGame")}>
+        <p className={failed ? "publish-error" : "publish-cover-status"} role={failed ? "alert" : "status"}>
+          {failed ?? t("share.looking")}
+        </p>
+      </Dialog>
+    );
+  if (shown)
+    return (
+      <Dialog open onClose={close} size="md" className="publish-dialog" title={heading}>
+        <Publication client={client} root={root} preview={shown} published={published} onRenamed={(renamed) => setPreview((current) => current && { ...current, ...renamed })} onUpdate={() => setEditing(true)} />
+      </Dialog>
+    );
+
   const contents =
     preview.source === "unbuilt"
       ? t("share.buildsFirst", { tool: preview.build ?? "" })
       : `${t(preview.files.length === 1 ? "share.oneFile" : "share.files", { count: preview.files.length, size: size(preview.bytes) })}${preview.source === "build" ? ` ${t("share.builtWith", { tool: preview.build ?? "" })}` : ""}`;
-  const spinner = busy ? <Spinner size="sm" aria-hidden="true" /> : undefined;
-
   return (
-    <div className="share-panel">
-      <strong className="share-title">{shared?.title ?? preview.title}</strong>
-      {shared ? (
+    <Dialog
+      open
+      onClose={close}
+      size="md"
+      className="publish-dialog"
+      title={heading}
+      footer={
         <>
-          <Link url={shared.url} />
-          <p className="share-note">{t("share.listed")}</p>
-          <Button variant="secondary" disabled={!!busy} aria-busy={busy ? true : undefined} icon={spinner} onClick={share}>
-            {t("share.again")}
+          <Button disabled={!!busy} onClick={close}>
+            {t("common.close")}
+          </Button>
+          <Button variant="primary" type="submit" form="publish-form" disabled={!!busy || !title.trim()} aria-busy={busy ? true : undefined} icon={busy ? <Spinner size="sm" aria-hidden="true" /> : <Upload size="sm" />}>
+            {busy ? `${busy}…` : preview.url ? t("share.again") : t("share.button")}
           </Button>
         </>
-      ) : (
-        <>
-          {preview.cover ? <img className="share-cover" src={fileUrl(root, preview.cover)} alt={t("share.cover")} /> : <p className="share-note">{t("share.noCover")}</p>}
-          <p className="share-note">{t("share.explain")}</p>
-          {preview.multiplayer && <p className="share-note">{t("share.rooms", { count: preview.multiplayer.maxClients })}</p>}
-          <p className="share-note">{contents}</p>
-          <Button variant="primary" disabled={!!busy} aria-busy={busy ? true : undefined} icon={spinner} onClick={share}>
-            {t("share.button")}
-          </Button>
-        </>
+      }
+    >
+      <form id="publish-form" className="publish-form" onSubmit={(event) => void publish(event)}>
+        <CoverField client={client} root={root} preview={preview} disabled={!!busy} onChanged={() => void look()} onFailed={(cause) => setFailed(message(cause))} />
+        <Field label={t("share.name")}>{(props) => <Input {...props} value={title} maxLength={200} disabled={!!busy} required onChange={(event) => setTitle(event.target.value)} />}</Field>
+        <Field label={t("share.description")}>
+          {(props) => <Textarea {...props} value={description} maxLength={2000} disabled={!!busy} rows={4} placeholder={t("share.descriptionPlaceholder")} onChange={(event) => setDescription(event.target.value)} />}
+        </Field>
+        {/* Sharing lists it: there are no unlisted shares. */}
+        <p className="publish-cover-status">{preview.url ? contents : `${t("share.explain")} ${contents}`}</p>
+        {preview.multiplayer && <p className="publish-cover-status">{t("share.rooms", { count: preview.multiplayer.maxClients })}</p>}
+        {failed && (
+          <p className="publish-error" role="alert">
+            {failed}
+          </p>
+        )}
+      </form>
+    </Dialog>
+  );
+}
+
+/** As OhMyGame's: the cover with Replace, and Automatic for the latest playtest's last screenshot. */
+function CoverField({ client, root, preview, disabled, onChanged, onFailed }: { client: EngineClient; root: string; preview: Preview; disabled: boolean; onChanged: () => void; onFailed: (cause: unknown) => void }) {
+  const [choosing, setChoosing] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const automatic = preview.coverFrom !== "chosen";
+  const choose = async (input: { image: string } | { auto: true }) => {
+    try {
+      await client.run("project_cover", input);
+      onChanged();
+    } catch (cause) {
+      onFailed(cause);
+    }
+  };
+  return (
+    <div className="publish-cover-field">
+      <div className="publish-cover-heading">
+        <span className="publish-cover-label">{t("share.cover")}</span>
+        <span className="publish-cover-automatic" title={t("share.automaticTitle")}>
+          {t("share.automatic")}
+          <Switch size="sm" label={t("share.automaticLabel")} checked={automatic} disabled={disabled} onChange={(on) => (on ? void choose({ auto: true }) : setChoosing(true))} />
+        </span>
+      </div>
+      <button ref={button} type="button" className="publish-cover-preview" disabled={disabled} onClick={() => setChoosing(true)}>
+        {preview.cover ? (
+          <img src={fileUrl(root, preview.cover)} alt={t("share.coverPreview")} />
+        ) : (
+          <span className="publish-cover-empty">
+            <Image size="lg" />
+            {t("share.autoCaptured")}
+          </span>
+        )}
+        <span className="publish-cover-action">
+          <Image size="sm" />
+          {t("share.replaceCover")}
+        </span>
+      </button>
+      {preview.url ? <p className="publish-cover-status">{t("share.localCover")}</p> : null}
+      {choosing && (
+        <CoverPicker
+          client={client}
+          root={root}
+          current={preview.coverFrom === "chosen" ? preview.cover : undefined}
+          onClose={() => {
+            setChoosing(false);
+            button.current?.focus();
+          }}
+          onPick={(image) => {
+            setChoosing(false);
+            void choose({ image });
+          }}
+        />
       )}
-      {busy && <p className="share-note">{busy}…</p>}
-      {failed && <p className="share-error">{failed}</p>}
     </div>
   );
 }
 
-function Link({ url }: { url: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    if (!(await copyText(url))) return;
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
+/** The project's pictures, to pick the cover from. */
+function CoverPicker({ client, root, current, onClose, onPick }: { client: EngineClient; root: string; current?: string; onClose: () => void; onPick: (image: string) => void }) {
+  const [pictures, setPictures] = useState<{ path: string; size: number }[]>();
+  useEffect(() => {
+    client.run("project_assets", {}).then(
+      (result) => setPictures((result.data as { assets: { path: string; kind: string; size: number }[] }).assets.filter((asset) => asset.kind === "image")),
+      () => setPictures([]),
+    );
+  }, [client]);
   return (
-    <>
-      <div className="share-qr">
-        <Qr text={url} />
+    <Dialog open onClose={onClose} size="lg" title={t("share.chooseCover")}>
+      {!pictures ? (
+        <p className="publish-cover-status">{t("share.looking")}</p>
+      ) : pictures.length ? (
+        <div className="share-cover-grid">
+          {pictures.map((picture) => (
+            <MediaTile key={picture.path} src={fileUrl(root, picture.path)} category="image" name={picture.path.slice(picture.path.lastIndexOf("/") + 1)} meta={size(picture.size)} ratio="16 / 9" selected={picture.path === current} onClick={() => onPick(picture.path)} />
+          ))}
+        </div>
+      ) : (
+        <p className="publish-cover-status">{t("share.noPictures")}</p>
+      )}
+    </Dialog>
+  );
+}
+
+/** A published game, as OhMyGame's: its cover and when, its link (whose page name can change), and Publish update. */
+function Publication({ client, root, preview, published, onRenamed, onUpdate }: { client: EngineClient; root: string; preview: Preview & { url: string }; published: boolean; onRenamed: (renamed: { name: string; url: string }) => void; onUpdate: () => void }) {
+  const [renaming, setRenaming] = useState(false);
+  const when = preview.sharedAt ? new Date(preview.sharedAt) : undefined;
+  return (
+    <div className="publication-details">
+      <div className="publication-summary">
+        {preview.cover ? <img src={fileUrl(root, preview.cover)} alt={t("share.gameCover")} /> : <Check className="publication-check" size="lg" />}
+        <div>
+          <h3>{preview.title}</h3>
+          {published ? <p role="status">{t("share.success")}</p> : null}
+          {when && Number.isFinite(when.getTime()) ? (
+            <time dateTime={preview.sharedAt}>
+              {t("share.lastPublished")} · {new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(when)}
+            </time>
+          ) : null}
+        </div>
       </div>
-      <div className="share-link">
-        <a href={url} target="_blank" rel="noreferrer">
-          {url.replace(/^https?:\/\//, "")}
-        </a>
-        <Button variant="ghost" size="sm" onClick={copy}>
-          {copied ? t("common.copied") : t("common.copy")}
+      {renaming && preview.name ? (
+        <PageName
+          client={client}
+          url={preview.url}
+          name={preview.name}
+          onCancel={() => setRenaming(false)}
+          onRenamed={(renamed) => {
+            setRenaming(false);
+            onRenamed(renamed);
+          }}
+        />
+      ) : (
+        <LinkField url={preview.url} onRename={preview.name ? () => setRenaming(true) : undefined} />
+      )}
+      <div className="share-qr">
+        <Qr text={preview.url} />
+      </div>
+      <div className="publication-secondary-actions">
+        <span />
+        <Button size="sm" icon={<Upload size="sm" />} onClick={onUpdate}>
+          {t("share.again")}
         </Button>
       </div>
-    </>
+    </div>
+  );
+}
+
+function LinkField({ url, onRename }: { url: string; onRename?: () => void }) {
+  const id = useId();
+  const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const copy = async () => {
+    const done = await copyText(url);
+    setCopied(done);
+    setCopyFailed(!done);
+  };
+  return (
+    <div className="publication-link-field">
+      <label htmlFor={id}>{t("share.link")}</label>
+      <div>
+        <Input id={id} readOnly value={readable(url)} onFocus={(event) => event.currentTarget.select()} />
+        {onRename ? (
+          <IconButton label={t("share.changeName")} onClick={onRename}>
+            <Pencil size="md" />
+          </IconButton>
+        ) : null}
+        <IconButton label={copied ? t("share.linkCopied") : t("share.copyLink")} onClick={() => void copy()}>
+          {copied ? <Check size="md" /> : <Copy size="md" />}
+        </IconButton>
+        <a className="ui-icon-button ui-icon-button-md" href={url} target="_blank" rel="noopener noreferrer" title={t("share.openGame")} aria-label={t("share.openGame")}>
+          <ExternalLink size="md" />
+        </a>
+      </div>
+      <p className={`publication-copy-status${copyFailed ? " is-error" : ""}`} role={copyFailed ? "alert" : "status"}>
+        {copyFailed ? t("share.copyFailed") : copied ? t("share.linkCopied") : ""}
+      </p>
+    </div>
+  );
+}
+
+type NameCheck = { name: string; status: "checking" | "available" | "taken" | "invalid" | "error"; text?: string };
+
+/** The end of the page's address, as OhMyGame's: checked as typing pauses (`omg share-name` without yes), saved on ✓. */
+function PageName({ client, url, name: current, onCancel, onRenamed }: { client: EngineClient; url: string; name: string; onCancel: () => void; onRenamed: (renamed: { name: string; url: string }) => void }) {
+  const id = useId();
+  const statusId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState(current);
+  const [check, setCheck] = useState<NameCheck>();
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const name = draft.trim().toLowerCase();
+  const unchanged = name === current;
+  const valid = PAGE_NAME.test(name);
+
+  useEffect(() => input.current?.select(), []);
+  useEffect(() => {
+    if (unchanged || !valid) return setCheck(undefined);
+    let active = true;
+    setCheck({ name, status: "checking" });
+    const timer = setTimeout(() => {
+      client.run("share_name", { name }).then(
+        () => active && setCheck({ name, status: "error" }),
+        (cause: unknown) => {
+          if (!active) return;
+          if (cause instanceof ConfirmRequired) setCheck({ name, status: "available" });
+          else if (code(cause) === "conflict") setCheck({ name, status: "taken", text: message(cause) });
+          else if (code(cause) === "invalid_input") setCheck({ name, status: "invalid", text: message(cause) });
+          else setCheck({ name, status: "error" });
+        },
+      );
+    }, 400);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [client, name, unchanged, valid]);
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (unchanged) return onCancel();
+    setSaving(true);
+    setFailed(undefined);
+    try {
+      const { data } = await client.run("share_name", { name }, { yes: true });
+      onRenamed(data as { name: string; url: string });
+    } catch (cause) {
+      setFailed(message(cause));
+      setSaving(false);
+    }
+  };
+
+  const status = failed
+    ? { text: failed, error: true }
+    : draft && !valid
+      ? { text: t("share.nameRules"), error: true }
+      : check?.name !== name
+        ? { text: t("share.nameHint"), error: false }
+        : check.status === "checking"
+          ? { text: t("share.nameChecking"), error: false }
+          : check.status === "available"
+            ? { text: t("share.nameAvailable"), error: false }
+            : check.status === "taken"
+              ? { text: t("share.nameTaken"), error: true }
+              : check.status === "invalid"
+                ? { text: check.text ?? t("share.nameRules"), error: true }
+                : { text: t("share.nameCheckFailed"), error: true };
+  const blocked = !valid || (check?.name === name && (check.status === "taken" || check.status === "invalid"));
+  const prefix = url.endsWith(`/${current}`) ? readable(url).slice(0, -current.length) : undefined;
+
+  return (
+    <form className="publication-link-field" onSubmit={(event) => void save(event)}>
+      <label htmlFor={id}>{t("share.pageName")}</label>
+      <div>
+        <Input
+          id={id}
+          ref={input}
+          {...(prefix ? { prefix } : {})}
+          value={draft}
+          maxLength={32}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={saving}
+          aria-describedby={statusId}
+          aria-invalid={status.error || undefined}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setFailed(undefined);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            onCancel();
+          }}
+        />
+        <IconButton label={t("common.cancel")} disabled={saving} onClick={onCancel}>
+          <X size="md" />
+        </IconButton>
+        <IconButton type="submit" label={t("share.saveName")} disabled={saving || blocked}>
+          {saving ? <Spinner size="md" /> : <Check size="md" />}
+        </IconButton>
+      </div>
+      <p id={statusId} className={`publication-copy-status${status.error ? " is-error" : ""}`} role={status.error ? "alert" : "status"}>
+        {status.text}
+      </p>
+    </form>
   );
 }
 

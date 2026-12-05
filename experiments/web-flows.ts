@@ -924,8 +924,10 @@ try {
   step("Projects: rename, open the folder, duplicate and remove from OhMyGame from a card's menu");
 
   // Publish asks to sign in first, right there.
+  mkdirSync(path.join(work, "second", "assets"), { recursive: true });
+  await writePicture(path.join(work, "second", "assets", "title.png"), { width: 64, height: 36, data: new Uint8Array(64 * 36 * 4).map((_, index) => [213, 120, 79, 255][index % 4]!) });
   await page.goto(new URL("/p/second", page.url()).href);
-  await page.click("button:has-text('Publish')");
+  await page.click("header button:has-text('Publish')");
   await page.waitForSelector("text=Sign in to publish games.");
   await page.fill("input[type=email]", "pat@example.com");
   await page.click("button:has-text('Send code')");
@@ -933,30 +935,54 @@ try {
   await page.click("form button:has-text('Sign in')");
   await page.waitForSelector("text=It goes to OhMyGame's community, where anyone can find and play it.");
   // The playtest's last screenshot is the cover until one is chosen.
-  await page.waitForFunction('document.querySelector(".share-cover")?.naturalWidth > 0');
+  await page.waitForFunction('document.querySelector(".publish-cover-preview img")?.naturalWidth > 0');
+  if (!(await page.isChecked(".publish-cover-automatic [role=switch]"))) throw new Error("The playtest's cover isn't automatic");
+  await page.fill(".publish-dialog textarea", "Race the clock around one bend.");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     // Colours ease into the new scheme (ui/tokens.css): shoot after.
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `share-preview-${scheme}.png`) });
   }
-  await page.click(".share-popover button:has-text('Publish')");
+  // Replace picks one of the project's pictures; Automatic goes back off.
+  await page.click(".publish-cover-preview");
+  await page.click(".ui-dialog:has-text('Choose cover') button:has-text('title.png')");
+  await page.waitForFunction('document.querySelector(".publish-cover-preview img")?.src.includes("title.png")');
+  if (await page.isChecked(".publish-cover-automatic [role=switch]")) throw new Error("A chosen cover still says automatic");
+  await page.click(".publish-dialog .ui-dialog-footer button:has-text('Publish')");
   await page.waitForSelector("[aria-label='QR code of the link']");
-  if (!(await page.isVisible("text=ohmygame.example/g/game-1"))) throw new Error("The link isn't shown");
+  await page.waitForSelector("text=Published successfully");
+  if ((await page.inputValue(".publication-link-field input")) !== "ohmygame.example/g/game-1") throw new Error("The link isn't shown");
   if (!cloud.games.get("game-1")?.deployments[0]?.includes("__ohmygame/cover.webp")) throw new Error("The upload has no cover");
-  // As OhMyGame's Publish: the first upload is in the community.
+  // As OhMyGame's Publish: the first upload is in the community, with its description.
   if (!cloud.games.get("game-1")?.listed) throw new Error("Publishing didn't list the game");
+  if (cloud.games.get("game-1")?.description !== "Race the clock around one bend.") throw new Error("The description didn't go up");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     // Colours ease into the new scheme (ui/tokens.css): shoot after.
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `share-done-${scheme}.png`) });
   }
-  await page.click("button:has-text('Publish update')");
-  await page.waitForSelector("button:has-text('Publish update'):not([aria-busy])");
+  // The page's name: checked as it is typed, then saved.
+  await page.click("button[aria-label='Change page name']");
+  await page.fill(".publication-link-field input", "admin");
+  await page.waitForSelector("text=This name is reserved.");
+  await page.fill(".publication-link-field input", "second-run");
+  await page.waitForSelector(".publication-copy-status:text-is('Available')");
+  await page.screenshot({ path: path.join(out, "share-name.png") });
+  await page.click("button[aria-label='Save name']");
+  await page.waitForFunction('document.querySelector(".publication-link-field input")?.value === "ohmygame.example/g/second-run"');
+  if (cloud.games.get("game-1")?.name !== "second-run") throw new Error("The page's name didn't change");
+  // Publish update goes back to the form, the details kept.
+  await page.click(".publication-secondary-actions button:has-text('Publish update')");
+  if ((await page.inputValue(".publish-dialog textarea")) !== "Race the clock around one bend.") throw new Error("The description wasn't kept");
+  await page.click(".publish-dialog .ui-dialog-footer button:has-text('Publish update')");
+  await page.waitForSelector("text=Published successfully");
   const versions = cloud.games.get("game-1")?.deployments.length;
   if (versions !== 2) throw new Error(`Sharing again made ${versions} versions, not 2`);
-  step("Publish signs in where it is, previews with the cover, lists the game in the community with a link, QR code and cover, and publishes an update (dark and light)");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".publish-dialog", { state: "detached" });
+  step("Publish signs in where it is, takes a description and a chosen cover, lists the game with a link, QR code and cover, renames its page and publishes an update (dark and light)");
 
   // Settings list what was shared, from here and elsewhere, and take one down.
   cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
@@ -1074,14 +1100,14 @@ try {
         await phone.fill(".sign-in-email input", "123456");
         await phone.tap("form button:has-text('Sign in')");
       }
-      await phone.waitForSelector("text=Publish update");
-      await phone.tap("button:has-text('Publish update')");
-      await phone.waitForSelector("button:has-text('Publish update'):not([aria-busy])");
+      await phone.tap(".publication-secondary-actions button:has-text('Publish update')");
+      await phone.tap(".publish-dialog .ui-dialog-footer button:has-text('Publish update')");
+      await phone.waitForSelector("text=Published successfully");
       await phone.screenshot({ path: path.join(out, `phone-share-${scheme}.png`) });
       // Plain http over the network has no navigator.clipboard: the link still copies, and says so.
       await phone.evaluate("document.addEventListener('copy', () => (window.copied = String(getSelection())))");
-      await phone.tap(".share-link button:has-text('Copy')");
-      await phone.waitForSelector(".share-link button:has-text('Copied')");
+      await phone.tap("button[aria-label='Copy game link']");
+      await phone.waitForSelector(".publication-copy-status:text-is('Link copied')");
       const copied = (await phone.evaluate("window.copied")) as string | undefined;
       if (!copied?.startsWith("http")) throw new Error(`The phone copied ${copied}`);
       await context.close();

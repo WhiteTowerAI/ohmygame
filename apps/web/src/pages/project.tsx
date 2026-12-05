@@ -36,6 +36,7 @@ import {
   Search,
   RefreshCw,
   Running,
+  Share2,
   SlidersHorizontal,
   Spinner,
   X,
@@ -54,7 +55,7 @@ import { PluginPanel } from "./plugin-panel.tsx";
 import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 
-// With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
+// With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
 const clicked = new Promise<void>((resolve) => (shareClicked = resolve));
 const Share = lazy(async () => {
@@ -456,7 +457,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             )}
             <Suspense
               fallback={
-                <Button variant="primary" size="sm" onClick={() => (setShareWanted(true), shareClicked())}>
+                <Button variant="primary" size="sm" icon={<Share2 size="sm" />} onClick={() => (setShareWanted(true), shareClicked())}>
                   {t("share.button")}
                 </Button>
               }

@@ -73,6 +73,11 @@ export async function fakeAuth(): Promise<FakeAuth> {
 export interface FakeGame {
   id: string;
   title: string;
+  description?: string;
+  /** The end of its page's address; its id until renamed. */
+  name?: string;
+  /** Names it had, which still lead to it. */
+  oldNames?: string[];
   /** Each uploaded zip, oldest first. */
   deployments: Buffer[];
   listed?: boolean;
@@ -106,7 +111,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     if (request.method === "GET" && url.pathname === "/v1/community/games") {
       const mine = [...fake.games.values()]
         .filter((game) => game.listed && game.deployments.length)
-        .map((game) => ({ id: game.id, title: game.title, description: "", deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
+        .map((game) => ({ id: game.id, title: game.title, description: game.description ?? "", deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
       const others = fake.others.map((game, index) => ({
         id: game.id,
         title: game.title,
@@ -134,8 +139,10 @@ export async function fakeCloud(): Promise<FakeCloud> {
       id: game.id,
       publisherId: FAKE_USER.id,
       title: game.title,
+      description: game.description ?? "",
+      name: game.name ?? game.id,
       playUrl: `${fake.url}/play/${game.id}/`,
-      pageUrl: `https://ohmygame.example/g/${game.id}`,
+      pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`,
       currentDeploymentId: game.deployments.length ? `deployment-${game.deployments.length}` : null,
     });
     const [, , what, id, sub] = url.pathname.split("/");
@@ -146,18 +153,49 @@ export async function fakeCloud(): Promise<FakeCloud> {
         totalLikes: 0,
         games: [...fake.games.values()]
           .filter((game) => game.deployments.length)
-          .map((game) => ({ ...shown(game), deploymentId: `deployment-${game.deployments.length}`, description: "", name: game.id, listingStatus: game.listed ? "listed" : "unlisted", publishedAt: game.updatedAt, updatedAt: game.updatedAt })),
+          .map((game) => ({ ...shown(game), deploymentId: `deployment-${game.deployments.length}`, listingStatus: game.listed ? "listed" : "unlisted", publishedAt: game.updatedAt, updatedAt: game.updatedAt })),
       });
+    // Page names, as the cloud's game-names contract has them: free, or this game's own (an old name of it too).
+    const holder = (name: string) => [...fake.games.values()].find((game) => (game.name ?? game.id) === name || game.oldNames?.includes(name));
+    const nameProblem = (name: string) => (!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(name) ? "invalid" : ["admin", "play", "games"].includes(name) ? "reserved" : undefined);
+    if (request.method === "GET" && what === "game-names" && id) {
+      const name = decodeURIComponent(id).trim().toLowerCase();
+      const problem = nameProblem(name);
+      if (problem) return json(200, { name, available: false, reason: problem });
+      const held = holder(name);
+      return json(200, held && held.id !== url.searchParams.get("gameId") ? { name, available: false, reason: "taken" } : { name, available: true });
+    }
     if (what !== "games") return json(404, { error: { code: "not_found", message: "No route" } });
     if (request.method === "POST" && !id) {
       if (!request.headers["idempotency-key"]) return json(400, { error: { code: "validation_failed", message: "Idempotency-Key header is required" } });
-      const game: FakeGame = { id: `game-${++made}`, title: (JSON.parse(received.toString()) as { title: string }).title, deployments: [] };
+      const about = JSON.parse(received.toString()) as { title: string; description?: string };
+      const game: FakeGame = { id: `game-${++made}`, title: about.title, description: about.description?.trim() ?? "", deployments: [] };
       fake.games.set(game.id, game);
       return json(201, shown(game));
     }
     const game = fake.games.get(id!);
     if (!game) return json(404, { error: { code: "not_found", message: "Game not found" } });
     if (request.method === "GET" && !sub) return json(200, shown(game));
+    if (request.method === "PUT" && !sub) {
+      const about = JSON.parse(received.toString()) as { title: string; description?: string };
+      if (!about.title?.trim()) return json(400, { error: { code: "validation_failed", message: "title must not be empty" } });
+      // As the cloud: a description left out is none.
+      Object.assign(game, { title: about.title.trim(), description: about.description?.trim() ?? "" });
+      return json(200, shown(game));
+    }
+    if (request.method === "PUT" && sub === "name") {
+      const name = (JSON.parse(received.toString()) as { name: string }).name.trim().toLowerCase();
+      const problem = nameProblem(name);
+      if (problem === "invalid") return json(400, { error: { code: "name_invalid", message: "Use 3 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit." } });
+      if (problem) return json(400, { error: { code: "name_reserved", message: "This name is reserved." } });
+      if (!game.deployments.length) return json(409, { error: { code: "conflict", message: "Publish the game before naming it." } });
+      const held = holder(name);
+      if (held && held.id !== game.id) return json(409, { error: { code: "name_taken", message: "Another game has this name." } });
+      // The name it had keeps leading to it until the next rename.
+      game.oldNames = [game.name ?? game.id];
+      game.name = name;
+      return json(200, shown(game));
+    }
     if (request.method === "DELETE" && !sub) {
       fake.games.delete(game.id);
       return json(204);
