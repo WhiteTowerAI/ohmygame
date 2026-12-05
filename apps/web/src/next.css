@@ -1376,3 +1376,27 @@ button.project-name > svg {
 .canvas-file-error {
   color: var(--color-danger);
 }
+
+/* The tuning panel sits under the game on a phone, where there is no room beside it. */
+@media (max-width: 720px) {
+  .coding-workspace-preview-panel:has(> .game-tuning-panel) {
+    flex-direction: column;
+  }
+  .coding-workspace-preview-panel > .game-tuning-panel {
+    flex: 0 1 auto;
+    max-height: 55%;
+    border-top: 1px solid var(--color-border);
+    border-left: 0;
+  }
+}
+
+/* In the narrow tuning panel, an alert's button goes under its text, in line with it. */
+.game-tuning-panel .ui-alert {
+  flex-wrap: wrap;
+}
+.game-tuning-panel .ui-alert-text {
+  flex-basis: calc(100% - 16px - var(--space-2));
+}
+.game-tuning-panel .ui-alert-action {
+  margin-left: calc(16px + var(--space-2));
+}

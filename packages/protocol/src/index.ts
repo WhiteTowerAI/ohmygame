@@ -125,6 +125,7 @@ export const EVENT_TYPES = [
   "chat.queue",
   "canvas.changed",
   "preview.changed",
+  "preview.tuning",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -330,6 +331,31 @@ export const WEB_HEADER = "x-omg-web";
 export const ENDPOINT_FILE = "run/endpoint.json";
 export const LOCK_FILE = "run/engine.lock";
 export const CATALOG_FILE = "catalog.json";
+
+/** A value a game is tuned with: a number in a range (a slider) or true/false (a switch). */
+export type TuningScalar = number | boolean;
+export type TuningItem = { id: string; label: string; value: number; min: number; max: number; step?: number } | { id: string; label: string; value: boolean };
+
+/** A game's tuning: its file's values, the ones moved and not saved yet, and whether a running game listens. */
+export interface TuningState {
+  /** Increasing: the newest state wins, whichever way it arrived. */
+  sequence: number;
+  /** Relative to the project; absent when the game has none. */
+  file?: string;
+  values: TuningItem[];
+  draft: Record<string, TuningScalar>;
+  /** What is wrong with the file. */
+  error?: string;
+  connected: boolean;
+  /** Whether the last save can be undone. */
+  canUndo: boolean;
+}
+
+/** `preview.tuning`: a game's tuning changed (moved, saved, its file or whether the game listens). */
+export interface PreviewTuningEvent {
+  project: string;
+  state: TuningState;
+}
 
 /** `preview.changed`: files of a previewed game changed (the engine's own folders aside), a moment after the last. */
 export interface PreviewChangedEvent {

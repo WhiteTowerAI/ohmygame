@@ -2346,6 +2346,8 @@ button {
 
 .canvas-node-label.is-text > svg { color: var(--category-text); }
 
+.canvas-node-label.is-code > svg { color: var(--category-code); }
+
 .canvas-media-node-label small {
   margin-left: auto;
   flex: 0 0 auto;
@@ -4199,6 +4201,67 @@ summary.work-summary:hover {
 
 :is(.agent-account-menu, .agent-account-peek) { --agent-account-track: color-mix(in srgb, var(--color-text-tertiary) 35%, transparent); }
 
+.game-tuning-panel {
+  display: flex;
+  flex: 0 0 280px;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-3);
+  border-left: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.game-tuning-header,
+.game-tuning-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 24px;
+}
+
+.game-tuning-intro,
+.game-tuning-status {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.game-tuning-status.is-connected { color: var(--color-success); }
+
+.game-tuning-values {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.game-tuning-value { min-width: 0; }
+
+.game-tuning-label span { overflow-wrap: anywhere; font-size: var(--text-md); }
+
+.game-tuning-value.is-changed .game-tuning-label span { font-weight: var(--weight-semibold); }
+
+.game-tuning-value .ui-slider { display: flex; width: 100%; }
+
+.game-tuning-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-2);
+}
+
+.game-tuning-footer .game-tuning-status { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+
+.game-tuning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 :is(.file-open-menu, .canvas-context-menu, .canvas-context-submenu, .canvas-context-branch-menu, .library-dialog-actions-menu, .canvas-add-node-menu, .canvas-add-node-submenu, .selected-text-menu, .canvas-chip-menu) {
   padding: var(--space-1);
   border: 0;
@@ -4328,6 +4391,14 @@ summary.work-summary:hover {
 .canvas-text-output > textarea { flex: 1; min-height: 0; }
 
 .canvas-node-auxiliary { position: absolute; top: 100%; left: 0; width: 100%; }
+
+.canvas-node-resize-handle { width: 5px !important; height: 5px !important; border: 1px solid var(--color-accent) !important; border-radius: 1px !important; background: var(--color-surface) !important; scale: var(--canvas-chrome-scale, 1); }
+
+.canvas-node-resize-handle:not(.top.left, .top.right, .bottom.left, .bottom.right) { opacity: 0; }
+
+.canvas-node-resize-handle:hover { background: var(--color-accent) !important; }
+
+.canvas-node-resize-line { border-color: transparent !important; }
 
 .canvas-table-empty { margin: 0; padding: 12px; color: var(--color-text-secondary); }
 

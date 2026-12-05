@@ -218,7 +218,21 @@ describe("with the engine", () => {
     const preview = omg("preview");
     expect(preview.code).toBe(0);
     expect(preview.stdout).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
-    expect(await (await fetch(preview.stdout)).text()).toBe("<p>preview</p>");
+    expect(await (await fetch(preview.stdout)).text()).toContain("<p>preview</p>");
+  });
+
+  test("omg tune lists the game's tuning values, moves them by id=value, saves and undoes the save", () => {
+    const values = [{ id: "player.speed", label: "Speed", value: 200, min: 100, max: 400 }, { id: "debug", label: "Debug", value: false }];
+    writeFileSync(path.join(home, "tuning.json"), JSON.stringify({ schemaVersion: 1, values }));
+    expect(omg("tune")).toMatchObject({ code: 0, stdout: expect.stringContaining("player.speed  Speed  200  100 to 400") });
+    const moved = omg("tune", "player.speed=250", "debug=on");
+    expect(moved).toMatchObject({ code: 0, stdout: expect.stringContaining("250 (saved 200)") });
+    expect(moved.stdout).toContain("debug  Debug  on (saved off)");
+    expect(omg("tune", "speed=1").code).not.toBe(0);
+    expect(omg("tune", "--save")).toMatchObject({ code: 0, stdout: expect.stringContaining("Saved 2 values to tuning.json.") });
+    expect(JSON.parse(readFileSync(path.join(home, "tuning.json"), "utf8")).values.map((item: { value: unknown }) => item.value)).toEqual([250, true]);
+    expect(omg("tune", "--undo")).toMatchObject({ code: 0, stdout: expect.stringContaining("Put tuning.json back") });
+    expect(JSON.parse(readFileSync(path.join(home, "tuning.json"), "utf8")).values.map((item: { value: unknown }) => item.value)).toEqual([200, false]);
   });
 
   test("omg new makes a project; image cutout, project assets and playtests work in it", async () => {

@@ -1,6 +1,6 @@
 // Serving a project's files over HTTP: the preview server and GET /v1/files.
 import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 
@@ -30,9 +30,10 @@ const TYPES: Record<string, string> = {
 
 /**
  * Serves the file at `url` (a path, maybe with a query) from inside `root`, never outside it, even through symlinks.
- * `chatPictures`: also the pictures people sent in chats (for the engine's own pages, not previews).
+ * `chatPictures`: also the pictures people sent in chats (for the engine's own pages, not previews). `inject`: HTML
+ * put at the start of each page's head (the preview's own script).
  */
-export async function serveFile(root: string, url: string, response: ServerResponse, options: { chatPictures?: boolean } = {}): Promise<void> {
+export async function serveFile(root: string, url: string, response: ServerResponse, options: { chatPictures?: boolean; inject?: string } = {}): Promise<void> {
   const fail = (status: number, message: string) => {
     response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
     response.end(message);
@@ -59,6 +60,16 @@ export async function serveFile(root: string, url: string, response: ServerRespo
   if (!info?.isFile()) return fail(404, "Not found");
   const real = await realpath(file).catch(() => "");
   if (!inside(real)) return fail(404, "Not found");
+  if (options.inject && /\.html?$/i.test(file)) {
+    const page = await readFile(file, "utf8").catch(() => undefined);
+    if (page === undefined) return fail(404, "Not found");
+    const head = /<head\b[^>]*>/i.exec(page);
+    const at = head ? head.index + head[0].length : (/<!doctype[^>]*>/i.exec(page)?.[0].length ?? 0);
+    const body = Buffer.from(page.slice(0, at) + options.inject + page.slice(at));
+    response.writeHead(200, { "content-type": TYPES[".html"]!, "content-length": body.length, "cache-control": "no-store" });
+    response.end(body);
+    return;
+  }
   response.writeHead(200, {
     "content-type": TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",
     "content-length": info.size,

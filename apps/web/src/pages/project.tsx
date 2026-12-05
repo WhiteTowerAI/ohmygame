@@ -21,6 +21,7 @@ import {
   Plus,
   RefreshCw,
   Running,
+  SlidersHorizontal,
   Spinner,
   X,
   type IconComponent,
@@ -32,6 +33,7 @@ import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { TuningPanel } from "./tuning.tsx";
 
 // With its popover and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -143,11 +145,14 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // wrong shows in the game panel, where the game would be.
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
+  const [tunable, setTunable] = useState(false);
+  const [tuning, setTuning] = useState(false);
   const loadPreview = useCallback(
     () =>
       client.run("preview", {}).then(
         (result) => {
-          const { url, lanUrl } = result.data as { url: string; lanUrl?: string };
+          const { url, lanUrl, built } = result.data as { url: string; lanUrl?: string; built?: true };
+          setTunable(!built);
           // A paired phone can't reach this computer's 127.0.0.1.
           setPreview(isLocal() ? url : (lanUrl ?? url));
           setPreviewError(undefined);
@@ -261,7 +266,22 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   const views: Record<BuiltIn, () => ReactNode> = {
     chat: () => <ChatPane state={chat} />,
-    game: () => <GamePanel title={project.name} preview={preview} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} />,
+    game: () => (
+      <GamePanel title={project.name} preview={preview} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
+        {tuning && tunable && (
+          <TuningPanel
+            client={client}
+            root={project.root}
+            running={!!preview && !previewError}
+            onAskAgent={(text) => {
+              void chat.send(text);
+              if (narrow) show("chat");
+            }}
+            onClose={() => setTuning(false)}
+          />
+        )}
+      </GamePanel>
+    ),
     canvas: () => (
       <Suspense fallback={<Spinner size="md" />}>
         <Canvas client={client} root={project.root} phone={narrow} />
@@ -281,6 +301,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         <IconButton size="sm" label={t("game.reload")} onClick={() => void loadPreview()}>
           <RefreshCw size="md" />
         </IconButton>
+        {tunable && (
+          <IconButton size="sm" label={t("gameTuning.title")} active={tuning} onClick={() => setTuning((open) => !open)}>
+            <SlidersHorizontal size="md" />
+          </IconButton>
+        )}
       </div>
     ),
   };
@@ -548,11 +573,14 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
 }
 
 /** OhMyGame's game panel: the preview filling the panel. */
-function GamePanel({ title, preview, reloads, error, onRetry }: { title: string; preview?: string; reloads: number; error?: string; onRetry: () => void }) {
+function GamePanel({ title, preview, reloads, error, onRetry, children }: { title: string; preview?: string; reloads: number; error?: string; onRetry: () => void; children?: ReactNode }) {
   if (error)
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
-        <Empty fill title={t("game.notRunning")} description={error} tone="error" action={<Button onClick={onRetry}>{t("game.tryAgain")}</Button>} />
+        <div className="coding-workspace-preview-panel">
+          <Empty fill title={t("game.notRunning")} description={error} tone="error" action={<Button onClick={onRetry}>{t("game.tryAgain")}</Button>} />
+          {children}
+        </div>
       </section>
     );
   return (
@@ -563,6 +591,7 @@ function GamePanel({ title, preview, reloads, error, onRetry }: { title: string;
             {preview && <iframe key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad" />}
           </div>
         </div>
+        {children}
       </div>
     </section>
   );

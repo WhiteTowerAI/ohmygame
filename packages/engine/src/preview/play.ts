@@ -113,6 +113,8 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
   options.signal.addEventListener("abort", abort, { once: true });
   try {
     const page = await browser.newPage({ viewport: { width: options.width, height: options.height } });
+    // A playtest plays the game as saved, not with values moved in the tuning panel (tuning.ts).
+    await page.addInitScript("window.__omgPlaytest = true");
     const origin = new URL(options.url).origin;
     const local = (url: string) => (url.startsWith(origin) ? url.slice(origin.length) : url);
     page.on("pageerror", (error) => report.errors.length < 50 && report.errors.push(error.message));

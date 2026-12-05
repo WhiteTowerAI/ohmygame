@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import type { EngineEvent, PreviewChangedEvent } from "../packages/protocol/src/index.ts";
-import { previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import type { EngineEvent, PreviewChangedEvent, PreviewTuningEvent, TuningState } from "../packages/protocol/src/index.ts";
+import { launchBrowser, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeExamples } from "./fakes.ts";
 
 let home: string;
@@ -48,7 +48,7 @@ describe("preview", () => {
     const { data } = await client(path.join(game, "src")).run("preview", {});
     const { url, root } = data as { url: string; root: string };
     expect(root).toBe(game);
-    expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: "<h1>hi</h1>" });
+    expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/tuning.js"></script><h1>hi</h1>' });
     expect(await get(url, "/src/main.js")).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
     expect((await get(url, "/../secret.txt")).status).toBe(404);
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
@@ -59,7 +59,7 @@ describe("preview", () => {
   test("files are read fresh, the address stays the same, and --stop closes it", async () => {
     const first = (await client().run("preview", {})).text;
     writeFileSync(path.join(game, "index.html"), "<h1>changed</h1>");
-    expect((await get(first, "/")).body).toBe("<h1>changed</h1>");
+    expect((await get(first, "/")).body).toContain("<h1>changed</h1>");
     expect((await client(path.join(game, "src")).run("preview", {})).text).toBe(first);
     expect((await client().run("preview", { stop: true })).text).toContain("Stopped");
     await expect(get(first, "/")).rejects.toThrow();
@@ -313,4 +313,97 @@ test("preview.changed says which of a previewed game's files changed, not the en
   expect(events).toEqual([{ project: game, files: ["index.html", "src/main.js"] }]);
   controller.abort();
   await listening;
+});
+
+describe("tune", () => {
+  const tuning = (values: unknown[]) => JSON.stringify({ schemaVersion: 1, note: "kept", values }, null, 2);
+  // A game that reads its tuning file and takes new values while it runs, as the contract asks.
+  const page = `<!doctype html><html><head><title>Tuned</title></head><body><script>
+    window.tuned = {};
+    fetch("tuning.json").then((r) => r.json()).then((file) => {
+      for (const item of file.values) window.tuned[item.id] = item.value;
+      window.__OHMYGAME_TUNING__ = { set(id, value) { window.tuned[id] = value; } };
+    });
+    window.__OHMYGAME_PLAYTEST__ = () => window.tuned;
+  </script></body></html>`;
+
+  test("moves values in the running game, saves them to the file, undoes the save; playtests keep what is saved", async () => {
+    writeFileSync(path.join(game, "index.html"), page);
+    writeFileSync(path.join(game, "tuning.json"), tuning([{ id: "player.speed", label: "Speed", value: 200, min: 100, max: 400, step: 10 }, { id: "debug", label: "Debug", value: false }]));
+    const states: TuningState[] = [];
+    const controller = new AbortController();
+    const listening = (async () => {
+      try {
+        for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) if (event.type === "preview.tuning") states.push((event.data as PreviewTuningEvent).state);
+      } catch {
+        // Aborted.
+      }
+    })();
+    const listed = await client().run("tune", {});
+    expect(listed.data).toMatchObject({ file: "tuning.json", draft: {}, connected: false, canUndo: false, values: [{ id: "player.speed", value: 200 }, { id: "debug", value: false }] });
+    expect(listed.text).toContain("player.speed  Speed  200  100 to 400, step 10");
+
+    const url = (await client().run("preview", {})).text;
+    const browser = await launchBrowser();
+    try {
+      const tab = await browser.newPage();
+      await tab.goto(url);
+      const tuned = () => tab.evaluate("JSON.stringify(window.tuned)");
+      await tab.waitForFunction("window.__OHMYGAME_TUNING__");
+      for (let tries = 0; tries < 300 && !states.at(-1)?.connected; tries++) await delay(10);
+      expect(states.at(-1)?.connected).toBe(true);
+
+      // Out of range is kept in range; the game hears it while it runs.
+      const moved = await client().run("tune", { set: ["player.speed=999", "debug=on"] });
+      expect(moved.data).toMatchObject({ draft: { "player.speed": 400, debug: true }, connected: true });
+      expect(moved.text).toContain("400 (saved 200)");
+      await tab.waitForFunction("window.tuned.debug === true && window.tuned['player.speed'] === 400");
+      await expect(client().run("tune", { set: ["speed=1"] })).rejects.toMatchObject({ body: { code: "not_found" } });
+      await expect(client().run("tune", { set: ["debug=3"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+      // A playtest plays what is saved.
+      const played = await client().run("play", { settle: 300 });
+      expect((played.data as { state: unknown }).state).toEqual({ "player.speed": 200, debug: false });
+
+      // Saved: the file has the values and keeps what else it held; the draft is gone.
+      const saved = await client().run("tune", { save: true });
+      expect(saved.data).toMatchObject({ saved: 2, draft: {}, canUndo: true });
+      const file = JSON.parse(readFileSync(path.join(game, "tuning.json"), "utf8"));
+      expect(file).toMatchObject({ note: "kept", values: [{ value: 400, step: 10 }, { value: true }] });
+      expect(readdirSync(path.join(game, ".ohmygame")).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+
+      // Undone: the file as it was, and the game goes back with it.
+      const undone = await client().run("tune", { undo: true });
+      expect(undone.data).toMatchObject({ canUndo: false, values: [{ value: 200 }, { value: false }] });
+      expect(readFileSync(path.join(game, "tuning.json"), "utf8")).toBe(tuning([{ id: "player.speed", label: "Speed", value: 200, min: 100, max: 400, step: 10 }, { id: "debug", label: "Debug", value: false }]));
+      await tab.waitForFunction("window.tuned.debug === false && window.tuned['player.speed'] === 200");
+      expect(JSON.parse(String(await tuned()))).toEqual({ "player.speed": 200, debug: false });
+
+      // A move put back by --revert; the page closing leaves no game listening.
+      await client().run("tune", { set: ["debug=on"] });
+      expect((await client().run("tune", { revert: true })).data).toMatchObject({ draft: {} });
+      await tab.close();
+      for (let tries = 0; tries < 300 && states.at(-1)?.connected; tries++) await delay(10);
+      expect(states.at(-1)?.connected).toBe(false);
+      for (let at = 1; at < states.length; at++) expect(states[at]!.sequence).toBeGreaterThan(states[at - 1]!.sequence);
+    } finally {
+      await browser.close();
+      controller.abort();
+      await listening;
+    }
+  }, 60_000);
+
+  test("without a tuning file it says how to add one, and a broken one says what is wrong", async () => {
+    const none = await client().run("tune", {});
+    expect(none.data).toMatchObject({ values: [], connected: false });
+    expect(none.text).toContain("no tuning file yet");
+    expect(none.text).toContain("window.__OHMYGAME_TUNING__");
+    await expect(client().run("tune", { save: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    mkdirSync(path.join(game, "public"));
+    writeFileSync(path.join(game, "public", "tuning.json"), tuning([{ id: "a", label: "A", value: 5, min: 10, max: 20 }]));
+    const broken = await client().run("tune", {});
+    expect(broken.data).toMatchObject({ file: "public/tuning.json", error: '"a" has the value 5, outside 10 to 20.' });
+    await expect(client().run("tune", { set: ["a=12"] })).rejects.toMatchObject({ body: { code: "conflict", message: expect.stringContaining("can't be used") } });
+    await expect(client().run("tune", { save: true, undo: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  });
 });
