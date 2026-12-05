@@ -1548,6 +1548,43 @@
   gap: var(--space-3);
 }
 
+.plugin-shot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  scroll-snap-align: start;
+}
+
+.plugin-shot > button {
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-hover);
+  cursor: zoom-in;
+}
+
+.plugin-shot > button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.plugin-shot img {
+  display: block;
+  height: 220px;
+  width: auto;
+  max-width: 420px;
+  object-fit: cover;
+}
+
+.plugin-shot figcaption {
+  max-width: 420px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
 .plugins-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5516,6 +5553,103 @@ button {
   white-space: pre-wrap;
 }
 
+.user-message-actions {
+  display: flex;
+  align-self: flex-end;
+  gap: 4px;
+  margin-top: -4px;
+  opacity: 0;
+  transition: opacity var(--duration-reveal) ease;
+}
+
+.user-message:hover + .user-message-actions,
+.user-message-actions:hover,
+.user-message-actions:focus-within {
+  opacity: 1;
+}
+
+.user-message-actions button {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.user-message-actions button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.user-message-actions button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.user-message-editor {
+  display: flex;
+  width: min(380px, 100%);
+  align-self: flex-end;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: #23252b;
+}
+
+.user-message-editor textarea {
+  width: 100%;
+  min-height: 56px;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #e7e9ec;
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: 1.6;
+}
+
+.user-message-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.user-message-editor-actions button {
+  min-width: 54px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.user-message-editor-actions button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.user-message-editor-actions button.primary {
+  background: var(--color-ink);
+  color: var(--color-on-ink);
+}
+
+.user-message-editor-actions button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
 .user-message-images {
   display: flex;
   max-width: 100%;
@@ -7537,6 +7671,13 @@ summary.work-summary:hover {
   color: var(--color-text);
 }
 
+:root[data-appearance="light"] .user-message-editor {
+  border-color: #d2d4d1;
+  background: #f5f5f5;
+  color: var(--color-text);
+}
+
+:root[data-appearance="light"] .user-message-editor textarea,
 :root[data-appearance="light"] .assistant-message,
 :root[data-appearance="light"] .markdown-content :is(h1, h2, h3, h4) {
   color: var(--color-text);

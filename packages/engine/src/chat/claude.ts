@@ -236,6 +236,7 @@ export const CLAUDE_INSTALL: AgentInstall = {
 export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
   return {
     title: "Claude Code",
+    forks: "through",
     install: CLAUDE_INSTALL,
     installed: () => Boolean(options.command) || isFound(claudePath()),
     version() {
@@ -276,7 +277,8 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         // Its multiple-choice questions need their own card; until then it asks in its reply.
         "--disallowedTools", "AskUserQuestion",
         "--append-system-prompt", INSTRUCTIONS,
-        ...(start.resume ? ["--resume", start.resume] : []),
+        // Going back: a new session from the old one, through the message `--resume-session-at` names.
+        ...(start.fork ? ["--resume", start.fork.session, "--fork-session", ...(start.fork.through ? ["--resume-session-at", start.fork.through] : [])] : start.resume ? ["--resume", start.resume] : []),
         ...(start.model ? ["--model", relayModel(start.model)] : []),
         ...skillsPlugin(start),
       ];
@@ -392,6 +394,8 @@ class ClaudeSession {
         return;
       }
       case "assistant": {
+        // The turn's last reply is where a fork goes through to.
+        if (typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         content.forEach((block, index) => {
           // Without partial messages, the whole text arrives here only.

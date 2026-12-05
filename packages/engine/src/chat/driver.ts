@@ -13,6 +13,11 @@ import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@o
 export interface DriverSink {
   /** The agent's own id for this conversation, to resume it later. */
   session(id: string): void;
+  /**
+   * Optional: the agent's own mark for the turn running, to go back to it later (`StartOptions.fork`): what the
+   * driver's `forks` says. The last one a turn reports is kept.
+   */
+  mark?(mark: string): void;
   /** More text for the agent's reply `item` (an id the driver picks, unique in the chat). */
   text(item: string, delta: string): void;
   /** A tool call started or changed; `title` is one line a person reads, `step` the same for a page to word. */
@@ -54,6 +59,12 @@ export interface StartOptions {
   cwd: string;
   /** The agent's session to resume, from an earlier `session()`. */
   resume?: string;
+  /**
+   * Instead of `resume`: a new session made from `session`'s conversation, which then reports its own `session()`.
+   * Kept through the turn marked `through` (a driver that `forks: "through"`), or up to before the turn marked
+   * `before` (`forks: "before"`); the whole conversation when neither is given.
+   */
+  fork?: { session: string; through?: string; before?: string };
   /** Added to the agent's environment. */
   env: Record<string, string>;
   /** The model to start with, by the agent's id; its default when absent. */
@@ -71,16 +82,22 @@ export interface AgentDriver {
   title: string;
   /** Its sessions have `steer`: a message sent now goes into the turn running rather than stopping it. */
   steers?: boolean;
+  /**
+   * How it goes back in a conversation (`StartOptions.fork`), with the marks its sessions report: "through" a turn
+   * (its mark is where the turn ended: Claude Code, Codex) or to "before" one (its mark is the person's message: Pi).
+   * Absent: it can't, and a chat that goes back starts a new session told what was said.
+   */
+  forks?: "through" | "before";
   /** Reads the provider keys given in Settings when it starts (Pi): a changed key means starting it again. */
   providerKeys?: boolean;
   start(options: StartOptions, sink: DriverSink): DriverSession;
   /** The models the agent offers this person, asked without a model request (so without cost). */
-  models(options: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]>;
+  models(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<ChatModel[]>;
   /**
    * Optional: the `/` commands that work in a chat in `options.cwd`, asked without a model request. A message that
    * starts with `/<name>` runs one; the driver passes it as its agent takes it.
    */
-  commands?(options: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]>;
+  commands?(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<ChatCommand[]>;
   /** Whether its program is on this computer; asked each time, so installing one needs no restart. Absent: always. */
   installed?(): boolean;
   /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */

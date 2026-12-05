@@ -1,6 +1,7 @@
 // A chat's record in the project: `.ohmygame/chats/<id>.jsonl`, one JSON object a line, only ever appended.
 // `{"meta": {...}}` lines set the chat's facts (later ones win, key by key); `{"item": {...}}` lines add an item
-// or replace the one with the same id. It is what people read back, not the agent's context: the agent keeps
+// or replace the one with the same id; `{"turn": {...}}` lines note where the agent's own session was at a turn
+// (later ones for the same user item win). It is what people read back, not the agent's context: the agent keeps
 // that itself, and `meta.session` says which of its sessions to resume.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -15,15 +16,31 @@ export interface ChatMeta {
   agent: string;
   title: string;
   createdAt: string;
-  /** The agent's own session id. */
-  session?: string;
+  /** The agent's own session id; null once the chat went back to before its first turn. */
+  session?: string | null;
   /** The agent's model, by its id; its default when absent. */
   model?: string;
+  /** The next start makes a new session from another (`StartOptions.fork`); null once it has. */
+  fork?: { session: string; through?: string; before?: string } | null;
+  /** Told to the agent with the next message: the conversation so far, for a session that starts without it. */
+  handoff?: string | null;
+}
+
+/**
+ * A turn the person's message `item` started: the agent's session it ran in, and the agent's mark for it
+ * (`DriverSink.mark`) once it said one, so the chat can go back to it.
+ */
+export interface TurnPoint {
+  item: string;
+  session?: string;
+  mark?: string;
 }
 
 export interface StoredChat {
   meta: ChatMeta;
   items: ChatItem[];
+  /** By the user item that started each turn. */
+  turns: Map<string, TurnPoint>;
   updatedAt: string;
 }
 
@@ -48,6 +65,10 @@ export function appendItem(project: string, id: string, item: ChatItem): void {
   appendFileSync(file(project, id), `${JSON.stringify({ item })}\n`);
 }
 
+export function appendTurn(project: string, id: string, turn: TurnPoint): void {
+  appendFileSync(file(project, id), `${JSON.stringify({ turn })}\n`);
+}
+
 /** Reads a chat back. A line that isn't JSON (a write cut short) is skipped; a newer format is refused. */
 export function readChat(project: string, id: string): StoredChat | undefined {
   let text: string;
@@ -58,9 +79,10 @@ export function readChat(project: string, id: string): StoredChat | undefined {
   }
   let meta: Partial<ChatMeta> = {};
   const items = new Map<string, ChatItem>();
+  const turns = new Map<string, TurnPoint>();
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    let value: { meta?: Partial<ChatMeta>; item?: ChatItem };
+    let value: { meta?: Partial<ChatMeta>; item?: ChatItem; turn?: TurnPoint };
     try {
       value = JSON.parse(line);
     } catch {
@@ -68,10 +90,11 @@ export function readChat(project: string, id: string): StoredChat | undefined {
     }
     if (value.meta) meta = { ...meta, ...value.meta };
     if (value.item?.id) items.set(value.item.id, value.item);
+    if (typeof value.turn?.item === "string") turns.set(value.turn.item, value.turn);
   }
   if (!meta.id || !meta.agent || (meta.version ?? 0) > VERSION) return undefined;
   const list = [...items.values()];
-  return { meta: meta as ChatMeta, items: list, updatedAt: list.at(-1)?.at ?? meta.createdAt ?? "" };
+  return { meta: meta as ChatMeta, items: list, turns, updatedAt: list.at(-1)?.at ?? meta.createdAt ?? "" };
 }
 
 /** Every chat in the project, newest activity first. */

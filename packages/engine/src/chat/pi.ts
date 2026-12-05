@@ -210,6 +210,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
   };
   return {
     title: "Pi",
+    forks: "before",
     steers: true,
     providerKeys: true,
     installed: () => Boolean(options.command) || (process.env.OMG_PI ? isFound(process.env.OMG_PI) : Boolean(bundledPi())),
@@ -248,7 +249,9 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const [program, ...first] = command();
       const env = piEnv(start.env);
       const sessions = path.join(env.PI_CODING_AGENT_DIR!, "sessions");
-      const resume = start.resume ? sessionFile(sessions, start.resume, start.cwd) : undefined;
+      // Going back opens the old session, then forks it (PiSession).
+      const from = start.fork?.session ?? start.resume;
+      const resume = from ? sessionFile(sessions, from, start.cwd) : undefined;
       const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", INSTRUCTIONS];
       const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
@@ -292,6 +295,10 @@ class PiSession {
   #failed: string | undefined;
   #closing = false;
   #stderr = "";
+  /** Going back (`StartOptions.fork`): settles with what went wrong, if anything, before any message goes. */
+  readonly #forked: Promise<string | undefined>;
+  /** How many of the person's messages the session had before the turn: the turn's own comes next. */
+  #before: number | undefined;
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
     this.#child = child;
@@ -339,8 +346,18 @@ class PiSession {
         resolve();
       });
     });
-    void this.request({ type: "get_state" })
+    // The new session is made before anything else is asked: Pi answers some commands while others still run.
+    const fork = start.fork;
+    this.#forked = fork
+      ? this.request(fork.before ? { type: "fork", entryId: fork.before } : { type: "clone" }).then(
+          (done) => (done.cancelled ? "Pi didn't go back in its conversation." : undefined),
+          (cause: Error) => `Pi couldn't go back in its conversation: ${cause.message}`,
+        )
+      : Promise.resolve(undefined);
+    void this.#forked
+      .then((failed) => (failed ? undefined : this.request({ type: "get_state" })))
       .then((state) => {
+        if (!state) return;
         this.#model = modelId(state.model);
         if (typeof state.sessionId === "string" && state.sessionId) sink.session(state.sessionId);
       })
@@ -355,6 +372,12 @@ class PiSession {
     if (message.model) this.#want = message.model;
     void (async () => {
       try {
+        const failed = await this.#forked;
+        if (failed) throw new Error(failed);
+        this.#before = await this.request({ type: "get_fork_messages" }).then(
+          (data) => (Array.isArray(data.messages) ? data.messages.length : undefined),
+          () => undefined,
+        );
         // Pi takes commands in order, so the turn runs on the new model.
         if (this.#want && this.#want !== this.#model) {
           const switched = await this.request({ type: "set_model", ...splitModel(this.#want) }).catch((cause: Error) => {
@@ -476,9 +499,24 @@ class PiSession {
         this.#busy = false;
         const usage = this.#usage ? { usage: this.#cost ? { ...this.#usage, costUsd: this.#cost } : this.#usage } : {};
         this.#usage = undefined;
-        if (record.aborted) return this.#sink.ended({ stopped: true, ...usage });
-        if (this.#failed) return this.#sink.ended({ error: this.#failed, ...usage });
-        return this.#sink.ended(usage);
+        const failed = this.#failed;
+        const end = () => {
+          if (record.aborted) return this.#sink.ended({ stopped: true, ...usage });
+          if (failed) return this.#sink.ended({ error: failed, ...usage });
+          return this.#sink.ended(usage);
+        };
+        // The turn's mark is its first message's entry: going back forks there.
+        const before = this.#before;
+        this.#before = undefined;
+        if (before === undefined) return end();
+        void this.request({ type: "get_fork_messages" })
+          .then((data) => {
+            const entry: unknown = Array.isArray(data.messages) ? data.messages[before]?.entryId : undefined;
+            if (typeof entry === "string" && entry) this.#sink.mark?.(entry);
+          })
+          .catch(() => {})
+          .finally(end);
+        return;
       }
     }
   }

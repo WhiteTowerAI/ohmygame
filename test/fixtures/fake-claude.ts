@@ -7,6 +7,8 @@
 //   slow   streams a line every 20 ms until interrupted
 //   die    quits with an error
 //   which model  says the model it is on (from --model, then set_model)
+//   recall  says the messages its session has (first lines), kept in <FAKE_CLAUDE_ARGS>.history.json: --resume with
+//           --fork-session makes a new session with the old one's, through the reply --resume-session-at names
 // Anything else: "You said: <message>", and the pictures' types if any came. `initialize` lists two models, and
 // commands (a Skill and built-ins, some only for its terminal) as Claude Code 2.1.336 does. FAKE_CLAUDE_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
@@ -27,7 +29,21 @@ if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(process.env.FAKE_CLAUDE_ARGS, JS
 const API_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"];
 if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(`${process.env.FAKE_CLAUDE_ARGS}.env`, JSON.stringify(Object.fromEntries(API_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])))));
 const resume = args.indexOf("--resume");
-const session = resume >= 0 ? args[resume + 1]! : randomUUID();
+const forked = args.includes("--fork-session");
+const session = resume >= 0 && !forked ? args[resume + 1]! : randomUUID();
+// Each session's messages, with the uuid of the reply that ended each one's turn.
+const historyFile = process.env.FAKE_CLAUDE_ARGS ? `${process.env.FAKE_CLAUDE_ARGS}.history.json` : undefined;
+type History = Record<string, { text: string; reply?: string }[]>;
+const histories = (): History => (historyFile && existsSync(historyFile) ? JSON.parse(readFileSync(historyFile, "utf8")) : {});
+const keep = (history: History) => historyFile && writeFileSync(historyFile, JSON.stringify(history));
+if (forked) {
+  const all = histories();
+  const from = all[args[resume + 1]!] ?? [];
+  const at = args.includes("--resume-session-at") ? args[args.indexOf("--resume-session-at") + 1] : undefined;
+  all[session] = at ? from.slice(0, from.findIndex((each) => each.reply === at) + 1) : from;
+  keep(all);
+}
+let lastReply: string | undefined;
 const out = (message: Message): void => void process.stdout.write(`${JSON.stringify(message)}\n`);
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const waiting = new Map<string, (response: Message) => void>();
@@ -63,18 +79,25 @@ function say(text: string, stream = true): void {
     out({ type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } } });
     for (const part of text.match(/.{1,6}/gs) ?? []) out({ type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: part } } });
   }
-  out({ type: "assistant", message: { id, role: "assistant", content: [{ type: "text", text }] } });
+  lastReply = randomUUID();
+  out({ type: "assistant", uuid: lastReply, session_id: session, message: { id, role: "assistant", content: [{ type: "text", text }] } });
 }
 
 function tool(name: string, input: Message, result: string, isError = false): void {
   const id = `toolu_${++messages}`;
-  out({ type: "assistant", message: { id: `msg_${messages}`, role: "assistant", content: [{ type: "tool_use", id, name, input }] } });
+  lastReply = randomUUID();
+  out({ type: "assistant", uuid: lastReply, session_id: session, message: { id: `msg_${messages}`, role: "assistant", content: [{ type: "tool_use", id, name, input }] } });
   out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: result, is_error: isError }] } });
 }
 
 // A turn's usage, as Claude Code adds up its requests.
-const done = (subtype = "success"): void =>
-  void out({ type: "result", subtype, is_error: subtype !== "success", session_id: session, total_cost_usd: 0.0123, usage: { input_tokens: 120, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 55 } });
+const done = (subtype = "success"): void => {
+  const all = histories();
+  const turns = all[session] ?? (all[session] = []);
+  if (turns.length) turns.at(-1)!.reply = lastReply;
+  keep(all);
+  out({ type: "result", subtype, is_error: subtype !== "success", session_id: session, total_cost_usd: 0.0123, usage: { input_tokens: 120, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 55 } });
+};
 
 function ask(request: Message): Promise<Message> {
   const id = `req-${++requests}`;
@@ -84,6 +107,9 @@ function ask(request: Message): Promise<Message> {
 
 async function turn(text: string, pictures: string[]): Promise<void> {
   interrupted = false;
+  const all = histories();
+  (all[session] ??= []).push({ text });
+  keep(all);
   out({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "fake" });
   if (text.includes("die")) {
     process.stderr.write("boom: the fake ran out of luck\n");
@@ -128,6 +154,10 @@ async function turn(text: string, pictures: string[]): Promise<void> {
   }
   if (text.includes("which model")) {
     say(`Model: ${model}`);
+    return done();
+  }
+  if (text.includes("recall")) {
+    say(`I remember: ${(histories()[session] ?? []).map((each) => each.text.split("\n")[0]).join(" | ")}`);
     return done();
   }
   say(`You said: ${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`);

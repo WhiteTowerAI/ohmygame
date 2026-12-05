@@ -1,14 +1,14 @@
 // The project page's chat with a coding agent (M6): what it says streams in, its tool calls fold into one line,
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
-import type { EngineClient } from "@omg/client";
+import { EngineCallError, type EngineClient } from "@omg/client";
 import type { ChatAnswer, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { ago, fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -245,6 +245,27 @@ export function useChat(client: EngineClient, root: string) {
       client.run(`chat_${direction}`, { item, chat: current, ...(conflicts ? { conflicts } : {}) }).then((result) => result.data as { changed: string[]; kept: string[] }),
     /** What a turn did to one file, line by line (`omg chat diff`). */
     diff: (item: string, file: string) => client.run("chat_diff", { item, file, chat: current }).then((result) => (result.data as { files: FileDiff[] }).files[0]!),
+    /**
+     * Goes back to the person's message `item` and sends it again, as `text` when given (`omg chat edit`). Rejects
+     * with what stopped it (a file edited since: `conflicts` chooses); the turn then comes through the event stream.
+     */
+    edit: async (item: string, text?: string, conflicts?: "keep" | "overwrite") => {
+      setFailed(undefined);
+      // Held a moment, so what stops it before the turn starts comes back here.
+      const response = await client.call("chat_edit", { item, chat: current, ...(text !== undefined ? { text } : {}), ...(conflicts ? { conflicts } : {}) }, { wait: 2000 });
+      if ("error" in response) throw new EngineCallError(response.error);
+    },
+    /** A new chat with the conversation through the turn `item` is in; it is shown. */
+    branch: (item: string) =>
+      void client
+        .run("chat_branch", { item, chat: current })
+        .then((result) => {
+          const branched = (result.data as { chat: ChatSummary }).chat;
+          setChats((list) => [branched, ...(list ?? []).filter((each) => each.id !== branched.id)]);
+          setCurrent(branched.id);
+        })
+        .catch(fail),
+    fail,
   };
 }
 
@@ -350,9 +371,20 @@ export function ChatInput({ state, placeholder, focus, picks }: { state: ChatSta
   );
 }
 
-/** The chat's turns, from turn `since` on. */
+/** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
 function chatTurns(items: ChatItem[]) {
-  return turnsOf(group(items.filter((item) => item.kind !== "confirm" || item.answer)));
+  const folded = foldedItems(items);
+  return turnsOf(group(items.filter((item) => !folded.has(item.id) && (item.kind !== "confirm" || item.answer))));
+}
+
+/** The ids of the items a later `rewound` item folds, as the engine's `foldedItems`. */
+function foldedItems(items: ChatItem[]): Set<string> {
+  const folded = new Set<string>();
+  for (const rewound of items) {
+    if (rewound.kind !== "rewound") continue;
+    for (const each of items) if (Number(each.id) >= Number(rewound.from) && Number(each.id) < Number(rewound.id)) folded.add(each.id);
+  }
+  return folded;
 }
 
 /** How many turns the chat has. */
@@ -364,6 +396,23 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
   const busy = status === "working" || status === "waiting";
   const turns = useMemo(() => chatTurns(items), [items]);
   const waiting = items.some((item) => item.kind === "confirm" && !item.answer);
+  /** The message being changed, and what it says so far. */
+  const [editing, setEditing] = useState<{ id: string; draft: string }>();
+  /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
+  const [conflict, setConflict] = useState<{ id: string; text?: string; message: string }>();
+  const [copied, setCopied] = useState<string>();
+  const goBack = (id: string, text?: string, conflicts?: "keep" | "overwrite") => {
+    setConflict(undefined);
+    state.edit(id, text, conflicts).then(
+      () => setEditing(undefined),
+      (cause: unknown) => {
+        if (cause instanceof EngineCallError && cause.body.code === "conflict" && cause.body.message.includes("changed after the turn")) setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
+        else state.fail(cause);
+      },
+    );
+  };
+  // Files later turns changed, which going back puts back.
+  const changedAfter = (id: string) => items.some((item) => item.kind === "changes" && !item.undone && Number(item.id) > Number(id) && !foldedItems(items).has(item.id));
   const userMessage = (item: ChatItem & { kind: "user" }) => (
     <div key={item.id} className="user-input">
       {item.images?.length ? (
@@ -373,7 +422,69 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
           ))}
         </div>
       ) : null}
-      <div className="user-message">{item.text}</div>
+      {editing?.id === item.id ? (
+        <div className="user-message-editor">
+          <textarea
+            autoFocus
+            value={editing.draft}
+            aria-label={t("chat.editMessage")}
+            onChange={(event) => setEditing({ id: item.id, draft: event.target.value })}
+            onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setEditing(undefined);
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (editing.draft.trim() && !busy) goBack(item.id, editing.draft.trim());
+            }}
+          />
+          {changedAfter(item.id) && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
+          <div className="user-message-editor-actions">
+            <button type="button" onClick={() => setEditing(undefined)}>
+              {t("common.cancel")}
+            </button>
+            <button className="primary" type="button" disabled={busy || !editing.draft.trim()} onClick={() => goBack(item.id, editing.draft.trim())}>
+              {t("chat.send")}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="user-message">{item.text}</div>
+          <div className="user-message-actions">
+            <button
+              type="button"
+              aria-label={t("chat.copyMessage")}
+              title={t("common.copy")}
+              onClick={() =>
+                void copyText(item.text).then((done) => {
+                  if (!done) return;
+                  setCopied(item.id);
+                  setTimeout(() => setCopied(undefined), 1500);
+                })
+              }
+            >
+              {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
+            </button>
+            <button type="button" aria-label={t("chat.editMessage")} title={t("chat.edit")} disabled={busy} onClick={() => setEditing({ id: item.id, draft: item.text })}>
+              <Pencil size="sm" />
+            </button>
+            <button type="button" aria-label={t("chat.retryHere")} title={t("chat.retryHere")} disabled={busy} onClick={() => goBack(item.id)}>
+              <RotateCcw size="sm" />
+            </button>
+          </div>
+        </>
+      )}
+      {conflict?.id === item.id && (
+        <div className="chat-edit-conflict" role="alert">
+          <span>{conflict.message}</span>
+          <Button size="sm" variant="secondary" onClick={() => goBack(item.id, conflict.text, "keep")}>
+            {t("chat.keepMine")}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => goBack(item.id, conflict.text, "overwrite")}>
+            {t("chat.overwrite")}
+          </Button>
+        </div>
+      )}
       {item.canvas || item.elements?.length || item.skill ? (
         <div className="user-message-contexts" aria-label={t("chat.context")}>
           {item.skill ? (
@@ -423,6 +534,7 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
     <>
       {turns.slice(from).map((turn, index) => {
               const last = from + index === turns.length - 1;
+              if (turn.rewound) return <Earlier key={turn.rewound.id} rewound={turn.rewound} items={items} root={state.root} />;
               const key = turn.user?.id ?? `turn-${from + index}`;
               const since = turn.user?.at ?? firstAt(turn.entries[0]);
               // The turn running: what it does so far, under how long it has worked.
@@ -458,7 +570,13 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
                       <div className="work-items">{work.map(entry)}</div>
                     </details>
                   )}
-                  {final.length > 0 ? <FinalResponse items={final as (ChatItem & { kind: "agent" })[]} root={state.root} onFile={onOpenFile}>{footer.map(entry)}</FinalResponse> : footer.map(entry)}
+                  {final.length > 0 ? (
+                    <FinalResponse items={final as (ChatItem & { kind: "agent" })[]} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
+                      {footer.map(entry)}
+                    </FinalResponse>
+                  ) : (
+                    footer.map(entry)
+                  )}
                 </article>
               );
             })}
@@ -466,8 +584,34 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
   );
 }
 
-/** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, and when it came. */
-function FinalResponse({ items, root, onFile, children }: { items: (ChatItem & { kind: "agent" })[]; root: string; onFile?: (file: string) => void; children: ReactNode }) {
+/** What a chat went back from (`chat_edit`), folded where it went back: the messages and replies it had. */
+function Earlier({ rewound, items, root }: { rewound: ChatItem & { kind: "rewound" }; items: ChatItem[]; root: string }) {
+  const said = items.filter((item): item is ChatItem & { kind: "user" | "agent" } => Number(item.id) >= Number(rewound.from) && Number(item.id) < Number(rewound.id) && (item.kind === "user" || item.kind === "agent") && Boolean(item.text.trim()));
+  return (
+    <details className="work-activity chat-earlier">
+      <summary className="work-summary">
+        <span>{t("chat.earlier")}</span>
+        <ChevronRight className="work-chevron" size="sm" />
+      </summary>
+      <div className="work-items chat-earlier-items">
+        {said.map((item) =>
+          item.kind === "user" ? (
+            <div key={item.id} className="user-input">
+              <div className="user-message">{item.text}</div>
+            </div>
+          ) : (
+            <div key={item.id} className="assistant-message">
+              <Markdown text={item.text} root={root} />
+            </div>
+          ),
+        )}
+      </div>
+    </details>
+  );
+}
+
+/** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
+function FinalResponse({ items, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" })[]; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const text = items.map((item) => item.text).join("\n\n");
   const at = items.at(-1)!.at;
@@ -494,6 +638,9 @@ function FinalResponse({ items, root, onFile, children }: { items: (ChatItem & {
         >
           {copied ? <Check size="sm" /> : <Copy size="sm" />}
         </button>
+        <button type="button" aria-label={t("chat.branch")} title={t("chat.branch")} disabled={!onBranch} onClick={onBranch}>
+          <GitBranch size="sm" />
+        </button>
         <time dateTime={at}>{new Intl.DateTimeFormat(language(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(Date.parse(at))}</time>
       </div>
     </div>
@@ -502,11 +649,14 @@ function FinalResponse({ items, root, onFile, children }: { items: (ChatItem & {
 
 type Entry = ChatItem | Tool[];
 
-/** The chat by turns: each message the person sent, with what came after it. */
-function turnsOf(entries: Entry[]): { user?: ChatItem & { kind: "user" }; entries: Entry[] }[] {
-  const turns: { user?: ChatItem & { kind: "user" }; entries: Entry[] }[] = [];
+type ChatTurn = { user?: ChatItem & { kind: "user" }; entries: Entry[]; rewound?: ChatItem & { kind: "rewound" } };
+
+/** The chat by turns: each message the person sent, with what came after it; where the chat went back, a turn of its own. */
+function turnsOf(entries: Entry[]): ChatTurn[] {
+  const turns: ChatTurn[] = [];
   for (const item of entries) {
     if (!Array.isArray(item) && item.kind === "user") turns.push({ user: item, entries: [] });
+    else if (!Array.isArray(item) && item.kind === "rewound") turns.push({ rewound: item, entries: [] });
     else if (turns.length) turns.at(-1)!.entries.push(item);
     else turns.push({ entries: [item] });
   }

@@ -236,6 +236,12 @@ export type ChatItem = { id: string; at: string } & (
   | { kind: "changes"; checkpoint: string; files: { path: string; change: "added" | "modified" | "removed" }[]; count: number; undone?: boolean; kept?: number }
   /** What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none. */
   | { kind: "usage"; usage: ChatUsage }
+  /**
+   * The chat went back to before user item `from` (`chat_edit`): the items from `from` up to this one are folded, kept
+   * to read but no longer the conversation, and their file changes were undone. `edited`: the message was changed;
+   * else it was sent again as it was.
+   */
+  | { kind: "rewound"; from: string; edited: boolean }
 );
 
 /**

@@ -876,6 +876,11 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
     expect((await slow).stdout).toMatch(/— Stopped\.$/);
     expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that" });
+    // Going back to the first message, changed: the rest is folded and its files put back; a branch is a new chat.
+    expect(run({ home, cwd: game }, ["chat", "edit", "1", "recall this", "--conflicts", "overwrite"])).toMatchObject({ code: 0, stdout: "↺ Went back to before [1] and sent the message changed; what came after is folded above\nFake agent: I remember: recall this" });
+    expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").slice(1, 4)).toEqual([expect.stringContaining("↺ Went back to before [1]"), "You: recall this", "Fake agent: I remember: recall this"]);
+    expect(run({ home, cwd: game }, ["chat", "branch"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Started chat [a-z0-9]+: use a tool \(branch\)$/) });
   });
 
   test("a project made with --auto-name takes the name its first chat message gives", () => {

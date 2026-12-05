@@ -433,6 +433,51 @@ try {
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: New conversation starts another; the history switches between them");
 
+  // Going back to a message: its turn's file change is put back, what came after folds into an earlier version.
+  const edited = page.locator(".agent-turn .user-input:has(.user-message:has-text('buy oat milk'))");
+  await edited.locator(".user-message").hover();
+  await edited.locator("button[aria-label='Edit message']").click();
+  const editor = page.locator(".user-message-editor");
+  await editor.locator(".user-message-editor-note:has-text('Files changed after this message will be put back.')").waitFor();
+  await page.screenshot({ path: path.join(out, "chat-edit.png") });
+  await editor.locator("textarea[aria-label='Edit message']").fill("recall what you were told");
+  await editor.locator("textarea[aria-label='Edit message']").press("Enter");
+  await page.waitForSelector(".assistant-message:has-text('I remember:'):has-text('recall what you were told')");
+  if (readFileSync(todo, "utf8") !== "buy milk") throw new Error("Going back didn't put the later turn's file back");
+  await page.locator(".chat-earlier .work-summary:has-text('Earlier version')").click();
+  await page.locator(".chat-earlier .user-message:has-text('from the terminal')").waitFor();
+  await page.screenshot({ path: path.join(out, "chat-earlier.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "chat-earlier-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  // Sent again as it was, from the same message: a second earlier version.
+  const recall = page.locator(".agent-turn .user-input:has(.user-message:text-is('recall what you were told'))").last();
+  await recall.locator(".user-message").hover();
+  await recall.locator("button[aria-label='Send again from here']").click();
+  await page.waitForFunction('document.querySelectorAll(".chat-earlier").length === 2');
+  await page.waitForSelector("button[aria-label=Send]");
+  // A branch: a new chat with the conversation so far, opened; the history lists it.
+  await page.locator(".assistant-response").last().hover();
+  await page.locator(".assistant-response").last().locator("button[aria-label='Branch in new chat']").click();
+  await page.waitForFunction('!document.querySelector(".chat-earlier")');
+  await page.fill(field, "recall in the branch");
+  await page.press(field, "Enter");
+  await page.waitForSelector(".assistant-message:has-text('I remember:'):has-text('recall in the branch')");
+  await page.click("button[aria-label='Conversation history']");
+  await page.waitForSelector("[role=menuitemradio]:has-text('(branch)')");
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('text="Chat" >> visible=true');
+  const phoneMessage = page.locator(".user-message:text-is('recall in the branch') >> visible=true");
+  await phoneMessage.hover();
+  await page.locator(".user-input:has(.user-message:text-is('recall in the branch')) button[aria-label='Edit message'] >> visible=true").click();
+  await page.waitForSelector(".user-message-editor textarea >> visible=true");
+  await page.screenshot({ path: path.join(out, "chat-edit-phone.png") });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  step("Chat: a message edited goes again from there, its later file changes put back and what came after folded; Send again from here does it as it was; Branch starts a new chat with the conversation (light, dark, phone)");
+
   // Tuning: the game's own (Phaser) has no tuning file; the agent is asked for one, which the flow then writes as an
   // agent would, and the panel moves the running game.
   const tuned = path.join(work, "second");

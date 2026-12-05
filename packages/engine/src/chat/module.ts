@@ -23,7 +23,7 @@ import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, s
 import { unified } from "../line-diff.ts";
 import { type AgentDriver, type AgentInstall, type DriverSession, IMAGE_TYPES } from "./driver.ts";
 import { readBoard, readIndex } from "../canvas/store.ts";
-import { appendItem, appendMeta, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
 
 export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
 
@@ -71,6 +71,9 @@ type TurnResult = { items: ChatItem[]; error?: string };
 interface Turn {
   /** Items added or changed during it, by id. */
   items: Map<string, ChatItem>;
+  /** The person's message that started it, once added; and the agent's last mark for it. */
+  user?: string;
+  mark?: string;
   progress(message: string): void;
   done(error?: string): void;
   /** What its `send` resolves with, once what it changed is noted too. */
@@ -82,6 +85,8 @@ class Chat {
   readonly project: string;
   meta: ChatMeta;
   readonly items: Map<string, ChatItem>;
+  /** Where the agent's session was at each turn, by the user item that started it. */
+  readonly turns: Map<string, TurnPoint>;
   updatedAt: string;
   status: ChatStatus = "off";
   agent?: { session: DriverSession; ids: Map<string, string> };
@@ -104,10 +109,11 @@ class Chat {
   /** A provider key changed during the turn: the agent starts again once it ends. */
   restart = false;
 
-  constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string) {
+  constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string, turns = new Map<string, TurnPoint>()) {
     this.project = project;
     this.meta = meta;
     this.items = new Map(items.map((item) => [item.id, item]));
+    this.turns = turns;
     this.updatedAt = updatedAt;
   }
 
@@ -188,7 +194,7 @@ export class Chats {
     if (!chatExists(project, id)) throw new EngineError("not_found", `No chat ${id} in ${project}`, { next: "omg chats" });
     const stored = readChat(project, id);
     if (!stored) throw new EngineError("failed", `Chat ${id} was saved by a newer OhMyGame, or is damaged; it is left as it is.`);
-    const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt);
+    const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
     this.#chats.set(key(project, id), chat);
     return chat;
   }
@@ -300,8 +306,16 @@ export class Chats {
     const { text } = message;
     const images = message.images ?? [];
     const agent = chat.agent!;
-    this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}) });
+    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}) });
     this.#status(chat, "working");
+    if (chat.turn) chat.turn.user = user.id;
+    this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
+    // A session started again without the conversation (chat_edit) is told it with the first message.
+    const handoff = chat.meta.handoff ?? "";
+    if (handoff) {
+      chat.meta.handoff = null;
+      appendMeta(chat.project, chat.meta.id, { handoff: null });
+    }
     if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
@@ -309,7 +323,7 @@ export class Chats {
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     if (signal.aborted) this.stop(chat);
-    agent.session.send({ text: text + (message.context ?? ""), images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
     let result: TurnResult;
     try {
       result = await finished;
@@ -488,6 +502,107 @@ export class Chats {
     return { item: updated, changed, kept };
   }
 
+  /** Notes where the agent's session is at a turn. */
+  #point(chat: Chat, point: TurnPoint): void {
+    chat.turns.set(point.item, point);
+    appendTurn(chat.project, chat.meta.id, point);
+  }
+
+  /** Throws unless the chat is free and no agent is working in its project: going back changes the project's files. */
+  #mustBeFree(chat: Chat): void {
+    if (chat.turn || chat.settling || chat.handoff || chat.queue.length)
+      throw new EngineError("conflict", "The agent is working in this chat; wait for it, or stop it first.", { next: `omg chat stop --chat ${chat.meta.id}` });
+    const working = [...this.#chats.values()].find((other) => other.project === chat.project && (other.turn || other.settling));
+    if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
+  }
+
+  /**
+   * Goes back to just before the person's message `id` and sends it again, as `text` when given: the items since are
+   * folded (kept to read), what later turns changed in the files is put back (newest first, as `chat_undo` does), and
+   * the agent carries on from that point of its own session when it can, else in a new session told what was said.
+   */
+  async edit(chat: Chat, id: string, text: string | undefined, conflicts: "keep" | "overwrite" | undefined, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+    const folded = foldedItems(chat.items.values());
+    const item = chat.items.get(id);
+    if (item?.kind !== "user" || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no message ${id} to go back to; \`omg chat show\` lists them.`);
+    this.#mustBeFree(chat);
+    const visible = [...chat.items.values()].filter((each) => !folded.has(each.id));
+    for (const changes of visible.filter((each) => Number(each.id) > Number(id) && each.kind === "changes" && !each.undone).reverse()) await this.undo(chat, changes.id, "undo", conflicts);
+    await this.#closeAgent(chat);
+    const earlier = visible.filter((each) => Number(each.id) < Number(id));
+    // A message not noted as starting a turn (sent into one, or before turns were noted) has no point to fork at.
+    const from = chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier) } : {};
+    chat.meta.session = null;
+    chat.meta.fork = from.fork ?? null;
+    chat.meta.handoff = from.handoff ?? null;
+    appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff });
+    const rewound = this.#add(chat, { kind: "rewound", from: id, edited: text !== undefined && text !== item.text });
+    const images = (item.images ?? []).map((file) => path.join(chat.project, file));
+    const result = await this.send(chat, { text: text ?? item.text, images }, progress, signal);
+    return { ...result, items: [rewound, ...result.items] };
+  }
+
+  /**
+   * A new chat with this one's conversation through the turn item `id` is in, where the agent carries on from the
+   * end of that turn. This chat and the project's files stay as they are.
+   */
+  branch(chat: Chat, id: string): Chat {
+    const folded = foldedItems(chat.items.values());
+    if (!chat.items.has(id) || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no item ${id}; \`omg chat show\` lists them.`);
+    if (chat.turn || chat.settling || chat.handoff) throw new EngineError("conflict", "The agent is working in this chat; branch once its turn ends.", { next: `omg chat stop --chat ${chat.meta.id}` });
+    const visible = [...chat.items.values()].filter((each) => !folded.has(each.id) && each.kind !== "rewound");
+    // Turns start at the messages noted as starting one; a chat from before they were noted, at every message.
+    const starts = (each: ChatItem) => each.kind === "user" && (chat.turns.size === 0 || chat.turns.has(each.id));
+    const at = visible.findIndex((each) => each.id === id);
+    const next = visible.findIndex((each, index) => index > at && starts(each));
+    const kept = next < 0 ? visible : visible.slice(0, next);
+    if (!kept.some((each) => each.kind === "user")) throw new EngineError("invalid_input", "There is nothing to branch from before the first message.");
+    const from = this.#carryOn(chat, kept, next < 0 ? undefined : visible[next]!.id);
+    const meta = createChat(chat.project, {
+      id: randomBytes(4).toString("hex"),
+      agent: chat.meta.agent,
+      title: oneLine(`${chat.meta.title || "Chat"} (branch)`, TITLE_LENGTH + 9),
+      createdAt: now(),
+      ...(chat.meta.model ? { model: chat.meta.model } : {}),
+      ...from,
+    });
+    // Numbered again from 1: a chat numbers what it adds after what it has.
+    const ids = new Map(kept.map((each, index) => [each.id, String(index + 1)]));
+    const items = kept.map((each) => ({ ...each, id: ids.get(each.id)! }) as ChatItem);
+    for (const each of items) appendItem(chat.project, meta.id, each);
+    const turns = new Map<string, TurnPoint>();
+    for (const [item, point] of chat.turns) {
+      const copied = ids.get(item);
+      if (!copied) continue;
+      turns.set(copied, { ...point, item: copied });
+      appendTurn(chat.project, meta.id, { ...point, item: copied });
+    }
+    const branched = new Chat(chat.project, meta, items, meta.createdAt, turns);
+    this.#chats.set(key(chat.project, meta.id), branched);
+    return branched;
+  }
+
+  /**
+   * How the agent carries on after `earlier` (the conversation it should have): a fork of its own session when its
+   * driver can make one there, else a new session told what was said; nothing for a chat with no message yet.
+   * `next` is the message that started the turn after it, if there is one.
+   */
+  #carryOn(chat: Chat, earlier: ChatItem[], next: string | undefined): Pick<ChatMeta, "fork" | "handoff"> {
+    if (!earlier.some((each) => each.kind === "user")) return {};
+    const forks = this.#drivers[chat.meta.agent]?.forks;
+    if (forks === "before") {
+      const point = next ? chat.turns.get(next) : undefined;
+      if (next === undefined && chat.meta.session) return { fork: { session: chat.meta.session } };
+      if (point?.session && point.mark) return { fork: { session: point.session, before: point.mark } };
+    } else if (forks === "through") {
+      const last = earlier.findLast((each) => each.kind === "user" && chat.turns.has(each.id));
+      const point = last ? chat.turns.get(last.id) : undefined;
+      if (point?.session && point.mark && (next === undefined || chat.turns.has(next))) return { fork: { session: point.session, through: point.mark } };
+      if (next === undefined && chat.meta.session) return { fork: { session: chat.meta.session } };
+    }
+    return { handoff: handoffOf(earlier) };
+  }
+
   /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
   ask(chat: Chat, request: { title: string; detail?: string; always: boolean; group?: string; step?: ChatStep }, signal?: AbortSignal): Promise<ChatAnswer> {
     if (request.group && chat.allowed.has(request.group)) return Promise.resolve("always");
@@ -569,16 +684,21 @@ export class Chats {
       session = driver.start(
       {
         cwd: chat.project,
-        ...(chat.meta.session ? { resume: chat.meta.session } : {}),
+        ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
       },
       {
         session: (id) => {
-          if (!live() || chat.meta.session === id) return;
+          if (!live() || (chat.meta.session === id && !chat.meta.fork)) return;
+          // A fork is made once: from here on the chat resumes the new session.
           chat.meta.session = id;
-          appendMeta(chat.project, chat.meta.id, { session: id });
+          chat.meta.fork = null;
+          appendMeta(chat.project, chat.meta.id, { session: id, fork: null });
+        },
+        mark: (mark) => {
+          if (live() && chat.turn) chat.turn.mark = mark;
         },
         text: (item, delta) => {
           if (!live()) return;
@@ -609,6 +729,7 @@ export class Chats {
           if (outcome.stopped) this.#add(chat, { kind: "note", text: "Stopped." });
           if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage });
+          if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
           // Let go before the turn ends, so a queued message starts the agent again with the new key.
           if (chat.restart) this.#letGo(chat);
           else this.#status(chat, "idle");
@@ -714,6 +835,29 @@ export class Chats {
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** The ids of the items a later `rewound` item folds: kept to read, no longer the conversation. */
+export function foldedItems(items: Iterable<ChatItem>): Set<string> {
+  const list = [...items];
+  const folded = new Set<string>();
+  for (const rewound of list) {
+    if (rewound.kind !== "rewound") continue;
+    for (const each of list) if (Number(each.id) >= Number(rewound.from) && Number(each.id) < Number(rewound.id)) folded.add(each.id);
+  }
+  return folded;
+}
+
+/** How much of the conversation a new session is told when it can't carry on in the agent's own. */
+const HANDOFF_CHARS = 30_000;
+
+/** What a session that starts without the conversation is told of it, after the person's message. */
+function handoffOf(items: ChatItem[]): string {
+  let said = items
+    .flatMap((item) => (item.kind === "user" ? [`Person: ${item.text}`] : item.kind === "agent" && item.text.trim() ? [`You: ${item.text}`] : []))
+    .join("\n\n");
+  if (said.length > HANDOFF_CHARS) said = `…${said.slice(-HANDOFF_CHARS)}`;
+  return `\n\n(This chat went back to an earlier point, and you start it again without its conversation. What was said before this message, oldest first:\n\n${said}\n\nThe project's files are as they were at that point.)`;
+}
 
 /** The folder of the omg that started the engine (`OMG_CLI`) first on the agent's PATH, so its `omg` reaches this engine. */
 function agentPath(): { PATH?: string } {
@@ -838,6 +982,8 @@ export function describeItem(item: ChatItem, agent: string): string {
     }
     case "usage":
       return `  # ${describeUsage(item.usage)}`;
+    case "rewound":
+      return `  ↺ Went back to before [${item.from}] and ${item.edited ? "sent the message changed" : "sent it again"}; what came after is folded above`;
     case "skill":
       return `  * ${item.updated ? "Updated" : "Saved"} the Skill ${item.name} in .agents/skills (omg skill move ${item.name} --to global for every project)`;
   }
@@ -1087,6 +1233,52 @@ export function chatModule(options: ChatOptions): EngineModule {
         },
       }),
       defineEntry({
+        name: "chat_edit",
+        command: ["chat", "edit"],
+        summary: "Go back to one of your messages in a chat and send it again, changed or as it was",
+        description:
+          "Everything after the message is folded (still there to read) and the files later turns changed are put back, as `omg chat undo` does: a file edited since is a conflict, and nothing goes until you choose --conflicts keep or overwrite. The agent carries on from just before the message in its own session (Pi, Claude Code and Codex can), else in a new one told what was said. Waits for the reply as `omg chat send` does.",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["item", "text"],
+        input: Type.Object({
+          item: Type.String({ pattern: "^[0-9]+$", description: "Your message's number, as `omg chat show` lists it" }),
+          text: Type.Optional(Type.String({ minLength: 1, description: "The message as it should be now; sent again as it was when absent" })),
+          conflicts: Type.Optional(Type.Union([Type.Literal("keep"), Type.Literal("overwrite")], { description: "For files changed since a turn: keep them as they are, or overwrite them" })),
+          chat: chatInput,
+        }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const turn = await chats.edit(chat, input.item, input.text, input.conflicts, (message) => call.progress(message), call.signal);
+          const agent = titleOf(chat.meta.agent);
+          const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
+          if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
+          return { text: said.length ? said.join("\n") : `${agent} said nothing.`, data: { chat: chat.summary(), items: turn.items } };
+        },
+      }),
+      defineEntry({
+        name: "chat_branch",
+        command: ["chat", "branch"],
+        summary: "Start a new chat from a chat's conversation up to the end of one turn",
+        description: "The new chat has the messages through the turn the item is in (the latest turn by default) and its agent carries on from there; this chat and the project's files stay as they are.",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["item"],
+        input: Type.Object({
+          item: Type.Optional(Type.String({ pattern: "^[0-9]+$", description: "Any item of the turn to branch after, as `omg chat show` lists it" })),
+          chat: chatInput,
+        }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const folded = foldedItems(chat.items.values());
+          const item = input.item ?? [...chat.items.values()].findLast((each) => !folded.has(each.id))?.id ?? "1";
+          const branched = chats.branch(chat, item);
+          return { text: `Started chat ${branched.meta.id}: ${branched.meta.title}`, data: { chat: branched.summary() } };
+        },
+      }),
+      defineEntry({
         name: "chat_unqueue",
         command: ["chat", "unqueue"],
         summary: "Take a queued message out before it is sent",
@@ -1225,10 +1417,12 @@ export function chatModule(options: ChatOptions): EngineModule {
           const agent = titleOf(chat.meta.agent);
           const items = [...chat.items.values()].map((item) => (item.kind === "agent" && chat.open.has(item.id) ? { ...item, text: chat.open.get(item.id)! } : item));
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
+          // What a chat went back from is left out of the text; `data.items` has it, `data.folded` says which.
+          const folded = foldedItems(items);
           const usage = chatUsage(items);
           const queued = chat.queue.map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
           const foot = [...queued, ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
-          return { text: [head, ...items.map((item) => describeItem(item, agent)), ...foot].join("\n"), data: { chat: chat.summary(), items, ...(usage ? { usage } : {}) } };
+          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, agent)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], ...(usage ? { usage } : {}) } };
         },
       }),
     );

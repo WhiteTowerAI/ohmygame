@@ -285,6 +285,50 @@ describe("chats", () => {
     expect(removed).toMatchObject({ files: [{ path: "ohmygame.json", change: "removed" }, { path: "src/game.js", change: "added" }] });
   });
 
+  test("going back to a message folds what came after, puts its files back and carries on from there; a branch is a new chat", async () => {
+    const file = path.join(project, "src/a.txt");
+    const hello = (await send("hello")).items[0]!;
+    const one = (await send("write src/a.txt one")).items[0]!;
+    await send("write src/a.txt two");
+    expect(readFileSync(file, "utf8")).toBe("two");
+
+    // Edited since the turn: nothing goes until the person chooses, and the message isn't sent.
+    writeFileSync(file, "mine");
+    expect(await failure(client.run("chat_edit", { item: one.id, text: "recall now" }))).toMatchObject({ code: "conflict", message: expect.stringContaining("src/a.txt") });
+    expect(readFileSync(file, "utf8")).toBe("mine");
+    const edited = (await client.run("chat_edit", { item: one.id, text: "recall now", conflicts: "overwrite" })).data as Turn;
+    // Both turns' files are put back, newest first; the agent forgot them and remembers the first message.
+    expect(existsSync(file)).toBe(false);
+    expect(texts(edited.items)).toEqual(["rewound:", "user:recall now", "agent:I remember: hello | recall now"]);
+    expect(edited.items[0]).toMatchObject({ kind: "rewound", from: one.id, edited: true });
+    const shown = await client.run("chat_show");
+    expect(shown.text.split("\n").slice(1)).toEqual(["You: hello", "Fake agent: You said: hello", `  ↺ Went back to before [${one.id}] and sent the message changed; what came after is folded above`, "You: recall now", "Fake agent: I remember: hello | recall now"]);
+    expect((shown.data as { folded: string[] }).folded).toHaveLength(Number(edited.items[0]!.id) - Number(one.id));
+    // A folded message can't be gone back to again.
+    expect(await failure(client.run("chat_edit", { item: one.id }))).toMatchObject({ code: "not_found" });
+
+    // Sent again as it was, from the first message: a new session.
+    const again = (await client.run("chat_edit", { item: hello.id })).data as Turn;
+    expect(again.items[0]).toMatchObject({ kind: "rewound", from: hello.id, edited: false });
+    expect(texts(again.items).at(-1)).toBe("agent:You said: hello");
+    const recalled = await send("recall");
+    expect(texts(recalled.items).at(-1)).toBe("agent:I remember: hello | recall");
+
+    // A branch after the first turn: a new chat whose agent has that much; this one stays.
+    const branched = (await client.run("chat_branch", { item: again.items[1]!.id })).data as { chat: ChatSummary };
+    expect(branched.chat).toMatchObject({ title: "hello (branch)", status: "off" });
+    expect(texts((await send("recall branch", { chat: branched.chat.id })).items).at(-1)).toBe("agent:I remember: hello | recall branch");
+    expect((await client.run("chat_show", { chat: recalled.chat.id })).text.split("\n").at(-1)).toBe("Fake agent: I remember: hello | recall");
+
+    // A chat with nothing noted about its turns starts a new session told what was said.
+    await engine.close();
+    const record = path.join(project, ".ohmygame/chats", `${branched.chat.id}.jsonl`);
+    writeFileSync(record, readFileSync(record, "utf8").split("\n").filter((line) => !line.startsWith('{"turn"')).join("\n"));
+    await start();
+    const told = (await client.run("chat_edit", { item: "3", text: "recall told", chat: branched.chat.id })).data as Turn;
+    expect(texts(told.items).at(-1)).toBe("agent:I remember: recall told (told what was said)");
+  });
+
   test("chats outlive the engine; the record skips a line cut short", async () => {
     const turn = await send("remember me");
     await engine.close();

@@ -151,6 +151,7 @@ export const CODEX_INSTALL: AgentInstall = { command: "npm install -g @openai/co
 export function codexDriver(options: CodexOptions = {}): AgentDriver {
   return {
     title: "Codex",
+    forks: "through",
     install: CODEX_INSTALL,
     installed: () => Boolean(options.command) || isFound(codexPath()),
     version() {
@@ -274,7 +275,13 @@ class CodexSession {
     await this.#handshake();
     const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: INSTRUCTIONS, ...(start.model ? { model: relayModel(start.model) } : {}) };
     let thread: Message | undefined;
-    if (start.resume) thread = await this.#request("thread/resume", { threadId: start.resume, ...settings, excludeTurns: true }).catch(() => undefined);
+    // Going back: a new thread with the old one's turns through the one named. Failing that, nothing is started: a
+    // thread without them would carry on as if the conversation hadn't happened.
+    if (start.fork) {
+      thread = await this.#request("thread/fork", { threadId: start.fork.session, ...(start.fork.through ? { lastTurnId: start.fork.through } : {}), ...settings, excludeTurns: true }).catch((cause: Error) => {
+        throw new Error(`Codex couldn't go back in its conversation: ${cause.message}`);
+      });
+    } else if (start.resume) thread = await this.#request("thread/resume", { threadId: start.resume, ...settings, excludeTurns: true }).catch(() => undefined);
     // A thread Codex no longer has starts over; the chat's record keeps what was said.
     if (!thread) {
       thread = await this.#request("thread/start", settings);
@@ -306,6 +313,7 @@ class CodexSession {
         // A model given for a turn stays the thread's from then on.
         const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: relayModel(message.model) } : {}) });
         this.#turn = started.turn?.id;
+        if (this.#turn) this.#sink.mark?.(this.#turn);
         if (this.#stopWanted) this.stop();
       } catch (cause) {
         this.#sink.ended({ error: `Codex couldn't take the message: ${cause instanceof Error ? cause.message : String(cause)}` });

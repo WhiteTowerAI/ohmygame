@@ -8,6 +8,8 @@
 //   slow   streams a line every 20 ms until turn/interrupt
 //   die    quits with an error
 //   which model  says the thread's model (thread/start's, then a turn's)
+//   recall  says the messages its thread has (first lines), kept in <FAKE_CODEX_ARGS>.history.json: thread/fork makes
+//           a thread with the old one's turns through lastTurnId
 // A thread started with the image instructions (Codex Image) draws one picture instead: "refuse" makes none,
 // "slow" waits to be stopped ("slow1500" 1.5 s); its revised prompt says the prompt and the pictures that came. A
 // prompt naming a size ("1536×1024") gets a picture that size, blue with a one-pixel red border; others a 1×1.
@@ -28,6 +30,11 @@ if (args.includes("--version")) {
   process.exit(0);
 }
 if (process.env.FAKE_CODEX_ARGS) writeFileSync(process.env.FAKE_CODEX_ARGS, JSON.stringify(args));
+// Each thread's messages, by the turn each started.
+const historyFile = process.env.FAKE_CODEX_ARGS ? `${process.env.FAKE_CODEX_ARGS}.history.json` : undefined;
+type History = Record<string, { text: string; turn: string }[]>;
+const histories = (): History => (historyFile && existsSync(historyFile) ? JSON.parse(readFileSync(historyFile, "utf8")) : {});
+const keep = (history: History) => historyFile && writeFileSync(historyFile, JSON.stringify(history));
 // And next to them, the key of a model provider the arguments add.
 if (process.env.FAKE_CODEX_ARGS) writeFileSync(`${process.env.FAKE_CODEX_ARGS}.env`, JSON.stringify(process.env.OMG_GATEWAY_KEY ? { OMG_GATEWAY_KEY: process.env.OMG_GATEWAY_KEY } : {}));
 const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
@@ -162,6 +169,10 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     say(threadId, turnId, `Model: ${model}`);
     return done();
   }
+  if (text.includes("recall")) {
+    say(threadId, turnId, `I remember: ${(histories()[threadId] ?? []).map((each) => each.text.split("\n")[0]).join(" | ")}`);
+    return done();
+  }
   say(threadId, turnId, `You said: ${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`);
   done();
 }
@@ -210,6 +221,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       threads.add(params.threadId);
       totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
       return reply({ thread: { id: params.threadId } });
+    case "thread/fork": {
+      const id = randomUUID();
+      const all = histories();
+      const from = all[params.threadId] ?? [];
+      all[id] = params.lastTurnId ? from.slice(0, from.findIndex((each) => each.turn === params.lastTurnId) + 1) : from;
+      keep(all);
+      cwd = params.cwd ?? cwd;
+      threads.add(id);
+      totals.set(id, { input: 0, cached: 0, output: 0 });
+      return reply({ thread: { id } });
+    }
     case "turn/start": {
       const turnId = randomUUID();
       reply({ turn: { id: turnId, status: "inProgress", items: [] } });
@@ -219,6 +241,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const text = input.filter((part) => part.type === "text").map((part) => part.text).join("\n");
       const pictures = input.filter((part) => part.type === "localImage").map((part) => (existsSync(part.path) ? path.basename(part.path) : `missing ${part.path}`));
       const skills = input.filter((part) => part.type === "skill").map((part) => `${part.name} at ${part.path}`);
+      const all = histories();
+      (all[params.threadId] ??= []).push({ text, turn: turnId });
+      keep(all);
       void turn(params.threadId, turnId, skills.length ? `${text} (skills: ${skills.join(", ")})` : text, pictures);
       return;
     }

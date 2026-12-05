@@ -314,6 +314,20 @@ describe.each(AGENTS)("$title", (agent) => {
     if (agent.name === "claude") expect(JSON.parse(readFileSync(argsFile, "utf8"))).toEqual(expect.arrayContaining(["--resume", session]));
   });
 
+  test("going back to a message carries on in a fork of its session; a branch does too, and the chat stays", async () => {
+    const hello = await send("hello");
+    const second = (await send("second")).items[0]!;
+    const session = sessionOf(hello.chat.id);
+    const edited = (await client.run("chat_edit", { item: second.id, text: "recall now" })).data as Turn;
+    expect(texts(edited.items)).toEqual(["rewound:", "user:recall now", "agent:I remember: hello | recall now"]);
+    expect(sessionOf(hello.chat.id)).not.toBe(session);
+    if (agent.name === "claude") expect(JSON.parse(readFileSync(argsFile, "utf8"))).toEqual(expect.arrayContaining(["--resume", session, "--fork-session", "--resume-session-at"]));
+    // After the last turn, the branch has all of it; the chat carries on with its own.
+    const branched = (await client.run("chat_branch", {})).data as { chat: ChatSummary };
+    expect(texts(((await client.run("chat_send", { text: "recall branch", chat: branched.chat.id })).data as Turn).items).at(-1)).toBe("agent:I remember: hello | recall now | recall branch");
+    expect(texts(((await client.run("chat_send", { text: "recall chat", chat: hello.chat.id })).data as Turn).items).at(-1)).toBe("agent:I remember: hello | recall now | recall chat");
+  });
+
   test.runIf(agent.name === "codex")("a thread Codex no longer has starts over", async () => {
     const first = await send("hello");
     await engine.close();
@@ -567,6 +581,26 @@ describe("Pi", () => {
     expect(texts((await send("are you back?")).items).at(-1)).toBe("agent:You said: are you back?");
     expect(model.requests[before]!.messages.filter((message) => message.role === "user").map((message) => (typeof message.content === "string" ? message.content : message.content[0].text))).toEqual(["hello", "edit the notes", "hello", "are you back?"]);
     expect(sessionOf(first.chat.id)).toBe(session);
+  });
+
+  test("going back to a message forks Pi's session before it; a branch clones or forks it", async () => {
+    const users = () => model.requests.at(-1)!.messages.filter((message) => message.role === "user").map((message) => (typeof message.content === "string" ? message.content : message.content[0].text));
+    const hello = await send("hello");
+    const second = (await send("second")).items[0]!;
+    const session = sessionOf(hello.chat.id);
+    const edited = (await client.run("chat_edit", { item: second.id, text: "changed" })).data as Turn;
+    expect(texts(edited.items)).toEqual(["rewound:", "user:changed", "agent:You said: changed"]);
+    expect(users()).toEqual(["hello", "changed"]);
+    expect(sessionOf(hello.chat.id)).not.toBe(session);
+    // After the first turn: a fork before the next message; after the last: a clone.
+    const first = (await client.run("chat_branch", { item: "2" })).data as { chat: ChatSummary };
+    await client.run("chat_send", { text: "from the first", chat: first.chat.id });
+    expect(users()).toEqual(["hello", "from the first"]);
+    const last = (await client.run("chat_branch", { chat: hello.chat.id })).data as { chat: ChatSummary };
+    await client.run("chat_send", { text: "from the last", chat: last.chat.id });
+    expect(users()).toEqual(["hello", "changed", "from the last"]);
+    await client.run("chat_send", { text: "and on", chat: hello.chat.id });
+    expect(users()).toEqual(["hello", "changed", "and on"]);
   });
 
   test("a message sent now goes into the turn running, which carries on", async () => {

@@ -8,18 +8,22 @@
 //   write <file> <text>  writes the file in the project (once per message; \\n and \\0 in the text are a newline and a NUL); delete <file> removes it
 //   count  reports what the turn spent: 12,000 tokens in (10,000 from cache) and 340 out
 //   (Save as a Skill)  writes .agents/skills/level-tips/SKILL.md and says so
+//   recall  says the messages its session has (their first lines), and whether it was told what was said before
 // Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large; its `/` commands: /wave and /compact
 // (said back like any message). Asked for a project's name, it gives
-// what follows "call it" in the request, or none.
+// what follows "call it" in the request, or none. Its sessions go back "through" a turn, as Claude Code's do.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AgentDriver } from "./driver.ts";
 
 let sessions = 0;
+/** Each session's messages, with the mark of the turn each started. */
+const histories = new Map<string, { mark: string; text: string }[]>();
 
 export const fakeDriver: AgentDriver = {
   title: "Fake agent",
+  forks: "through",
   models: async () => [
     { id: "fake-small", title: "Fake Small", description: "Quick", default: true },
     { id: "fake-large", title: "Fake Large", description: "Careful" },
@@ -34,8 +38,14 @@ export const fakeDriver: AgentDriver = {
   },
   start(options, sink) {
     let model = options.model ?? "fake-small";
-    const session = options.resume ?? `fake-${++sessions}`;
-    let resumed = Boolean(options.resume);
+    const session = (!options.fork && options.resume) || `fake-${++sessions}`;
+    if (options.fork) {
+      const from = histories.get(options.fork.session) ?? [];
+      const through = options.fork.through ? from.findIndex((each) => each.mark === options.fork!.through) : from.length - 1;
+      histories.set(session, from.slice(0, through + 1));
+    }
+    const history = histories.get(session) ?? histories.set(session, []).get(session)!;
+    let resumed = Boolean(options.resume) && !options.fork;
     let turn = 0;
     let stopped = false;
     let closed = false;
@@ -45,6 +55,9 @@ export const fakeDriver: AgentDriver = {
     async function run(text: string, images: string[]): Promise<void> {
       const id = `t${++turn}`;
       stopped = false;
+      const mark = `${session}#${history.length + 1}`;
+      history.push({ mark, text });
+      sink.mark?.(mark);
       if (resumed) {
         sink.text(`${id}-resumed`, `Resumed ${session}.`);
         resumed = false;
@@ -84,6 +97,10 @@ export const fakeDriver: AgentDriver = {
       }
       const remove = /\bdelete (\S+)/.exec(text);
       if (remove) rmSync(path.join(options.cwd, remove[1]!), { force: true });
+      if (text.includes("recall")) {
+        sink.text(id, `I remember: ${history.map((each) => each.text.split("\n")[0]).join(" | ")}${text.includes("This chat went back") ? " (told what was said)" : ""}`);
+        return sink.ended({});
+      }
       if (text.includes("which model")) {
         sink.text(id, `Model: ${model}`);
         return sink.ended({});
