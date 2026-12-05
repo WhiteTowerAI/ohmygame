@@ -269,9 +269,39 @@ try {
   step("Canvas: dragging a node moves it in the board file");
 
   omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "text", position: { x: after.x - 320, y: after.y }, data: { text: "Slimes bounce twice" } }] })], second);
-  const note = page.locator(".react-flow__node").filter({ hasText: "Slimes bounce twice" });
+  // A text node's words are in its textarea, which text matching doesn't see.
+  const note = page.locator(".react-flow__node-text");
   await note.waitFor();
+  if ((await note.locator("textarea").inputValue()) !== "Slimes bounce twice") throw new Error("The note's text isn't shown");
   step("Canvas: a node an agent adds with omg canvas edit shows up live");
+
+  // Written in place once selected; leaving saves it, and Undo takes it back.
+  const noteText = () => boardOf().board!.nodes.find((node) => node.data.text !== undefined)!.data.text;
+  await note.locator(".canvas-node-label").click();
+  await note.locator("textarea:not([readonly])").fill("Slimes bounce three times");
+  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  for (let tries = 0; tries < 50 && noteText() !== "Slimes bounce three times"; tries++) await page.waitForTimeout(100);
+  if (noteText() !== "Slimes bounce three times") throw new Error("The note's new text wasn't saved");
+  await page.keyboard.press("ControlOrMeta+z");
+  for (let tries = 0; tries < 50 && noteText() !== "Slimes bounce twice"; tries++) await page.waitForTimeout(100);
+  if (noteText() !== "Slimes bounce twice") throw new Error("Undo didn't bring the note's text back");
+  for (let tries = 0; tries < 50 && (await note.locator("textarea").inputValue()) !== "Slimes bounce twice"; tries++) await page.waitForTimeout(100);
+  if ((await note.locator("textarea").inputValue()) !== "Slimes bounce twice") throw new Error("The note still shows the undone text");
+  step("Canvas: a text node is written in place, saved on leaving it, and Undo takes it back");
+
+  omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "document", title: "Design", markdown: "# Slime Hop\n\n- Jump on slimes\n- **Three** lives", position: { x: after.x + 320, y: after.y - 60 } }] })], second);
+  const design = page.locator(".react-flow__node-document");
+  await design.locator("h3:has-text('Slime Hop')").waitFor();
+  await design.locator("strong:has-text('Three')").waitFor();
+  await page.click(".canvas-toolbar button[aria-label=Zoom]");
+  await page.click("[role=menuitem]:has-text('Fit')");
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(out, "canvas-document-light.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-document-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  step("Canvas: a document node shows its Markdown");
 
   const from = (await note.locator(".react-flow__handle.source").boundingBox())!;
   const to = (await image.locator(".react-flow__handle.target").boundingBox())!;
@@ -287,16 +317,16 @@ try {
   await page.screenshot({ path: path.join(out, "canvas.png") });
   step("Canvas: connecting the note to the image saves the line");
 
-  await note.click();
+  await note.locator(".canvas-node-label").click();
   await page.keyboard.press("Backspace");
   await note.waitFor({ state: "detached" });
-  for (let tries = 0; tries < 50 && boardOf().board!.nodes.length !== 1; tries++) await page.waitForTimeout(100);
+  for (let tries = 0; tries < 50 && boardOf().board!.nodes.length !== 2; tries++) await page.waitForTimeout(100);
   const left = boardOf().board!;
-  if (left.nodes.length !== 1 || reads()) throw new Error(`After removing, the board has ${left.nodes.length} nodes and the image still reads the note`);
+  if (left.nodes.length !== 2 || reads()) throw new Error(`After removing, the board has ${left.nodes.length} nodes and the image still reads the note`);
   await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
   await note.waitFor();
   for (let tries = 0; tries < 50 && !reads(); tries++) await page.waitForTimeout(100);
-  if (boardOf().board!.nodes.length !== 2 || !reads()) throw new Error("Undo didn't bring the note and its line back");
+  if (boardOf().board!.nodes.length !== 3 || !reads()) throw new Error("Undo didn't bring the note and its line back");
   step("Canvas: removing a node removes it and its line from the file; Undo puts both back");
 
   // Run selected: a second image reads the first; picked together, the first runs, then the second with its picture.

@@ -41,10 +41,13 @@ async function readJson(file: string): Promise<unknown> {
   }
 }
 
+/** More of a document than a board shows. */
+const MAX_DOCUMENT = 200_000;
+
 /** Reads a project's canvas as OhMyGame wrote it; what can't be read goes into `issues`. */
 export async function readCanvas(root: string, boardId?: string): Promise<CanvasBoardData> {
   const issues: string[] = [];
-  const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, issues };
+  const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, documents: {}, issues };
   const index = await readJson(path.join(root, "canvas/index.json"));
   if (index === undefined) {
     if (boardId) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
@@ -103,6 +106,15 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
         if (isObject(asset) && typeof asset.path === "string") data.assets[id] = { path: asset.path, name: typeof asset.name === "string" ? asset.name : path.basename(asset.path) };
       }
     }
+  }
+
+  // The documents the board's document nodes show, with their Markdown (canvas/documents/<id>.md).
+  const titles = new Map((Array.isArray(index.documents) ? index.documents : []).filter((document): document is Json => isObject(document) && typeof document.id === "string").map((document) => [document.id as string, typeof document.title === "string" ? document.title : ""]));
+  for (const node of data.board.nodes) {
+    const id = node.type === "document" ? node.data.documentId : undefined;
+    if (typeof id !== "string" || id in data.documents || !/^[\w-]+$/.test(id)) continue;
+    const markdown = await readFile(path.join(root, "canvas/documents", `${id}.md`), "utf8").catch(() => undefined);
+    data.documents[id] = { title: titles.get(id) || id, ...(markdown === undefined ? {} : { markdown: markdown.length > MAX_DOCUMENT ? `${markdown.slice(0, MAX_DOCUMENT)}\n\n…` : markdown }) };
   }
 
   // Each node's latest generation on this board, and its versions: what the successful ones made (the old app's

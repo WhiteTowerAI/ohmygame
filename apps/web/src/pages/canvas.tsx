@@ -28,10 +28,11 @@ import { fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, FileText, Film, type IconComponent, Image, Layers3, Maximize, Minus, Music2, Play, Plus, Type, Undo2 } from "../icons.ts";
 import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
+import { Markdown } from "../markdown.tsx";
 import { ModelView, viewable } from "./model-view.tsx";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
-type Shown = Node<{ node: CanvasNode; file?: string; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string] }>;
+type Shown = Node<{ node: CanvasNode; file?: string; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string] }>;
 
 /** The board's actions, for nodes to reach without passing them through React Flow's data. */
 const Actions = createContext<{
@@ -85,7 +86,7 @@ const GEN_MEDIA: Record<string, string> = { image: "image", video: "video", audi
 
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
 const WIDTH = 240;
-const kind = (type: string) => (MEDIA.has(type) ? "media" : type === "text" || type === "group" ? type : "other");
+const kind = (type: string) => (MEDIA.has(type) ? "media" : type === "text" || type === "group" || type === "document" ? type : "other");
 
 /** The board as React Flow draws it; what the person is dragging keeps the place they are giving it. */
 function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
@@ -99,10 +100,10 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
       type: kind(node.type),
       position: old?.dragging ? old.position : node.position,
       ...(node.parentId ? { parentId: node.parentId } : {}),
-      ...(node.type === "text" || node.type === "group" ? { style: { width: node.width ?? (node.type === "group" ? 480 : WIDTH), height: node.height ?? (node.type === "group" ? 320 : 120) } } : {}),
+      ...(node.type === "text" || node.type === "group" || node.type === "document" ? { style: { width: node.width ?? (node.type === "group" ? 480 : node.type === "document" ? 320 : WIDTH), height: node.height ?? (node.type === "group" ? 320 : node.type === "document" ? 360 : 120) } } : {}),
       selected: old?.selected ?? false,
       dragging: old?.dragging ?? false,
-      data: { node, ...(asset ? { file: fileUrl(root, asset.path) } : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}) },
+      data: { node, ...(asset ? { file: fileUrl(root, asset.path) } : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}) },
     };
   });
 }
@@ -613,9 +614,21 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
   );
 }
 
-/** A note on the board. Agents write them; here they are read. */
+/** A note on the board, as OhMyGame's: a selected one is written in place; leaving it saves (and Undo takes it back). */
 const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<Shown>) {
-  const text = typeof node.data.text === "string" && node.data.text ? node.data.text : typeof node.data.instruction === "string" ? node.data.instruction : "";
+  const { change, readOnly } = useContext(Actions);
+  const saved = typeof node.data.text === "string" ? node.data.text : "";
+  // An agent's instruction for a text not written yet.
+  const hint = typeof node.data.instruction === "string" && node.data.instruction ? node.data.instruction : t("canvas.emptyText");
+  const [draft, setDraft] = useState(saved);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  // What the board says, whenever it is read again (Undo, an agent's edit), unless the person is writing.
+  useEffect(() => {
+    if (document.activeElement !== editor.current) setDraft(saved);
+  }, [node, saved]);
+  const save = () => {
+    if (draft !== saved) void change([{ op: "update", id: node.id, data: { text: draft } }], [{ op: "update", id: node.id, data: { text: saved } }]);
+  };
   return (
     <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
       <div className="canvas-text-output">
@@ -623,7 +636,45 @@ const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<
           <Type size={14} aria-hidden="true" />
           <span>{node.title || t("canvas.kind.text")}</span>
         </header>
-        <div className={`canvas-text-body${text ? "" : " is-placeholder"}`}>{text || t("canvas.emptyText")}</div>
+        {readOnly ? (
+          <div className={`canvas-text-body${saved ? "" : " is-placeholder"}`}>{saved || hint}</div>
+        ) : (
+          <textarea
+            ref={editor}
+            className={`canvas-text-editor${selected ? " nodrag nowheel" : ""}`}
+            aria-label={t("canvas.textLabel", { title: node.title || t("canvas.kind.text") })}
+            value={draft}
+            readOnly={!selected}
+            placeholder={hint}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={save}
+          />
+        )}
+      </div>
+      {handles}
+    </div>
+  );
+});
+
+/** A document: its Markdown to read, scrolled once it is selected. Writing it is the agent's (`omg canvas edit`). */
+const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
+  const title = node.title || document?.title || t("canvas.kind.document");
+  return (
+    <div className={`canvas-node canvas-text-node canvas-document-node${selected ? " is-selected" : ""}`}>
+      <div className="canvas-text-output">
+        <header className="canvas-media-node-label canvas-node-label is-document">
+          <FileText size={14} aria-hidden="true" />
+          <span title={title}>{title}</span>
+        </header>
+        <div className={`canvas-document-body${selected ? " nowheel" : ""}`}>
+          {document?.markdown === undefined ? (
+            <p className="is-placeholder">{t("canvas.documentMissing")}</p>
+          ) : document.markdown.trim() ? (
+            <Markdown text={document.markdown} />
+          ) : (
+            <p className="is-placeholder">{t("canvas.emptyDocument")}</p>
+          )}
+        </div>
       </div>
       {handles}
     </div>
@@ -638,7 +689,7 @@ const GroupNode = memo(function GroupNode({ data: { node }, selected }: NodeProp
   );
 });
 
-/** Documents, tables, files, plugin nodes: shown, not edited here yet. */
+/** Tables, files, plugin nodes: shown, not edited here yet. */
 const OtherNode = memo(function OtherNode({ data: { node }, selected }: NodeProps<Shown>) {
   const title = node.title || (typeof node.data.path === "string" ? node.data.path : t("canvas.untitled"));
   return (
@@ -654,4 +705,4 @@ const OtherNode = memo(function OtherNode({ data: { node }, selected }: NodeProp
   );
 });
 
-const NODE_TYPES = { media: MediaNode, text: TextNode, group: GroupNode, other: OtherNode };
+const NODE_TYPES = { media: MediaNode, text: TextNode, document: DocumentNode, group: GroupNode, other: OtherNode };

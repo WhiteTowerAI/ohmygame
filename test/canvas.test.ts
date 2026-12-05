@@ -95,9 +95,17 @@ test("reads a board whole: nodes, lines, the files they made, their latest runs 
   expect(second.data.board).toEqual({ id: "second", name: "Levels", nodes: [], edges: [] });
 });
 
+test("a board's document nodes come with their documents' Markdown", async () => {
+  write("canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [{ id: "design", title: "Design" }, { id: "gone", title: "Gone" }] });
+  write("canvas/documents/design.md", "# Meteor Run\n\nDodge the rocks.");
+  const doc = (id: string, documentId: string) => ({ id, type: "document", position: { x: 0, y: 0 }, data: { documentId } });
+  write(`canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [doc("d1", "design"), doc("d2", "gone"), doc("d3", "../escape")], edges: [] });
+  expect((await board()).data.documents).toEqual({ design: { title: "Design", markdown: "# Meteor Run\n\nDodge the rocks." }, gone: { title: "Gone" } });
+});
+
 test("no canvas yet, an unknown board, and files it can't read", async () => {
   const empty = await board();
-  expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, issues: [] });
+  expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, documents: {}, issues: [] });
   expect(empty.text).toContain("This project has no canvas yet.");
 
   seed();

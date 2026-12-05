@@ -993,3 +993,36 @@ button.project-name > svg {
   border-radius: var(--radius-md);
   background: var(--color-surface);
 }
+
+/* A text node written in place, in the note's own type. */
+.canvas-text-output > textarea.canvas-text-editor {
+  flex: 1;
+  min-height: 0;
+  margin: 0 10px 10px;
+  padding: 2px 2px 0;
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+.canvas-text-output > textarea.canvas-text-editor[readonly] {
+  cursor: default;
+}
+
+/* A document node: its Markdown to read, scrolling once selected. */
+.canvas-document-body {
+  flex: 1;
+  min-height: 0;
+  margin: 0 10px 10px;
+  padding: 2px 2px 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+}
+
+.canvas-document-node.is-selected .canvas-document-body {
+  overflow-y: auto;
+}
+
+.canvas-document-body .is-placeholder {
+  margin: 0;
+  color: var(--color-text-tertiary);
+}
