@@ -614,3 +614,8 @@ M28 定的（研究见 [plugin-ecosystem](research/plugin-ecosystem.zh-CN.md)，
 M29 任务 2 定的（[研究](research/subscription.zh-CN.md)）。云端已经有中转（New API，`api.ohmygame.ai`），`POST /api/credential` 用账号令牌换出这个账号的 key。Next 不把这个 key 交给任何 Agent：引擎在自己的本机端口上开 `/gateway/v1/*`，认引擎发的本机 key，转发时换上中转的 key。Pi、Claude Code、Codex 都指向网关（Pi 的 `models.json`、`ANTHROPIC_BASE_URL`、Codex 的 `-c model_providers`），只在用额度时给，不改人自己的配置。引擎端口每次启动不同，所以终端里的 Agent 用 `omg` 的启动器，不写进它们的配置文件。
 
 M29 做完时补的：网关认的就是引擎的令牌，没另发 `omg-gw-` key（令牌已经只在本机、每次启动换，多一个 key 只多一处要管）。启动器叫 `omg claude` 和 `omg codex`（Pi 在对话里已经用上，不要启动器）。Claude Code 走网关时所有档位的默认模型都设成选的那个：它会自己挑 Opus、Sonnet、Haiku 去做子任务，中转未必有。额度用完的 403 由网关改写成一句「去 account.ohmygame.ai 充值」，三个 Agent 都原样说出来，不用各自认错误码。
+
+## 2026-12-06 对话和代码：从某轮接着，删除能撤销，Git 只读，MCP 的值只走环境变量
+
+M30 定的（[研究](research/chat-code.zh-CN.md)）。改已发的消息、从某条重来、分支，都让 Agent 在自己的会话里从那一轮接着（每轮记下它自己的位置：Pi 的 entry、Claude Code 的消息 uuid、Codex 的 turn id）；记不到的开新会话，把之前的对话交给它。之后的轮次不删，收成「之前的版本」；文件用每轮的撤销从新到旧撤回。代码面板的删除进项目的 `.ohmygame/trash/`，7 天内能恢复（导出不带）。Git 只读：不暂存、不提交，git 不加可选的锁、不带人的 `GIT_*`；项目在别的仓库里面不算仓库。MCP 连接存在引擎目录，值在机密里，只在这次进程里经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`、`env_http_headers`，Pi 引擎自己的 `pi/mcp.json`），不改人自己的配置；Codex 的 MCP 工具不经它再问（它的问法 Next 还接不住，服务器是人自己加的），Claude Code 和 Pi 照旧在对话里问。
+
