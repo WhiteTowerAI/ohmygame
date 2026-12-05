@@ -21,10 +21,8 @@ export interface Manifest {
   displayName?: string;
   version: string;
   description: string;
-  /** Name → one sentence on what it is and where to get it. */
-  secrets: Record<string, string>;
-  /** The hosts `host.fetch` may reach. */
-  network: string[];
+  /** Name → what it is and where to get it, and the only hosts `host.fetch` puts it into requests for. */
+  secrets: Record<string, Secret>;
   /** The entries module, relative to the plugin's folder. */
   entries?: string;
   /** Its pages: self-contained HTML files, each shown in one place of the web UI. */
@@ -41,6 +39,13 @@ export interface Manifest {
   categories?: string[];
   /** Its icon, an .svg, .png or .webp file in its folder: the plugins page, its panel's tab and the + menu show it. */
   icon?: string;
+}
+
+export interface Secret {
+  /** One sentence on what it is and where to get it. */
+  about: string;
+  /** Host names, or `*.` and a domain for all its subdomains. */
+  hosts: string[];
 }
 
 /** Where a page goes: a whole page from the sidebar, a section of Settings, a panel of the project page, a card on Home. */
@@ -117,13 +122,19 @@ export async function readManifest(folder: string): Promise<Manifest> {
   };
   const name = text("name");
   if (!PLUGIN_NAME.test(name) || name.length > 40) throw bad(`Plugin name "${name}" must be lowercase letters and digits, words joined by "-"`);
-  const secrets = (raw.secrets ?? {}) as Record<string, unknown>;
-  if (typeof secrets !== "object" || Array.isArray(secrets)) throw bad(`${MANIFEST} "secrets" must map names to descriptions`);
-  for (const [key, value] of Object.entries(secrets))
-    if (!SECRET_NAME.test(key) || typeof value !== "string") throw bad(`Secret "${key}" needs a camelCase name and a description`);
-  const network = raw.network ?? [];
-  if (!Array.isArray(network) || !network.every((host) => typeof host === "string" && HOST.test(host)))
-    throw bad(`${MANIFEST} "network" must list host names, such as "api.example.com" or "*.example.com"`);
+  const rawSecrets = (raw.secrets ?? {}) as Record<string, unknown>;
+  if (typeof rawSecrets !== "object" || Array.isArray(rawSecrets)) throw bad(`${MANIFEST} "secrets" must map names to { "about", "hosts" }`);
+  const hostList = (value: unknown) => Array.isArray(value) && value.length > 0 && value.every((host) => typeof host === "string" && HOST.test(host));
+  const secrets: Record<string, Secret> = {};
+  for (const [key, value] of Object.entries(rawSecrets)) {
+    let secret = value as Partial<Secret>;
+    // Compatibility (M28 task 2): a secret used to be its description, and "network" listed the hosts every key went
+    // to. Read as each key going to all of them. Goes before Next's first release.
+    if (typeof value === "string") secret = { about: value, hosts: raw.network as string[] };
+    if (!SECRET_NAME.test(key) || !secret || typeof secret.about !== "string" || !secret.about.trim() || !hostList(secret.hosts))
+      throw bad(`Secret "${key}" needs a camelCase name, "about" (what it is and where to get it) and "hosts" (where it may be sent, such as "api.example.com" or "*.example.com")`);
+    secrets[key] = { about: secret.about.trim(), hosts: secret.hosts! };
+  }
   let entries: string | undefined;
   if (raw.entries !== undefined) {
     if (typeof raw.entries !== "string" || !/\.m?js$/.test(raw.entries)) throw bad(`${MANIFEST} "entries" must be the path of a .mjs or .js module`);
@@ -179,7 +190,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const known = categories.filter((category) => CATEGORIES.includes(category));
   if (raw.displayName !== undefined && (typeof raw.displayName !== "string" || !raw.displayName.trim() || raw.displayName.length > 60)) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters`);
   const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : undefined;
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */
@@ -211,8 +222,8 @@ export function checkEntry(value: unknown): EntrySpec | string {
   };
 }
 
-/** True when `host` is one the manifest lists. */
-export function allowedHost(network: string[], host: string): boolean {
+/** True when `host` is one of `hosts` (a secret's). */
+export function allowedHost(hosts: string[], host: string): boolean {
   const name = host.toLowerCase();
-  return network.some((allowed) => (allowed.startsWith("*.") ? name.endsWith(allowed.slice(1)) : name === allowed));
+  return hosts.some((allowed) => (allowed.startsWith("*.") ? name.endsWith(allowed.slice(1)) : name === allowed));
 }

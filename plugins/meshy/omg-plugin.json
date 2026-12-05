@@ -1,10 +1,11 @@
 {
   "name": "meshy",
   "displayName": "Meshy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Meshy 3D models from a prompt or pictures, on your Meshy account",
   "icon": "assets/icon.svg",
-  "secrets": { "apiKey": "Meshy API key, from meshy.ai/settings/api" },
-  "network": ["api.meshy.ai", "assets.meshy.ai", "*.meshy.ai"],
+  "secrets": {
+    "apiKey": { "about": "Meshy API key, from meshy.ai/settings/api", "hosts": ["api.meshy.ai"] }
+  },
   "entries": "./entries.mjs"
 }

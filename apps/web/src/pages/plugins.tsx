@@ -41,6 +41,8 @@ interface Installed {
   templates?: { name: string; title: string }[];
   keys: Record<string, boolean>;
   keyNotes: Record<string, string>;
+  /** Where each key is sent, and nowhere else. */
+  keyHosts: Record<string, string[]>;
   problems: string[];
   /** A newer version that comes with this Next. */
   update?: string;
@@ -51,8 +53,9 @@ interface Update {
   name: string;
   from: string;
   to: string;
-  network: { added: string[]; removed: string[] };
   secrets: string[];
+  /** Keys it had, sent to more hosts: key → the new ones. */
+  keyHosts: Record<string, string[]>;
   programs: string[];
 }
 
@@ -64,8 +67,8 @@ interface Available {
   version: string;
   description: string;
   categories?: string[];
-  network: string[];
   keyNotes: Record<string, string>;
+  keyHosts: Record<string, string[]>;
   programs: { name: string; about: string; found: boolean }[];
   templates?: { name: string; title: string }[];
   ui?: boolean;
@@ -78,9 +81,9 @@ interface Preview {
   description: string;
   source: string;
   replaces?: string;
-  network: string[];
   programs?: string[];
   keyNotes: Record<string, string>;
+  keyHosts: Record<string, string[]>;
   code: boolean;
   templates?: { name: string; title: string }[];
 }
@@ -415,12 +418,16 @@ function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { 
   );
 }
 
-/** What a plugin asks for, as OhMyGame's PluginCapabilityList: its own code first, then programs and sites. */
-function AsksList({ code, programs, network }: { code: boolean; programs: string[]; network: string[] }) {
+/** What a key is, and the only hosts it is sent to. */
+const keyNote = (plugin: { keyNotes: Record<string, string>; keyHosts?: Record<string, string[]> }, key: string) =>
+  [plugin.keyNotes[key], plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
+
+/** What a plugin asks for, as OhMyGame's PluginCapabilityList: its own code first (which can use the internet), then programs. */
+function AsksList({ code, programs }: { code: boolean; programs: string[] }) {
   const rows = [
     ...(code ? [{ key: "native", icon: <TriangleAlert size={15} />, label: t("plugins.capNative") }] : []),
     ...(programs.length ? [{ key: "processes", icon: <Terminal size={15} />, label: t("plugins.capProcesses"), items: programs }] : []),
-    ...(network.length ? [{ key: "network", icon: <Globe2 size={15} />, label: t("plugins.capNetwork"), items: network }] : []),
+    ...(code ? [{ key: "network", icon: <Globe2 size={15} />, label: t("plugins.capNetwork") }] : []),
   ];
   if (!rows.length) return null;
   return (
@@ -506,8 +513,8 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
       }
       if (changes) {
         const lines = [
-          ...(changes.network.added.length ? [t("plugins.updateReaches", { hosts: changes.network.added.join(", ") })] : []),
           ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
+          ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
           ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
           t("plugins.updateKeeps"),
         ];
@@ -575,14 +582,14 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
             <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} />
-            <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} network={plugin.network ?? []} />
+            <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} />
           </div>
           {keys.length ? (
             <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
               <section className="plugins-section">
                 <h2>{t("plugins.keys")}</h2>
                 {keys.map((key) => (
-                  <KeyField key={key} plugin={plugin.name} name={key} note={plugin.keyNotes[key] ?? ""} set={plugin.keys[key]!} local={local} onChanged={onChanged} />
+                  <KeyField key={key} plugin={plugin.name} name={key} note={keyNote(plugin, key)} set={plugin.keys[key]!} local={local} onChanged={onChanged} />
                 ))}
                 <p className="plugins-note">{t("plugins.keyKept")}</p>
               </section>
@@ -637,15 +644,15 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
         <div className="plugin-layout">
           <div className="plugin-main">
             <AddsList entries={[]} templates={plugin.templates} ui={plugin.ui} />
-            <AsksList code programs={plugin.programs.map((program) => program.name)} network={plugin.network} />
+            <AsksList code programs={plugin.programs.map((program) => program.name)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
                 <h2>{t("plugins.keys")}</h2>
                 <dl className="plugin-props">
-                  {Object.entries(plugin.keyNotes).map(([key, about]) => (
+                  {Object.keys(plugin.keyNotes).map((key) => (
                     <Fragment key={key}>
                       <dt className="plugins-mono">{key}</dt>
-                      <dd>{about}</dd>
+                      <dd>{keyNote(plugin, key)}</dd>
                     </Fragment>
                   ))}
                 </dl>
@@ -774,7 +781,7 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
   };
   const spinner = busy !== undefined ? <Spinner size="md" aria-hidden="true" /> : undefined;
   const typed = source.trim();
-  const keys = Object.entries(preview?.keyNotes ?? {});
+  const keys = Object.keys(preview?.keyNotes ?? {});
   return (
     <Dialog
       open
@@ -804,8 +811,6 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
           <dl className="plugin-props">
             <dt>{t("plugins.source")}</dt>
             <dd>{preview.source === preview.name ? t("plugins.bundled") : preview.source}</dd>
-            <dt>{t("plugins.reaches")}</dt>
-            <dd>{preview.network.length ? preview.network.join(", ") : t("plugins.noHosts")}</dd>
             {preview.programs?.length ? (
               <>
                 <dt>{t("plugins.runs")}</dt>
@@ -813,7 +818,7 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
               </>
             ) : null}
             <dt>{t("plugins.keys")}</dt>
-            <dd>{keys.length ? keys.map(([key, about]) => <div key={key}><span className="plugins-mono">{key}</span> · {about}</div>) : t("plugins.noKeys")}</dd>
+            <dd>{keys.length ? keys.map((key) => <div key={key}><span className="plugins-mono">{key}</span> · {keyNote(preview, key)}</div>) : t("plugins.noKeys")}</dd>
             {preview.templates?.length ? (
               <>
                 <dt>{t("plugins.templates")}</dt>

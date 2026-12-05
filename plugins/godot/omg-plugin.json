@@ -1,7 +1,7 @@
 {
   "name": "godot",
   "displayName": "Godot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Make Godot 4 games: a 2D template, headless runs that report errors, and the web export the preview plays",
   "icon": "assets/icon.svg",
   "categories": ["engine"],
@@ -11,7 +11,6 @@
       "find": ["godot", "godot4", "/Applications/Godot.app/Contents/MacOS/Godot", "~/Applications/Godot.app/Contents/MacOS/Godot", "/usr/bin/godot", "/usr/local/bin/godot", "/snap/bin/godot", "/var/lib/flatpak/exports/bin/org.godotengine.Godot"]
     }
   },
-  "network": ["github.com", "*.githubusercontent.com"],
   "web": { "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" },
   "templates": "./templates",
   "entries": "./entries.mjs"

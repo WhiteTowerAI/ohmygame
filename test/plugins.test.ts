@@ -17,7 +17,7 @@ let engine: RunningEngine | undefined;
 let server: Server;
 let origin: string;
 /** What the fake API saw. */
-let seen: { path: string; key?: string }[];
+let seen: { path: string; host: string; key?: string }[];
 
 const ENTRIES = `
 import fs from "node:fs";
@@ -28,6 +28,11 @@ export default [
     run: async (input, host) => {
       const response = await host.fetch(input.url, { headers: { "xi-api-key": "{{secret:apiKey}}" } });
       return { text: response.status + " " + (await response.text()) };
+    } },
+  { name: "get", summary: "Fetch without a key", risk: "read", input: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+    run: async (input, host) => {
+      const response = await host.fetch(input.url);
+      return response.status + " " + (await response.text());
     } },
   { name: "peek", summary: "Try to read a file outside", risk: "read", input: { type: "object", properties: { file: { type: "string" } }, required: ["file"] },
     run: async (input) => fs.readFileSync(input.file, "utf8") },
@@ -55,7 +60,9 @@ const writePlugin = (folder: string, manifest: Record<string, unknown>, entries 
   writeFileSync(path.join(folder, "entries.mjs"), entries.replaceAll("${ORIGIN}", origin));
 };
 
-const manifest = { name: "demo", version: "0.1.0", description: "A plugin for tests", secrets: { apiKey: "The demo key" }, network: ["127.0.0.1"], entries: "./entries.mjs" };
+const manifest = { name: "demo", version: "0.1.0", description: "A plugin for tests", secrets: { apiKey: { about: "The demo key", hosts: ["127.0.0.1"] } }, entries: "./entries.mjs" };
+/** As plugins wrote it before M28: a secret was its description and "network" listed the hosts every key went to. */
+const oldManifest = { ...manifest, secrets: { apiKey: "The demo key" }, network: ["127.0.0.1"] };
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-plugins-")));
@@ -66,7 +73,7 @@ beforeEach(async () => {
   seen = [];
   server = createServer((request, response) => {
     const key = request.headers["xi-api-key"];
-    seen.push({ path: request.url!, ...(typeof key === "string" ? { key } : {}) });
+    seen.push({ path: request.url!, host: request.headers.host ?? "", ...(typeof key === "string" ? { key } : {}) });
     if (request.url === "/away") return void response.writeHead(302, { location: origin.replace("127.0.0.1", "localhost") + "/data" }).end();
     if (request.url === "/hop") return void response.writeHead(302, { location: "/data" }).end();
     if (request.url?.startsWith("/repos/maker/demo/releases/")) {
@@ -99,25 +106,25 @@ const client = (cwd = game) => new EngineClient({ url: engine!.url, token: engin
 const commands = async () => (await client().catalog()).entries.map((entry) => entry.command.join(" "));
 
 describe("installing", () => {
-  test("add previews what the plugin reaches and keeps, and installs only with yes", async () => {
+  test("add previews the keys the plugin keeps and where each goes, and installs only with yes", async () => {
     await start();
     const preview = await client().run("plugin_add", { source }).catch((cause: unknown) => cause);
     expect(preview).toBeInstanceOf(ConfirmRequired);
     expect((preview as ConfirmRequired).confirm.text).toContain("Install demo 0.1.0");
-    expect((preview as ConfirmRequired).confirm.text).toContain("Reaches: 127.0.0.1");
-    expect((preview as ConfirmRequired).confirm.text).toContain("apiKey (The demo key)");
+    expect((preview as ConfirmRequired).confirm.text).toContain("Keys: apiKey (The demo key; sent only to 127.0.0.1)");
+    expect((preview as ConfirmRequired).confirm.text).toContain("Its code runs on this computer, uses the internet");
     // What the web page's install dialog shows.
-    expect((preview as ConfirmRequired).confirm.data).toMatchObject({ name: "demo", version: "0.1.0", source, network: ["127.0.0.1"], keyNotes: { apiKey: "The demo key" }, code: true });
+    expect((preview as ConfirmRequired).confirm.data).toMatchObject({ name: "demo", version: "0.1.0", source, keyNotes: { apiKey: "The demo key" }, keyHosts: { apiKey: ["127.0.0.1"] }, code: true });
     expect(existsSync(path.join(home, "plugins.json"))).toBe(false);
 
     const added = await client().run("plugin_add", { source }, { yes: true });
-    expect(added.text).toContain("Installed demo 0.1.0: 5 entries");
+    expect(added.text).toContain("Installed demo 0.1.0: 6 entries");
     expect(added.text).toContain("Problem: Entry name Bad Name must be snake_case");
     expect(added.text).toContain("Needs apiKey: omg plugin config demo apiKey <value>");
     expect(await commands()).toEqual(expect.arrayContaining(["demo echo", "demo ask", "demo peek", "demo make"]));
     const state = JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8"));
     expect(state.plugins.demo).toMatchObject({ source, version: "0.1.0", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
-    expect((await client().run("plugin_list", {})).text).toContain("demo 0.1.0  5 entries  needs apiKey");
+    expect((await client().run("plugin_list", {})).text).toContain("demo 0.1.0  6 entries  needs apiKey");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", keys: { apiKey: false }, keyNotes: { apiKey: "The demo key" } }] });
     await expect(client().run("plugin_add", { source })).rejects.toMatchObject({ confirm: { data: { replaces: "0.1.0" } } });
   });
@@ -268,23 +275,25 @@ describe("updating", () => {
   test("a plugin that comes with Next updates to the version this Next has, keeping its keys, and says what changes", async () => {
     const shipped = path.join(home, "shipped");
     process.env.OMG_PLUGINS_DIR = shipped;
-    writePlugin(path.join(shipped, "demo"), manifest);
+    // Installed as plugins wrote their manifest before M28: it still loads, and the update reads its keys' hosts.
+    writePlugin(path.join(shipped, "demo"), oldManifest);
     await start();
     await client().run("plugin_add", { source: "demo" }, { yes: true });
     await client().run("plugin_config", { plugin: "demo", key: "apiKey", value: "sk-test" });
+    expect((await client().run("demo_ask", { url: `${origin}/data` }, { yes: true })).text).toBe("200 key ok");
     // Up to date: nothing to say yes to.
     expect((await client().run("plugin_update", {})).text).toBe("demo 0.1.0 is the newest that comes with this Next.");
 
-    // A newer Next brings demo 0.2.0, which reaches one more host and has one more key.
-    writePlugin(path.join(shipped, "demo"), { ...manifest, version: "0.2.0", network: ["127.0.0.1", "example.test"], secrets: { ...manifest.secrets, region: "Where it runs" } });
+    // A newer Next brings demo 0.2.0, which sends its key to one more host and has one more key.
+    writePlugin(path.join(shipped, "demo"), { ...manifest, version: "0.2.0", secrets: { apiKey: { about: "The demo key", hosts: ["127.0.0.1", "example.test"] }, region: { about: "Where it runs", hosts: ["example.test"] } } });
     expect((await client().run("plugin_list", {})).text).toContain("  0.2.0 comes with this Next: omg plugin update demo");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
     const preview = (await client().run("plugin_update", {}).catch((cause: unknown) => cause)) as ConfirmRequired;
     expect(preview).toBeInstanceOf(ConfirmRequired);
-    expect(preview.confirm.text).toBe("Update demo 0.1.0 → 0.2.0, which comes with Next: A plugin for tests\nNow also reaches: example.test\nNew keys: region (Where it runs)\nIts keys and settings stay.");
-    expect(preview.confirm.data).toEqual({ updates: [{ name: "demo", from: "0.1.0", to: "0.2.0", source: "demo", network: { added: ["example.test"], removed: [] }, secrets: ["region"], programs: [] }] });
+    expect(preview.confirm.text).toBe("Update demo 0.1.0 → 0.2.0, which comes with Next: A plugin for tests\nNew keys: region (Where it runs; sent only to example.test)\napiKey is now also sent to example.test\nIts keys and settings stay.");
+    expect(preview.confirm.data).toEqual({ updates: [{ name: "demo", from: "0.1.0", to: "0.2.0", source: "demo", secrets: ["region"], keyHosts: { apiKey: ["example.test"] }, programs: [] }] });
     const updated = await client().run("plugin_update", { name: "demo" }, { yes: true });
-    expect(updated.text).toContain("Updated demo 0.1.0 → 0.2.0: 5 entries");
+    expect(updated.text).toContain("Updated demo 0.1.0 → 0.2.0: 6 entries");
     expect(updated.text).toContain("Needs region: omg plugin config demo region <value>");
     expect((await client().run("plugin_config", { plugin: "demo" })).text).toContain("apiKey  set");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.2.0" }] });
@@ -361,7 +370,7 @@ describe("running", () => {
     await expect(client().run("demo_peek", { file: path.join(home, "private.txt") })).rejects.toMatchObject({ body: { message: expect.stringContaining("Access to this API has been restricted") } });
   });
 
-  test("keys go only into requests to the plugin's hosts, and the plugin never holds them", async () => {
+  test("a key goes only into requests to its own hosts, and the plugin never holds it; without keys any site is reachable", async () => {
     await expect(client().run("demo_ask", { url: `${origin}/data` }, { yes: true })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config demo apiKey <value>" } });
     const set = await client().run("plugin_config", { plugin: "demo", key: "apiKey", value: "sk-test" });
     expect(set.text).toBe("Set demo apiKey (kept in a file only you can read)");
@@ -370,12 +379,16 @@ describe("running", () => {
 
     expect((await client().run("demo_ask", { url: `${origin}/data` }, { yes: true })).text).toBe("200 key ok");
     expect((await client().run("demo_ask", { url: `${origin}/hop` }, { yes: true })).text).toBe("200 key ok");
-    await expect(client().run("demo_ask", { url: `${origin.replace("127.0.0.1", "localhost")}/data` }, { yes: true })).rejects.toMatchObject({
-      body: { message: expect.stringContaining(`localhost isn't in the plugin's "network" list`) },
+    const elsewhere = origin.replace("127.0.0.1", "localhost");
+    await expect(client().run("demo_ask", { url: `${elsewhere}/data` }, { yes: true })).rejects.toMatchObject({
+      body: { message: expect.stringContaining("apiKey goes only to 127.0.0.1, not localhost") },
     });
-    await expect(client().run("demo_ask", { url: `${origin}/away` }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("redirected to localhost") } });
-    expect(seen.filter((request) => request.key).every((request) => request.key === "sk-test")).toBe(true);
-    expect(seen.some((request) => request.path === "/data" && !request.key)).toBe(false);
+    // Redirected to a host the key isn't for: the request goes on, without it.
+    expect((await client().run("demo_ask", { url: `${origin}/away` }, { yes: true })).text).toBe("200 no key");
+    expect((await client().run("demo_get", { url: `${elsewhere}/data` })).text).toBe("200 no key");
+    await expect(client().run("demo_get", { url: "http://example.com/" })).rejects.toMatchObject({ body: { message: expect.stringContaining("host.fetch only uses https") } });
+    expect(seen.filter((request) => request.key).every((request) => request.key === "sk-test" && request.host.startsWith("127.0.0.1:"))).toBe(true);
+    expect(seen.filter((request) => request.host.startsWith("localhost:")).some((request) => request.key)).toBe(false);
   });
 
   test("host.save and host.write put files in the project and the result lists them; host.data is the plugin's own", async () => {
@@ -426,7 +439,7 @@ describe("the ElevenLabs plugin", () => {
   test("installs from the repository's folder and asks for its key before calling ElevenLabs", async () => {
     await start();
     const added = await client().run("plugin_add", { source: path.resolve("plugins/elevenlabs") }, { yes: true });
-    expect(added.text).toContain("Installed elevenlabs 0.1.0: 5 entries");
+    expect(added.text).toContain("Installed elevenlabs 0.1.1: 5 entries");
     expect(await commands()).toEqual(expect.arrayContaining(["elevenlabs speak", "elevenlabs sound", "elevenlabs music", "elevenlabs transcribe", "elevenlabs voices"]));
     await expect(client().run("elevenlabs_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config elevenlabs apiKey <value>" } });
     await expect(client().run("elevenlabs_speak", { text: "hi" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
@@ -848,24 +861,24 @@ describe("the Blender plugin", () => {
 describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax, Volcengine, OpenRouter", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.0: 4 entries");
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.0: 1 entry");
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.0: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.1: 4 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.1: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.1: 1 entry");
     expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
     await expect(client().run("openai_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openai apiKey <value>" } });
     for (const name of ["meshy", "tripo", "hyper3d"]) {
-      expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} 0.1.0: 1 entry`);
+      expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} 0.1.1: 1 entry`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.0: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.1: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.0: 5 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.1: 5 entries");
     await expect(client().run("volcengine_speak", { text: "Hi" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine speechKey <value>" } });
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.0: 3 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.1: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
     expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "hyper3d 3d", "minimax video", "volcengine image", "volcengine video", "volcengine speak", "volcengine audio", "volcengine voices", "openrouter image", "openrouter video", "openrouter models"]));
   });

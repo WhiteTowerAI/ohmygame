@@ -1,10 +1,11 @@
 {
   "name": "elevenlabs",
   "displayName": "ElevenLabs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ElevenLabs speech, sound effects, music and transcription",
   "icon": "assets/icon.svg",
-  "secrets": { "apiKey": "ElevenLabs API key, from elevenlabs.io/app/settings/api-keys" },
-  "network": ["api.elevenlabs.io"],
+  "secrets": {
+    "apiKey": { "about": "ElevenLabs API key, from elevenlabs.io/app/settings/api-keys", "hosts": ["api.elevenlabs.io"] }
+  },
   "entries": "./entries.mjs"
 }

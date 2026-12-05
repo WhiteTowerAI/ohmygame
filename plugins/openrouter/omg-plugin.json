@@ -1,11 +1,12 @@
 {
   "name": "openrouter",
   "displayName": "OpenRouter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pictures and videos from the many models on OpenRouter, on your OpenRouter account",
   "icon": "assets/icon.svg",
   "categories": ["gateway"],
-  "secrets": { "apiKey": "OpenRouter API key, from openrouter.ai/settings/keys" },
-  "network": ["openrouter.ai"],
+  "secrets": {
+    "apiKey": { "about": "OpenRouter API key, from openrouter.ai/settings/keys", "hosts": ["openrouter.ai"] }
+  },
   "entries": "./entries.mjs"
 }

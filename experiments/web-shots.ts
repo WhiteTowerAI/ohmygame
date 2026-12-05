@@ -50,8 +50,8 @@ try {
     for (const plugin of ["fal", "openai", "pixel-sprites"]) omg(["plugin", "add", plugin, "--yes"]);
     if (process.env.OMG_SHOTS_UPDATE === "1") {
       const file = path.join(shipped, "pixel-sprites", "omg-plugin.json");
-      const manifest = JSON.parse(readFileSync(file, "utf8")) as { version: string; network: string[] };
-      writeFileSync(file, JSON.stringify({ ...manifest, version: "0.2.0", network: [...manifest.network, "cdn.example.com"] }));
+      const manifest = JSON.parse(readFileSync(file, "utf8")) as { version: string };
+      writeFileSync(file, JSON.stringify({ ...manifest, version: "0.2.0", secrets: { token: { about: "A sprite CDN token", hosts: ["cdn.example.com"] } } }));
     }
     if (process.env.OMG_SHOTS_GODOT === "1") {
       omg(["plugin", "add", path.join(root, "plugins", "godot"), "--yes"]);

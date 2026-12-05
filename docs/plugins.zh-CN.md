@@ -7,10 +7,11 @@
 ```json
 {
   "name": "elevenlabs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ElevenLabs speech, sound effects, music and transcription",
-  "secrets": { "apiKey": "ElevenLabs API key, from elevenlabs.io/app/settings/api-keys" },
-  "network": ["api.elevenlabs.io"],
+  "secrets": {
+    "apiKey": { "about": "ElevenLabs API key, from elevenlabs.io/app/settings/api-keys", "hosts": ["api.elevenlabs.io"] }
+  },
   "entries": "./entries.mjs"
 }
 ```
@@ -18,8 +19,8 @@
 - `name`：小写字母和数字，词之间用 `-`。它是命令的第一个词（`omg elevenlabs speak`），不能和引擎的命令重名。
 - `displayName`：给人看的名字，比如 `ElevenLabs`，插件页用它；没有就用 `name`。
 - `icon`：插件的图标，插件文件夹里的一个 `.svg`、`.png` 或 `.webp`（不超过 64 KB），插件页、面板的标签和「+」菜单都用；没有就用名字的第一个字。单色的标志放在白底上，深色浅色都看得见。
-- `secrets`：要用的密钥，名字和一句说明。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg providers`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
-- `network`：`host.fetch` 能去的主机，`*.example.com` 表示所有子域名。只走 https（本机地址可以 http）。
+- `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg providers`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
+- 旧写法（密钥是一句说明，另有 `network` 列出主机）还能装：每个密钥当作能发往 `network` 里所有的主机。Next 第一次发布前去掉。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
 - `pages`：插件的页面，每个是一个自带样式和脚本的 HTML 文件，最多 8 个：`[{ "id": "board", "place": "sidebar", "file": "ui/board.html", "title": "Board" }]`。`place` 说放在哪：`sidebar`（侧边栏多一项，点开是一整页）、`settings`（设置里「插件」下一个分区）、`project`（项目页「+」菜单里的一个面板，`area` 定它开在哪个区：`left`、`center`、`right`、`bottom`，默认中间）、`home`（首页一张卡片）。`title` 不写就用插件的名字。装上就出现，卸了就没。见下面「页面」。只要密钥的插件不用写设置页：密钥在「设置 › 服务商 › 插件密钥」里填。旧的 `ui` 不再认，装的时候会报错并给出改成 `pages` 的写法。
 - `templates`：一个文件夹，里面每个子文件夹是一个 `omg new` 的模板，见下面「模板」。
@@ -53,7 +54,7 @@ export default [
 
 ### host
 
-- `host.fetch(url, init)`：和 `fetch` 一样，返回 `Response`。只能去 `network` 里的主机，重定向也查。请求头或地址里写 `{{secret:apiKey}}`，引擎在发出去时换成真密钥；插件自己拿不到。body 可以是文字、字节或 `FormData`。
+- `host.fetch(url, init)`：和 `fetch` 一样，返回 `Response`。能去任何 https 地址（本机地址可以 http），走引擎的代理设置。请求头或地址里写 `{{secret:apiKey}}`，引擎在发出去时换成真密钥，只有地址的主机在这个密钥的 `hosts` 里才发；重定向到别的主机时照样跟过去，但不带密钥。插件自己拿不到密钥。body 可以是文字、字节或 `FormData`。
 - `host.save(file, bytes)`：存进项目的 `.ohmygame/media/plugins/<插件>/<file>`，返回完整路径，并自动列进结果的 `files`。生成的媒体放这里。
 - `host.write(file, bytes)`：写到项目里的 `file`（相对路径，出不了项目），同样列进 `files`。给游戏直接用的文件（`assets/sword.png`）用它。
 - `host.data`：插件自己的文件夹（`~/.ohmygame-next/plugin-data/<插件>/`），用 `node:fs` 直接读写，放下载的数据和缓存；卸载时一起删。
@@ -114,15 +115,15 @@ const call = (entry, input = {}) =>
 
 ## 运行
 
-每个插件的代码在单独的 Node 进程里跑，启动时列条目，闲 60 秒就停，下次调用再起。Node 的权限模型只让它读自己的文件夹、读写 `host.data`：不能碰别的文件、不能起子进程；拿不到引擎的环境变量。它挡不住网络，所以保证的是密钥：插件手里没有密钥，引擎只在发往它声明的主机的请求里放进去。崩了不影响引擎，正在跑的调用失败。
+每个插件的代码在单独的 Node 进程里跑，启动时列条目，闲 60 秒就停，下次调用再起。Node 的权限模型只让它读自己的文件夹、读写 `host.data`：不能碰别的文件、不能起子进程；拿不到引擎的环境变量。它挡不住网络（插件本来就能联网，安装预览只说「会联网」），所以保证的是密钥：插件手里没有密钥，引擎只在发往这个密钥的 `hosts` 的请求里放进去。崩了不影响引擎，正在跑的调用失败。
 
 ## 装、卸、配置
 
-- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指 Next 自带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），同名文件夹要写成 `./名字`。不带 `--yes` 只显示会去哪些主机、要哪些密钥；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame-next/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
+- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指 Next 自带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame-next/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
 - `omg plugin list`：版本、条目数、哪些密钥没填、加载时的问题。`--all` 再列出没装的自带插件，各自要哪些密钥和程序（程序这台电脑有没有）；网页「添加插件」把它们列在填来源的框上面，点一个先看预览再装。
 - `omg plugin config <插件> [密钥] [值]`：列出、查看、设置（空值清掉）。密钥和登录存在一处（系统钥匙串，用不了就是只有本人可读的文件），任何输出里都没有。
-- 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、会去的主机、命令、面板、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
-- `omg plugin update [插件]`：不带名字时，把 Next 自带、这个 Next 里有更新版本的插件都更新（`omg update` 之后）；带名字时，GitHub 来的也取它最新的 release。文件夹来的不认，重新 `add` 那个文件夹。不带 `--yes` 只列出要变的（版本、新增或去掉的主机、新的密钥、新起的程序）；没有可更新的就直接说，不用 `--yes`。密钥和设置都留着。`omg plugin list` 和插件页在有自带的新版本时提示。
+- 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、命令、面板、密钥和它发往的主机、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
+- `omg plugin update [插件]`：不带名字时，把 Next 自带、这个 Next 里有更新版本的插件都更新（`omg update` 之后）；带名字时，GitHub 来的也取它最新的 release。文件夹来的不认，重新 `add` 那个文件夹。不带 `--yes` 只列出要变的（版本、新的密钥、密钥新发往的主机、新起的程序）；没有可更新的就直接说，不用 `--yes`。密钥和设置都留着。`omg plugin list` 和插件页在有自带的新版本时提示。
 - `omg plugin remove <插件>`：删文件夹和它的密钥。
 
 ## 起程序

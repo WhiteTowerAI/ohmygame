@@ -540,10 +540,10 @@ describe("with the engine", () => {
     expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with Next \(omg plugin add <name>\):\n {2}aseprite {2}/);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "pixel-sprites"));
-    expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.1.0, which comes with Next: Search") });
-    expect(omg("plugin", "add", "pixel-sprites", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed pixel-sprites 0.1.0") });
+    expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.1.1, which comes with Next: Search") });
+    expect(omg("plugin", "add", "pixel-sprites", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed pixel-sprites 0.1.1") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.1.0 is the newest that comes with this Next." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.1.1 is the newest that comes with this Next." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: { name: string; source: string }[]; available: { name: string }[] } } }).result;
     expect(after.data.plugins).toMatchObject([{ name: "pixel-sprites", displayName: "Pixel Sprites", source: "pixel-sprites", categories: ["art"] }]);
     expect(after.data.available.map((plugin) => plugin.name)).not.toContain("pixel-sprites");
@@ -553,7 +553,7 @@ describe("with the engine", () => {
   });
 
   test("the 3D, video and picture plugins: omg plugin add meshy tripo hyper3d minimax volcengine openrouter, their models in omg models, and gen asks for the key", () => {
-    for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.0`) });
+    for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.1`) });
     const models = omg("models", "3d");
     expect(models.stdout).toContain("meshy/latest");
     expect(models.stdout).toContain("meshy/meshy-t2.5");
@@ -630,7 +630,7 @@ describe("with the engine", () => {
     mkdirSync(game);
     writeFileSync(path.join(game, "Tanks.uproject"), JSON.stringify({ EngineAssociation: "5.99", Modules: [{ Name: "Tanks" }] }));
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    expect(omg("plugin", "add", "unreal", "--yes").stdout).toContain("Installed unreal 0.1.0: 5 entries");
+    expect(omg("plugin", "add", "unreal", "--yes").stdout).toContain("Installed unreal 0.1.1: 5 entries");
     const inGame = (...args: string[]) => run({ home, cwd: game }, args);
     expect(inGame("unreal", "status").stdout).toContain("The project needs Unreal Engine 5.99, which isn't here. Install it with the Epic Games Launcher. It has C++: omg unreal build compiles it.");
     expect(inGame("unreal", "build").stderr).toContain("This project needs Unreal Engine 5.99");

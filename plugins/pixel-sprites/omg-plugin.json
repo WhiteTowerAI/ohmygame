@@ -1,15 +1,10 @@
 {
   "name": "pixel-sprites",
   "displayName": "Pixel Sprites",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search 1.4 million AI-generated 16×16 pixel sprites (CC0) and add them to the project",
   "icon": "assets/icon.svg",
   "categories": ["art"],
-  "network": [
-    "huggingface.co",
-    "*.huggingface.co",
-    "*.hf.co"
-  ],
   "entries": "./entries.mjs",
   "pages": [{ "id": "search", "place": "project", "file": "ui/panel.html", "title": "Pixel Sprites", "area": "right" }]
 }

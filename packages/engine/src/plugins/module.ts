@@ -28,6 +28,11 @@ const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
 const MAX_RESPONSE = 100 * 1024 * 1024;
 const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
+/** What a plugin's keys are and where each goes, for lists and previews. */
+const keyFacts = (manifest: Manifest | undefined) => ({
+  keyNotes: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { about }]) => [key, about])),
+  keyHosts: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
+});
 
 interface Installed {
   source: string;
@@ -117,7 +122,10 @@ export function pluginsModule(): EngineModule {
       else keys.delete();
     };
 
-    /** Puts a plugin's secrets into a request for one of its hosts; the plugin only ever wrote placeholders. */
+    /**
+     * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
+     * only ever wrote placeholders, which are filled in here.
+     */
     const pluginFetch = async (name: string, manifest: Manifest, request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer> => {
       let url: URL;
       try {
@@ -125,28 +133,32 @@ export function pluginsModule(): EngineModule {
       } catch {
         throw new Error(`host.fetch: ${request.url} is not a URL`);
       }
-      const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-      if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error(`host.fetch only uses https (${url.origin})`);
-      if (!allowedHost(manifest.network, url.hostname))
-        throw new Error(`host.fetch: ${url.hostname} isn't in the plugin's "network" list (${manifest.network.join(", ") || "empty"})`);
+      const reachable = (target: URL) => target.protocol === "https:" || (target.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname));
+      if (!reachable(url)) throw new Error(`host.fetch only uses https (${url.origin})`);
+      const used = new Set([url.href, ...Object.values(request.headers).map(String)].flatMap((text) => [...text.matchAll(PLACEHOLDER)].map((match) => match[1]!)));
+      for (const key of used) {
+        const secret = manifest.secrets[key];
+        if (!secret) throw new Error(`host.fetch: ${key} isn't one of the plugin's "secrets"`);
+        if (!allowedHost(secret.hosts, url.hostname)) throw new Error(`host.fetch: ${key} goes only to ${secret.hosts.join(", ")}, not ${url.hostname}`);
+      }
       const secrets = readKeys()[name] ?? {};
       const fill = (text: string) =>
         text.replace(PLACEHOLDER, (_, key: string) => {
-          if (!(key in manifest.secrets)) throw new Error(`host.fetch: ${key} isn't one of the plugin's "secrets"`);
           const value = secrets[key];
-          if (!value) throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${manifest.secrets[key]}`, { next: `omg plugin config ${name} ${key} <value>` });
+          if (!value) throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${manifest.secrets[key]!.about}`, { next: `omg plugin config ${name} ${key} <value>` });
           return value;
         });
       const withSecrets = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, fill(String(value))]));
       const plain = Object.fromEntries(Object.entries(request.headers).filter(([, value]) => !String(value).match(PLACEHOLDER)));
-      // Redirects are followed here, so every hop is checked and secrets stay with the host they were meant for.
+      // Redirects are followed here, so every hop is checked and a secret goes on only to its own hosts.
+      const keepsSecrets = (target: URL) => [...used].every((key) => allowedHost(manifest.secrets[key]!.hosts, target.hostname));
       let target = new URL(fill(url.href));
       let method = request.method.toUpperCase();
       let body: Uint8Array | undefined = request.body;
       for (let hop = 0; ; hop++) {
         const response = await netFetch(target, {
           method,
-          headers: target.host === url.host ? withSecrets : plain,
+          headers: keepsSecrets(target) ? withSecrets : plain,
           ...(body && method !== "GET" && method !== "HEAD" ? { body: Buffer.from(body) } : {}),
           redirect: "manual",
           signal,
@@ -154,7 +166,7 @@ export function pluginsModule(): EngineModule {
         const location = response.headers.get("location");
         if (response.status >= 300 && response.status < 400 && location && hop < 5) {
           const next = new URL(location, target);
-          if (!allowedHost(manifest.network, next.hostname)) throw new Error(`host.fetch: redirected to ${next.hostname}, which isn't in the plugin's "network" list`);
+          if (!reachable(next)) throw new Error(`host.fetch: redirected to ${next.origin}, which isn't https`);
           if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
             method = "GET";
             body = undefined;
@@ -332,10 +344,9 @@ export function pluginsModule(): EngineModule {
       [
         // A bundled plugin's source is its name; a folder's is a path, a release's owner/repo.
         `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with Next" : ` from ${source}`}: ${manifest.description}`,
-        `Reaches: ${manifest.network.join(", ") || "no hosts"} (through the engine, which adds its keys there)`,
-        `Keys: ${Object.entries(manifest.secrets).map(([key, about]) => `${key} (${about})`).join("; ") || "none"}`,
+        `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${about}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
         ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${about})`).join("; ")}, in the project's folder`] : []),
-        manifest.entries ? "Its code runs on this computer and can read only its own folder; it isn't kept off the network. Install plugins you trust." : "It has no code.",
+        manifest.entries ? "Its code runs on this computer, uses the internet and can read only its own folder. Install plugins you trust." : "It has no code.",
       ].join("\n");
 
     type Staged = Awaited<ReturnType<typeof stage>>;
@@ -346,7 +357,8 @@ export function pluginsModule(): EngineModule {
       source: string;
       /** Set when there's a newer version to put in place. */
       staged?: Staged;
-      changes: { network: { added: string[]; removed: string[] }; secrets: string[]; programs: string[] };
+      /** New keys, keys sent to more hosts than before (key → the new hosts), and new programs. */
+      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[] };
       /** Why there's nothing to do, when there isn't. */
       note: string;
     }
@@ -367,7 +379,7 @@ export function pluginsModule(): EngineModule {
         for (const [name, installed] of Object.entries(state.plugins)) {
           if (only ? name !== only : installed.source !== name) continue;
           const source = updateSource(name, installed);
-          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { network: { added: [], removed: [] }, secrets: [], programs: [] } };
+          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [] } };
           if (!source) {
             plans.push({ ...unchanged, note: `${name} came from ${installed.source}: add that folder again to update it (omg plugin add ${JSON.stringify(installed.source)}).` });
             continue;
@@ -386,7 +398,6 @@ export function pluginsModule(): EngineModule {
           }
           const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
           const had = (list: string[] | undefined) => new Set(list ?? []);
-          const network = had(earlier?.network);
           plans.push({
             name,
             from: installed.version,
@@ -394,8 +405,13 @@ export function pluginsModule(): EngineModule {
             source: staged.source,
             staged,
             changes: {
-              network: { added: next.network.filter((host) => !network.has(host)), removed: [...network].filter((host) => !next.network.includes(host)) },
-              secrets: Object.keys(next.secrets).filter((key) => !had(Object.keys(earlier?.secrets ?? {})).has(key)),
+              secrets: Object.keys(next.secrets).filter((key) => !earlier?.secrets[key]),
+              keyHosts: Object.fromEntries(
+                Object.entries(next.secrets)
+                  .filter(([key]) => earlier?.secrets[key])
+                  .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
+                  .filter(([, added]) => added.length),
+              ),
               programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
             },
             note: "",
@@ -410,12 +426,12 @@ export function pluginsModule(): EngineModule {
 
     const describeUpdate = (plan: UpdatePlan) => {
       if (!plan.staged) return plan.note;
-      const { network, secrets, programs } = plan.changes;
+      const { secrets, keyHosts, programs } = plan.changes;
+      const keys = plan.staged.manifest.secrets;
       return [
         `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with Next" : ` from ${plan.source}`}: ${plan.staged.manifest.description}`,
-        ...(network.added.length ? [`Now also reaches: ${network.added.join(", ")}`] : []),
-        ...(network.removed.length ? [`No longer reaches: ${network.removed.join(", ")}`] : []),
-        ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${plan.staged!.manifest.secrets[key]})`).join("; ")}`] : []),
+        ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${keys[key]!.about}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
+        ...Object.entries(keyHosts).map(([key, hosts]) => `${key} is now also sent to ${hosts.join(", ")}`),
         ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
         "Its keys and settings stay.",
       ].join("\n");
@@ -448,7 +464,7 @@ export function pluginsModule(): EngineModule {
         name: "plugin_add",
         command: ["plugin", "add"],
         summary: "Install a plugin that comes with Next (by name), from a folder, or from a GitHub release (owner/repo[@tag])",
-        description: "Shows what the plugin would reach and keep, and installs it with --yes. Installing one with the same name replaces it. omg plugin list --all lists the ones that come with Next.",
+        description: "Shows the keys the plugin keeps and where each goes, and installs it with --yes. Installing one with the same name replaces it. omg plugin list --all lists the ones that come with Next.",
         risk: "write",
         scope: "global",
         positional: ["source"],
@@ -473,10 +489,9 @@ export function pluginsModule(): EngineModule {
                 description: manifest.description,
                 source: staged.source,
                 ...(earlier ? { replaces: earlier.version } : {}),
-                network: manifest.network,
                 programs: Object.keys(manifest.programs),
                 secrets: Object.keys(manifest.secrets),
-                keyNotes: manifest.secrets,
+                ...keyFacts(manifest),
                 code: Boolean(manifest.entries),
                 ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                 ...(templates.length ? { templates } : {}),
@@ -501,7 +516,7 @@ export function pluginsModule(): EngineModule {
         command: ["plugin", "update"],
         summary: "Update plugins: the ones that come with Next to the version this Next has, a GitHub one to its latest release",
         description:
-          "Without a name, updates every plugin that comes with Next and has a newer version here (after `omg update`, say); with one, also a plugin from GitHub, to its latest release. A plugin installed from a folder is updated by adding the folder again. Shows what changes (version, hosts it reaches, keys, programs) and updates with --yes; its keys and settings stay.",
+          "Without a name, updates every plugin that comes with Next and has a newer version here (after `omg update`, say); with one, also a plugin from GitHub, to its latest release. A plugin installed from a folder is updated by adding the folder again. Shows what changes (version, new keys or hosts a key goes to, programs) and updates with --yes; its keys and settings stay.",
         risk: "write",
         scope: "global",
         positional: ["name"],
@@ -576,7 +591,7 @@ export function pluginsModule(): EngineModule {
               version: installed.version,
               source: installed.source,
               ...(update ? { update } : {}),
-              ...(current ? { description: current.manifest.description, network: current.manifest.network, programs: Object.keys(current.manifest.programs), ...(current.manifest.pages ? { pages: pagesOf(current.manifest) } : {}) } : {}),
+              ...(current ? { description: current.manifest.description, programs: Object.keys(current.manifest.programs), ...(current.manifest.pages ? { pages: pagesOf(current.manifest) } : {}) } : {}),
               ...((own, shippedOne) => ({
                 ...((own?.displayName ?? shippedOne?.displayName) ? { displayName: own?.displayName ?? shippedOne?.displayName } : {}),
                 ...((own?.categories ?? shippedOne?.categories) ? { categories: own?.categories ?? shippedOne?.categories } : {}),
@@ -586,7 +601,7 @@ export function pluginsModule(): EngineModule {
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               skills: skillsOf(path.join(folder, name), current?.manifest.skills),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
-              keyNotes: current?.manifest.secrets ?? {},
+              ...keyFacts(current?.manifest),
               problems: current?.problems ?? ["Not loaded"],
             };
           });
@@ -600,8 +615,7 @@ export function pluginsModule(): EngineModule {
                   ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
                   version: manifest.version,
                   description: manifest.description,
-                  network: manifest.network,
-                  keyNotes: manifest.secrets,
+                  ...keyFacts(manifest),
                   programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(about)) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   skills: skillsOf(folder, manifest.skills),
@@ -693,7 +707,7 @@ export function pluginsModule(): EngineModule {
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
           const mine = readKeys()[input.plugin] ?? {};
-          const listed = () => Object.entries(current.manifest.secrets).map(([key, about]) => `${key}  ${mine[key] ? "set" : "not set"}  ${about}`);
+          const listed = () => Object.entries(current.manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${about}`);
           if (input.key === undefined)
             return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(current.manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
           if (!(input.key in current.manifest.secrets))

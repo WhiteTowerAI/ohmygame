@@ -1,11 +1,12 @@
 {
   "name": "fal",
   "displayName": "fal",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "fal.ai pictures, video, 3D models and sound, on your fal.ai account",
   "icon": "assets/icon.svg",
   "categories": ["gateway"],
-  "secrets": { "apiKey": "fal.ai API key, from fal.ai/dashboard/keys" },
-  "network": ["queue.fal.run", "fal.media", "*.fal.media"],
+  "secrets": {
+    "apiKey": { "about": "fal.ai API key, from fal.ai/dashboard/keys", "hosts": ["queue.fal.run"] }
+  },
   "entries": "./entries.mjs"
 }
