@@ -28,6 +28,12 @@ Newest first. Each entry: the decision, why, and what it replaces.
   from a plugin API per feature. Replaces "its panel can only call its own
   entries" above.
 
+- **Hosts bind to keys, not to the plugin.** Requests without a key, from
+  `host.fetch` or a page, may go to any https address; each secret names the
+  hosts it may be sent to. Why: Node can't keep a plugin off the network, so
+  the `network` list only ever guarded where keys go; Figma and Chrome allow
+  any host when it is said, VS Code doesn't limit it.
+
 - **Generation goes through entries with `provides`; a model's abilities are
   its entry's input schema.** `omg gen <media>` and `omg models <media>` become
   the engine's own entries: they list every `provides` entry's `model` enum
