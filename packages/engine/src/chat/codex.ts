@@ -7,7 +7,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { ChatModel, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound } from "./driver.ts";
+import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -88,6 +88,10 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     title: "Codex",
     install: CODEX_INSTALL,
     installed: () => Boolean(options.command) || isFound(codexPath()),
+    version() {
+      const [program, ...first] = options.command ?? [codexPath()];
+      return programVersion(program!, [...first, "--version"]);
+    },
     models(start) {
       const [program, ...first] = options.command ?? [codexPath()];
       return listModels(program!, first, start);

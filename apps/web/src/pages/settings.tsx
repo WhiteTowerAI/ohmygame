@@ -152,6 +152,7 @@ export function Settings() {
             />
           ) : null}
         </Group>
+        <Agents />
         <Account />
         <Computer local={local} />
         <Group title={t("settings.models")} description={t("settings.modelsHint")}>
@@ -318,6 +319,62 @@ export function checkTitle(name: string): string {
 }
 
 const MARKS = { ok: CircleCheck, warn: TriangleAlert, fail: CircleX };
+
+interface AgentRow {
+  name: string;
+  title: string;
+  installed: boolean;
+  default: boolean;
+  version?: string;
+  install?: { command: string; url: string };
+}
+
+/** The coding agents chats use (`omg agents`): which are here, their versions, and the one new chats start with. */
+function Agents() {
+  const [agents, setAgents] = useState<AgentRow[]>();
+  const [failed, setFailed] = useState<string>();
+  const load = useCallback(async () => {
+    try {
+      setAgents(((await engine.run("agents", {})).data as { agents: AgentRow[] }).agents);
+      setFailed(undefined);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    // Installed in a terminal meanwhile: seen when the person comes back.
+    addEventListener("focus", load);
+    return () => removeEventListener("focus", load);
+  }, [load]);
+  const choose = async (name: string) => {
+    try {
+      await engine.run("config_set", { key: "chat.agent", value: name }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  if (!agents && !failed) return null;
+  return (
+    <Group title={t("settings.agents")} description={t("settings.agentsHint")}>
+      {failed ? <Row title={failed} /> : null}
+      {agents?.map((agent) => (
+        <Row key={agent.name} compact={agent.installed} title={agent.title} description={agent.installed ? (agent.version ?? t("settings.agentInstalled")) : agent.install ? <CopyCommand command={agent.install.command} /> : t("settings.agentMissing")}>
+          {!agent.installed ? (
+            <span className="settings-agent-state">{t("settings.agentMissing")}</span>
+          ) : agent.default ? (
+            <span className="settings-agent-state">{t("settings.agentDefault")}</span>
+          ) : (
+            <Button size="sm" onClick={() => void choose(agent.name)}>
+              {t("settings.agentUse")}
+            </Button>
+          )}
+        </Row>
+      ))}
+    </Group>
+  );
+}
 
 /** This computer: `omg doctor`'s checks, one row each, and its diagnostics zip (on this computer only). */
 function Computer({ local }: { local: boolean }) {

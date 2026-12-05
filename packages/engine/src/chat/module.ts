@@ -75,11 +75,11 @@ class Chat {
 export class Chats {
   readonly #drivers: Record<string, AgentDriver>;
   readonly #idleMs: number;
-  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log">;
+  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config">;
   readonly #chats = new Map<string, Chat>();
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
 
-  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log">) {
+  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config">) {
     this.#drivers = options.drivers;
     this.#idleMs = options.idleMs ?? IDLE_MS;
     this.#context = context;
@@ -94,8 +94,10 @@ export class Chats {
     return this.#drivers[agent]?.installed?.() ?? true;
   }
 
-  /** The first agent that is installed, else the first. */
+  /** The one the chat.agent setting names while it is installed, else the first installed, else the first. */
   get defaultAgent(): string | undefined {
+    const chosen = this.#context.config.get("chat.agent").value;
+    if (chosen && this.agents.includes(chosen) && this.installed(chosen)) return chosen;
     return this.agents.find((agent) => this.installed(agent)) ?? this.agents[0];
   }
 
@@ -605,11 +607,35 @@ export function chatModule(options: ChatOptions): EngineModule {
             : 'No chats yet. Start one with omg chat send "<message>".';
           const agents = chats.agents.map((name) => {
             const install: AgentInstall | undefined = options.drivers[name]?.install;
-            return { name, title: titleOf(name), installed: chats.installed(name), ...(install ? { install } : {}) };
+            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}) };
           });
           const missing = agents.filter((agent) => !agent.installed);
           const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.map((agent) => `${agent.title}: ${agent.install?.command ?? "not installed"}`).join("; ")}.` : "";
           return { text: text + notes, data: { chats: list, agents } };
+        },
+      }),
+      defineEntry({
+        name: "agents",
+        command: ["agents"],
+        summary: "List the coding agents chats can use: installed or not, their versions, and which one new chats use",
+        description: "New chats use the chat.agent setting's agent while it is installed (`omg config set chat.agent codex`), else the first one installed. One not installed comes with its official install command.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({}),
+        async run() {
+          const agents = await Promise.all(
+            chats.agents.map(async (name) => {
+              const driver = options.drivers[name];
+              const installed = chats.installed(name);
+              const version = installed ? await driver?.version?.().catch(() => undefined) : undefined;
+              return { name, title: titleOf(name), installed, default: name === chats.defaultAgent, ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}) };
+            }),
+          );
+          const width = Math.max(0, ...agents.map((agent) => agent.name.length));
+          const text = agents
+            .map((agent) => `${agent.name.padEnd(width)}  ${agent.title}${agent.installed ? `${agent.version ? `  ${agent.version}` : ""}${agent.default ? "  (new chats)" : ""}` : `  not installed${agent.install ? `: ${agent.install.command}` : ""}`}`)
+            .join("\n");
+          return { text: text || "No agents.", data: { agents, setting: context.config.get("chat.agent").value ?? null } };
         },
       }),
       defineEntry({

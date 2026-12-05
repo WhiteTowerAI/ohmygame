@@ -572,6 +572,15 @@ try {
   if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
   step("Settings: the account and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
 
+  // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
+  const codexRow = page.locator("section[aria-label='Agents'] .settings-row:has-text('Codex')");
+  await codexRow.locator("text=codex-cli 0.130.0").waitFor();
+  await codexRow.locator("button:has-text('Make default')").click();
+  await codexRow.locator("text=Default").waitFor();
+  if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
+  omg(["config", "unset", "chat.agent", "--yes"]);
+  step("Settings: Agents shows each agent's version; Make default picks the one new chats use");
+
   if (flags.includes("--lan")) {
     // The phone signs in itself when the computer isn't.
     omg(["logout"]);

@@ -311,3 +311,34 @@ test("a Claude Code command over several lines is named on one line", () => {
   expect(describeTool("Bash", { command: 'omg gen image "a ship" --wait 0 && \\\n  omg gen image "a foe" --wait 0' }, "/game")).toBe('Ran omg gen image "a ship" --wait 0 && omg gen image "a foe" --wait 0');
   expect(describeTool("Bash", { command: 'python3 -I -c "\nfrom PIL import Image\nprint(1)"' }, "/game")).toBe('Ran python3 -I -c " from PIL import Image print(1)"');
 });
+
+test("omg agents says which agents are here and their versions; chat.agent picks the one new chats use", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agents-")));
+  const game = path.join(temp, "game");
+  mkdirSync(game);
+  writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+  const fake = (name: string) => [process.execPath, path.join(root, "test/fixtures", name)];
+  const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }), other: { ...claudeDriver(), title: "Other", installed: () => false } };
+  const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers })] });
+  try {
+    const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
+    const listed = await client.run("agents", {});
+    expect((listed.data as { agents: unknown[] }).agents).toEqual([
+      { name: "claude", title: "Claude Code", installed: true, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude" }) },
+      { name: "codex", title: "Codex", installed: true, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }) },
+      { name: "other", title: "Other", installed: false, default: false, install: expect.any(Object) },
+    ]);
+    expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  (new chats)");
+    expect(listed.text.split("\n")[2]).toMatch(/^other   Other  not installed: /);
+    await client.run("config_set", { key: "chat.agent", value: "codex" }, { yes: true });
+    expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.filter((agent) => agent.default).map((agent) => agent.name)).toEqual(["codex"]);
+    expect(((await client.run("chats", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("codex");
+    expect((await client.run("chat_start", {})).data).toMatchObject({ agent: "codex" });
+    // One that isn't installed falls back to the first that is.
+    await client.run("config_set", { key: "chat.agent", value: "other" }, { yes: true });
+    expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("claude");
+  } finally {
+    await running.close();
+    rmSync(temp, { recursive: true, force: true });
+  }
+});

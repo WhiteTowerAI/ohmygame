@@ -16,6 +16,10 @@ import { createInterface } from "node:readline";
 
 type Message = Record<string, any>;
 const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  console.log("2.9.0 (Claude Code)");
+  process.exit(0);
+}
 if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify(args));
 const resume = args.indexOf("--resume");
 const session = resume >= 0 ? args[resume + 1]! : randomUUID();

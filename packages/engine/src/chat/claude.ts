@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { ChatModel, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound } from "./driver.ts";
+import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -132,6 +132,10 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     title: "Claude Code",
     install: CLAUDE_INSTALL,
     installed: () => Boolean(options.command) || isFound(claudePath()),
+    version() {
+      const [program, ...first] = options.command ?? [claudePath()];
+      return programVersion(program!, [...first, "--version"]);
+    },
     models(start) {
       const [program, ...first] = options.command ?? [claudePath()];
       return listModels(program!, first, start);

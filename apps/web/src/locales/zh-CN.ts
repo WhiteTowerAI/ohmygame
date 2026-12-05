@@ -125,6 +125,12 @@ const zhCN: typeof en = {
     notFound: "这里没有叫 {{name}} 的项目。",
   },
   settings: {
+    agents: "Agent",
+    agentsHint: "新对话用默认的那个；已有的对话一直用它开始时的 Agent。",
+    agentInstalled: "已安装",
+    agentMissing: "未安装",
+    agentDefault: "默认",
+    agentUse: "设为默认",
     account: "账号",
     signedOut: "未登录",
     signedOutHint: "登录后可以分享游戏，并在这里看到分享过的。",

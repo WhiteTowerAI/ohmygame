@@ -16,6 +16,8 @@ interface Agent {
   title: string;
   /** Whether its program is on this computer; the engine looks each time it lists chats. */
   installed: boolean;
+  /** The one new chats use (the chat.agent setting, else the first installed). */
+  default?: boolean;
   install?: { command: string; url: string; signIn: string };
 }
 
@@ -127,7 +129,7 @@ export function useChat(client: EngineClient, root: string) {
   );
 
   const chat = chats?.find((candidate) => candidate.id === current);
-  const agent = chat?.agent ?? newAgent ?? ready[0]?.name ?? agents[0]?.name;
+  const agent = chat?.agent ?? newAgent ?? ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
   const model = picked && picked.chat === current ? picked.model : chat?.model;
 

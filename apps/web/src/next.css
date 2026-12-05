@@ -1026,3 +1026,9 @@ button.project-name > svg {
   margin: 0;
   color: var(--color-text-tertiary);
 }
+
+/* Settings → Agents: an agent's state where its button would be. */
+.settings-agent-state {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}

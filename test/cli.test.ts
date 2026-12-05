@@ -549,6 +549,8 @@ describe("with the engine", () => {
         "",
         "3 things to look at.",
       ]);
+      // omg agents: the same two, with how to get each.
+      expect(there("agents").stdout.split("\n")).toEqual([expect.stringMatching(/^claude  Claude Code  not installed: .+install/), expect.stringMatching(/^codex   Codex  not installed: .+codex/)]);
       // The bundle: the report, the log and the settings, with the engine's token and anything like a key taken out.
       const token = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")).token as string;
       writeFileSync(path.join(doctorHome, "run/engine.log"), `started with ${token}\nfetch failed: Authorization: Bearer abcdefghijklmnopqrstuv\nhttps://x.test/a?token=secretvalue123&page=2\n`, { flag: "a" });

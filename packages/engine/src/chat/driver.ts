@@ -1,6 +1,7 @@
 // How the chat module talks to one coding agent. A driver starts the agent's own process for a chat and
 // translates its protocol (Claude Code's stream-json, Codex's app-server) into these calls; it runs no model
 // and no tool loop of its own (H9).
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -62,6 +63,18 @@ export interface AgentDriver {
   installed?(): boolean;
   /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
   install?: AgentInstall;
+  /** The installed version as the program says it (`--version`); undefined when it can't tell. */
+  version?(): Promise<string | undefined>;
+}
+
+/** The first line `program ...args` prints, for a version; undefined if it fails or takes over 5 seconds. */
+export function programVersion(program: string, args: string[]): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(program, args, { timeout: 5000, encoding: "utf8" }, (error, stdout) => {
+      const line = error ? undefined : stdout.split("\n").find((each) => each.trim())?.trim();
+      resolve(line ? line.slice(0, 80) : undefined);
+    });
+  });
 }
 
 export interface AgentInstall {

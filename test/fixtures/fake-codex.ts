@@ -21,6 +21,10 @@ import { encodePng } from "../../packages/engine/src/image/cutout.ts";
 
 type Message = Record<string, any>;
 const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  console.log("codex-cli 0.130.0");
+  process.exit(0);
+}
 if (process.env.FAKE_CODEX_ARGS) writeFileSync(process.env.FAKE_CODEX_ARGS, JSON.stringify(args));
 const settings = new Map(args.flatMap((arg, index) => (args[index - 1] === "-c" ? [[arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] as const] : [])));
 const threads = new Set<string>();

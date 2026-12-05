@@ -31,6 +31,9 @@ export const CONFIG_KEYS = {
   "gen.video": { description: "The model `omg gen video` uses when --model is left out" },
   "gen.3d": { description: "The model `omg gen 3d` uses when --model is left out" },
   "gen.audio": { description: "The model `omg gen audio` uses when --model is left out" },
+  "chat.agent": {
+    description: "The agent new chats use, as `omg agents` names it (claude, codex); the first one installed when unset or not installed",
+  },
   "cloud.url": {
     description: "OhMyGame's cloud (publish API) address, where `omg share` uploads",
     env: "OMG_CLOUD_URL",

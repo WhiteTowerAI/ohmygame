@@ -124,6 +124,12 @@ export default {
     notFound: "No project called {{name}} here.",
   },
   settings: {
+    agents: "Agents",
+    agentsHint: "New chats use the default one; a chat keeps the agent it started with.",
+    agentInstalled: "Installed",
+    agentMissing: "Not installed",
+    agentDefault: "Default",
+    agentUse: "Make default",
     account: "Account",
     signedOut: "Not signed in",
     signedOutHint: "Sign in to share games and see the ones you've shared.",
