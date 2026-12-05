@@ -523,7 +523,7 @@ describe("the Blender plugin", () => {
   });
 });
 
-describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo", () => {
+describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.0: 4 entries");
@@ -537,7 +537,10 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo", () => {
       expect((await client().run("plugin_add", { source: path.resolve(`plugins/${name}`) }, { yes: true })).text).toContain(`Installed ${name} 0.1.0: 1 entry`);
       await expect(client().run(`${name}_model`, { prompt: "a crate" })).rejects.toMatchObject({ body: { code: "auth_required", next: `omg plugin config ${name} apiKey <value>` } });
     }
-    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d"]));
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.0: 1 entry");
+    // The China models ask for the China key.
+    await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
+    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "minimax video"]));
   });
 
   /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
@@ -661,6 +664,47 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo", () => {
     expect((await sent("tripo", "model", { prompt: "a crate" }, () => json({ code: 1001, message: "invalid key" }))).failed).toContain("Tripo turned the API key down");
     expect((await sent("tripo", "model", { prompt: "a crate", faces: 30_000 }, () => json({}))).failed).toBe("Tripo P1 makes 50 to 20,000 faces");
     expect((await sent("tripo", "model", {}, () => json({}))).failed).toBe("Give a prompt or a picture");
+  });
+
+  test("MiniMax sends the prompt and frames as content, follows the task and downloads the video", async () => {
+    const made = await sent("minimax", "video", { prompt: "waves roll in", images: ["first.png", "last.jpg"], seconds: 6 }, (url) => {
+      if (url === "https://api.minimax.io/v2/video_generation") return json({ task_id: "v1" });
+      if (url === "https://api.minimax.io/v2/query/video_generation/v1") return json({ task: { status: "Succeeded", content: { url: "https://cdn.minimax.io/v1.mp4" } } });
+      return new Response(new Uint8Array([0, 0, 0, 0x20]));
+    });
+    expect(made.failed).toBeUndefined();
+    expect(made.requests[0]).toEqual({
+      url: "https://api.minimax.io/v2/video_generation",
+      method: "POST",
+      body: {
+        model: "MiniMax-H3",
+        content: [
+          { type: "text", text: "waves roll in" },
+          { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/) }, role: "first_frame" },
+          { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) }, role: "last_frame" },
+        ],
+        resolution: "768P",
+        ratio: "adaptive",
+        duration: 6,
+      },
+    });
+    expect(made.requests.at(-1)!.url).toBe("https://cdn.minimax.io/v1.mp4");
+    expect(made.saved[0]).toMatch(/^minimax-h3-\d+\.mp4$/);
+
+    // The China models go to the China service, as the same model; reference pictures keep their look, in any shape.
+    const china = await sent("minimax", "video", { prompt: "a hero waves", model: "MiniMax-H3-Max-cn", images: ["a.png", "b.png", "c.png"], imagesAs: "reference", aspectRatio: "16:9" }, (url) =>
+      url.endsWith("/video_generation") ? json({ task_id: "v2" }) : json({ task: { status: "failed", error: { message: "Sensitive content" } } }),
+    );
+    expect(china.requests[0]).toMatchObject({ url: "https://api.minimax.cn/v2/video_generation", body: { model: "MiniMax-H3-Max", resolution: "480P", ratio: "16:9", duration: 5 } });
+    expect((china.requests[0]!.body as { content: { role?: string }[] }).content.map((part) => part.role)).toEqual([undefined, "reference_image", "reference_image", "reference_image"]);
+    expect(china.failed).toBe("MiniMax China: Sensitive content");
+
+    const refused = (input: Record<string, unknown>) => sent("minimax", "video", { prompt: "waves", ...input }, () => json({})).then((result) => result.failed);
+    expect(await refused({ images: ["a.png", "b.png", "c.png"] })).toBe("As frames, MiniMax takes a first and a last picture; use imagesAs reference for more");
+    expect(await refused({ images: ["a.png"], aspectRatio: "16:9" })).toBe('With frames, MiniMax takes the frames\' shape ("adaptive"), not 16:9');
+    expect(await refused({ model: "MiniMax-H3-Max", resolution: "2K" })).toBe("MiniMax H3 Max makes 480p or 768p");
+    expect(await refused({ model: "MiniMax-H3-Max", seconds: 4 })).toBe("MiniMax H3 Max makes 5 to 15 seconds");
+    expect((await sent("minimax", "video", { prompt: "waves" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config minimax apiKey <value>");
   });
 
   test("OpenAI generates with a size for the ratio, and edits with pictures", async () => {

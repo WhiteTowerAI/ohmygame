@@ -1,0 +1,11 @@
+{
+  "name": "minimax",
+  "version": "0.1.0",
+  "description": "MiniMax (Hailuo) videos from a prompt, first and last frames or reference pictures, on your MiniMax account",
+  "secrets": {
+    "apiKey": "MiniMax API key, from the API keys page of platform.minimax.io",
+    "chinaKey": "MiniMax China API key, for the China models, from the API keys page of platform.minimaxi.com"
+  },
+  "network": ["api.minimax.io", "api.minimax.cn", "*.minimax.io", "*.minimax.cn", "*.minimaxi.com", "*.minimax.chat"],
+  "entries": "./entries.mjs"
+}
