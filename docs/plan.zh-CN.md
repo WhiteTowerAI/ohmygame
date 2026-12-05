@@ -165,7 +165,7 @@ docs/              本计划、decisions.md（记决定和原因）
 | M25 | Agent 和服务商 | [大块的设计](foundation.zh-CN.md)：三个 Agent 一个驱动接口，Pi 随安装包默认装上（RPC、审批扩展、`/` 命令）；设置里一页服务商（语言模型交给 Pi 的配置，媒体是插件，自定义服务商，key 共用） | 没订阅的人只填一个 key 就能做出游戏 |
 | M26 | 面板和位置 | 照旧版的四个区、拖面板、最大化时浮着的对话、点选游戏里的元素；插件图标；插件页面的位置（侧边栏、设置、项目、首页），侧边栏能自定义 | 旧版能摆的布局 Next 都能摆；插件能放一整页 |
 | M27 | Skill | 侧边栏「技能」：已安装、发现（市场和 GitHub 社区）、装到全局或项目、从对话存成、发布；插件带 Skill | 不开终端能找到、装上、存下 Skill |
-| M28 | 插件生态 | 插件声明用到的条目（`uses`、`host.call`，花钱和对外的走确认卡）、项目文件夹直接读写、页面组件、域名只绑在密钥上；GitHub 索引和镜像、「发现」读索引；`omg plugin new`/`check`/`dev`/`publish`；插件项目（构建器） | 在 Next 里让 Agent 做出一个插件并发布 |
+| M28 | 插件生态 | 插件声明用到的条目（`uses`、`host.call`，花钱和对外的走确认卡）、项目文件夹直接读写、页面组件、域名只绑在密钥上；GitHub 索引和镜像、「发现」读索引；`omg plugin new`/`check`/`dev`/`publish`；插件项目（构建器）；重写 TapTap Maker（M24 任务 16） | 在 Next 里让 Agent 做出一个插件并发布 |
 | M29 | 订阅 | 本机网关接云端的模型中转，三个 Agent 和 `omg gen` 用账号额度 | 只登录 OhMyGame 就能用（等云端的中转） |
 
 ## 6. 实验规则
@@ -581,7 +581,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
   - 模型可以只写短名（`codex-image`）；模型不存在时在确认卡之前就报错。
   
   生成一张图降到 19.7 万。Claude Code 那边没有实测，只是按同样的道理改了等待时间。
-- [ ] **16. TapTap Maker**：`omg import` 搬过来了 3 个 TapTap Maker 项目，Next 没有这个插件，对照表也没写。读旧版的插件（只读）定：重写进 Next，还是说明这类项目留在旧应用；对照表写上。
+- [x] **16. TapTap Maker**：`omg import` 搬过来了 3 个 TapTap Maker 项目，Next 没有这个插件，对照表也没写。读旧版的插件（只读）定：重写进 Next，还是说明这类项目留在旧应用；对照表写上。 2026-12-05 定了：**现在不重写，这类项目先留在旧应用**。旧插件的核心是 Maker 官方的 MCP 服务器（18 个工具：构建上传、生图、配音……）、Maker CLI（Python）、Maker Runtime 的原生预览窗口和 Maker 账号；Next 的插件不能带 MCP 服务器，也没有「项目类型」和外部预览窗口，这些落在 M26（面板和位置）、M28（插件生态）要改的地方，现在照旧接口写一遍很快就要再改；而且没有 Maker 账号、不跑下载来的程序，写了也验不了。M28 做完再重写（插件带 Skill、条目包 Maker 的工具、外部预览），要维护者的 Maker 账号真机验。现在 Next 认出 Maker 项目（`.maker-mcp/config.json`）：`omg preview` 的结果是 `kind: "taptap-maker"`，说明在 OhMyGame 里打开，「游戏」标签不再说「在对话里描述你的游戏」（那会让 Agent 往 Maker 项目里写网页游戏），改说「Next 还不能预览和发布 TapTap Maker 游戏，请在 OhMyGame 里打开这个项目」。cli 测试覆盖，`OMG_SHOTS_MAKER=1` 截图看过。
 - [ ] **17. 复刻收尾**：所有页面再按旧版截一遍，列还不一样的地方；小的当场改，大的写进下一个里程碑；对照表每行更新。参考环境停掉、worktree 删掉。
 - [ ] **18. 真机清单**：准备里去掉 `legacy.root`；画布在右侧面板的「画布」标签；验收过的步骤标上。
 - [x] **19. 给维护者的桌面壳**：改完打包（`bun run package --desktop`），核对 `install.sh` 的参数，给维护者一条安装命令，装上长期用。 2026-12-05 完成：打包被一处挡住：多人游戏加进来的 Colyseus 和 msgpackr，Bun 把这台电脑的文件夹写进了它们的 `__dirname`；两处都只用它找可选的文件，打包时换成引擎自己的文件夹，打出来的包里两个人进同一个房间试过。装的路上又修了两处：引擎每天看新版本时用的临时文件夹，引擎停在半路就留下了（现在只在内存里读）；`install.sh --help` 多印了一行 `set -eu`，也没写 `OMG_APPS_DIR`。在假 HOME 里装、用、卸过。给维护者的命令：`cd ~/Git/ohmygame-next && OMG_DOWNLOAD_URL=dist sh install.sh`，再 `omg config set update.url ~/Git/ohmygame-next/dist`，以后重新打包后 `omg update` 就换上。

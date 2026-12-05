@@ -517,6 +517,8 @@ const zhCN: typeof en = {
     openInBrowser: "在浏览器中打开",
     more: "更多游戏操作",
     emptyTitle: "预览会显示在这里",
+    makerTitle: "TapTap Maker 项目",
+    makerDescription: "Next 还不能预览和发布 TapTap Maker 游戏，请在 OhMyGame 里打开这个项目。",
     emptyDescription: "在对话里描述你的游戏，就能生成可试玩的版本。",
   },
   gameTuning: {

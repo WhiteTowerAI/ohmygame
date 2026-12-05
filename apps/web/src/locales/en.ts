@@ -516,6 +516,8 @@ export default {
     openInBrowser: "Open in browser",
     more: "More game actions",
     emptyTitle: "Preview will appear here",
+    makerTitle: "A TapTap Maker project",
+    makerDescription: "Next can't preview or publish TapTap Maker games yet. Open this project in OhMyGame.",
     emptyDescription: "Describe your game in the chat to create a playable build.",
   },
   gameTuning: {

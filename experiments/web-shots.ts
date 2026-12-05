@@ -7,7 +7,7 @@
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
-// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer pixel-sprites comes with Next; OMG_SHOTS_LOCALE=zh-CN gives the browser that language.
+// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer pixel-sprites comes with Next; with OMG_SHOTS_MAKER=1 there is also maker-game, a TapTap Maker project; OMG_SHOTS_LOCALE=zh-CN gives the browser that language.
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -53,6 +53,12 @@ try {
     if (process.env.OMG_SHOTS_GODOT === "1") {
       omg(["plugin", "add", path.join(root, "plugins", "godot"), "--yes"]);
       omg(["new", "space-rocks", "--template", "godot/2d"]);
+    }
+    if (process.env.OMG_SHOTS_MAKER === "1") {
+      // A TapTap Maker project as `omg import` brings one: no web page, the Maker binding's config.
+      omg(["new", "maker-game", "--kind", "assets"]);
+      mkdirSync(path.join(work, "maker-game", ".maker-mcp"));
+      writeFileSync(path.join(work, "maker-game", ".maker-mcp", "config.json"), "{}");
     }
     omg(["plugin", "config", "fal", "apiKey", "not-a-real-key"]);
     const game = path.join(work, "meteor-run");

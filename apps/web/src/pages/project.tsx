@@ -132,8 +132,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // A phone has no room for the rail: hidden until the title bar's button shows it.
   const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "1" || matchMedia("(max-width: 720px)").matches);
   const [preview, setPreview] = useState<string>();
-  // The project has no game page yet (an assets project, a game not made yet).
-  const [noPage, setNoPage] = useState(false);
+  // The project has no game page yet (an assets project, a game not made yet), or never will in Next (TapTap Maker).
+  const [noPage, setNoPage] = useState<false | "empty" | "taptap-maker">(false);
   const [playtest, setPlaytest] = useState<Playtest | null>();
   const [playing, setPlaying] = useState(false);
   const [playError, setPlayError] = useState<string>();
@@ -180,9 +180,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     () =>
       client.run("preview", {}).then(
         (result) => {
-          const { url, lanUrl, built, page } = result.data as { url: string; lanUrl?: string; built?: true; page?: boolean };
+          const { url, lanUrl, built, page, kind } = result.data as { url: string; lanUrl?: string; built?: true; page?: boolean; kind?: "taptap-maker" };
           setTunable(!built);
-          setNoPage(page === false);
+          setNoPage(page === false && (kind ?? "empty"));
           // A paired phone can't reach this computer's 127.0.0.1.
           setPreview(isLocal() ? url : (lanUrl ?? url));
           setPreviewError(undefined);
@@ -363,7 +363,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
           ]}
           trigger={(props) => (
-            <IconButton {...props} size="sm" label={t("game.more")} disabled={!tunable && (!preview || noPage)}>
+            <IconButton {...props} size="sm" label={t("game.more")} disabled={!tunable && (!preview || !!noPage)}>
               <MoreHorizontal size="md" />
             </IconButton>
           )}
@@ -656,13 +656,13 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
 }
 
 /** OhMyGame's game panel: the preview filling the panel. */
-function GamePanel({ title, preview, empty, reloads, error, onRetry, children }: { title: string; preview?: string; empty: boolean; reloads: number; error?: string; onRetry: () => void; children?: ReactNode }) {
+function GamePanel({ title, preview, empty, reloads, error, onRetry, children }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; children?: ReactNode }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one.
   if (empty && !error)
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
-          <Empty fill title={t("game.emptyTitle")} description={t("game.emptyDescription")} />
+          {empty === "taptap-maker" ? <Empty fill title={t("game.makerTitle")} description={t("game.makerDescription")} /> : <Empty fill title={t("game.emptyTitle")} description={t("game.emptyDescription")} />}
         </div>
       </section>
     );
