@@ -472,7 +472,8 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 还在等维护者自用；记录一来就排到最前。对照表里「生成」一行还挡替换：模型商还少。这一轮照旧版（只读）补它有、Next 没有的几家，一家一个插件，照 [插件](plugins.zh-CN.md) 的扩展模型和 fal、OpenAI 插件的写法；测试只用假服务，不花真钱。
 
-- [ ] **1. 3D：Meshy、Tripo**：先读旧版的 `meshy-provider.ts`、`tripo-provider.ts`（文生 3D、图生 3D、轮询任务、下载 GLB），各做一个插件；`omg gen 3d` 和画布 3D 节点能选它们，结果在 3D 查看器里能看。插件测试（假服务：提交、轮询、失败、取消）、cli 测试覆盖；网页插件页看一眼。
+- [x] **1. 3D：Meshy、Tripo**：先读旧版的 `meshy-provider.ts`、`tripo-provider.ts`（文生 3D、图生 3D、轮询任务、下载 GLB），各做一个插件；`omg gen 3d` 和画布 3D 节点能选它们，结果在 3D 查看器里能看。插件测试（假服务：提交、轮询、失败、取消）、cli 测试覆盖；网页插件页看一眼。
+  - 完成：`plugins/meshy`、`plugins/tripo`，各一个 `3d` 条目（`omg meshy 3d`、`omg tripo 3d`，`provides: 3d`，所以 `omg gen 3d --model meshy/…`、`omg models 3d`、画布 3D 节点和「添加插件」自动有它们）。照旧版：Meshy 文字是先做形状（v2 text-to-3d preview）再上色（refine），图片 1–4 张走 v1 multi-image-to-3d，T2.5（低面数）一张走 image-to-3d；Tripo 先上传图片拿 file token，一张 image-to-model、多张按前左后右 multiview-to-model、文字 text-to-model。模型和面数范围照旧版的预设；轮询时连不上三次才放弃（旧版的做法，付了钱的任务不因一次掉线丢掉）。只做生成，旧版的绑骨动画、重贴图、减面没做。插件测试（假的 host：请求形状、轮询、掉线重试、失败、坏 key、面数和图片数的限制）、cli 测试（按名字装、`omg models 3d`、没 key 时要密钥）；网页「添加插件」里看过。真下载的主机名（`assets.meshy.ai`、`*.tripo3d.com`）照旧版和文档写的，真机时确认。
 - [ ] **2. MiniMax**：读旧版 `minimax-provider.ts`、`minimax-models.ts`，做一个插件：视频（海螺）、语音、音乐，图片有就带上；国内和国际两个地址照旧版。插件测试、cli 测试覆盖。
 - [ ] **3. 火山引擎**：读旧版 `seedream-provider.ts`、`seedance-provider.ts`（火山方舟），做一个插件：Seedream 出图、Seedance 视频，一个密钥。插件测试、cli 测试覆盖。
 - [ ] **4. 真机（交给维护者）**：每个新插件用真密钥各跑一次最便宜的生成；加上 M19 第 4 项。

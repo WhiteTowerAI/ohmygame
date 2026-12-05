@@ -451,7 +451,7 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "openai", "pixel-sprites", "tiled"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "meshy", "openai", "pixel-sprites", "tiled", "tripo"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [] });
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }] });
@@ -468,6 +468,18 @@ describe("with the engine", () => {
     expect(omg("plugin", "add", "nothing-like-it")).toMatchObject({ code: 2, stderr: expect.stringContaining("omg plugin list --all") });
     expect(omg("plugin", "remove", "pixel-sprites", "--yes").code).toBe(0);
     rmSync(path.join(home, "pixel-sprites"), { recursive: true });
+  });
+
+  test("the 3D plugins: omg plugin add meshy tripo, their models in omg models 3d, and gen 3d asks for the key", () => {
+    for (const name of ["meshy", "tripo"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.0`) });
+    const models = omg("models", "3d");
+    expect(models.stdout).toContain("meshy/latest");
+    expect(models.stdout).toContain("meshy/meshy-t2.5");
+    expect(models.stdout).toContain("tripo/P1-20260311");
+    const gen = omg("gen", "3d", "a wooden crate", "--model", "tripo/P1-20260311", "--yes");
+    expect(gen.code).not.toBe(0);
+    expect(gen.stderr).toContain("omg plugin config tripo apiKey <value>");
+    for (const name of ["meshy", "tripo"]) expect(omg("plugin", "remove", name, "--yes").code).toBe(0);
   });
 
   test("a plugin that runs a program: Godot's template, headless runs, and omg play on its web export", () => {
