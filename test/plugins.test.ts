@@ -523,7 +523,7 @@ describe("the Blender plugin", () => {
   });
 });
 
-describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax", () => {
+describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax, Volcengine", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.0: 4 entries");
@@ -540,7 +540,9 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax", () => 
     expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.0: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "minimax video"]));
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.1.0: 2 entries");
+    await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
+    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "minimax video", "volcengine image", "volcengine video"]));
   });
 
   /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
@@ -705,6 +707,42 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, MiniMax", () => 
     expect(await refused({ model: "MiniMax-H3-Max", resolution: "2K" })).toBe("MiniMax H3 Max makes 480p or 768p");
     expect(await refused({ model: "MiniMax-H3-Max", seconds: 4 })).toBe("MiniMax H3 Max makes 5 to 15 seconds");
     expect((await sent("minimax", "video", { prompt: "waves" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config minimax apiKey <value>");
+  });
+
+  test("Volcengine: Seedream answers with the picture; Seedance is a task with sound, on Ark or BytePlus", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+    const picture = await sent("volcengine", "image", { prompt: "a castle", aspectRatio: "16:9", images: ["a.png"] }, () => json({ data: [{ b64_json: png }] }));
+    expect(picture.requests[0]).toEqual({
+      url: "https://ark.cn-beijing.volces.com/api/v3/images/generations",
+      method: "POST",
+      body: { model: "doubao-seedream-5-0-pro-260628", prompt: "a castle", image: [expect.stringMatching(/^data:image\/png;base64,/)], size: "1424x800", output_format: "png", response_format: "b64_json", watermark: false },
+    });
+    expect(picture.saved[0]).toMatch(/^seedream-\d+\.png$/);
+    const four = await sent("volcengine", "image", { prompt: "a castle", model: "doubao-seedream-5-0-260128", resolution: "4K" }, () => json({ data: [{ error: { message: "Sensitive" } }] }));
+    expect(four.requests[0]!.body).toMatchObject({ size: "4096x4096", sequential_image_generation: "disabled" });
+    expect(four.failed).toBe("Volcengine Ark: Sensitive");
+    expect((await sent("volcengine", "image", { prompt: "a castle", resolution: "4K" }, () => json({}))).failed).toBe("Doubao Seedream 5.0 Pro makes 1K or 2K");
+
+    const video = await sent("volcengine", "video", { prompt: "the knight runs", model: "dreamina-seedance-2-0-260128", images: ["first.png"], aspectRatio: "16:9", resolution: "4K", seconds: 8 }, (url) => {
+      if (url.endsWith("/contents/generations/tasks")) return json({ id: "cgt-1" });
+      if (url.endsWith("/tasks/cgt-1")) return json({ status: "succeeded", content: { video_url: "https://ark-content.tos-ap-southeast-1.bytepluses.com/cgt-1.mp4" } });
+      return new Response(new Uint8Array([0, 0, 0, 0x20]));
+    });
+    expect(video.failed).toBeUndefined();
+    expect(video.requests[0]).toEqual({
+      url: "https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks",
+      method: "POST",
+      body: { model: "dreamina-seedance-2-0-260128", content: [{ type: "text", text: "the knight runs" }, { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png/) }, role: "first_frame" }], resolution: "4k", ratio: "16:9", duration: 8, generate_audio: true, watermark: false },
+    });
+    expect(video.saved[0]).toMatch(/^seedance-\d+\.mp4$/);
+
+    const refused = (input: Record<string, unknown>) => sent("volcengine", "video", { prompt: "waves", ...input }, () => json({})).then((result) => result.failed);
+    expect(await refused({ images: ["a.png"], aspectRatio: "16:9" })).toBe('With frames, Doubao Seedance 2.5 takes the frames\' shape ("adaptive"), not 16:9');
+    expect(await refused({ resolution: "4K" })).toBe("Doubao Seedance 2.5 makes 480p, 720p, 1080p");
+    expect(await refused({ model: "doubao-seedance-2-0-260128", seconds: 20 })).toBe("Doubao Seedance 2.0 makes 4 to 15 seconds");
+    expect(await refused({ model: "doubao-seedance-2-0-260128", imagesAs: "reference", images: Array.from({ length: 10 }, (_, index) => `${index}.png`) })).toBe("Doubao Seedance 2.0 takes up to 9 reference pictures");
+    expect((await sent("volcengine", "video", { prompt: "waves" }, (url) => (url.endsWith("/tasks") ? json({ id: "t" }) : json({ status: "expired" })))).failed).toBe("Volcengine Ark: the video expired");
+    expect((await sent("volcengine", "image", { prompt: "a castle" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine apiKey <value>");
   });
 
   test("OpenAI generates with a size for the ratio, and edits with pictures", async () => {

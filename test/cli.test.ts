@@ -451,7 +451,7 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "meshy", "minimax", "openai", "pixel-sprites", "tiled", "tripo"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "meshy", "minimax", "openai", "pixel-sprites", "tiled", "tripo", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [] });
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }] });
@@ -470,7 +470,7 @@ describe("with the engine", () => {
     rmSync(path.join(home, "pixel-sprites"), { recursive: true });
   });
 
-  test("the 3D and video plugins: omg plugin add meshy tripo minimax, their models in omg models, and gen asks for the key", () => {
+  test("the 3D, video and picture plugins: omg plugin add meshy tripo minimax volcengine, their models in omg models, and gen asks for the key", () => {
     for (const name of ["meshy", "tripo"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.0`) });
     const models = omg("models", "3d");
     expect(models.stdout).toContain("meshy/latest");
@@ -486,6 +486,12 @@ describe("with the engine", () => {
     const video = omg("gen", "video", "waves", "--model", "minimax/MiniMax-H3", "--seconds", "6", "--options", '{"imagesAs":"reference"}', "--yes");
     expect(video.stderr).toContain("omg plugin config minimax apiKey <value>");
     expect(omg("plugin", "remove", "minimax", "--yes").code).toBe(0);
+    // Volcengine's Seedream pictures and Seedance videos.
+    expect(omg("plugin", "add", "volcengine", "--yes").code).toBe(0);
+    expect(omg("models", "image").stdout).toContain("volcengine/doubao-seedream-5-0-pro-260628");
+    expect(omg("models", "video").stdout).toContain("volcengine/dreamina-seedance-2-5-260628");
+    expect(omg("gen", "image", "a castle", "--model", "volcengine/doubao-seedream-5-0-260128", "--resolution", "4K", "--yes").stderr).toContain("omg plugin config volcengine apiKey <value>");
+    expect(omg("plugin", "remove", "volcengine", "--yes").code).toBe(0);
   });
 
   test("a plugin that runs a program: Godot's template, headless runs, and omg play on its web export", () => {

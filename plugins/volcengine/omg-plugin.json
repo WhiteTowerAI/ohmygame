@@ -1,0 +1,11 @@
+{
+  "name": "volcengine",
+  "version": "0.1.0",
+  "description": "Doubao Seedream pictures and Seedance videos on Volcengine Ark, or Seedance on BytePlus ModelArk",
+  "secrets": {
+    "apiKey": "Volcengine Ark API key, from console.volcengine.com/ark (API Key 管理)",
+    "byteplusKey": "BytePlus ModelArk API key, for the Dreamina Seedance models, from console.byteplus.com/ark"
+  },
+  "network": ["ark.cn-beijing.volces.com", "ark.ap-southeast.bytepluses.com", "*.volces.com", "*.bytepluses.com"],
+  "entries": "./entries.mjs"
+}
