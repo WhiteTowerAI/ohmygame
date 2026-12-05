@@ -240,6 +240,11 @@ describe("with the engine", () => {
     const index = JSON.parse(readFileSync(path.join(game, "canvas/index.json"), "utf8"));
     expect(index.documents).toEqual([{ id: expect.any(String), title: "Ship notes" }]);
     expect(readFileSync(path.join(game, "canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
+    // A CSV as a table, which an agent reads by its node.
+    writeFileSync(path.join(game, "waves.csv"), "Wave,Rocks\n1,5\n2,9\n");
+    const table = run({ home, cwd: game }, ["canvas", "import", "waves.csv"]);
+    const tableNode = /Added (table-\w+) \(table "waves\.csv"\)/.exec(table.stdout)![1]!;
+    expect(run({ home, cwd: game }, ["canvas", "read", "--nodes", tableNode]).stdout).toContain("  2 columns × 2 rows:\n  Wave\tRocks\n  1\t5\n  2\t9");
   });
 
   test("omg templates lists the starts; omg new --template copies one with its library", () => {

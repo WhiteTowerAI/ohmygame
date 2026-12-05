@@ -9,7 +9,8 @@ import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
 import { defineEntry } from "../entry.ts";
 import { applyEdits, openSpot, RESIZABLE, sourceIds, type Edit } from "./edit.ts";
-import { chooseBoard, ensureIndex, readAssets, readBoard, readIndex, readJobs, registerAsset, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
+import { chooseBoard, ensureIndex, readAssets, readBoard, readIndex, readJobs, readTable, registerAsset, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
+import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
@@ -48,7 +49,7 @@ const MAX_DOCUMENT = 200_000;
 /** Reads a project's canvas as OhMyGame wrote it; what can't be read goes into `issues`. */
 export async function readCanvas(root: string, boardId?: string): Promise<CanvasBoardData> {
   const issues: string[] = [];
-  const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, documents: {}, issues };
+  const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, issues };
   const index = await readJson(path.join(root, "canvas/index.json"));
   if (index === undefined) {
     if (boardId) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
@@ -117,6 +118,17 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
     const markdown = await readFile(path.join(root, "canvas/documents", `${id}.md`), "utf8").catch(() => undefined);
     data.documents[id] = { title: titles.get(id) || id, ...(markdown === undefined ? {} : markdown.length > MAX_DOCUMENT ? { markdown: `${markdown.slice(0, MAX_DOCUMENT)}\n\n…`, truncated: true } : { markdown }) };
   }
+  // The tables the board's table nodes show (canvas/tables/<id>.json).
+  for (const node of data.board.nodes) {
+    const id = node.type === "table" ? node.data.tableId : undefined;
+    if (typeof id !== "string" || id in data.tables) continue;
+    try {
+      const table = await readTable(root, id);
+      if (table) data.tables[id] = table;
+    } catch (cause) {
+      issues.push((cause as Error).message);
+    }
+  }
 
   // Each node's latest generation on this board, and its versions: what the successful ones made (the old app's
   // `versions`, from the same records: the first file of a run).
@@ -174,6 +186,16 @@ function gist(node: Json): string {
   return [model ? `${model.provider}/${model.id}` : "default model", excerpt(String(data.prompt ?? ""))].filter(Boolean).join(": ");
 }
 
+/** A table node's size in a few words: " (3 columns × 12 rows)", or that its file is missing or broken. */
+async function tableSize(root: string, node: Json): Promise<string> {
+  const id = (node.data as Record<string, unknown> | undefined)?.tableId;
+  if (typeof id !== "string") return "";
+  const table = await readTable(root, id).catch(() => null);
+  if (table === null) return ` (canvas/tables/${id}.json can't be read)`;
+  if (!table) return " (its file is missing)";
+  return ` "${table.title}" (${table.columns.length} column${table.columns.length === 1 ? "" : "s"} × ${table.rows.length} row${table.rows.length === 1 ? "" : "s"})`;
+}
+
 /** The canvas in brief, for working on it: per node its id, type, what it is about, its file and its last run. */
 async function summarize(root: string, input: { board?: string; nodes?: string[] }): Promise<string> {
   const index = await readIndex(root);
@@ -198,27 +220,35 @@ async function summarize(root: string, input: { board?: string; nodes?: string[]
           node.title ? ` "${node.title}"` : "",
           node.parentId ? ` in ${node.parentId}` : "",
           `: ${gist(node)}`,
+          node.type === "table" ? await tableSize(root, node) : "",
           made ? ` → ${assets[made]?.path ?? `asset ${made} (not recorded)`}` : "",
           job?.status === "running" ? " [generating]" : job?.status === "failed" ? ` [last run failed: ${excerpt(job.error ?? "", 160)}]` : "",
           reads.length ? ` reads ${reads.join(", ")}` : "",
         ].join(""),
       );
       if (input.nodes) lines.push(`  ${JSON.stringify(node)}`);
+      // Asked about, a table shows what it holds.
+      if (input.nodes && node.type === "table" && typeof (node.data as Record<string, unknown> | undefined)?.tableId === "string") {
+        const table = await readTable(root, (node.data as Record<string, string>).tableId!).catch(() => undefined);
+        if (table) lines.push(...tableText(table).map((line) => `  ${line}`));
+      }
     }
     const missing = input.nodes?.filter((id) => !board.nodes.some((node) => node.id === id)) ?? [];
     if (missing.length) lines.push(`Not on this board: ${missing.join(", ")}`);
     else if (listed.length < board.nodes.length && !input.nodes) lines.push(`- … ${board.nodes.length - listed.length} more; \`omg canvas read --board ${entry.id}\` lists them all`);
   }
   if (!only && index.documents.length) lines.push(`Documents: ${index.documents.map((document) => `${document.id} "${document.title}" (canvas/documents/${document.id}.md)`).join("; ")}`);
+  if (!only && index.tables?.length) lines.push(`Tables: ${index.tables.map((table) => `${table.id} "${table.title}" (canvas/tables/${table.id}.json)`).join("; ")}`);
   return lines.join("\n");
 }
 
 const EDITS_HELP = [
   "Change a board with a list of edits, applied together: all of them or, when one fails, none. Makes the canvas when there is none. Says the ids of the nodes it added. Edits don't generate: `omg canvas gen <node>` does.",
-  "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position goes beside the others. text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video). asset and file: path, a project file. document: title and markdown. group: title.",
+  "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position goes beside the others. text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video). asset and file: path, a project file. document: title and markdown. table: title, columns and rows as the table edit takes them. group: title.",
   "- update: title, description, position, width/height (text, document, table and group only), parentId, or data as a JSON Merge Patch (objects merge, null removes a key, lists are replaced).",
   "- remove: a node, with what other nodes read from it; what was in a removed group stays.",
   "- document: id (a document node), title and/or markdown: renames the document or replaces its Markdown (canvas/documents/<id>.md).",
+  "- table: id (a table node) and any of title, columns, rows (canvas/tables/<id>.json). columns: titles, or {id, title, type: text|number|boolean} (an id keeps that column and its cells). rows: lists of cells in column order, or {id, cells by column id}; they replace all the rows. `omg canvas read --nodes <id>` shows a table's cells; `--json` on canvas board gives its ids.",
   "- group: ids and a name; a new group sized around them. connect / disconnect: from and to: node `to` reads node `from`, as its prompt text, a reference picture or a source model.",
 ].join("\n");
 
@@ -230,6 +260,7 @@ const MAX_IMPORT = 50;
 const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 1024 * 1024;
 const TEXT_FILES = new Set([".md", ".markdown", ".txt"]);
+const TABLE_FILES: Record<string, "," | "\t"> = { ".csv": ",", ".tsv": "\t" };
 /** A media kind's node: running it later makes a new version, as for a generated one. */
 const IMPORT_TYPES: Record<string, string> = { image: "image", video: "video", audio: "audio", model: "model-3d" };
 /** How far apart imported nodes go, in rows of three. */
@@ -316,7 +347,7 @@ export function canvasModule(): EngineModule {
         name: "canvas_read",
         command: ["canvas", "read"],
         summary: "Read the canvas in brief: its boards and, per node, what it is about, the file it made and its last run",
-        description: "Lists the boards and, per node, its id, type, title, what it is about, the file it made (its current version), whether it is generating or its last run failed, and what it reads. --board lists all of one board's nodes; --nodes gives those nodes' full data, to change them with `omg canvas edit`.",
+        description: "Lists the boards and, per node, its id, type, title, what it is about, the file it made (its current version), whether it is generating or its last run failed, and what it reads. --board lists all of one board's nodes; --nodes gives those nodes' full data (and a table's cells), to change them with `omg canvas edit`.",
         risk: "read",
         scope: "project",
         input: Type.Object({
@@ -337,7 +368,7 @@ export function canvasModule(): EngineModule {
         scope: "project",
         input: Type.Object({
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board to change; the first when left out" })),
-          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect", "document"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 200, description: "The edits, as JSON" }),
+          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect", "document", "table"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 200, description: "The edits, as JSON" }),
         }),
         async run(input, call) {
           const root = await projectRoot(call.cwd ?? process.cwd());
@@ -354,8 +385,8 @@ export function canvasModule(): EngineModule {
           const { boardId, added, board } = await withCanvasLock(root, async () => {
             const index = await ensureIndex(root);
             const boardId = chooseBoard(index, input.board);
-            const prepared = await applyEdits(await readBoard(root, boardId), input.edits as Edit[], media);
-            await writeDocuments(root, index, prepared.documents);
+            const prepared = await applyEdits(await readBoard(root, boardId), input.edits as Edit[], media, (id) => readTable(root, id));
+            await writeDocuments(root, index, prepared.documents, prepared.tables);
             await writeBoard(root, boardId, prepared.board);
             return { boardId, added: prepared.added, board: prepared.board };
           }).catch((cause: unknown) => {
@@ -372,8 +403,8 @@ export function canvasModule(): EngineModule {
       defineEntry({
         name: "canvas_import",
         command: ["canvas", "import"],
-        summary: "Put files on a canvas board: pictures, videos, sounds and 3D models as their nodes, Markdown and text as documents",
-        description: `Copies each file into the project's ${IMPORTED}/ (one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node. Running such a node later makes a new version of it. All the files come in, or none.`,
+        summary: "Put files on a canvas board: pictures, videos, sounds and 3D models as their nodes, Markdown and text as documents, CSV and TSV as tables",
+        description: `Copies each file into the project's ${IMPORTED}/ (one already in the project stays where it is) and adds a node showing it, in rows from --x/--y or beside the other nodes; a .md or .txt file becomes a document node, a .csv or .tsv a table (its first row the column titles). Running such a node later makes a new version of it. All the files come in, or none.`,
         risk: "write",
         scope: "project",
         positional: ["files"],
@@ -397,9 +428,9 @@ export function canvasModule(): EngineModule {
               const info = await stat(source).catch(() => undefined);
               if (!info?.isFile()) throw new EngineError("invalid_input", `There is no file ${uploaded ? name : given}.`);
               const extension = path.extname(name).toLowerCase();
-              const type = IMPORT_TYPES[MEDIA_TYPES[extension] ?? ""] ?? (TEXT_FILES.has(extension) ? "document" : undefined);
-              if (!type) throw new EngineError("invalid_input", `${name} isn't a picture, video, sound, 3D model, Markdown or text file.`);
-              if (type === "document" && info.size > MAX_DOCUMENT_BYTES) throw new EngineError("invalid_input", `${name} is larger than 1 MB, too large for a document.`);
+              const type = IMPORT_TYPES[MEDIA_TYPES[extension] ?? ""] ?? (TEXT_FILES.has(extension) ? "document" : TABLE_FILES[extension] ? "table" : undefined);
+              if (!type) throw new EngineError("invalid_input", `${name} isn't a picture, video, sound, 3D model, Markdown, text, CSV or TSV file.`);
+              if ((type === "document" || type === "table") && info.size > MAX_DOCUMENT_BYTES) throw new EngineError("invalid_input", `${name} is larger than 1 MB, too large for a ${type}.`);
               if (info.size > MAX_IMPORT_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_IMPORT_BYTES / 1024 ** 2} MB.`);
               return { source, uploaded, name, type };
             }),
@@ -414,6 +445,17 @@ export function canvasModule(): EngineModule {
                 const title = file.name.replace(/\.[^.]+$/, "").slice(0, 200) || file.name;
                 if (file.type === "document") {
                   edits.push({ op: "add", type: "document", title, markdown: await readFile(file.source, "utf8"), ...placed(index) } as Edit);
+                  continue;
+                }
+                if (file.type === "table") {
+                  const text = await readFile(file.source, "utf8");
+                  let parsed: ReturnType<typeof tableFromDelimited>;
+                  try {
+                    parsed = tableFromDelimited(text, TABLE_FILES[path.extname(file.name).toLowerCase()]!);
+                  } catch (cause) {
+                    throw new EngineError("invalid_input", `${file.name}: ${(cause as Error).message}.`);
+                  }
+                  edits.push({ op: "add", type: "table", title, ...parsed, ...placed(index) } as Edit);
                   continue;
                 }
                 const inside = path.relative(root, file.source);
@@ -439,7 +481,7 @@ export function canvasModule(): EngineModule {
                 taken.push({ ...edit.position, ...(RESIZABLE[edit.type] ?? { width: 340, height: 420 }) });
               }
               const prepared = await applyEdits(current, edits, () => Promise.reject(new Error("unused")));
-              await writeDocuments(root, index, prepared.documents);
+              await writeDocuments(root, index, prepared.documents, prepared.tables);
               await writeBoard(root, boardId, prepared.board);
               return { boardId, added: prepared.added };
             });

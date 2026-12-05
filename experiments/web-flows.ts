@@ -384,6 +384,46 @@ try {
   await design.locator(".canvas-node-label span:has-text('Slime Hop design')").waitFor();
   step("Canvas: a document is written and renamed in place, saved on leaving, waits for the writer, and Undo takes it back");
 
+  // A table an agent made: a cell written in place (Enter saves and goes down), a row added, a column removed, Undo.
+  omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "table", title: "Enemies", columns: ["Name", { title: "HP", type: "number" }], rows: [["Slime", 3], ["Bat", 2]], position: { x: after.x + 320, y: after.y + 380 } }] })], second);
+  const tableNode = page.locator(".react-flow__node-table");
+  await tableNode.locator("td:has-text('Slime')").waitFor();
+  const tableId = () => boardOf().board!.nodes.find((node) => node.data.tableId !== undefined)!.data.tableId as string;
+  const tableFile = () => JSON.parse(readFileSync(path.join(second, "canvas/tables", `${tableId()}.json`), "utf8")) as { columns: { id: string; title: string }[]; rows: { cells: Record<string, unknown> }[] };
+  const cells = () => {
+    const table = tableFile();
+    return table.rows.map((row) => table.columns.map((column) => row.cells[column.id] ?? ""));
+  };
+  await page.click(".canvas-toolbar button[aria-label=Zoom]");
+  await page.click("[role=menuitem]:has-text('Fit')");
+  await page.waitForTimeout(400);
+  await tableNode.locator(".canvas-node-label").click();
+  await tableNode.locator("td:has-text('3')").click();
+  await tableNode.locator("td input").fill("5");
+  await page.keyboard.press("Enter");
+  await until(() => JSON.stringify(cells()) === JSON.stringify([["Slime", 5], ["Bat", 2]]), "The cell wasn't saved as a number");
+  // Enter went on to the cell below.
+  if ((await tableNode.locator("td input").inputValue()) !== "2") throw new Error("Enter didn't move to the cell below");
+  await page.keyboard.press("Escape");
+  await tableNode.locator("button:has-text('Row')").click();
+  await until(() => cells().length === 3, "The new row wasn't saved");
+  await tableNode.locator("td:has-text('Bat')").click();
+  await tableNode.locator("button:has-text('Remove column')").click();
+  await until(() => JSON.stringify(cells()) === JSON.stringify([[5], [2], [""]]), "The column wasn't removed");
+  await page.screenshot({ path: path.join(out, "canvas-table-light.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-table-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.locator(".react-flow__pane").click({ position: { x: 20, y: 20 } });
+  await page.keyboard.press("ControlOrMeta+z");
+  await until(() => JSON.stringify(cells()) === JSON.stringify([["Slime", 5], ["Bat", 2], ["", ""]]), "Undo didn't bring the column back");
+  await tableNode.locator("td:has-text('Slime')").waitFor();
+  // Off the board again, for the steps that count nodes.
+  omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "remove", id: boardOf().board!.nodes.find((node) => node.data.tableId !== undefined)!.id }] })], second);
+  await tableNode.waitFor({ state: "detached" });
+  step("Canvas: a table's cells are written in place; rows and columns are added and removed, and Undo takes it back");
+
   const from = (await note.locator(".react-flow__handle.source").boundingBox())!;
   const to = (await image.locator(".react-flow__handle.target").boundingBox())!;
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

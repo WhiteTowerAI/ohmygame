@@ -129,9 +129,73 @@ test("a board's document nodes come with their documents' Markdown", async () =>
   expect(long.markdown!.length).toBeLessThan(250_000);
 });
 
+test("tables: made from columns and rows, changed whole or in part, imported from CSV, read by agents", async () => {
+  write("canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [] });
+  const made = await edit([
+    { op: "add", type: "table", id: "t1", title: "Enemies", columns: ["Name", { title: "HP", type: "number" }, { title: "Flies", type: "boolean" }], rows: [["Slime", "3", "no"], ["Bat", 2, true]] },
+    { op: "add", type: "table", id: "t2" },
+  ]);
+  expect(made.text).toContain('Added t1 (table "Enemies")');
+  const nodes = file(`canvas/boards/${BOARD}.json`).nodes;
+  const tableId = nodes[0].data.tableId as string;
+  const table = file(`canvas/tables/${tableId}.json`);
+  expect(table).toMatchObject({ version: 1, id: tableId, title: "Enemies" });
+  expect(table.columns.map((column: { title: string; type: string }) => `${column.title}:${column.type}`)).toEqual(["Name:text", "HP:number", "Flies:boolean"]);
+  const [name, hp, flies] = table.columns.map((column: { id: string }) => column.id);
+  expect(table.rows.map((row: { cells: Record<string, unknown> }) => row.cells)).toEqual([{ [name]: "Slime", [hp]: 3, [flies]: false }, { [name]: "Bat", [hp]: 2, [flies]: true }]);
+  // A table node without columns is the app's new table: three text columns, three empty rows.
+  const empty = file(`canvas/tables/${nodes[1].data.tableId}.json`);
+  expect([empty.title, empty.columns.map((column: { title: string }) => column.title), empty.rows.length]).toEqual(["Untitled table", ["Name", "Value", "Notes"], 3]);
+  expect(file("canvas/index.json").tables).toEqual([{ id: tableId, title: "Enemies" }, { id: nodes[1].data.tableId, title: "Untitled table" }]);
+
+  // Changed: a column added (the others kept by id, with their cells), then the rows by column id, then the title.
+  await edit([{ op: "table", id: "t1", columns: [{ id: name, title: "Name" }, { id: hp, title: "HP" }, "Speed"] }]);
+  let now = file(`canvas/tables/${tableId}.json`);
+  expect(now.columns.map((column: { title: string }) => column.title)).toEqual(["Name", "HP", "Speed"]);
+  expect(now.rows[0].cells).toEqual({ [name]: "Slime", [hp]: 3 });
+  const speed = now.columns[2].id;
+  await edit([{ op: "table", id: "t1", title: "Monsters", rows: [{ id: now.rows[0].id, cells: { [name]: "Slime", [hp]: 4, [speed]: "slow" } }] }]);
+  now = file(`canvas/tables/${tableId}.json`);
+  expect(now.rows).toEqual([{ id: table.rows[0].id, cells: { [name]: "Slime", [hp]: 4, [speed]: "slow" } }]);
+  expect(file("canvas/index.json").tables[0].title).toBe("Monsters");
+  const data = (await board()).data;
+  expect(data.board!.nodes.find((node) => node.id === "t1")?.title).toBe("Monsters");
+  expect(data.tables[tableId]).toEqual(now);
+
+  // Wrong cells and edits change nothing.
+  await expect(edit([{ op: "table", id: "t1", rows: [["Bat", "lots"]] }])).rejects.toMatchObject({ body: { message: expect.stringContaining('Row 1, column 2 is in the number column "HP"; give a number') } });
+  await expect(edit([{ op: "table", id: "t1", rows: [["a", 1, "x", "extra"]] }])).rejects.toMatchObject({ body: { message: expect.stringContaining("Row 1 has 4 cells for 3 columns") } });
+  await expect(edit([{ op: "table", id: "t1", columns: [] }])).rejects.toMatchObject({ body: { message: expect.stringContaining("1 to 100 columns") } });
+  await expect(edit([{ op: "update", id: "t1", rows: [] }])).rejects.toMatchObject({ body: { message: expect.stringContaining("update doesn't change rows") } });
+  expect(file(`canvas/tables/${tableId}.json`)).toEqual(now);
+
+  // Agents read it: its size in the list, its cells when asked about it.
+  const listed = await client.run("canvas_read", {});
+  expect(listed.text).toContain(`- t1 table "Monsters": table ${tableId} "Monsters" (3 columns × 1 row)`);
+  expect(listed.text).toContain(`Tables: ${tableId} "Monsters" (canvas/tables/${tableId}.json)`);
+  const one = await client.run("canvas_read", { nodes: ["t1"] });
+  expect(one.text).toContain("  3 columns × 1 row:\n  Name\tHP (number)\tSpeed\n  Slime\t4\tslow");
+
+  // A CSV comes in as a table: its first row the titles, quoted commas and newlines kept.
+  writeFileSync(path.join(project, "items.csv"), 'Item,Cost,Note\r\nSword,10,"sharp, shiny"\r\nShield,8,"two\nlines"\r\n');
+  writeFileSync(path.join(project, "bad.tsv"), 'a\t"b');
+  await expect(client.run("canvas_import", { files: ["bad.tsv"] })).rejects.toMatchObject({ body: { message: "bad.tsv: A quoted cell is missing its closing quote." } });
+  const imported = await client.run("canvas_import", { files: ["items.csv"] });
+  expect(imported.text).toMatch(/Added table-\w+ \(table "items\.csv"\)/);
+  const csv = Object.values((await board()).data.tables).find((each) => each.title === "items")!;
+  expect(csv.columns.map((column) => column.title)).toEqual(["Item", "Cost", "Note"]);
+  expect(csv.rows.map((row) => csv.columns.map((column) => row.cells[column.id]))).toEqual([["Sword", "10", "sharp, shiny"], ["Shield", "8", "two\nlines"]]);
+
+  // A broken table file is said, not shown.
+  write(`canvas/tables/${tableId}.json`, { version: 1, id: tableId });
+  const broken = (await board()).data;
+  expect(broken.tables[tableId]).toBeUndefined();
+  expect(broken.issues).toContain(`canvas/tables/${tableId}.json isn't a table this version knows.`);
+});
+
 test("no canvas yet, an unknown board, and files it can't read", async () => {
   const empty = await board();
-  expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, documents: {}, issues: [] });
+  expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, issues: [] });
   expect(empty.text).toContain("This project has no canvas yet.");
 
   seed();
@@ -274,10 +338,10 @@ test("canvas import puts files on a board: media as their nodes, Markdown as a d
   expect(moved.position).not.toEqual({ x: 120, y: 60 });
   await client.run("canvas_edit", { edits: [{ op: "remove", id: moved.id }] });
 
-  writeFileSync(path.join(outside, "level.csv"), "a,b");
-  expect(await client.run("canvas_import", { files: [path.join(outside, "hero.png"), path.join(outside, "level.csv")] }).catch((cause: EngineCallError) => cause.body)).toMatchObject({
+  writeFileSync(path.join(outside, "level.pdf"), "%PDF");
+  expect(await client.run("canvas_import", { files: [path.join(outside, "hero.png"), path.join(outside, "level.pdf")] }).catch((cause: EngineCallError) => cause.body)).toMatchObject({
     code: "invalid_input",
-    message: "level.csv isn't a picture, video, sound, 3D model, Markdown or text file.",
+    message: "level.pdf isn't a picture, video, sound, 3D model, Markdown, text, CSV or TSV file.",
   });
   expect(readdirSync(path.join(project, ".ohmygame/media/imported")).sort()).toEqual(["hero-2.png", "hero-3.png", "hero.png", "robot.glb"]);
   expect((await board()).data.board!.nodes).toHaveLength(4);

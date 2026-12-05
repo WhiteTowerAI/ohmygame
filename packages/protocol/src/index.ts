@@ -254,8 +254,19 @@ export interface CanvasBoardData {
   versions: Record<string, { assetId: string; at: string }[]>;
   /** The board's document nodes' documents, by document id: the title and the Markdown (absent when the file is gone; cut short, and `truncated`, when very long). */
   documents: Record<string, { title: string; markdown?: string; truncated?: boolean }>;
+  /** The board's table nodes' tables, by table id (canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
+  tables: Record<string, CanvasTable>;
   /** Files that couldn't be read, said for a person. What could be read is still there. */
   issues: string[];
+}
+export type CanvasCell = string | number | boolean | null;
+/** A table as the OhMyGame app keeps it: columns and rows with ids, each row's cells by column id. */
+export interface CanvasTable {
+  version: 1;
+  id: string;
+  title: string;
+  columns: { id: string; title: string; type: "text" | "number" | "boolean"; width?: number }[];
+  rows: { id: string; cells: Record<string, CanvasCell> }[];
 }
 export interface CanvasNode {
   id: string;

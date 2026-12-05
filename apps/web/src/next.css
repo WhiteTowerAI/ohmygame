@@ -1217,3 +1217,118 @@ button.project-name > svg {
   background: var(--color-hover);
   color: var(--color-text);
 }
+
+/* A table node: the old app's table, its cells written in place once selected. */
+.canvas-table-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-top: 1px solid var(--color-border);
+}
+
+.canvas-table-node.is-selected .canvas-table-scroll {
+  overflow: auto;
+}
+
+.canvas-table-scroll table {
+  table-layout: fixed;
+  border-spacing: 0;
+  font-size: var(--text-sm);
+}
+
+.canvas-table-scroll :is(th, td) {
+  height: 32px;
+  padding: 6px 8px;
+  border-right: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: normal;
+  vertical-align: middle;
+}
+
+.canvas-table-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-surface);
+  font-weight: var(--weight-medium);
+}
+
+.canvas-table-scroll td.is-number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-table-scroll .canvas-table-row-number {
+  padding: 6px 4px;
+  color: var(--color-text-tertiary);
+  text-align: center;
+  font-size: var(--text-xs);
+}
+
+.canvas-table-node.is-selected .canvas-table-scroll :is(td, thead th:not(:first-child)) {
+  cursor: text;
+}
+
+.canvas-table-scroll tr.is-current .canvas-table-row-number {
+  color: var(--color-text);
+}
+
+.canvas-table-scroll :is(th, td).is-editing {
+  padding: 0;
+  box-shadow: inset 0 0 0 1.5px var(--color-accent);
+}
+
+.canvas-table-scroll :is(th, td).is-editing > input {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  outline: none;
+}
+
+.canvas-table-empty {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.canvas-table-footer {
+  gap: 2px;
+  margin: 0;
+  padding: 0 6px;
+  border-top: 1px solid var(--color-border);
+}
+
+.canvas-table-footer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.canvas-table-footer button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.canvas-table-footer button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

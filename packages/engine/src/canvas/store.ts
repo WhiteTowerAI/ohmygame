@@ -1,12 +1,14 @@
 // Writing the canvas's files as the OhMyGame app writes them, so both apps keep working on the same project:
-// canvas/index.json, canvas/boards/<id>.json, canvas/documents/<id>.md, the asset registry .ohmygame/assets.json
+// canvas/index.json, canvas/boards/<id>.json, canvas/documents/<id>.md, canvas/tables/<id>.json, the asset registry .ohmygame/assets.json
 // and a record per generation in .ohmygame/jobs/. Each file is written beside and renamed into place; one change at
 // a time per project, in this engine. Formats: docs/canvas.zh-CN.md.
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../errors.ts";
+import type { CanvasTable } from "@omg/protocol";
 import { defaults, mergePatch, nextPlace, type Board, type Json } from "./edit.ts";
+import { isTable } from "./table.ts";
 
 const ID = /^[a-zA-Z0-9_-]{1,120}$/;
 
@@ -14,6 +16,7 @@ export interface CanvasIndex {
   version: 1;
   boards: { id: string; name: string }[];
   documents: { id: string; title: string }[];
+  tables?: { id: string; title: string }[];
   [key: string]: unknown;
 }
 
@@ -119,18 +122,39 @@ export async function readBoard(root: string, id: string): Promise<Board> {
 
 export const writeBoard = (root: string, id: string, board: Board) => writeJson(boardFile(root, id), { ...board, id });
 
-/** Writes documents' Markdown and puts their titles in the index: a new document's both, a changed one's what changed. */
-export async function writeDocuments(root: string, index: CanvasIndex, documents: { id: string; title?: string; markdown?: string }[]): Promise<void> {
-  for (const document of documents) if (document.markdown !== undefined) await writeAtomic(path.join(root, "canvas", "documents", `${document.id}.md`), document.markdown);
-  const titled = documents.filter((document) => document.title !== undefined);
-  if (!titled.length) return;
-  const listed = index.documents.map((document) => ({ ...document }));
+/** Puts `entries`' titles in the index list `key`: replacing a listed one's, adding the rest. */
+function withTitles(index: CanvasIndex, key: "documents" | "tables", entries: { id: string; title?: string }[]): CanvasIndex {
+  const titled = entries.filter((entry) => entry.title !== undefined);
+  if (!titled.length) return index;
+  const listed = (index[key] ?? []).map((entry) => ({ ...entry }));
   for (const { id, title } of titled) {
-    const found = listed.find((document) => document.id === id);
+    const found = listed.find((entry) => entry.id === id);
     if (found) found.title = title!;
     else listed.push({ id, title: title! });
   }
-  await writeJson(indexFile(root), { ...index, documents: listed });
+  return { ...index, [key]: listed };
+}
+
+/**
+ * Writes documents' Markdown and tables' files, and puts their titles in the index: a new document's both, a changed
+ * one's what changed.
+ */
+export async function writeDocuments(root: string, index: CanvasIndex, documents: { id: string; title?: string; markdown?: string }[], tables: CanvasTable[] = []): Promise<void> {
+  for (const document of documents) if (document.markdown !== undefined) await writeAtomic(path.join(root, "canvas", "documents", `${document.id}.md`), document.markdown);
+  for (const table of tables) await writeJson(tableFile(root, table.id), table);
+  const next = withTitles(withTitles(index, "documents", documents), "tables", tables);
+  if (next !== index) await writeJson(indexFile(root), next);
+}
+
+const tableFile = (root: string, id: string) => path.join(root, "canvas", "tables", `${id}.json`);
+
+/** The table `id`, undefined when there's no file; a file that isn't a table is an error that names it. */
+export async function readTable(root: string, id: string): Promise<CanvasTable | undefined> {
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) return undefined;
+  const value = await readJson(tableFile(root, id));
+  if (value === undefined) return undefined;
+  if (!isTable(value) || value.id !== id) throw new EngineError("conflict", `canvas/tables/${id}.json isn't a table this version knows.`);
+  return value;
 }
 
 export async function readAssets(root: string): Promise<Record<string, Asset>> {

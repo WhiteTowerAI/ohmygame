@@ -3,7 +3,9 @@
 // board as its file stores it, all applied or none. Connecting is a data reference on the node that reads; the
 // board's `edges` list is kept as it is.
 import { randomUUID } from "node:crypto";
+import type { CanvasTable } from "@omg/protocol";
 import { EngineError } from "../errors.ts";
+import { changeTable, newTable } from "./table.ts";
 
 export type Json = Record<string, any>;
 
@@ -27,7 +29,7 @@ export const RESIZABLE: Record<string, { width: number; height: number }> = {
 };
 
 export interface Edit {
-  op: "add" | "update" | "remove" | "group" | "connect" | "disconnect" | "document";
+  op: "add" | "update" | "remove" | "group" | "connect" | "disconnect" | "document" | "table";
   [key: string]: any;
 }
 
@@ -175,16 +177,19 @@ export interface Prepared {
   added: string[];
   /** Documents to write with the board: the new document nodes' (title and Markdown) and the changed ones'. */
   documents: DocumentChange[];
+  /** Tables to write with the board, whole: the new table nodes' and the changed ones'. */
+  tables: CanvasTable[];
 }
 
 /**
  * Applies `edits` to a copy of `board`, all or none. `media` records a project file (asset nodes) and says what it is.
  */
-export async function applyEdits(board: Board, edits: Edit[], media: (file: string) => Promise<{ assetId: string; mediaType: string }>): Promise<Prepared> {
+export async function applyEdits(board: Board, edits: Edit[], media: (file: string) => Promise<{ assetId: string; mediaType: string }>, readTable: (id: string) => Promise<CanvasTable | undefined> = async () => undefined): Promise<Prepared> {
   const nodes: Json[] = structuredClone(board.nodes);
   let edges: Json[] = structuredClone(board.edges);
   const added: string[] = [];
   const documents: Prepared["documents"] = [];
+  const tables = new Map<string, CanvasTable>();
   const node = (id: unknown) => {
     const found = nodes.find((candidate) => candidate.id === id);
     if (!found) throw fail(`The board has no node ${String(id)}`);
@@ -222,6 +227,11 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         documents.push(document);
         data = { ...data, documentId: document.id };
       } else if (edit.markdown !== undefined) throw fail("Only a new document node takes markdown; change an existing one's with the document edit");
+      if (edit.type === "table" && data.tableId === undefined) {
+        const table = changeTable(newTable(randomUUID(), String(edit.title ?? "").trim().slice(0, 200) || "Untitled table"), { columns: edit.columns, rows: edit.rows });
+        tables.set(table.id, table);
+        data = { ...data, tableId: table.id };
+      } else if (edit.columns !== undefined || edit.rows !== undefined) throw fail("Only a new table node takes columns and rows; change an existing one's with the table edit");
       if (edit.type === "group" && data.name === undefined) data = { ...data, name: edit.title ?? "Group" };
       if (edit.parentId) node(edit.parentId);
       const fresh: Json = {
@@ -306,10 +316,19 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         change.markdown = edit.markdown;
       }
       documents.push(change);
+    } else if (edit.op === "table") {
+      const current = node(edit.id);
+      const tableId = current.data?.tableId;
+      if (current.type !== "table" || typeof tableId !== "string" || !/^[\w-]{1,100}$/.test(tableId)) throw fail(`Node ${String(edit.id)} isn't a table node`);
+      if (edit.title === undefined && edit.columns === undefined && edit.rows === undefined) throw fail("table takes a title, columns, rows or some of them");
+      const before = tables.get(tableId) ?? (await readTable(tableId)) ?? newTable(tableId, String(current.title ?? "Untitled table"));
+      const table = changeTable(before, { title: edit.title, columns: edit.columns, rows: edit.rows });
+      tables.set(tableId, table);
+      if (edit.title !== undefined) update(current.id, { title: table.title });
     } else throw fail(`Unknown edit ${String(edit.op)}`);
   }
   const next = { ...board, nodes, edges };
   const issue = boardIssue(next);
   if (issue) throw fail(issue);
-  return { board: next, added, documents };
+  return { board: next, added, documents, tables: [...tables.values()] };
 }
