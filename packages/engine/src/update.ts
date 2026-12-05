@@ -7,7 +7,6 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import type { Config } from "./config.ts";
@@ -63,28 +62,35 @@ function nearby(host: string): boolean {
   return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 
-/** A file from the download place: fetched over HTTPS (or http nearby), or read from a folder. */
-async function fetchFile(source: string, name: string, target: string, signal?: AbortSignal): Promise<void> {
-  if (/^https?:\/\//.test(source)) {
-    const url = `${source.replace(/\/+$/, "")}/${name}`;
-    const parsed = new URL(url);
-    if (parsed.protocol === "http:" && !nearby(parsed.hostname)) throw new EngineError("invalid_input", `Updates download over HTTPS, not ${parsed.origin}.`);
-    const response = await netFetch(url, { ...(signal ? { signal } : {}), redirect: "follow" }).catch((cause: unknown) => {
-      throw new EngineError("unavailable", `Couldn't reach ${parsed.origin}: ${cause instanceof Error ? cause.message : String(cause)}`);
-    });
-    if (!response.ok) throw new EngineError(response.status === 404 ? "not_found" : "unavailable", `${url} answered ${response.status}.`);
-    await writeFile(target, new Uint8Array(await response.arrayBuffer()));
-    return;
-  }
-  const file = path.join(source, name);
-  if (!existsSync(file)) throw new EngineError("not_found", `There is no ${name} in ${source}.`);
-  await copyFile(file, target);
+/** A file from the download place over HTTPS (or http nearby). */
+async function download(source: string, name: string, signal?: AbortSignal): Promise<Response> {
+  const url = `${source.replace(/\/+$/, "")}/${name}`;
+  const parsed = new URL(url);
+  if (parsed.protocol === "http:" && !nearby(parsed.hostname)) throw new EngineError("invalid_input", `Updates download over HTTPS, not ${parsed.origin}.`);
+  const response = await netFetch(url, { ...(signal ? { signal } : {}), redirect: "follow" }).catch((cause: unknown) => {
+    throw new EngineError("unavailable", `Couldn't reach ${parsed.origin}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  });
+  if (!response.ok) throw new EngineError(response.status === 404 ? "not_found" : "unavailable", `${url} answered ${response.status}.`);
+  return response;
 }
 
-async function readText(source: string, name: string, folder: string, signal?: AbortSignal): Promise<string> {
-  const file = path.join(folder, name);
-  await fetchFile(source, name, file, signal);
-  return readFileSync(file, "utf8").trim();
+const isUrl = (source: string) => /^https?:\/\//.test(source);
+
+function inFolder(source: string, name: string): string {
+  const file = path.join(source, name);
+  if (!existsSync(file)) throw new EngineError("not_found", `There is no ${name} in ${source}.`);
+  return file;
+}
+
+/** A file from the download place: fetched, or read from a folder. */
+async function fetchFile(source: string, name: string, target: string, signal?: AbortSignal): Promise<void> {
+  if (isUrl(source)) await writeFile(target, new Uint8Array(await (await download(source, name, signal)).arrayBuffer()));
+  else await copyFile(inFolder(source, name), target);
+}
+
+/** A small text file from the download place, kept in memory: nothing is left behind if the engine stops meanwhile. */
+async function readText(source: string, name: string, signal?: AbortSignal): Promise<string> {
+  return (isUrl(source) ? await (await download(source, name, signal)).text() : readFileSync(inFolder(source, name), "utf8")).trim();
 }
 
 function sha256(file: string): Promise<string> {
@@ -108,13 +114,8 @@ function untar(archive: string, folder: string): Promise<void> {
 }
 
 /** The newest version at `source`, for this computer's package. */
-export async function latestVersion(source: string, signal?: AbortSignal): Promise<string> {
-  const folder = await mkdtemp(path.join(os.tmpdir(), "omg-update-check-"));
-  try {
-    return await readText(source, `${packageName()}.version`, folder, signal);
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
+export function latestVersion(source: string, signal?: AbortSignal): Promise<string> {
+  return readText(source, `${packageName()}.version`, signal);
 }
 
 /**
@@ -126,10 +127,10 @@ export async function applyUpdate(root: string, source: string, signal?: AbortSi
   // Beside the install, so the swap is a rename on the same disk.
   const work = await mkdtemp(path.join(path.dirname(root), ".omg-update-"));
   try {
-    const version = await readText(source, `${name}.version`, work, signal);
+    const version = await readText(source, `${name}.version`, signal);
     const archive = path.join(work, `${name}.tar.gz`);
     await fetchFile(source, `${name}.tar.gz`, archive, signal);
-    const expected = (await readText(source, `${name}.tar.gz.sha256`, work, signal)).split(/\s+/)[0];
+    const expected = (await readText(source, `${name}.tar.gz.sha256`, signal)).split(/\s+/)[0];
     if ((await sha256(archive)) !== expected) throw new EngineError("failed", "The download is damaged (its SHA-256 doesn't match). Nothing was changed.");
     const unpacked = path.join(work, "unpacked");
     await mkdir(unpacked);

@@ -11,6 +11,7 @@
 # OMG_DOWNLOAD_URL  where omg-<os>-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer
 # OMG_INSTALL_DIR   instead of ~/.local/share/omg
 # OMG_BIN_DIR       instead of ~/.local/bin
+# OMG_APPS_DIR      instead of ~/Applications, for the desktop app
 set -eu
 
 DOWNLOAD=${OMG_DOWNLOAD_URL:-https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download}

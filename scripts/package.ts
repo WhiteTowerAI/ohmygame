@@ -59,6 +59,10 @@ mkdirSync(path.join(engine, "node_modules"), { recursive: true });
 step("Bundling the engine");
 const bundle = path.join(engine, "main.mjs");
 run("bun", ["build", path.join(repo, "packages/engine/src/main.ts"), "--target=node", "--format=esm", "--external", "playwright-core", "--outfile", bundle]);
+// Bun writes this machine's folder into CommonJS modules' `__dirname`. The two that have one (msgpackr's
+// optional native addon, Colyseus) only look there for optional files, so the engine's own folder does.
+const dirnames = new RegExp(`__dirname = "${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/node_modules/[^"]*"`, "g");
+writeFileSync(bundle, readFileSync(bundle, "utf8").replace(dirnames, "__dirname = import.meta.dirname"));
 // A path only this machine has would work here and nowhere else.
 if (readFileSync(bundle, "utf8").includes(repo)) throw new Error(`The bundle refers to ${repo}; it would only run on this machine.`);
 
