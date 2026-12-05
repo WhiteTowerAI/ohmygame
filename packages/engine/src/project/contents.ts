@@ -15,14 +15,14 @@ export interface ProjectFile {
 }
 
 /** Files under `folder` (relative to `root`), not following symlinks, at most `limit`. */
-async function walk(root: string, folder: string, limit: number, skip: (name: string) => boolean): Promise<{ files: ProjectFile[]; truncated: boolean }> {
+async function walk(root: string, folder: string, limit: number, skip: (name: string, folder: string) => boolean): Promise<{ files: ProjectFile[]; truncated: boolean }> {
   const files: ProjectFile[] = [];
   const pending = [folder];
   while (pending.length) {
     const current = pending.shift()!;
     const names = (await readdir(path.join(root, current)).catch(() => [] as string[])).sort();
     for (const name of names) {
-      if (skip(name)) continue;
+      if (skip(name, current)) continue;
       const relative = current ? `${current}/${name}` : name;
       const info = await lstat(path.join(root, relative)).catch(() => undefined);
       if (info?.isDirectory()) pending.push(relative);
@@ -35,8 +35,20 @@ async function walk(root: string, folder: string, limit: number, skip: (name: st
   return { files, truncated: false };
 }
 
-export function projectFiles(root: string, limit = MAX_FILES): Promise<{ files: ProjectFile[]; truncated: boolean }> {
-  return walk(root, "", limit, (name) => SKIP.has(name));
+/**
+ * What an editor keeps at the top of its projects for itself, made again from the project: Unity's Library and
+ * Temp (tens of thousands of files), Unreal's Intermediate and DerivedDataCache. Only in their projects, so a web
+ * game's own `Library` folder still counts.
+ */
+const EDITOR_CACHES: { marker: (names: string[]) => boolean; folders: string[] }[] = [
+  { marker: (names) => names.includes("ProjectSettings") && names.includes("Assets"), folders: ["Library", "Temp", "Logs", "obj", "UserSettings", "MemoryCaptures"] },
+  { marker: (names) => names.some((name) => name.endsWith(".uproject")), folders: ["Binaries", "Intermediate", "Saved", "DerivedDataCache"] },
+];
+
+export async function projectFiles(root: string, limit = MAX_FILES): Promise<{ files: ProjectFile[]; truncated: boolean }> {
+  const top = await readdir(root).catch(() => [] as string[]);
+  const caches = new Set(EDITOR_CACHES.filter((editor) => editor.marker(top)).flatMap((editor) => editor.folders));
+  return walk(root, "", limit, (name, folder) => SKIP.has(name) || (folder === "" && caches.has(name)));
 }
 
 const KINDS: Record<string, AssetKind> = {

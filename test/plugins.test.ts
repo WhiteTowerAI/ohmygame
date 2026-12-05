@@ -406,6 +406,92 @@ describe("the Godot plugin", () => {
   });
 });
 
+describe("the Unity plugin", () => {
+  let log: string;
+  let project: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  beforeEach(() => {
+    // Two Editors side by side, as Unity Hub installs them, and the plugin looking there instead of /Applications.
+    for (const version of ["2022.3.10f1", "6000.0.23f1"]) {
+      mkdirSync(path.join(home, "Hub", "Editor", version), { recursive: true });
+      writeFileSync(path.join(home, "Hub", "Editor", version, "Unity"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-unity.ts"))} "$@"\n`, { mode: 0o755 });
+    }
+    const plugin = path.join(home, "unity-plugin");
+    execFileSync("cp", ["-R", path.resolve("plugins/unity"), plugin]);
+    const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
+    manifest.programs.unity.find = [`${home}/Hub/Editor/*/Unity`];
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
+    project = path.join(home, "Tanks");
+    for (const folder of ["Assets/Scripts", "ProjectSettings", "Packages", "Library/Artifacts"]) mkdirSync(path.join(project, folder), { recursive: true });
+    writeFileSync(path.join(project, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.0.23f1\nm_EditorVersionWithRevision: 6000.0.23f1 (1c4764c07fb4)\n");
+    writeFileSync(path.join(project, "Assets/Scripts/Player.cs"), "using UnityEngine;\npublic class Player : MonoBehaviour {}\n");
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    log = path.join(home, "unity.log");
+    process.env.FAKE_UNITY_LOG = log;
+  });
+  afterEach(() => {
+    delete process.env.FAKE_UNITY_LOG;
+    delete process.env.FAKE_UNITY_OPEN;
+    delete process.env.FAKE_UNITY_NO_WEBGL;
+  });
+  const install = async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
+    await client().run("plugin_add", { source: path.join(home, "unity-plugin") }, { yes: true });
+  };
+
+  test("uses the Editor of the project's version: checks scripts, runs tests, opens it, and says what's missing", async () => {
+    await install();
+    const unity = (version: string) => path.join(home, "Hub", "Editor", version, "Unity");
+    expect((await client(project).run("unity_status", {})).text).toBe(`The project needs Unity 6000.0.23f1: found.\nUnity 6000.0.23f1: ${unity("6000.0.23f1")}\nUnity 2022.3.10f1: ${unity("2022.3.10f1")}`);
+    expect((await client(project).run("unity_check", {})).text).toBe("Compiled with Unity 6000.0.23f1: no errors.");
+    expect(calls()[0]).toBe(`-batchmode -nographics -projectPath ${project} -logFile - -quit`);
+    writeFileSync(path.join(project, "Assets/Scripts/Player.cs"), "using UnityEngine;\n\nBUG\n");
+    expect((await client(project).run("unity_check", {})).text).toBe("1 compile error (Unity 6000.0.23f1, exit 1):\nAssets/Scripts/Player.cs:3:1 CS1002 ; expected");
+    writeFileSync(path.join(project, "Assets/Scripts/Player.cs"), "public class Player {}\n");
+
+    const tested = await client(project).run("unity_test", { filter: "Tests.PlayerTests" });
+    expect(tested.text).toBe("EditMode: 2 passed, 1 failed of 3.\n✗ Tests.PlayerTests.Lands & stops\n  Expected: 0\n    But was:  3");
+    expect(calls().at(-1)).toBe(`-batchmode -nographics -projectPath ${project} -logFile - -runTests -testPlatform EditMode -testResults ${project}/.ohmygame/build/unity-tests.xml -testFilter Tests.PlayerTests`);
+
+    process.env.FAKE_UNITY_OPEN = "1";
+    await expect(client(project).run("unity_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("Unity already has this project open. Close the Editor first") } });
+    delete process.env.FAKE_UNITY_OPEN;
+    await client(project).run("unity_open", {});
+    for (let tries = 0; tries < 50 && !existsSync(path.join(project, "editor-opened")); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(path.join(project, "editor-opened"))).toBe(true);
+
+    // A version this computer hasn't got: never another one (it would upgrade the project), but the Hub link.
+    writeFileSync(path.join(project, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.62f1\nm_EditorVersionWithRevision: 2022.3.62f1 (4af31df58517)\n");
+    await expect(client(project).run("unity_check", {})).rejects.toMatchObject({
+      body: { message: "This project needs Unity 2022.3.62f1; this computer has 6000.0.23f1, 2022.3.10f1. Install it with Unity Hub: unityhub://2022.3.62f1/4af31df58517\nOpening the project in another version upgrades it; do that in Unity Hub if you mean to." },
+    });
+    await expect(client(game).run("unity_check", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("This isn't a Unity project: it has no ProjectSettings/ProjectVersion.txt") } });
+  });
+
+  test("the preview plays the WebGL build, made again only when the project's own files changed", async () => {
+    await install();
+    const builds = () => calls().filter((call) => call.includes("-executeMethod")).length;
+    const served = (await client(project).run("preview", {})).data as { url: string };
+    expect(await (await fetch(served.url)).text()).toContain("<title>Unity game</title>");
+    expect(builds()).toBe(1);
+    expect(calls()[0]).toBe(`-batchmode -projectPath ${project} -logFile - -quit -buildTarget WebGL -executeMethod OhMyGame.WebBuild.Builder.Run -ohmygameOutput ${project}/.ohmygame/build/web`);
+    expect(readFileSync(path.join(project, "Packages/ai.ohmygame.webbuild/Editor/Builder.cs"), "utf8")).toContain("BuildTarget.WebGL");
+
+    // Unity's own Library changing (it does on every open) isn't the project changing; a script is.
+    const later = new Date(Date.now() + 5000);
+    writeFileSync(path.join(project, "Library/Artifacts/cache"), "x");
+    utimesSync(path.join(project, "Library/Artifacts/cache"), later, later);
+    await client(project).run("preview", {});
+    expect(builds()).toBe(1);
+    utimesSync(path.join(project, "Assets/Scripts/Player.cs"), later, later);
+    await client(project).run("preview", {});
+    expect(builds()).toBe(2);
+
+    process.env.FAKE_UNITY_NO_WEBGL = "1";
+    await expect(client(project).run("unity_export", {})).rejects.toMatchObject({ body: { message: "Unity 6000.0.23f1 has no WebGL Build Support. Add it in Unity Hub: Installs › 6000.0.23f1 › Add modules › WebGL Build Support." } });
+  });
+});
+
 describe("the Aseprite plugin", () => {
   const PATH = process.env.PATH;
   let log: string;

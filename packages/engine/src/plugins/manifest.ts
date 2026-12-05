@@ -113,8 +113,8 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (raw.web !== undefined) {
     const spec = raw.web as Partial<WebSpec>;
     const inside = (value: unknown) => typeof value === "string" && !!value.trim() && !path.isAbsolute(value) && !value.split(/[\\/]/).includes("..");
-    if (!spec || !inside(spec.when) || /[\\/]/.test(spec.when!) || typeof spec.build !== "string" || !ENTRY_NAME.test(spec.build) || !inside(spec.folder))
-      throw bad(`${MANIFEST} "web" needs "when" (a file at a project's top), "build" (one of its entries) and "folder" (where the build goes, inside the project)`);
+    if (!spec || !inside(spec.when) || typeof spec.build !== "string" || !ENTRY_NAME.test(spec.build) || !inside(spec.folder))
+      throw bad(`${MANIFEST} "web" needs "when" (a file in the project, such as project.godot), "build" (one of its entries) and "folder" (where the build goes, inside the project)`);
     web = { when: spec.when!, build: spec.build, folder: spec.folder! };
   }
   return { name, version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(ui ? { ui } : {}), ...(templates ? { templates } : {}) };

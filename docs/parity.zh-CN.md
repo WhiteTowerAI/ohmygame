@@ -57,7 +57,7 @@ M10 任务 9 时（详见[评估](evaluation.zh-CN.md)）：
 
 1. **稳定**：维护者还没自己用过（计划第 7 节第 3 条），真机清单 M4–M7 等着。
 2. **签名和第一次发布**：`omg update`（M9 任务 5）和发布流程（M10 任务 7）已经接好，证书和发布要维护者来。
-3. **引擎类插件**：Godot、Aseprite、Tiled、Blender 做完（M9 任务 6，M10 任务 5、6，M11 任务 4），Unity、Unreal 还没有；对用它们的人挡。
+3. **引擎类插件**：Godot、Aseprite、Tiled、Blender 做完（M9 任务 6，M10 任务 5、6，M11 任务 4），Unity 做完（M22 任务 2，真机待维护者），Unreal 还没有；对用它的人挡。
 4. **Agent**：Next 要求本机有 Claude Code 或 Codex。没装时对话页和 `omg setup` 给出官方安装命令，装好不用重启（M10 任务 3）；不自带。
 5. **多人游戏**：对用到它的游戏。
 6. ~~**模型商**~~：M20、M21 把旧版的媒体模型商都做成了插件（Meshy、Tripo、Hyper3D、MiniMax、火山引擎、OpenRouter，加上之前的 fal、OpenAI、Gemini、ElevenLabs）。

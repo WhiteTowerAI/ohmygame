@@ -22,7 +22,7 @@
 - `ui`：一个自带样式和脚本的 HTML 文件，项目页「+」菜单里多一个以插件命名的面板。见下面「面板」。
 - `templates`：一个文件夹，里面每个子文件夹是一个 `omg new` 的模板，见下面「模板」。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
-- `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目根上有 `when` 这个文件时，预览、`omg play`、`omg share` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
+- `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
 ## 条目模块
@@ -127,6 +127,8 @@ const call = (entry, input = {}) =>
 [`plugins/tiled/`](../plugins/tiled/)：模板 `tiled/phaser`（`omg new <文件夹> --template tiled/phaser`）是一张 Tiled 的 JSON 地图 `maps/level.tmj` 加读它的 Phaser 平台跳跃：`ground` 层里属性 `solid` 的图块挡人，`objects` 层放玩家和金币，改地图不用改代码。`omg tiled export <地图>`：`.tmx` 用 Tiled 的 `--export-map json --embed-tilesets` 导出成 JSON（Phaser 只认嵌进去的图块集）；`.tmj` 本来就是游戏能读的，只检查。都查 Phaser 读得了：不是无限地图、图块集在文件里、图块集的图片在项目里。没装 Tiled 时 `.tmj` 照样查，`.tmx` 说去哪下。`open`、`status`。和旧版比：旧版是一份 Skill 加说明，教 Agent 自己找 Tiled、拼命令；Next 118 行条目加一个模板。没搬：Windows 上找 Tiled。真 Tiled 还没在本机跑过（见[真机清单](real-device.zh-CN.md#m7自己用-next-做一个游戏)第 7 行）。
 
 [`plugins/blender/`](../plugins/blender/)：`omg blender export <文件>.blend` 不开窗口跑 Blender，把整个场景导出成 `.glb`（默认放在 `.blend` 旁边、同名；应用修改器，每个动作一个动画片段，NLA 里的动作各自导出），再读回 `.glb` 说网格、三角形、材质和动画，三角形太多（20 万以上）提醒一句；`script <py>` 不开窗口跑 Python（`--file` 先打开一个 `.blend`，`--arg` 放在 `--` 后面），Python 出错就算失败；`open`、`status`。模板 `blender/three`：一个 Blender 做的小机器人（`models/hero.blend` 和导出的 `hero.glb`，有 Idle、Walk 两个动画），three.js 用 `GLTFLoader` 读，走路时放 Walk；GLTFLoader 也放进了引擎自带的 Three.js 模板（`vendor/addons/`，导入写 `three/addons/…`）。批量运行用出厂设置（`--factory-startup`），Blender 的用户文件夹指到插件自己的 `host.data`：在本机查过，Blender 5.0.1 这样跑不往这个人的 `~/Library/Application Support/Blender` 和程序包里写东西。`open` 用这个人自己的设置。旧版没有 Blender 插件。没搬：Windows 上找 Blender。
+
+[`plugins/unity/`](../plugins/unity/)：用项目自己的 Unity 版本（读 `ProjectSettings/ProjectVersion.txt`，在 Unity Hub 的 `Hub/Editor/*/` 里找；版本不对的不用，那会升级项目，只给出 Unity Hub 的安装链接 `unityhub://版本/修订`）。`omg unity check` 不开窗口编译，报 C# 错误（`文件:行:列`）；`test` 跑 Test Framework 的测试（`--platform EditMode|PlayMode`、`--filter`），报每个失败和消息；`export` 构建不压缩的 WebGL 到 `.ohmygame/build/web/`，`web` 用它给预览、`omg play`、`omg share`；`open`、`status`。构建脚本放在项目里一个嵌入包 `Packages/ai.ohmygame.webbuild/`（只在编辑器里编译，不和项目自己的程序集定义混），缺了 `export` 就写。编辑器开着项目时批量模式用不了，没许可证、没装 WebGL 模块都直说怎么办。引擎扫描项目文件（预览要不要重建、对话的撤销）时跳过 Unity 的 `Library/`、`Temp/` 等。和旧版比：旧版是一份 Skill（教 Agent 用 Unity 的实验命令行）加「在编辑器里开始」的按钮；Next 把找版本、编译、测试、构建做进条目。没搬：Windows 上找 Unity、Unity Hub 装在别处时的路径、新建 Unity 项目（用 Unity Hub）。真 Unity 还没跑过（见[真机清单](real-device.zh-CN.md)）。
 
 ## 生成（M8）
 

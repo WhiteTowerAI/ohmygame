@@ -18,7 +18,7 @@ M7 任务 12 写（2026-12-05），M9 任务 7 按 M8、M9 做的重写，M10 �
 | 对话 | Claude Code、Codex；流式、步骤、确认、停止、选模型、图片、每轮的文件改动、逐行差异和撤销、每轮和整个对话的 token 用量 | 定时发（排队有了）；没装 Agent CLI 时只能照引导自己装 |
 | 试玩 | `omg play` 不开窗口，Agent 每次都用；插件构建的游戏（Godot）先导出再玩；试玩能录屏；调参面板（`omg tune`） | 录人玩的（只录试玩）；插件构建的游戏不能调参 |
 | 发布 | 分享链接、上架、下架；游戏 SDK 的云存档、排行榜、游戏内登录（只用假服务测过） | 多人房间；分享前的本机游戏服务 |
-| 插件 | 装、卸、密钥、面板、模板、起程序、网页构建；网页插件页（自带的 15 个列出来一点就装，别的填文件夹或 GitHub）；重写或新做了 15 个（ElevenLabs、fal、OpenAI、Gemini、Meshy、Tripo、Hyper3D、MiniMax、火山引擎、OpenRouter、pixel-sprites、Godot、Aseprite、Tiled、Blender），Godot 272 行对旧版 951 行 | Unity、Unreal 和其余的；插件市场 |
+| 插件 | 装、卸、密钥、面板、模板、起程序、网页构建；网页插件页（自带的 16 个列出来一点就装，别的填文件夹或 GitHub）；重写或新做了 16 个（ElevenLabs、fal、OpenAI、Gemini、Meshy、Tripo、Hyper3D、MiniMax、火山引擎、OpenRouter、pixel-sprites、Godot、Aseprite、Tiled、Blender、Unity），Godot 272 行对旧版 951 行 | Unity、Unreal 和其余的；插件市场 |
 | Skill | `omg setup` 装 `ohmygame` Skill；Agent CLI 自己管别的 Skill | Skill 库、发现页（旧版有） |
 | 账号 | 引擎持有会话，钥匙串，手机用电脑的登录 | 账号页、额度 |
 | 设置 | 网页设置页：语言、外观、网络代理、版本、默认模型、Agent、模型商密钥、旧版的文件夹、这台电脑 | 联网搜索（开发用的设置留在 `omg config`） |

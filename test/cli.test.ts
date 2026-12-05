@@ -451,7 +451,7 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "tiled", "tripo", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "tiled", "tripo", "unity", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [] });
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }] });
@@ -525,6 +525,22 @@ describe("with the engine", () => {
       godot("stop", "--no-start");
     }
   }, 60_000);
+
+  test("the Unity plugin says which Editor a project needs and where Unity Hub gets it: omg unity status, check", () => {
+    // A version no computer has, so the answers don't depend on what is installed here.
+    const game = path.join(home, "tanks");
+    mkdirSync(path.join(game, "ProjectSettings"), { recursive: true });
+    mkdirSync(path.join(game, "Assets"));
+    writeFileSync(path.join(game, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.9.99f1\nm_EditorVersionWithRevision: 6000.9.99f1 (abc123def456)\n");
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
+    expect(omg("plugin", "add", "unity", "--yes").stdout).toContain("Installed unity 0.1.0: 5 entries");
+    const inGame = (...args: string[]) => run({ home, cwd: game }, args);
+    expect(inGame("unity", "status").stdout).toContain("The project needs Unity 6000.9.99f1, which isn't here. Install it with Unity Hub: unityhub://6000.9.99f1/abc123def456");
+    const check = inGame("unity", "check");
+    expect(check.code).not.toBe(0);
+    expect(check.stderr).toContain("This project needs Unity 6000.9.99f1");
+    expect(omg("plugin", "remove", "unity", "--yes").code).toBe(0);
+  });
 
   test("the Aseprite plugin exports a sprite by its positional file", () => {
     // Its own engine, whose PATH has a fake aseprite first.
