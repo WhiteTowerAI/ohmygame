@@ -31,6 +31,8 @@ export interface Manifest {
   pages?: Page[];
   /** A folder of templates for `omg new`, one folder each, as the engine's own (docs/plugins.zh-CN.md). */
   templates?: string;
+  /** A folder of Skills, one folder each with a SKILL.md, which every chat's agent gets while the plugin is installed. */
+  skills?: string;
   /** Programs on this computer `host.run` may start: name → what it is and where to look for it. */
   programs: Record<string, Program>;
   /** Games this plugin builds for the web: a project with the file `when` at its top plays from `folder`, which the entry `build` makes. */
@@ -149,6 +151,11 @@ export async function readManifest(folder: string): Promise<Manifest> {
     if (!path.resolve(folder, raw.icon).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "icon" must be inside the plugin's folder`);
     icon = raw.icon;
   }
+  let skills: string | undefined;
+  if (raw.skills !== undefined) {
+    if (typeof raw.skills !== "string" || !path.resolve(folder, raw.skills).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "skills" must be a folder inside the plugin's folder`);
+    skills = raw.skills;
+  }
   let templates: string | undefined;
   if (raw.templates !== undefined) {
     if (typeof raw.templates !== "string" || !path.resolve(folder, raw.templates).startsWith(path.resolve(folder) + path.sep)) throw bad(`${MANIFEST} "templates" must be a folder inside the plugin's folder`);
@@ -172,7 +179,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const known = categories.filter((category) => CATEGORIES.includes(category));
   if (raw.displayName !== undefined && (typeof raw.displayName !== "string" || !raw.displayName.trim() || raw.displayName.length > 60)) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters`);
   const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : undefined;
-  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets: secrets as Record<string, string>, network: network as string[], ...(entries ? { entries } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */

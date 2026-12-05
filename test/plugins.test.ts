@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
-import { pluginsModule, previewModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let source: string;
@@ -205,6 +205,39 @@ describe("installing", () => {
     expect(listed.templates.map((template) => template.name)).toEqual(["canvas", "phaser", "three", "kit/godot-2d"]);
     const made = await client(home).run("project_new", { folder: "made", template: "kit/godot-2d" });
     expect(made.data).toMatchObject({ template: "kit/godot-2d", files: ["ohmygame.json", "project.godot"] });
+  });
+
+  test("a plugin's Skills show before it installs, reach every chat while it is installed, and go with it", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), skillsModule()] });
+    const folder = path.join(home, "kit");
+    writePlugin(folder, { name: "kit", version: "1.0.0", description: "Knows", skills: "./skills" }, "export default [];");
+    const skill = (root: string, name: string, description: string) => {
+      mkdirSync(path.join(root, name), { recursive: true });
+      writeFileSync(path.join(root, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\nDo it.\n`);
+    };
+    skill(path.join(folder, "skills"), "level-design", "Levels from the kit");
+    skill(path.join(folder, "skills"), "pixel", "Pixels from the kit");
+    // One of the same name for every project wins over the plugin's.
+    skill(path.join(home, "skills"), "pixel", "Pixels for every project");
+    const preview = (await client().run("plugin_add", { source: folder }).catch((cause: unknown) => cause)) as ConfirmRequired;
+    expect(preview.confirm.text).toContain("Skills every chat's agent gets: level-design, pixel");
+    expect(preview.confirm.data).toMatchObject({ skills: ["level-design", "pixel"] });
+    await client().run("plugin_add", { source: folder }, { yes: true });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "kit", skills: ["level-design", "pixel"] }] });
+    const skills = async () => ((await client().run("skill_list", {})).data as { skills: { name: string; scope: string; plugin?: string; on: boolean; off?: string }[] }).skills.filter((each) => each.scope !== "builtin");
+    expect(await skills()).toEqual([
+      expect.objectContaining({ name: "level-design", scope: "plugin", plugin: "kit", on: true }),
+      expect.objectContaining({ name: "pixel", scope: "plugin", plugin: "kit", on: false, off: "shadowed" }),
+      expect.objectContaining({ name: "pixel", scope: "global", on: true }),
+    ]);
+    expect((await client().run("skill_list", {})).text).toContain("level-design  comes with the plugin kit");
+    // The project turns one off.
+    writeFileSync(path.join(game, "ohmygame.json"), JSON.stringify({ skills: { "level-design": false } }));
+    expect((await skills())[0]).toMatchObject({ name: "level-design", on: false, off: "turned-off" });
+    await client().run("plugin_remove", { name: "kit" });
+    expect((await skills()).map((each) => `${each.scope}:${each.name}`)).toEqual(["global:pixel"]);
+    writePlugin(folder, { name: "kit", version: "1.0.0", description: "Knows", skills: "../outside" }, "export default [];");
+    await expect(client().run("plugin_add", { source: folder }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"skills"') } });
   });
 
   test("installs from a GitHub release, loads again after a restart, and removes with its keys", async () => {

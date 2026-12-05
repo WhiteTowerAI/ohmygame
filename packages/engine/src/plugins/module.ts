@@ -14,6 +14,7 @@ import { EngineError } from "../errors.ts";
 import type { Check, EngineModule } from "../module.ts";
 import { findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
+import { skillsOf } from "../skills/library.ts";
 import { providerKeys, sharedProvider } from "../providers.ts";
 import { Secret } from "../secrets.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
@@ -458,8 +459,13 @@ export function pluginsModule(): EngineModule {
             const { manifest } = staged;
             const earlier = (await readState()).plugins[manifest.name];
             const templates = (await templatesOf(staged.root, manifest)).map(({ name, title }) => ({ name, title }));
+            const skills = skillsOf(staged.root, manifest.skills);
             return {
-              text: [describe(manifest, staged.source, earlier), ...(templates.length ? [`Templates: ${templates.map((template) => template.name).join(", ")} (omg new <folder> --template <name>)`] : [])].join("\n"),
+              text: [
+                describe(manifest, staged.source, earlier),
+                ...(templates.length ? [`Templates: ${templates.map((template) => template.name).join(", ")} (omg new <folder> --template <name>)`] : []),
+                ...(skills.length ? [`Skills every chat's agent gets: ${skills.join(", ")}`] : []),
+              ].join("\n"),
               data: {
                 name: manifest.name,
                 ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
@@ -474,6 +480,7 @@ export function pluginsModule(): EngineModule {
                 code: Boolean(manifest.entries),
                 ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                 ...(templates.length ? { templates } : {}),
+                ...(skills.length ? { skills } : {}),
               },
             };
           } finally {
@@ -577,6 +584,7 @@ export function pluginsModule(): EngineModule {
               ...(icon ? { icon } : {}),
               entries: current?.entries ?? [],
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
+              skills: skillsOf(path.join(folder, name), current?.manifest.skills),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
               keyNotes: current?.manifest.secrets ?? {},
               problems: current?.problems ?? ["Not loaded"],
@@ -596,6 +604,7 @@ export function pluginsModule(): EngineModule {
                   keyNotes: manifest.secrets,
                   programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(findProgram(about)) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
+                  skills: skillsOf(folder, manifest.skills),
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
                   ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
@@ -616,7 +625,7 @@ export function pluginsModule(): EngineModule {
           const lines = plugins.map((plugin) => {
             const unset = Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
             return [
-              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.update ? [`  ${plugin.update} comes with this Next: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");

@@ -22,5 +22,6 @@
     }
   },
   "templates": "./templates",
+  "skills": "./skills",
   "entries": "./entries.mjs"
 }

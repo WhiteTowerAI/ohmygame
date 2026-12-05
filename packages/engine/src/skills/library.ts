@@ -1,7 +1,8 @@
 // Skills: standard Agent Skills folders (agentskills.io), as OhMyGame's (docs/research/skills.zh-CN.md). OhMyGame's
-// own comes with Next; one for every project is in the engine's `skills/`; a project's own is in its `.agents/skills/`.
-// A project turns one for every project off in its ohmygame.json (`"skills": { "name": false }`), and its own wins over
-// one of the same name. Each chat hands the ones in effect to its agent (`sessionSkills`, then the drivers).
+// own comes with Next; an installed plugin brings its own (its manifest's `skills`); one for every project is in the
+// engine's `skills/`; a project's own is in its `.agents/skills/`. A project turns one of the others off in its
+// ohmygame.json (`"skills": { "name": false }`). Of the same name, the project's wins, then the one for every project,
+// then a plugin's. Each chat hands the ones in effect to its agent (`sessionSkills`, then the drivers).
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,16 +11,18 @@ export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
 export const PROJECT_SKILLS = path.join(".agents", "skills");
 
-/** Where a Skill comes from: with Next, for every project, this project's own. */
-export type SkillScope = "builtin" | "global" | "project";
+/** Where a Skill comes from: with Next, with a plugin, for every project, this project's own. */
+export type SkillScope = "builtin" | "plugin" | "global" | "project";
 
 export interface Skill {
   name: string;
   description: string;
   scope: SkillScope;
+  /** The plugin it comes with, for a plugin's. */
+  plugin?: string;
   /** Its folder, holding SKILL.md. */
   folder: string;
-  /** Loaded in this project: not turned off there, and not hidden by the project's own of that name. */
+  /** Loaded in this project: not turned off there, and not hidden by another of that name. */
   on: boolean;
   /** Why it isn't, when it isn't. */
   off?: "turned-off" | "shadowed";
@@ -81,7 +84,7 @@ export function builtinSkill(): string | undefined {
 export const globalSkills = (home: string) => path.join(home, "skills");
 
 /** The Skill folders in `root`, by name, each with a SKILL.md naming it. */
-function skillsIn(root: string): { name: string; description: string; folder: string }[] {
+function skillsIn(root: string): Found[] {
   let names: string[];
   try {
     names = readdirSync(root).sort();
@@ -107,23 +110,59 @@ export function turnedOff(project: string): Set<string> {
   }
 }
 
+/** The names of the Skills the plugin in `root` brings, from the folder its manifest's `skills` names. */
+export function skillsOf(root: string, folder: unknown): string[] {
+  return pluginFolder(root, folder).map((skill) => skill.name);
+}
+
+/** The Skills in a plugin's `skills` folder, which must be inside the plugin. */
+function pluginFolder(root: string, folder: unknown): Found[] {
+  if (typeof folder !== "string" || !path.resolve(root, folder).startsWith(path.resolve(root) + path.sep)) return [];
+  return skillsIn(path.resolve(root, folder));
+}
+
+/** The Skills of the installed plugins (plugins.json), each plugin's from the folder its manifest's `skills` names. */
+function pluginSkills(home: string): (Found & { plugin: string })[] {
+  let installed: string[];
+  try {
+    installed = Object.keys((JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, unknown> }).plugins ?? {}).sort();
+  } catch {
+    return [];
+  }
+  return installed.flatMap((plugin) => {
+    const root = path.join(home, "plugins", plugin);
+    let folder: unknown;
+    try {
+      folder = (JSON.parse(readFileSync(path.join(root, "omg-plugin.json"), "utf8")) as { skills?: unknown }).skills;
+    } catch {
+      return [];
+    }
+    return pluginFolder(root, folder).map((skill) => ({ ...skill, plugin }));
+  });
+}
+
+type Found = { name: string; description: string; folder: string };
+
 /** Every Skill there is for `project` (or outside one), the ones that don't apply included. */
 export function listSkills(home: string, project?: string): Skill[] {
-  const own = project ? skillsIn(path.join(project, PROJECT_SKILLS)) : [];
-  const ownNames = new Set(own.map((skill) => skill.name));
   const off = project ? turnedOff(project) : new Set<string>();
-  const shared = (scope: "builtin" | "global") => (skill: { name: string; description: string; folder: string }): Skill => {
-    const why = off.has(skill.name) ? ("turned-off" as const) : ownNames.has(skill.name) ? ("shadowed" as const) : undefined;
+  const builtin = builtinSkill();
+  const builtins: Found[] = builtin ? [{ ...(readSkill(builtin) ?? { name: "ohmygame", description: "" }), name: "ohmygame", folder: builtin }] : [];
+  const plugins = pluginSkills(home).filter((skill) => skill.name !== "ohmygame");
+  const globals = skillsIn(globalSkills(home)).filter((skill) => skill.name !== "ohmygame");
+  const own = project ? skillsIn(path.join(project, PROJECT_SKILLS)) : [];
+  // Of the same name the first here wins: the project's, then the one for every project, then a plugin's (by name).
+  const winners = new Map<string, Found>();
+  for (const skill of [...own, ...globals, ...plugins, ...builtins]) if (!winners.has(skill.name)) winners.set(skill.name, skill);
+  const shared = (scope: "builtin" | "plugin" | "global") => (skill: Found & { plugin?: string }): Skill => {
+    const why = off.has(skill.name) ? ("turned-off" as const) : winners.get(skill.name) !== skill ? ("shadowed" as const) : undefined;
     return { ...skill, scope, on: !why, ...(why ? { off: why } : {}), agents: EVERY_AGENT };
   };
-  const builtin = builtinSkill();
-  const builtins = builtin ? [{ ...(readSkill(builtin) ?? { name: "ohmygame", description: "" }), name: "ohmygame", folder: builtin }] : [];
-  const globals = skillsIn(globalSkills(home)).filter((skill) => skill.name !== "ohmygame");
   // Claude Code reads a project's .claude/skills itself (`omg setup claude` puts OhMyGame's there): listed, not handed over.
-  const listed = new Set([...own, ...builtins, ...globals].map((skill) => skill.name));
-  const claudes = project ? skillsIn(path.join(project, ".claude", "skills")).filter((skill) => !listed.has(skill.name)) : [];
+  const claudes = project ? skillsIn(path.join(project, ".claude", "skills")).filter((skill) => !winners.has(skill.name)) : [];
   return [
     ...builtins.map(shared("builtin")),
+    ...plugins.map(shared("plugin")),
     ...globals.map(shared("global")),
     ...own.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: EVERY_AGENT })),
     ...claudes.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: ["claude" as const] })),

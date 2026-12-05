@@ -20,5 +20,6 @@
       ]
     }
   },
-  "entries": "./entries.mjs"
+  "entries": "./entries.mjs",
+  "skills": "./skills"
 }

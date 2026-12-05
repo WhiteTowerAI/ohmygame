@@ -14,7 +14,7 @@ import { marketUrl, readMarket } from "./market.ts";
 /** Where each chat's agent gets its Skills copied: one folder per chat, made again each time its agent starts. */
 export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
 
-const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with Next", global: "every project", project: "this project" };
+const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with Next", plugin: "comes with a plugin", global: "every project", project: "this project" };
 
 export function skillsModule(): EngineModule {
   return ({ home, catalog, config }) => {
@@ -43,8 +43,8 @@ export function skillsModule(): EngineModule {
       defineEntry({
         name: "skill_list",
         command: ["skill", "list"],
-        summary: "List the Skills agents get here: OhMyGame's own, the ones for every project and this project's",
-        description: "A project's own Skills are in .agents/skills; one of the same name hides the one for every project, and the project's ohmygame.json can turn one for every project off. Outside a project, only the ones for every project.",
+        summary: "List the Skills agents get here: OhMyGame's own, installed plugins', the ones for every project and this project's",
+        description: "A project's own Skills are in .agents/skills; one of the same name hides the one for every project, which hides a plugin's, and the project's ohmygame.json can turn any but its own off. Outside a project, all but a project's own.",
         risk: "read",
         scope: "global",
         input: Type.Object({}),
@@ -57,7 +57,7 @@ export function skillsModule(): EngineModule {
           const text = skills.length
             ? skills
                 .map((skill) => {
-                  const where = SCOPE_WORDS[skill.scope] + (skill.agents.length === 1 ? ", Claude Code only" : "");
+                  const where = (skill.plugin ? `comes with the plugin ${skill.plugin}` : SCOPE_WORDS[skill.scope]) + (skill.agents.length === 1 ? ", Claude Code only" : "");
                   const off = skill.off === "turned-off" ? " (off here)" : skill.off === "shadowed" ? " (this project's own of the name instead)" : "";
                   return `${skill.name}  ${where}${off}${skill.description ? `\n  ${skill.description}` : ""}`;
                 })

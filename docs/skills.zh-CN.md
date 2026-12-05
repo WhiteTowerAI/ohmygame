@@ -7,10 +7,12 @@ Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SK
 | 范围 | 文件夹 | 说明 |
 | --- | --- | --- |
 | 自带 | 安装包里的 `skills/ohmygame` | OhMyGame 自己的（怎么用 `omg`），每个对话都带着 |
+| 插件 | 插件清单 `skills` 指的文件夹 | 插件装着就带着，卸了就走；见[插件的 Skill](plugins.zh-CN.md#skill) |
 | 所有项目 | 引擎目录的 `skills/<名>/` | 每个项目的对话都带着 |
-| 一个项目 | `<项目>/.agents/skills/<名>/` | 随项目进 Git 和导出；同名时盖住给所有项目的那个 |
+| 一个项目 | `<项目>/.agents/skills/<名>/` | 随项目进 Git 和导出 |
 
-- 项目在 `ohmygame.json` 里关掉一个给所有项目的 Skill：`{ "skills": { "hit-feel": false } }`。
+- 同名时项目自己的盖住给所有项目的，给所有项目的盖住插件的。
+- 项目在 `ohmygame.json` 里关掉一个不是自己的 Skill：`{ "skills": { "hit-feel": false } }`。
 - 项目 `.claude/skills` 里的只有 Claude Code 自己读，Next 列出来，不转给别的 Agent。
 
 ## 怎么交给 Agent
