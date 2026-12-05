@@ -159,6 +159,7 @@ docs/              本计划、decisions.md（记决定和原因）
 | M19 | 自用期间（九） | 画布节点改大小、文件节点；试玩调参 | 画布节点都能改；手感不用改代码就能调 |
 | M20 | 模型商 | 照旧版补 3D（Meshy、Tripo）、MiniMax、火山引擎（Seedream、Seedance）的插件 | 旧版大半的媒体模型商有了 |
 | M21 | 模型商（二） | 旧版剩下的媒体模型商：OpenRouter 出图、Hyper3D Rodin、火山引擎语音和音效 | 对照表里「模型商还少」不再挡替换 |
+| M22 | 引擎类插件（三） | Unity、Unreal 插件，照 Godot：找编辑器、不开窗口检查、打开编辑器；Unity 的网页导出给预览 | 用 Unity、Unreal 的人不再被挡 |
 
 ## 6. 实验规则
 
@@ -494,6 +495,15 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **3. 火山引擎的声音**：读旧版 `volcengine-tts-provider.ts`、`volcengine-seed-audio-provider.ts`、`doubao-speech-provider.ts`，给 `plugins/volcengine` 加 `audio` 条目（语音，音效或音乐看旧版有什么），`provides: audio`，`--kind` 照 ElevenLabs 插件的用法。插件测试、cli 测试覆盖。
   - 完成：`plugins/volcengine` 到 0.2.0，加三个条目，用豆包语音自己的密钥 `speechKey`（和方舟的 `apiKey` 不是一个产品）：`omg volcengine speak`（语音合成 2.0，一行一块的流拼成 MP3 或 Ogg；音色、复刻音色 `--cloned`、语言、方言、怎么说 `--style`、语速音高音量照旧版）、`omg volcengine audio`（Seed Audio 1.0，一段描述出音效、音乐或带人声的声音，最长 120 秒，`provides: audio`，所以 `omg gen audio --model volcengine/seed-audio-1.0` 能用；时长、语言、语气照旧版写进提示词）、`omg volcengine voices`（旧版的 249 个音色表放进插件 `voices.mjs`，不用联网）。`--kind` 没给插件条目用：照 ElevenLabs，语音是要选音色的单独命令，不进 `gen audio`。旧版的 SSML、读音词典、句尾静音、码率没做。密钥没开某个服务时说去控制台打开。插件测试、cli 测试覆盖。
 - [ ] **4. 真机（交给维护者）**：新插件各用真密钥跑一次最便宜的生成；加上 M20 第 4 项。
-- [ ] **5. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改（「生成」一行该不再挡替换）；按维护者自用的记录排下一个里程碑。
+- [x] **5. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改（「生成」一行该不再挡替换）；按维护者自用的记录排下一个里程碑。
+  - 完成：回顾写了；对照表「生成」一行改成不挡替换，评估跟着改。还没有自用记录。排了 M22：Unity、Unreal 插件。
 
+### M22 任务
 
+还在等维护者自用；记录一来就排到最前。旧版的 Unity、Unreal 插件只是一份 Skill 加「在编辑器里开始」的按钮（Unreal 另接编辑器的 MCP）；Next 照 Godot 把要做的事做进条目，教 Agent 的写进模板或插件说明。本机没装这两个编辑器：测试用 PATH 上的假程序，真跑交给维护者。
+
+- [ ] **1. 找对版本的编辑器**：Unity 要和 `ProjectSettings/ProjectVersion.txt` 一样的版本，Unity Hub 按版本装在 `Hub/Editor/<版本>/`；Unreal 看 `.uproject` 的 `EngineAssociation`，装在 `Epic Games/UE_<版本>/`。`programs.find` 现在只认写死的路径：让引擎支持一个版本占位（或者让条目在找到的几个里挑），`omg <插件> status` 说要哪个版本、找到了哪些。engine 测试和 cli 测试覆盖。
+- [ ] **2. Unity 插件**：读旧版的 `plugins/unity`（只读）；`plugins/unity`：`status`、`open`（后台起编辑器）、`check`（batch mode 编译，从日志里挑出 C# 错误和位置）、`test`（`-runTests`，报结果）、`export`（WebGL 构建，插件临时放一个编辑器脚本调 `BuildPipeline`，`web` 用它给预览和分享）。说明里写 Agent 该怎么用（`.meta` 跟着资源、不碰 `Library/`）。插件测试、cli 测试覆盖。
+- [ ] **3. Unreal 插件**：读旧版的 `plugins/unreal-engine`（只读）；`plugins/unreal`：`status`、`open`、`check`（`UnrealEditor-Cmd` 不开窗口编译蓝图，报错误）、`build`（有 C++ 时用 `Build.sh`/`Build.bat` 编译）。旧版接的编辑器 MCP 先不接（Next 的插件还没有 MCP 形式的条目），说明里写怎么让 Agent CLI 自己接。插件测试、cli 测试覆盖。
+- [ ] **4. 真机（交给维护者）**：装了 Unity、Unreal 的电脑上各跑一遍 `status`、`check`、`open`，Unity 跑一次 `export` 在预览里玩；加进[真机清单](real-device.zh-CN.md)。
+- [ ] **5. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改；按维护者自用的记录排下一个里程碑。
