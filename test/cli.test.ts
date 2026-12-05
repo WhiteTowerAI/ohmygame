@@ -320,7 +320,7 @@ describe("with the engine", () => {
     );
     // No guessed pauses: typing another page's code waits for it to show, and `wait <selector>` until both are seated.
     const played = inDuel("play", "--players", "2", "--settle", "500", "--step", "1: click #create", "--step", "2: click #join", "--step", "2: type {{1:#code}}", "--step", "2: click #go", "--step", "wait body[data-players='2']");
-    expect(played).toMatchObject({ code: 0, stdout: expect.stringMatching(/Played "Duel" as 2 players with 5 steps; 2 screenshots\.\nNo errors\.\nRooms: all 2 players in \w+ at \d+ \(lobby\)/) });
+    expect(played).toMatchObject({ code: 0, stdout: expect.stringMatching(/Played "Duel" as 2 players with 5 steps; 2 screenshots\.\nNo errors\.\nRooms: all 2 players in [\w-]+ at \d+ \(lobby\)/) });
     mkdirSync(path.join(duel, "server"));
     writeFileSync(path.join(duel, "server/rules.test.js"), 'import { test } from "../ohmygame/testing.js";\ntest("fine", () => {});\ntest("broken", () => { throw new Error("no"); });\n');
     expect(inDuel("multiplayer", "test")).toMatchObject({ code: 1, stderr: expect.stringContaining("server/rules.test.js: 1 passed, 1 failed.\nok - fine\nFAILED - broken: no") });

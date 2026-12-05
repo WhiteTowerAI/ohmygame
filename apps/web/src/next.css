@@ -530,6 +530,44 @@ textarea.prompt-editor {
   border-radius: inherit;
 }
 
+/* Settings › Appearance › Sidebar: the entries, dragged into order. */
+.sidebar-order {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-order > * + * {
+  box-shadow: inset 0 0.5px 0 var(--color-border);
+}
+
+.sidebar-order-row[draggable="true"] {
+  cursor: grab;
+}
+
+.sidebar-order-row.is-dragged {
+  opacity: 0.5;
+}
+
+.sidebar-order-row:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+.sidebar-order-name {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.sidebar-order-icon {
+  display: inline-flex;
+  color: var(--color-text-secondary);
+}
+
+.sidebar-order-icon .plugin-icon-image {
+  border-radius: var(--radius-sm);
+}
+
 .plugin-settings-page,
 .home-plugin-card {
   height: 420px;

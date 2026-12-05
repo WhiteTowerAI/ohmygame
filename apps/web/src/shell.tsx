@@ -4,35 +4,27 @@
 import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
-import { PluginPageIcon, pluginPagePath, usePluginPages } from "./plugin-pages.tsx";
+import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import type { ProjectRenamedEvent } from "@omg/protocol";
-import { fileUrl, listProjects, onEvents, type Project } from "./engine.ts";
+import { fileUrl, isLocal, listProjects, onEvents, type Project } from "./engine.ts";
 import { t } from "./i18n.ts";
 import {
   Balloon,
   Book,
   Cat,
   Compass,
-  FolderWithFiles,
-  FolderWithFilesBold,
   Gamepad2,
   GhostSmile,
-  House,
-  HouseBold,
   type IconComponent,
   Leaf,
   PanelToggle,
-  Plug,
-  PlugBold,
   Search,
-  UsersGroupRounded,
-  UsersGroupRoundedBold,
   Planet,
   Rocket,
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
-import { IconButton } from "./ui/index.ts";
+import { IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
 
 const NARROW = "(max-width: 720px)";
 const COLLAPSED_KEY = "ohmygame:sidebar-collapsed";
@@ -120,7 +112,6 @@ export function follow(event: React.MouseEvent, to: string): void {
 export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
   const { collapsed, narrow } = useSidebarLayout();
   const list = useProjects();
-  const sidebarPages = usePluginPages("sidebar") ?? [];
   return (
     <div className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": "232px" } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
@@ -148,21 +139,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
             <SidebarItem icon={<Search size="md" />} label={t("sidebar.search")} onClick={openCommandMenu} />
           </div>
         ) : null}
-        <div className="sidebar-group">
-          <SidebarItem icon={active === "home" ? <HouseBold size="md" /> : <House size="md" />} label={t("sidebar.home")} active={active === "home"} href="/" />
-          <SidebarItem
-            icon={active === "projects" ? <FolderWithFilesBold size="md" /> : <FolderWithFiles size="md" />}
-            label={t("sidebar.projects")}
-            active={active === "projects"}
-            href="/projects"
-          />
-          <SidebarItem icon={active === "community" ? <UsersGroupRoundedBold size="md" /> : <UsersGroupRounded size="md" />} label={t("sidebar.community")} active={active === "community"} href="/community" />
-          <SidebarItem icon={active === "plugins" ? <PlugBold size="md" /> : <Plug size="md" />} label={t("sidebar.plugins")} active={active === "plugins"} href="/plugins" />
-          {/* Plugins' whole pages, under their own names and icons. */}
-          {sidebarPages.map((page) => (
-            <SidebarItem key={`${page.plugin}:${page.id}`} icon={<PluginPageIcon page={page} />} label={page.title} active={active === `plugin:${page.plugin}:${page.id}`} href={pluginPagePath(page)} />
-          ))}
-        </div>
+        <SidebarEntries active={active} />
         {list?.length ? (
           <div className="sidebar-group sidebar-recent">
             {collapsed ? null : (
@@ -206,7 +183,53 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
   );
 }
 
-function SidebarItem({ icon, label, active = false, href, onClick }: { icon: ReactNode; label: string; active?: boolean; href?: string; onClick?: () => void }) {
+/** The pages' entries, as kept in Settings › Appearance; right-click one to hide it or to arrange them all. */
+function SidebarEntries({ active }: { active: string }) {
+  const { entries, save } = useSidebarEntries();
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
+  const toast = useToast();
+  const items: MenuEntry[] = [
+    {
+      label: t("sidebar.hideEntry"),
+      // Changing the setting is for this computer; a paired phone only looks.
+      disabled: !isLocal(),
+      onSelect: () => {
+        const next = entries.map((entry) => (entry.id === menu?.id ? { ...entry, hidden: true } : entry));
+        save(next).catch((cause: unknown) =>
+          toast({
+            title: t("sidebar.hideFailed"),
+            description: (cause as { body?: { message?: string } }).body?.message ?? String(cause),
+            tone: "danger",
+          }),
+        );
+      },
+    },
+    {
+      label: t("sidebar.customize"),
+      onSelect: () => navigate("/settings/appearance"),
+    },
+  ];
+  return (
+    <div
+      className="sidebar-group"
+      onContextMenu={(event) => {
+        const id = (event.target as HTMLElement).closest<HTMLElement>("[data-sidebar-entry]")?.dataset.sidebarEntry;
+        if (!id) return;
+        event.preventDefault();
+        setMenu({ id, x: event.clientX, y: event.clientY });
+      }}
+    >
+      {entries
+        .filter((entry) => !entry.hidden)
+        .map((entry) => (
+          <SidebarItem key={entry.id} entry={entry.id} icon={entry.icon(active === entry.id)} label={entry.label} active={active === entry.id} href={entry.href} />
+        ))}
+      <MenuAtPoint point={menu} items={items} onClose={() => setMenu(undefined)} />
+    </div>
+  );
+}
+
+function SidebarItem({ icon, label, active = false, href, onClick, entry }: { icon: ReactNode; label: string; active?: boolean; href?: string; onClick?: () => void; entry?: string }) {
   // Collapsed, the label is hidden, so it shows on hover; expanded, a tip would repeat it.
   const title = useSidebarLayout().collapsed ? label : undefined;
   const content = (
@@ -220,7 +243,7 @@ function SidebarItem({ icon, label, active = false, href, onClick }: { icon: Rea
   const className = `sidebar-item${active ? " is-active" : ""}`;
   if (href)
     return (
-      <a href={href} className={className} aria-current={active ? "page" : undefined} title={title} onClick={(event) => follow(event, href)}>
+      <a href={href} className={className} aria-current={active ? "page" : undefined} title={title} data-sidebar-entry={entry} onClick={(event) => follow(event, href)}>
         {content}
       </a>
     );

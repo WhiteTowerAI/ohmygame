@@ -16,7 +16,8 @@ import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
 import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
-import { Alert, Avatar, Button, Empty, IconButton, Input, Select, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Avatar, Button, Empty, IconButton, Input, Select, Switch, useConfirm, useToast } from "../ui/index.ts";
+import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
@@ -267,6 +268,102 @@ function Appearance() {
             >
               <ThemePreview appearance={shown} palette={value} />
             </ThemeTile>
+          ))}
+        </div>
+      </Group>
+      <SidebarOrder />
+    </>
+  );
+}
+
+/** The sidebar's entries: drag one, or Alt with an arrow key, to move it; the switch shows or hides it. */
+function SidebarOrder() {
+  const { entries, customized, save } = useSidebarEntries();
+  const [draft, setDraft] = useState<SidebarEntry[]>();
+  const [dragged, setDragged] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+  const shown = draft ?? entries;
+  const local = isLocal();
+  const keep = (next: SidebarEntry[] | undefined) => {
+    setFailed(undefined);
+    save(next).then(
+      () => setDraft(undefined),
+      (cause: unknown) => {
+        setDraft(undefined);
+        setFailed(failure(cause));
+      },
+    );
+  };
+  const moved = (list: SidebarEntry[], id: string, to: number) => {
+    const entry = list.find((each) => each.id === id)!;
+    const rest = list.filter((each) => each.id !== id);
+    return [...rest.slice(0, to), entry, ...rest.slice(to)];
+  };
+  return (
+    <>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <Group
+        title={t("settings.sidebar")}
+        description={local ? t("settings.sidebarHint") : undefined}
+        actions={
+          customized && local ? (
+            <Button size="sm" variant="ghost" onClick={() => keep(undefined)}>
+              {t("settings.sidebarReset")}
+            </Button>
+          ) : undefined
+        }
+      >
+        <div className="sidebar-order" role="list" aria-label={t("settings.sidebar")}>
+          {shown.map((entry, index) => (
+            <div
+              key={entry.id}
+              role="listitem"
+              className={`settings-row sidebar-order-row${dragged === entry.id ? " is-dragged" : ""}`}
+              draggable={local}
+              tabIndex={local ? 0 : undefined}
+              aria-keyshortcuts={local ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+              onDragStart={(event) => {
+                event.dataTransfer.effectAllowed = "move";
+                setDragged(entry.id);
+                setDraft(shown);
+              }}
+              onDragOver={(event) => {
+                if (!dragged || dragged === entry.id) return;
+                event.preventDefault();
+                setDraft(moved(shown, dragged, index));
+              }}
+              onDrop={(event) => event.preventDefault()}
+              onDragEnd={() => {
+                setDragged(undefined);
+                if (draft && draft.some((each, at) => each.id !== entries[at]?.id)) keep(draft);
+                else setDraft(undefined);
+              }}
+              onKeyDown={(event) => {
+                if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.target !== event.currentTarget) return;
+                event.preventDefault();
+                const to = index + (event.key === "ArrowUp" ? -1 : 1);
+                if (to < 0 || to >= shown.length) return;
+                const row = event.currentTarget;
+                keep(moved(shown, entry.id, to));
+                // The row keeps focus where it went.
+                requestAnimationFrame(() => (row.parentElement?.children[to] as HTMLElement | undefined)?.focus());
+              }}
+            >
+              <div className="settings-row-text sidebar-order-name">
+                <span className="sidebar-order-icon" aria-hidden="true">
+                  {entry.icon(false)}
+                </span>
+                <strong>{entry.label}</strong>
+              </div>
+              <div className="settings-row-control">
+                <Switch
+                  checked={!entry.hidden}
+                  disabled={!local}
+                  label={t("settings.sidebarShow", { name: entry.label })}
+                  onChange={(on) => keep(shown.map((each) => (each.id === entry.id ? { ...each, hidden: !on } : each)))}
+                />
+              </div>
+            </div>
           ))}
         </div>
       </Group>

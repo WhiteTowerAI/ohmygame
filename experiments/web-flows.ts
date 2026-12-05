@@ -952,6 +952,48 @@ try {
   await page.goto(back);
   step("Plugins: its pages show where its manifest puts them: a whole page in the sidebar, a Settings section, a Home card");
 
+  // The sidebar as kept: Community hidden from its own menu; in Settings shown again, Notes board dragged to the top
+  // and Projects moved down by keyboard. It stays after a reload, and Reset puts the usual order back.
+  const sidebarIds = async () => (await Promise.all((await page.locator(".sidebar [data-sidebar-entry]").all()).map((link) => link.getAttribute("data-sidebar-entry")))).join(",");
+  await page.click(".project-rail .sidebar-brand");
+  await page.click(".sidebar a[href='/community']", { button: "right" });
+  await page.click(".ui-popover-menu >> text=Hide from sidebar");
+  await page.locator(".sidebar a[href='/community']").waitFor({ state: "detached" });
+  if (omg(["config", "get", "ui.sidebar"]) !== "home,projects,-community,plugins,plugin:notes:board") throw new Error(`Hiding kept ${omg(["config", "get", "ui.sidebar"])}`);
+  await page.click(".sidebar [data-sidebar-entry=home]", { button: "right" });
+  await page.click(".ui-popover-menu >> text=Customize sidebar");
+  await page.waitForURL(/\/settings\/appearance$/);
+  const order = page.locator(".sidebar-order");
+  await order.locator("[role=switch][aria-label='Show Community in the sidebar'][aria-checked=false]").click();
+  await order.locator("[role=switch][aria-label='Show Community in the sidebar'][aria-checked=true]").waitFor();
+  await order.locator(".sidebar-order-row:has-text('Notes board')").dragTo(order.locator(".sidebar-order-row:has-text('Home')"));
+  await order.locator(".sidebar-order-row").first().filter({ hasText: "Notes board" }).waitFor();
+  await order.locator(".sidebar-order-row:has-text('Projects')").focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.waitForFunction(`[...document.querySelectorAll(".sidebar-order-row")].map((row) => row.textContent).join("|") === "Notes board|Home|Community|Projects|Plugins"`);
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await order.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `sidebar-order-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto(new URL("/", page.url()).href);
+  await page.reload();
+  await page.locator(".sidebar [data-sidebar-entry]").first().waitFor();
+  if ((await sidebarIds()) !== "plugin:notes:board,home,community,projects,plugins") throw new Error(`The sidebar shows ${await sidebarIds()}`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: path.join(out, "sidebar-order-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(new URL("/settings/appearance", page.url()).href);
+  await page.click(".settings-group:has(.sidebar-order) button:has-text('Reset')");
+  await page.locator(".settings-group:has(.sidebar-order) button:has-text('Reset')").waitFor({ state: "detached" });
+  await page.goto(new URL("/", page.url()).href);
+  await page.locator(".sidebar [data-sidebar-entry]").first().waitFor();
+  if ((await sidebarIds()) !== "home,projects,community,plugins,plugin:notes:board") throw new Error(`Reset left ${await sidebarIds()}`);
+  await page.goto(back);
+  step("Sidebar: an entry hides from its menu; Settings shows it again and orders them by dragging or Alt+arrows; kept after a reload, and Reset puts them back (dark, light, phone)");
+
   const slow = spawn(omgBinary, ["test", "slow", "8000"], { cwd: work, env, stdio: "ignore" });
   await page.click(".project-rail .sidebar-brand");
   await page.click(".sidebar a[href='/projects']");

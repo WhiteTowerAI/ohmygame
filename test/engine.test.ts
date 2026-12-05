@@ -214,6 +214,16 @@ describe("client", () => {
   });
 });
 
+describe("ui.sidebar", () => {
+  test("keeps the sidebar's order and hidden entries, each named once", async () => {
+    expect((await call("config_set", { key: "ui.sidebar", value: "projects,-community,plugin:notes:board,home" })).body).toMatchObject({ ok: true });
+    expect((await call("config_get", { key: "ui.sidebar" })).body).toMatchObject({ ok: true, result: { data: { value: "projects,-community,plugin:notes:board,home" } } });
+    expect((await call("config_set", { key: "ui.sidebar", value: "home,-home" })).body).toMatchObject({ ok: false, error: { code: "invalid_input", message: expect.stringContaining("once") } });
+    expect((await call("config_set", { key: "ui.sidebar", value: "home,settings" })).body).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    await call("config_unset", { key: "ui.sidebar" });
+  });
+});
+
 describe("network.proxy", () => {
   test("the engine's requests out go through it, and what it starts gets it; this computer's addresses don't", async () => {
     const proxy = await fakeProxy({ [`/omg/${packageName()}.version`]: "99.0.0\n" });

@@ -68,7 +68,19 @@ export const CONFIG_KEYS = {
     check: proxyProblem,
     show: shownProxy,
   },
+  "ui.sidebar": {
+    description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
+    check: sidebarProblem,
+  },
 } satisfies Record<string, KeySpec>;
+
+/** Why a sidebar order can't be used: each entry once, as words the web UI names its entries with. */
+function sidebarProblem(value: string): string | undefined {
+  const ids = value.split(",").map((each) => each.trim().replace(/^-/, ""));
+  if (ids.length > 64 || ids.some((id) => !/^(home|projects|community|plugins|plugin:[a-z0-9-]+:[a-z0-9-]+)$/.test(id))) return "ui.sidebar lists home, projects, community, plugins or plugin:<name>:<page>, comma-separated, each maybe after a -";
+  if (new Set(ids).size !== ids.length) return "ui.sidebar names each entry once";
+  return undefined;
+}
 
 export type ConfigKey = keyof typeof CONFIG_KEYS;
 const KEYS = Object.keys(CONFIG_KEYS) as ConfigKey[];
