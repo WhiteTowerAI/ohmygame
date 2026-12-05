@@ -1,6 +1,6 @@
-// "Share" in the project's title bar, where OhMyGame has Publish: the link anyone can play, with a QR code for
-// phones. Sharing reaches other people, so the engine previews it first (a public entry); the button here is the
-// confirmation. Loaded after the first screen (H3), with the QR code.
+// "Publish" in the project's title bar, as OhMyGame's: `share` puts the game in the community, with the link anyone can
+// play and a QR code for phones. It reaches other people, so the engine previews it first (a public entry); the button
+// here is the confirmation. Loaded after the first screen (H3), with the QR code.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import qrcode from "qrcode-generator";
 import { useEffect, useRef, useState } from "react";
@@ -14,7 +14,6 @@ import { SignInForm, useUser } from "./account.tsx";
 interface Preview {
   title: string;
   url?: string;
-  listed?: boolean;
   source: "files" | "build" | "unbuilt";
   files: unknown[];
   bytes: number;
@@ -28,7 +27,6 @@ interface Preview {
 interface Shared {
   title: string;
   url: string;
-  listed: boolean;
 }
 
 const message = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
@@ -80,7 +78,7 @@ function SharePanel({ client, root }: { client: EngineClient; root: string }) {
         if (cause instanceof ConfirmRequired) {
           const data = cause.confirm.data as Preview;
           setPreview(data);
-          if (data.url) setShared({ title: data.title, url: data.url, listed: !!data.listed });
+          if (data.url) setShared({ title: data.title, url: data.url });
         } else setFailed(message(cause));
       },
     );
@@ -91,7 +89,7 @@ function SharePanel({ client, root }: { client: EngineClient; root: string }) {
   if (user === null)
     return (
       <div className="share-sign-in">
-        <strong className="share-title">{t("share.signInTitle")}</strong>
+        <strong className="share-title">{t("signIn.title")}</strong>
         <SignInForm />
       </div>
     );
@@ -102,7 +100,7 @@ function SharePanel({ client, root }: { client: EngineClient; root: string }) {
     try {
       const { data } = await client.run("share", {}, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
       const result = data as Shared;
-      setShared({ title: result.title, url: result.url, listed: result.listed });
+      setShared({ title: result.title, url: result.url });
       setPreview((current) => current && { ...current, url: result.url });
     } catch (cause) {
       setFailed(message(cause));
@@ -123,7 +121,7 @@ function SharePanel({ client, root }: { client: EngineClient; root: string }) {
       {shared ? (
         <>
           <Link url={shared.url} />
-          <p className="share-note">{shared.listed ? t("share.listed") : t("share.unlisted")}</p>
+          <p className="share-note">{t("share.listed")}</p>
           <Button variant="secondary" disabled={!!busy} aria-busy={busy ? true : undefined} icon={spinner} onClick={share}>
             {t("share.again")}
           </Button>

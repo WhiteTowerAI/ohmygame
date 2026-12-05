@@ -870,15 +870,15 @@ try {
   if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Removing from the list touched the folder");
   step("Projects: rename, open the folder, duplicate and remove from OhMyGame from a card's menu");
 
-  // Share asks to sign in first, right there.
+  // Publish asks to sign in first, right there.
   await page.goto(new URL("/p/second", page.url()).href);
-  await page.click("button:has-text('Share')");
-  await page.waitForSelector("text=Sign in to share your game.");
+  await page.click("button:has-text('Publish')");
+  await page.waitForSelector("text=Sign in to publish games.");
   await page.fill("input[type=email]", "pat@example.com");
   await page.click("button:has-text('Send code')");
   await page.fill(".sign-in-email input", "123456");
   await page.click("form button:has-text('Sign in')");
-  await page.waitForSelector("text=It won't be listed in the community.");
+  await page.waitForSelector("text=It goes to OhMyGame's community, where anyone can find and play it.");
   // The playtest's last screenshot is the cover until one is chosen.
   await page.waitForFunction('document.querySelector(".share-cover")?.naturalWidth > 0');
   for (const scheme of ["dark", "light"] as const) {
@@ -887,27 +887,29 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `share-preview-${scheme}.png`) });
   }
-  await page.click(".share-popover button:has-text('Share')");
+  await page.click(".share-popover button:has-text('Publish')");
   await page.waitForSelector("[aria-label='QR code of the link']");
   if (!(await page.isVisible("text=ohmygame.example/g/game-1"))) throw new Error("The link isn't shown");
   if (!cloud.games.get("game-1")?.deployments[0]?.includes("__ohmygame/cover.webp")) throw new Error("The upload has no cover");
+  // As OhMyGame's Publish: the first upload is in the community.
+  if (!cloud.games.get("game-1")?.listed) throw new Error("Publishing didn't list the game");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     // Colours ease into the new scheme (ui/tokens.css): shoot after.
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `share-done-${scheme}.png`) });
   }
-  await page.click("button:has-text('Share this version')");
-  await page.waitForSelector("button:has-text('Share this version'):not([aria-busy])");
+  await page.click("button:has-text('Publish update')");
+  await page.waitForSelector("button:has-text('Publish update'):not([aria-busy])");
   const versions = cloud.games.get("game-1")?.deployments.length;
   if (versions !== 2) throw new Error(`Sharing again made ${versions} versions, not 2`);
-  step("Share signs in where it is, previews with the cover, shares with a link, QR code and cover, and shares a new version (dark and light)");
+  step("Publish signs in where it is, previews with the cover, lists the game in the community with a link, QR code and cover, and publishes an update (dark and light)");
 
   // Settings list what was shared, from here and elsewhere, and take one down.
   cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
   await page.goto(new URL("/settings/account", page.url()).href);
   await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
-  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('second'):has-text('Link only · Just now')");
+  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('second'):has-text('In the community · Just now')");
   await page.locator("section[aria-label='Account']").scrollIntoViewIfNeeded();
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -1010,18 +1012,18 @@ try {
       const after = (await state()).player.x;
       if (!(after > before + 40)) throw new Error(`Touch didn't move the player (x ${before} → ${after})`);
       await phone.screenshot({ path: path.join(out, `phone-project-${scheme}.png`), fullPage: true });
-      await phone.tap("button:has-text('Share')");
+      await phone.tap("button:has-text('Publish')");
       if (index === 0) {
-        await phone.waitForSelector("text=Sign in to share your game.");
+        await phone.waitForSelector("text=Sign in to publish games.");
         if (await phone.isVisible("text=Continue with GitHub")) throw new Error("The phone offers a browser sign-in it can't finish");
         await phone.fill("input[type=email]", "pat@example.com");
         await phone.tap("button:has-text('Send code')");
         await phone.fill(".sign-in-email input", "123456");
         await phone.tap("form button:has-text('Sign in')");
       }
-      await phone.waitForSelector("text=Share this version");
-      await phone.tap("button:has-text('Share this version')");
-      await phone.waitForSelector("button:has-text('Share this version'):not([aria-busy])");
+      await phone.waitForSelector("text=Publish update");
+      await phone.tap("button:has-text('Publish update')");
+      await phone.waitForSelector("button:has-text('Publish update'):not([aria-busy])");
       await phone.screenshot({ path: path.join(out, `phone-share-${scheme}.png`) });
       // Plain http over the network has no navigator.clipboard: the link still copies, and says so.
       await phone.evaluate("document.addEventListener('copy', () => (window.copied = String(getSelection())))");
@@ -1030,7 +1032,7 @@ try {
       const copied = (await phone.evaluate("window.copied")) as string | undefined;
       if (!copied?.startsWith("http")) throw new Error(`The phone copied ${copied}`);
       await context.close();
-      step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"}, plays the game by touch, shares it and copies its link${index === 0 ? ", signing in by emailed code" : ""} (${scheme})`);
+      step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"}, plays the game by touch, publishes it and copies its link${index === 0 ? ", signing in by emailed code" : ""} (${scheme})`);
     }
     for (const name of ["iPhone", "iPhone 2"]) omg(["unpair", name]);
     if (!omg(["devices"]).startsWith("No paired devices")) throw new Error("Devices are left paired");

@@ -193,9 +193,11 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
     match reply {
         Reply::Answer(_, body) => {
             if let Some(result) = body.get("result") {
-                let mut lines: Vec<String> = result["text"].as_str().filter(|text| !text.is_empty()).map(|text| vec![text.to_owned()]).unwrap_or_default();
+                let text = result["text"].as_str().unwrap_or("");
+                let mut lines: Vec<String> = if text.is_empty() { Vec::new() } else { vec![text.to_owned()] };
+                // A file or link the text already gives isn't said twice.
                 for key in ["files", "links"] {
-                    lines.extend(result[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+                    lines.extend(result[key].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|item| !text.contains(item)).map(str::to_owned));
                 }
                 let mut value = json!({ "content": [{ "type": "text", "text": lines.join("\n") }] });
                 if result["data"].is_object() {

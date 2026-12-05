@@ -59,7 +59,6 @@ const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   jobs_list: { key: "waitJob", icon: Cpu },
   job_wait: { key: "waitJob", icon: Cpu },
   share: { key: "share", icon: Share2 },
-  publish: { key: "share", icon: Share2 },
   tune: { key: "tune", icon: SlidersHorizontal },
 };
 
@@ -88,7 +87,6 @@ const COMMANDS: Record<string, string> = {
   doctor: "doctor",
   jobs: "jobs_list",
   share: "share",
-  publish: "publish",
   tune: "tune",
 };
 

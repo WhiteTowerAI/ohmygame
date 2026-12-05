@@ -86,6 +86,8 @@ export interface FakeCloud {
   games: Map<string, FakeGame>;
   /** Other people's listed games, after FAKE_USER's listed ones in the community; `cover` is served at coverUrl. */
   others: { id: string; title: string; author: string; views: number; likes: number; cover?: Buffer }[];
+  /** Set: listing is refused with this message, as the cloud may refuse a game. */
+  refuseListing?: string;
   close(): Promise<void>;
 }
 
@@ -162,6 +164,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     if (request.method === "PUT" && sub === "listing") {
       if (!game.deployments.length) return json(409, { error: { code: "conflict", message: "Game must be published before it can be listed" } });
+      if (fake.refuseListing) return json(422, { error: { code: "invalid_request", message: fake.refuseListing } });
       game.listed = (JSON.parse(received.toString()) as { status: string }).status === "listed";
       return json(200, { status: game.listed ? "listed" : "unlisted" });
     }

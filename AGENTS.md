@@ -9,7 +9,8 @@ before changing anything.
   Do not write migrations or keep old names.
 - Never touch real data: use `~/.ohmygame-next/` (or a test directory), never
   the OhMyGame app's data directory except to read it in `dev import-settings`.
-  Do not list test games publicly; publish them unlisted.
+  Never share test games to the real cloud: sharing lists them in the
+  community. Use the fake cloud in `test/fakes.ts`.
 - Everything a frontend does goes through the catalog. A private route is a
   bug, except for shell capabilities such as windows and dialogs.
 - Every catalog entry declares a risk class: `read`, `write`, `paid`, `public`

@@ -149,10 +149,11 @@ impl Output {
         if !text.is_empty() {
             self.data(text);
         }
-        for file in result["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        // A file or link the text already gives isn't printed twice.
+        for file in result["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|file| !text.contains(file)) {
             self.data(&display_path(file));
         }
-        for link in result["links"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for link in result["links"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|link| !text.contains(link)) {
             self.data(link);
         }
     }

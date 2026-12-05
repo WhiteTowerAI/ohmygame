@@ -161,16 +161,21 @@ Newest first. Each entry: the decision, why, and what it replaces.
   because `os.homedir()` ignores a changed `HOME`. Revisit if size starts to
   matter. playwright-core ships as files next to the bundle: bundled, it
   loads its own `package.json` from the build machine's path.
-- **`omg publish` uploads the current version and lists it; `omg
-  unpublish` unlists it and keeps the link.** Listing an old version is
-  rarely what someone means, and the cloud won't list a game with no version
-  (409), so publish always uploads first, as OhMyGame's Publish does.
-  Sharing again keeps a listed game listed (the cloud keeps the listing
-  across versions) and says so. Both are `public`, preview first.
+- **Sharing is publishing: `omg share` uploads the version and lists the
+  game in the community; there are no unlisted shares (M24 task 13).** The
+  maintainer's call, as OhMyGame's Publish does it: an unlisted link would
+  make the cloud free hosting. Every share puts the listing back (`PUT
+  /v1/games/<id>/listing`, after the upload, since the cloud won't list a
+  game with no version), so a game taken out on the website returns with its
+  next version. A game made for a share the cloud won't list is deleted
+  again. `omg publish` and `omg unpublish` are gone; `omg unshare` deletes.
+  This replaces the M4 decision that `omg publish` lists and `omg unpublish`
+  unlists. The CLI and MCP print a result's links and files after its text
+  only when the text doesn't already give them, so the link shows once.
 
 - **`omg share` is a `public` entry: without `--yes` it previews, and the
-  preview replaces `--dry-run`.** An unlisted game is still on the internet
-  for anyone with the link, which is what `public` means ("visible to other
+  preview replaces `--dry-run`.** A shared game is on the internet for
+  anyone, which is what `public` means ("visible to other
   people; previews unless --yes"). The preview lists files and sizes and the
   account it shares as, without building or the network. The first share
   makes the game (`POST /v1/games`, named after the page's `<title>`, which

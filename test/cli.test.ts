@@ -106,6 +106,14 @@ describe("before the engine runs", () => {
       expect(await runAsync({ home: other, env }, ["community", "--limit", "5"])).toMatchObject({ code: 0, stdout: "Slime Hop  by Sam  12 views, 3 likes  https://ohmygame.example/g/game-42" });
       // What the page filters and searches by.
       expect(JSON.parse((await runAsync({ home: other, env }, ["community", "--json"])).stdout).result.data.games[0]).toMatchObject({ firstListedAt: "2026-11-01T00:00:00.000Z", description: "Slime Hop, a game by Sam" });
+      // omg share puts a game in the community, and says its link once.
+      const moon = path.join(other, "moon");
+      mkdirSync(moon);
+      writeFileSync(path.join(moon, "index.html"), "<title>Moon</title>");
+      writeFileSync(path.join(moon, "ohmygame.json"), "{}");
+      const shared = await runAsync({ home: other, cwd: moon, env }, ["share", "--yes"]);
+      expect(shared).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Shared "Moon" in OhMyGame's community: https:\/\/ohmygame\.example\/g\/game-\d+$/) });
+      expect([...cloud.games.values()].map((game) => game.listed)).toEqual([true]);
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();
