@@ -46,12 +46,13 @@ export default [
     provides: "audio",             // 可选：image、video、audio、3d、assets
     positional: ["text"],
     input: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+    examples: [{ input: { text: "Hello" }, about: "A short line" }], // 可选：omg plugin check 用
     async run(input, host) { return { text: "…", files: [] }; }, // 或者直接返回字符串
   },
 ];
 ```
 
-`input` 是 JSON Schema，引擎在调用前校验、补默认值。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
+`input` 是 JSON Schema，引擎在调用前校验、补默认值。`examples`（最多 10 个）是给 `omg plugin check` 的：每个的 `input` 先对 schema 校验，`risk: "read"` 的再真跑一遍。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
 
 ### host
 
@@ -125,6 +126,12 @@ const call = (entry, input = {}) =>
 - 旧版的桥（`connect()`、`host.request` 读项目文件、进度）Next 没有：用到它的组件（`omg-image` 读项目文件）会显示出错。
 
 试页面：`omg plugin ui <插件> --page <id>` 打印它的 HTML（不写 `--page` 是第一个）；`omg open` 打开网页去看它放的地方。条目先用命令行试。
+
+## 做插件
+
+- `omg plugin new <文件夹> [--name] [--page] [--skill]`：搭一个最小的插件。文件夹要不存在或是空的，名字默认是文件夹名。有 `omg-plugin.json`、`entries.mjs`（一个只读的条目，带一个例子）、`README.md`、`.gitignore`；`--page` 加一个用 OhMyGame 组件的项目面板，`--skill` 加一个 Skill。
+- `omg plugin check <文件夹>`：照安装时的规矩查：清单、它写到的文件（条目模块、页面、图标、模板、Skill）、模块导出的条目（名字、命令不重）、`uses` 里的条目这个引擎有没有、`web.build` 是不是它的条目、大小（隐藏文件和 `node_modules` 不算，最多 50 MB）。再跑例子：对不上 schema 的、跑出错的算问题；写的、花钱的不跑；`scope: "project"` 的在当前项目里跑，不在项目里就不跑。有问题时列出全部、退出码非 0。什么都不装。
+- `omg plugin dev <文件夹>`：把文件夹链接进已装的插件（不复制），存一下文件（隐藏文件和 `node_modules` 除外）过一会儿就重新加载：条目、页面、Skill 都跟着文件夹，版本号也跟着清单。开着的页面收到 `plugin.changed` 事件后重新读。和 `add` 一样先显示密钥和主机，带 `--yes` 才链接；同名的已装插件被替换。引擎重启后照样盯着。`omg plugin remove <名字>` 只拆链接，文件夹留着；`omg plugin update` 对它只说「改文件就行」。
 
 ## 模板
 

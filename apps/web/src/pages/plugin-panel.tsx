@@ -7,6 +7,7 @@
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { useEffect, useRef, useState } from "react";
+import { onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Spinner } from "../icons.ts";
 import { Empty, useConfirm } from "../ui/index.ts";
@@ -70,8 +71,12 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
   const [appearance, setAppearance] = useState(document.documentElement.dataset.appearance);
+  // A plugin linked with `omg plugin dev` loaded again: its page is read anew.
+  const [reloads, setReloads] = useState(0);
+  useEffect(() => onNewEvents((event) => event.type === "plugin.changed" && (event.data as { name?: string }).name === plugin && setReloads((count) => count + 1)), [plugin]);
 
   useEffect(() => {
+    setFailed(undefined);
     client
       .run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) })
       .then(async (result) => {
@@ -79,7 +84,7 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
         return { ...data, html: await withKit(data.html) };
       })
       .then(setPage, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
-  }, [client, plugin, pageId]);
+  }, [client, plugin, pageId, reloads]);
 
   // Light or dark changed: the frame starts again with the new colours.
   useEffect(() => {

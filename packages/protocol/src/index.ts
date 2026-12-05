@@ -127,6 +127,7 @@ export const EVENT_TYPES = [
   "preview.changed",
   "preview.tuning",
   "project.renamed",
+  "plugin.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -393,6 +394,14 @@ export interface TuningState {
 export interface PreviewTuningEvent {
   project: string;
   state: TuningState;
+}
+
+/** `plugin.changed`: a plugin linked with `omg plugin dev` loaded again after its files changed; its pages show it anew. */
+export interface PluginChangedEvent {
+  name: string;
+  version: string;
+  /** What didn't load, as `omg plugin list` says. */
+  problems: string[];
 }
 
 /** `preview.changed`: files of a previewed game changed (the engine's own folders aside), a moment after the last. */

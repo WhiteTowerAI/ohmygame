@@ -9,7 +9,7 @@
 import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
-import { engine, isLocal } from "../engine.ts";
+import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ChevronLeft, CirclePlus, Code, Globe2, MoreHorizontal, RefreshCw, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
@@ -211,6 +211,8 @@ export function Plugins({ selected }: { selected?: string }) {
     }
   }, []);
   useEffect(() => void load(), [load]);
+  // A plugin linked with `omg plugin dev` loaded again: its version and problems may have changed.
+  useEffect(() => onNewEvents((event) => event.type === "plugin.changed" && void load()), [load]);
   useEffect(() => {
     if (selected) setTab("installed");
   }, [selected]);

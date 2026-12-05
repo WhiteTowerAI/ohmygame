@@ -6,7 +6,7 @@ import { EngineError } from "../errors.ts";
 
 export const MANIFEST = "omg-plugin.json";
 /** Becomes the first word of its commands (`omg pixel-sprites search`) and, with `_`, its entries' prefix. */
-const PLUGIN_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+export const PLUGIN_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const SECRET_NAME = /^[a-zA-Z][a-zA-Z0-9]*$/;
 /** A host name, or `*.` and a domain for all its subdomains. */
 const HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
@@ -103,6 +103,8 @@ export interface EntrySpec {
   input: Record<string, unknown>;
   positional?: string[];
   provides?: (typeof MEDIA)[number];
+  /** Inputs `omg plugin check` checks against the schema, and runs for entries that only read. */
+  examples?: { input: Record<string, unknown>; about?: string }[];
 }
 
 const bad = (message: string) => new EngineError("invalid_input", message);
@@ -214,6 +216,9 @@ export function checkEntry(value: unknown): EntrySpec | string {
   const input = spec.input ?? { type: "object", properties: {} };
   if (typeof input !== "object" || (input as { type?: unknown }).type !== "object") return `Entry ${spec.name} input must be a JSON Schema object`;
   if (spec.provides !== undefined && !MEDIA.includes(spec.provides)) return `Entry ${spec.name} provides must be one of ${MEDIA.join(", ")}`;
+  const examples = spec.examples ?? [];
+  if (!Array.isArray(examples) || examples.length > 10 || !examples.every((example) => example && typeof example === "object" && typeof example.input === "object" && example.input !== null && !Array.isArray(example.input) && (example.about === undefined || typeof example.about === "string")))
+    return `Entry ${spec.name} examples must list up to 10 { "input": {...}, "about"? }`;
   return {
     name: spec.name,
     command: command as string[],
@@ -224,6 +229,7 @@ export function checkEntry(value: unknown): EntrySpec | string {
     input: input as Record<string, unknown>,
     ...(Array.isArray(spec.positional) ? { positional: spec.positional.filter((item): item is string => typeof item === "string") } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(examples.length ? { examples: examples.map(({ input, about }) => ({ input, ...(about ? { about } : {}) })) } : {}),
   };
 }
 

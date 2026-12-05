@@ -1,7 +1,7 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -542,6 +542,87 @@ describe("host.call", () => {
     writePlugin(source, { ...manifest, uses: ["Not An Entry"] });
     await start();
     await expect(client().run("plugin_add", { source }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining('"uses" must list up to 50 entry names') } });
+  });
+});
+
+describe("working on a plugin", () => {
+  /** Waits until `check` holds, as a linked plugin loads again a moment after a save. */
+  const until = async (check: () => Promise<boolean>) => {
+    for (let tries = 0; tries < 100; tries++) {
+      if (await check().catch(() => false)) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("It didn't happen in 10 seconds");
+  };
+
+  test("new makes a plugin that checks, runs its example, links with dev and loads again when saved, also after a restart", async () => {
+    await start();
+    const made = await client(home).run("plugin_new", { folder: "tinter", page: true, skill: true }, { yes: true });
+    const folder = path.join(home, "tinter");
+    expect(made.data).toMatchObject({ name: "tinter", files: expect.arrayContaining(["omg-plugin.json", "entries.mjs", "pages/panel.html", "skills/tinter/SKILL.md"]) });
+    await expect(client(home).run("plugin_new", { folder: "tinter" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    await expect(client(home).run("plugin_new", { folder: "My Plugin" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client(home).run("plugin_new", { folder: "x", name: "plugin" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+
+    const checked = await client(home).run("plugin_check", { folder: "tinter" });
+    expect(checked.text).toContain("tinter 0.1.0 is ready: 1 entry, 1 page");
+    expect(checked.data).toMatchObject({ entries: ["tinter_hello"], examples: [{ entry: "tinter_hello", input: { name: "Ada" }, ok: true, text: "Hello, Ada!" }] });
+    expect(existsSync(path.join(home, "plugins", "tinter"))).toBe(false);
+
+    await expect(client(home).run("plugin_dev", { folder: "tinter" })).rejects.toMatchObject({ confirm: { text: expect.stringContaining("Linked, not copied") } });
+    await client(home).run("plugin_dev", { folder: "tinter" }, { yes: true });
+    expect((await client().run("tinter_hello", { name: "Bo" })).text).toBe("Hello, Bo!");
+    expect((await client().run("plugin_ui", { plugin: "tinter" })).data).toMatchObject({ html: expect.stringContaining('command="tinter_hello"') });
+    expect((await client().run("plugin_list", {})).text).toContain(`linked from ${folder} (omg plugin dev)`);
+
+    // Saved: the entry and the version follow the folder.
+    writeFileSync(path.join(folder, "entries.mjs"), readFileSync(path.join(folder, "entries.mjs"), "utf8").replace("`Hello, ", "`Hi, "));
+    await until(async () => (await client().run("tinter_hello", { name: "Bo" })).text === "Hi, Bo!");
+    const manifestFile = path.join(folder, "omg-plugin.json");
+    writeFileSync(manifestFile, readFileSync(manifestFile, "utf8").replace('"0.1.0"', '"0.2.0"'));
+    await until(async () => JSON.stringify((await client().run("plugin_list", {})).data).includes('"version":"0.2.0"'));
+    expect((await client().run("plugin_update", { name: "tinter" })).text).toContain("is linked from");
+
+    // After a restart it is still linked and still watched.
+    await engine!.close();
+    await start();
+    writeFileSync(path.join(folder, "entries.mjs"), readFileSync(path.join(folder, "entries.mjs"), "utf8").replace("`Hi, ", "`Hey, "));
+    await until(async () => (await client().run("tinter_hello", { name: "Bo" })).text === "Hey, Bo!");
+
+    // Removing unlinks it and leaves the folder.
+    await client().run("plugin_remove", { name: "tinter" }, { yes: true });
+    expect(existsSync(path.join(home, "plugins", "tinter"))).toBe(false);
+    expect(existsSync(path.join(folder, "entries.mjs"))).toBe(true);
+  });
+
+  test("check lists every problem: missing files, unknown uses, examples that don't fit or fail; it runs only examples that read", async () => {
+    await start();
+    const folder = path.join(home, "rough");
+    writePlugin(
+      folder,
+      { name: "rough", version: "1.0.0", description: "Rough", entries: "./entries.mjs", uses: ["nope_missing"], pages: [{ id: "panel", place: "project", file: "ui/panel.html" }], icon: "icon.svg" },
+      `export default [
+        { name: "fine", summary: "Fine", risk: "read", input: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] }, examples: [{ input: { n: 2 } }, { input: { n: "two" } }], run: async (input) => "n=" + input.n },
+        { name: "breaks", summary: "Breaks", risk: "read", examples: [{ input: {} }], run: async () => { throw new Error("broke"); } },
+        { name: "writes", summary: "Writes", risk: "write", scope: "project", examples: [{ input: {} }], run: async () => "wrote" },
+        { name: "here", summary: "In a project", risk: "read", scope: "project", examples: [{ input: {} }], run: async (_, host) => "in " + host.project },
+      ];`,
+    );
+    const failed = (await client(home).run("plugin_check", { folder }).catch((cause: unknown) => cause)) as { body: { code: string; message: string } };
+    expect(failed.body.code).toBe("invalid_input");
+    for (const problem of ["rough 1.0.0 has 5 problems", "Page panel's file ui/panel.html isn't there", '"icon" names icon.svg', '"uses" lists nope_missing', "An example of fine doesn't fit its input", "An example of breaks failed: broke", "ok  rough_fine {\"n\":2}: n=2", "skipped  rough_writes {}: not run: it writes", "skipped  rough_here {}: not run: it works in a project"])
+      expect(failed.body.message).toContain(problem);
+    // From inside a project, a project entry's example runs there.
+    const inGame = (await client(game).run("plugin_check", { folder }).catch((cause: unknown) => cause)) as { body: { message: string } };
+    expect(inGame.body.message).toContain(`ok  rough_here {}: in ${game}`);
+    expect(readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-plugin-check-"))).toEqual([]);
+  });
+
+  test("every plugin that comes with Next checks", async () => {
+    await start();
+    const root = path.resolve(import.meta.dirname, "../plugins");
+    for (const name of readdirSync(root).filter((item) => existsSync(path.join(root, item, "omg-plugin.json"))))
+      await expect(client(home).run("plugin_check", { folder: path.join(root, name) }), name).resolves.toMatchObject({ data: { name } });
   });
 });
 

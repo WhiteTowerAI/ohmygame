@@ -59,7 +59,7 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
     if (!watching) {
       watching = true;
       onEvents((event) => {
-        if (event.type === "catalog.changed") void refreshPluginPages();
+        if (event.type === "catalog.changed" || event.type === "plugin.changed") void refreshPluginPages();
       });
     }
     return () => void listeners.delete(setAll);

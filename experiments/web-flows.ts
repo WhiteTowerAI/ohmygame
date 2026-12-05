@@ -997,6 +997,21 @@ try {
   await panel.locator("#spent:has-text('Done after 1 ms')").waitFor();
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
   step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, and can't call others");
+  // Working on a plugin: `omg plugin new` with a panel, linked with `omg plugin dev`; saving its page shows it anew.
+  omg(["plugin", "new", "tinter", "--page"]);
+  omg(["plugin", "dev", "tinter", "--yes"]);
+  await openPanel(page, "Tinter");
+  const tinter = page.frameLocator("iframe.plugin-panel[title=tinter]");
+  // The page's components are defined (the status has its role) before the button is clicked.
+  await tinter.locator("#said[role=status]").waitFor();
+  // The button inside: the element is as wide as the section.
+  await tinter.getByRole("button", { name: "Say hello" }).click();
+  await tinter.locator("#said:has-text('Hello, Ada!')").waitFor();
+  const tinterPage = path.join(work, "tinter", "pages", "panel.html");
+  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("Not yet", "Saved again"));
+  await tinter.locator("#said:has-text('Saved again')").waitFor();
+  omg(["plugin", "remove", "tinter", "--yes"]);
+  step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which shows anew when its file is saved");
   // Its other pages show where they say: in the sidebar, in Settings and on Home.
   await page.click(".project-rail .sidebar-brand");
   await page.click(".sidebar a:has-text('Notes board')");

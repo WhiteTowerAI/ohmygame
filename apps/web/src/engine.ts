@@ -60,6 +60,14 @@ const listeners = new Set<(event: EngineEvent) => void>();
 const seen: EngineEvent[] = [];
 let following = false;
 
+/** Engine events from now on, without the ones already seen. Returns a function that stops listening. */
+export function onNewEvents(listener: (event: EngineEvent) => void): () => void {
+  let live = false;
+  const stop = onEvents((event) => live && listener(event));
+  live = true;
+  return stop;
+}
+
 /**
  * Engine events: the ones the page has seen first (from the engine's recent ones on), then each as it comes. The
  * whole page shares one stream, from a second after load (H3). It ends with the engine; the page finds out on its
