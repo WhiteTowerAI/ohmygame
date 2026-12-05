@@ -13,7 +13,7 @@ M7 任务 12 写（2026-12-05），M9 任务 7 按 M8、M9 做的重写，M10 �
 | | 现在 | 还差 |
 | --- | --- | --- |
 | 项目 | 新建（Canvas 2D、Phaser、Three.js、插件的模板如 Godot 2D、Tiled 地图）、旧版的 9 个示例游戏、从 ZIP 或文件夹开始、导出 ZIP（命令和网页菜单）、打开、列表、改名、复制、移出列表、选封面（分享时带上，M16）、手机上看 | — |
-| 生成 | Next 自己跑：Codex Image（默认，用这个人的 Codex 登录，不另花钱），fal、OpenAI、Gemini、ElevenLabs、Meshy、Tripo、Hyper3D、MiniMax、火山引擎（Seedream、Seedance）、OpenRouter（图、视频）是插件；开着旧版时也能用它的模型 | 模型商还少（旧版 40 多个）；视频、3D 没有不花钱的，只测到「要密钥」 |
+| 生成 | Next 自己跑：Codex Image（默认，用这个人的 Codex 登录，不另花钱），fal、OpenAI、Gemini、ElevenLabs、Meshy、Tripo、Hyper3D、MiniMax、火山引擎（Seedream、Seedance、豆包语音）、OpenRouter（图、视频）是插件；开着旧版时也能用它的模型 | 模型商还少（旧版 40 多个）；视频、3D 没有不花钱的，只测到「要密钥」 |
 | 画布 | Next 写、Next 跑；看、拖、连线、版本、撤销、选模型和比例、批量运行、改文字、写文档、改表格（导入 CSV）、改大小、文件节点、视频音频能播、3D 能转能放动画 | 插件节点 |
 | 对话 | Claude Code、Codex；流式、步骤、确认、停止、选模型、图片、每轮的文件改动、逐行差异和撤销、每轮和整个对话的 token 用量 | 定时发（排队有了）；没装 Agent CLI 时只能照引导自己装 |
 | 试玩 | `omg play` 不开窗口，Agent 每次都用；插件构建的游戏（Godot）先导出再玩；试玩能录屏；调参面板（`omg tune`） | 录人玩的（只录试玩）；插件构建的游戏不能调参 |

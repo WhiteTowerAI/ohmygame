@@ -1,7 +1,11 @@
 // Volcengine Ark for OhMyGame Next, as the OhMyGame app runs it (seedream-provider.ts, seedance-provider.ts and their
 // models): Doubao Seedream pictures in one request, and Seedance videos as a task to poll. Seedance also runs on
 // BytePlus ModelArk (Volcengine's international service, its own account and key) as Dreamina Seedance. The engine
-// puts the key in for the API; downloads go without it.
+// puts the key in for the API; downloads go without it. Sound is Doubao Speech (volcengine-tts-provider.ts,
+// volcengine-seed-audio-provider.ts), a separate Volcengine product with its own key: speech synthesis 2.0 reads text
+// in one of its voices, and Seed Audio makes speech, sound effects and music from one description.
+import VOICES from "./voices.mjs";
+
 const POLL_MS = 5000;
 const SERVICES = {
   ark: { api: "https://ark.cn-beijing.volces.com/api/v3", key: "{{secret:apiKey}}", secret: "apiKey", name: "Volcengine Ark" },
@@ -58,6 +62,47 @@ async function dataUri(host, file) {
 }
 
 const choice = (models) => ({ anyOf: Object.entries(models).map(([id, model]) => ({ const: id, title: model.title })) });
+
+// Doubao Speech: its own key, sent as X-Api-Key.
+const SPEECH_API = "https://openspeech.bytedance.com/api/v3/";
+const SPEECH_KEY = "{{secret:speechKey}}";
+const DEFAULT_VOICE = "zh_female_vv_uranus_bigtts";
+const DIALECTS = ["beijing", "dongbei", "henan", "shaanxi", "shanghai", "sichuan", "tianjin", "yue"];
+const SPEECH_LANGUAGES = ["zh-cn", "en", "ja", "es-mx", "id", "pt-br", "pt", "ko", "it", "de", "fr", "th", "vi", "ru", "fil", "ms", "ar", "pl", "tr", "sv", "nl", "no", "uk", "fi", "da", "cs", "hu", "el", "ro", "hi", "es-es"];
+const SEED_AUDIO_LANGUAGES = ["zh-cn", "en", "ja", "ko", "es-mx", "es-es", "de", "fr", "pt-br", "th", "vi", "ms", "fil", "it", "ru", "nl", "pl", "tr"];
+// Seed Audio takes 3,000 characters; the app keeps 256 for the length, language and delivery it adds.
+const SEED_AUDIO_PROMPT = 2744;
+
+async function speech(host, path, resource, body) {
+  let response;
+  try {
+    response = await host.fetch(SPEECH_API + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": SPEECH_KEY, "x-api-request-id": crypto.randomUUID(), ...(resource ? { "x-api-resource-id": resource } : {}) },
+      body: JSON.stringify(body),
+      signal: host.signal,
+    });
+  } catch (cause) {
+    if (host.signal.aborted) throw cause;
+    throw new Error(`Could not reach Doubao Speech (${cause instanceof Error ? cause.message : String(cause)})`);
+  }
+  if (response.ok) return response;
+  if (response.status === 401 || response.status === 403) throw new Error("Doubao Speech turned the key down. Check it with `omg plugin config volcengine speechKey <value>`.");
+  if (response.status === 429) throw new Error("Doubao Speech is limiting requests; try again in a minute.");
+  const answer = await response.json().catch(() => ({}));
+  failed({ code: answer.code ?? response.status, message: answer.message ?? `HTTP ${response.status}` }, path === "tts/create" ? "Seed Audio" : "Speech synthesis 2.0");
+  throw new Error(`Doubao Speech: HTTP ${response.status}`);
+}
+
+/** Doubao Speech says it went well with code 0, or 20000000 on the last line. */
+function failed(event, service) {
+  const code = Number(event?.code ?? 0);
+  if (code === 0 || code === 20_000_000) return;
+  const said = typeof event.message === "string" && event.message ? event.message : `code ${code}`;
+  if (/quota exceeded|concurrency/i.test(said)) throw new Error(`Doubao Speech is limiting requests (${said}); try again in a minute.`);
+  if (/permission denied|access denied|resource ID is mismatched|requested grant not found/i.test(said)) throw new Error(`This Doubao Speech key can't use ${service} (${said}); turn it on for the key's app in console.volcengine.com/speech.`);
+  throw new Error(`Doubao Speech: ${said}`);
+}
 
 export default [
   {
@@ -186,6 +231,143 @@ export default [
       if (!file.ok) throw new Error(`Could not download ${service.name}'s video (HTTP ${file.status})`);
       await host.save(`seedance-${Date.now()}.mp4`, await file.arrayBuffer());
       return { text: `Made it with ${model.title}:`, data: { model: id, task: created.id } };
+    },
+  },
+  {
+    name: "speak",
+    summary: "Read text aloud in a Doubao Speech voice, as an MP3 in the project",
+    description:
+      "Speech synthesis 2.0 on your Doubao Speech key, billed per character. Pick a voice from `omg volcengine voices`; one of your own cloned voices takes `cloned`. `style` says how to speak, e.g. whispering, excited.",
+    risk: "paid",
+    scope: "project",
+    positional: ["text"],
+    input: {
+      type: "object",
+      properties: {
+        text: { type: "string", minLength: 1, maxLength: 10_000, description: "What to say" },
+        voice: { type: "string", pattern: "^[A-Za-z0-9_-]+$", maxLength: 256, default: DEFAULT_VOICE, description: "A voice id from omg volcengine voices, or your cloned voice's speaker id" },
+        cloned: { type: "boolean", default: false, description: "The voice is one you cloned" },
+        language: { enum: SPEECH_LANGUAGES, description: "The language to read in, when the text could be read as another" },
+        dialect: { enum: DIALECTS, description: "A Chinese dialect, for the voices that take one" },
+        style: { type: "string", minLength: 1, maxLength: 200, description: "How to speak, e.g. whispering, excited" },
+        speed: { type: "integer", minimum: -50, maximum: 100, description: "-50 is half speed, 100 double" },
+        pitch: { type: "integer", minimum: -12, maximum: 12, description: "In semitones" },
+        volume: { type: "integer", minimum: -50, maximum: 100 },
+        format: { enum: ["mp3", "ogg_opus"], default: "mp3" },
+      },
+      required: ["text"],
+    },
+    async run(input, host) {
+      const voice = input.voice ?? DEFAULT_VOICE;
+      const preset = input.cloned ? undefined : VOICES.find((item) => item.id === voice);
+      if (input.dialect && preset && !preset.dialects) throw new Error(`${preset.name} speaks no dialect; ${VOICES.filter((item) => item.dialects).map((item) => item.name).join(", ")} do`);
+      if (input.style && (input.cloned || preset?.noInstructions)) throw new Error(`${preset?.name ?? "A cloned voice"} doesn't follow how-to-speak instructions`);
+      const format = input.format ?? "mp3";
+      const additions = {
+        ...(input.language ? { explicit_language: input.language } : {}),
+        ...(input.style ? { context_texts: [input.style] } : {}),
+        ...(input.dialect ? { explicit_dialect: input.dialect } : {}),
+        ...(input.pitch !== undefined ? { post_process: { pitch: input.pitch } } : {}),
+      };
+      host.progress("Speaking");
+      const response = await speech(host, "tts/unidirectional", input.cloned ? "seed-icl-2.0" : "seed-tts-2.0", {
+        req_params: {
+          text: input.text.trim(),
+          speaker: voice,
+          ...(input.cloned ? { model: "seed-tts-2.0-standard" } : {}),
+          audio_params: {
+            format,
+            sample_rate: format === "ogg_opus" ? 48000 : 24000,
+            ...(input.volume !== undefined ? { loudness_rate: input.volume } : {}),
+            ...(input.speed !== undefined ? { speech_rate: input.speed } : {}),
+          },
+          ...(Object.keys(additions).length ? { additions: JSON.stringify(additions) } : {}),
+        },
+      });
+      // A line of JSON per chunk: the audio comes in pieces, then a last line says it's done.
+      const chunks = [];
+      for (const line of (await response.text()).split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        let event;
+        try {
+          event = JSON.parse(line);
+        } catch {
+          throw new Error("Doubao Speech sent something that isn't speech");
+        }
+        failed(event, "Speech synthesis 2.0");
+        if (typeof event.data === "string" && event.data) chunks.push(Buffer.from(event.data, "base64"));
+      }
+      if (!chunks.length) throw new Error("Doubao Speech returned no audio");
+      await host.save(`speech-${Date.now()}.${format === "ogg_opus" ? "ogg" : "mp3"}`, Buffer.concat(chunks));
+      return { text: `Spoken by ${preset?.name ?? voice}:`, data: { voice } };
+    },
+  },
+  {
+    name: "audio",
+    summary: "Make sound effects, music or speech from a description with Doubao Seed Audio",
+    description:
+      "Seed Audio 1.0 on your Doubao Speech key: one description makes voices, effects and music together, e.g. rain on a tin roof, or a knight shouting a battle cry over drums. Up to 120 seconds; loops aren't seamless. `voice` lends a voice from `omg volcengine voices` to the speech in it.",
+    risk: "paid",
+    scope: "project",
+    provides: "audio",
+    positional: ["prompt"],
+    input: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", minLength: 1, maxLength: SEED_AUDIO_PROMPT, description: "What to make" },
+        model: { anyOf: [{ const: "seed-audio-1.0", title: "Doubao Seed Audio 1.0" }], default: "seed-audio-1.0" },
+        seconds: { type: "number", exclusiveMinimum: 0, maximum: 120, description: "About how long" },
+        voice: { type: "string", pattern: "^[A-Za-z0-9_-]+$", maxLength: 256, description: "A voice id for the speech in it" },
+        language: { enum: SEED_AUDIO_LANGUAGES, description: "The language of the speech in it" },
+        style: { type: "string", minLength: 1, maxLength: 200, description: "How the speech in it is delivered" },
+        speed: { type: "integer", minimum: -50, maximum: 100 },
+        pitch: { type: "integer", minimum: -12, maximum: 12 },
+        volume: { type: "integer", minimum: -50, maximum: 100 },
+        format: { enum: ["mp3", "wav", "ogg_opus"], default: "mp3" },
+      },
+      required: ["prompt"],
+    },
+    async run(input, host) {
+      const format = input.format ?? "mp3";
+      // Seed Audio reads the length, language and delivery from the prompt itself, as the app writes them.
+      const prompt = [
+        input.seconds !== undefined ? `Create audio approximately ${input.seconds} seconds long.` : "",
+        input.language ? `Language: ${input.language}.` : "",
+        input.style ? `Delivery: ${input.style}.` : "",
+        input.prompt.trim(),
+      ].filter(Boolean).join(" ");
+      host.progress("Making the sound");
+      const response = await speech(host, "tts/create", undefined, {
+        model: "seed-audio-1.0",
+        text_prompt: prompt,
+        ...(input.voice ? { references: [{ speaker: input.voice }] } : {}),
+        audio_config: { format, sample_rate: 48000, pitch_rate: input.pitch ?? 0, speech_rate: input.speed ?? 0, loudness_rate: input.volume ?? 0 },
+        watermark: { aigc_watermark: false, aigc_metadata: { enable: true } },
+      });
+      const body = await response.json().catch(() => ({}));
+      failed(body, "Seed Audio");
+      if (typeof body.audio !== "string" || !body.audio) throw new Error("Seed Audio returned no audio");
+      await host.save(`seed-audio-${Date.now()}.${format === "ogg_opus" ? "ogg" : format}`, Buffer.from(body.audio, "base64"));
+      return { text: `Made it with Seed Audio${typeof body.duration === "number" ? ` (${Math.round(body.duration * 10) / 10} s)` : ""}:`, data: { model: "seed-audio-1.0" } };
+    },
+  },
+  {
+    name: "voices",
+    summary: "List the Doubao Speech voices to speak with",
+    risk: "read",
+    scope: "global",
+    input: {
+      type: "object",
+      properties: {
+        language: { type: "string", minLength: 2, description: "Only voices for this language, e.g. en or zh-cn" },
+        search: { type: "string", minLength: 1, description: "Part of a voice's name or id" },
+      },
+    },
+    async run(input) {
+      const search = input.search?.toLowerCase();
+      const voices = VOICES.filter((voice) => (!input.language || voice.language === input.language.toLowerCase()) && (!search || `${voice.id} ${voice.name}`.toLowerCase().includes(search)));
+      const lines = voices.map((voice) => `${voice.id}  ${voice.name}  ${voice.gender}, ${voice.language}${voice.dialects ? ", dialects" : ""}`);
+      return { text: lines.join("\n") || "No voices match", data: { voices } };
     },
   },
 ];

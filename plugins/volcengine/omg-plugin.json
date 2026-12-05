@@ -1,11 +1,12 @@
 {
   "name": "volcengine",
-  "version": "0.1.0",
-  "description": "Doubao Seedream pictures and Seedance videos on Volcengine Ark, or Seedance on BytePlus ModelArk",
+  "version": "0.2.0",
+  "description": "Doubao Seedream pictures and Seedance videos on Volcengine Ark (or Seedance on BytePlus ModelArk), and Doubao Speech voices, sound effects and music",
   "secrets": {
     "apiKey": "Volcengine Ark API key, from console.volcengine.com/ark (API Key 管理)",
-    "byteplusKey": "BytePlus ModelArk API key, for the Dreamina Seedance models, from console.byteplus.com/ark"
+    "byteplusKey": "BytePlus ModelArk API key, for the Dreamina Seedance models, from console.byteplus.com/ark",
+    "speechKey": "Doubao Speech API key, for speech and Seed Audio, from console.volcengine.com/speech"
   },
-  "network": ["ark.cn-beijing.volces.com", "ark.ap-southeast.bytepluses.com", "*.volces.com", "*.bytepluses.com"],
+  "network": ["ark.cn-beijing.volces.com", "ark.ap-southeast.bytepluses.com", "*.volces.com", "*.bytepluses.com", "openspeech.bytedance.com"],
   "entries": "./entries.mjs"
 }

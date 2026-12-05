@@ -540,11 +540,12 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.0: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.1.0: 2 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.0: 5 entries");
+    await expect(client().run("volcengine_speak", { text: "Hi" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine speechKey <value>" } });
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
     expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.0: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
-    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "hyper3d 3d", "minimax video", "volcengine image", "volcengine video", "openrouter image", "openrouter video", "openrouter models"]));
+    expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "hyper3d 3d", "minimax video", "volcengine image", "volcengine video", "volcengine speak", "volcengine audio", "volcengine voices", "openrouter image", "openrouter video", "openrouter models"]));
   });
 
   /** Runs an entry of a plugin's module with a host that answers like the provider, and records what was sent. */
@@ -778,6 +779,52 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(await refused({ model: "doubao-seedance-2-0-260128", imagesAs: "reference", images: Array.from({ length: 10 }, (_, index) => `${index}.png`) })).toBe("Doubao Seedance 2.0 takes up to 9 reference pictures");
     expect((await sent("volcengine", "video", { prompt: "waves" }, (url) => (url.endsWith("/tasks") ? json({ id: "t" }) : json({ status: "expired" })))).failed).toBe("Volcengine Ark: the video expired");
     expect((await sent("volcengine", "image", { prompt: "a castle" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine apiKey <value>");
+  });
+
+  test("Volcengine's Doubao Speech: speech comes in chunks, Seed Audio in one answer, both on the speech key", async () => {
+    const chunk = (bytes: number[]) => JSON.stringify({ code: 0, data: Buffer.from(bytes).toString("base64") });
+    let headers: Record<string, string> = {};
+    const spoken = await sent("volcengine", "speak", { text: " Hello there ", voice: "en_male_tim_uranus_bigtts", language: "en", style: "whispering", speed: 20, pitch: -2 }, (_url, init) => {
+      headers = init.headers as Record<string, string>;
+      return new Response(`${chunk([1, 2])}\n${chunk([3])}\n${JSON.stringify({ code: 20000000, message: "OK", usage: { text_words: 11 } })}\n`);
+    });
+    expect(spoken.failed).toBeUndefined();
+    expect(headers).toMatchObject({ "x-api-key": "{{secret:speechKey}}", "x-api-resource-id": "seed-tts-2.0", "x-api-request-id": expect.any(String) });
+    expect(spoken.requests).toEqual([
+      {
+        url: "https://openspeech.bytedance.com/api/v3/tts/unidirectional",
+        method: "POST",
+        body: { req_params: { text: "Hello there", speaker: "en_male_tim_uranus_bigtts", audio_params: { format: "mp3", sample_rate: 24000, speech_rate: 20 }, additions: JSON.stringify({ explicit_language: "en", context_texts: ["whispering"], post_process: { pitch: -2 } }) } },
+      },
+    ]);
+    expect(spoken.saved[0]).toMatch(/^speech-\d+\.mp3$/);
+    expect(spoken.result).toMatchObject({ text: "Spoken by Tim:" });
+
+    // A cloned voice is another resource; refusals say what the key or the voice can't do.
+    const cloned = await sent("volcengine", "speak", { text: "Hi", voice: "S_abc123", cloned: true, format: "ogg_opus" }, (_url, init) => ((headers = init.headers as Record<string, string>), new Response(chunk([1]))));
+    expect(headers["x-api-resource-id"]).toBe("seed-icl-2.0");
+    expect(cloned.requests[0]!.body).toMatchObject({ req_params: { speaker: "S_abc123", model: "seed-tts-2.0-standard", audio_params: { format: "ogg_opus", sample_rate: 48000 } } });
+    expect(cloned.saved[0]).toMatch(/\.ogg$/);
+    expect((await sent("volcengine", "speak", { text: "Hi" }, () => new Response(JSON.stringify({ code: 45000000, message: "requested grant not found" })))).failed).toContain("can't use Speech synthesis 2.0");
+    expect((await sent("volcengine", "speak", { text: "Hi", voice: "en_male_tim_uranus_bigtts", dialect: "sichuan" }, () => json({}))).failed).toMatch(/^Tim speaks no dialect; Vivi/);
+    expect((await sent("volcengine", "speak", { text: "Hi" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine speechKey <value>");
+    expect((await sent("volcengine", "speak", { text: "Hi" }, () => new Response(""))).failed).toBe("Doubao Speech returned no audio");
+
+    const made = await sent("volcengine", "audio", { prompt: "rain on a tin roof", seconds: 8, format: "wav" }, () => json({ code: 0, audio: Buffer.from([1, 2, 3]).toString("base64"), duration: 8.04 }));
+    expect(made.requests[0]).toEqual({
+      url: "https://openspeech.bytedance.com/api/v3/tts/create",
+      method: "POST",
+      body: { model: "seed-audio-1.0", text_prompt: "Create audio approximately 8 seconds long. rain on a tin roof", audio_config: { format: "wav", sample_rate: 48000, pitch_rate: 0, speech_rate: 0, loudness_rate: 0 }, watermark: { aigc_watermark: false, aigc_metadata: { enable: true } } },
+    });
+    expect(made.saved[0]).toMatch(/^seed-audio-\d+\.wav$/);
+    expect(made.result).toMatchObject({ text: "Made it with Seed Audio (8 s):" });
+    expect((await sent("volcengine", "audio", { prompt: "a knight", voice: "zh_male_m191_uranus_bigtts" }, () => json({ code: 40000001, message: "quota exceeded for types: concurrency" }))).failed).toContain("Doubao Speech is limiting requests");
+
+    // The voices are listed from the app's catalog, without a call.
+    const voices = (await sent("volcengine", "voices", { language: "en", search: "tim" }, () => json({}))) as { result: { text: string; data: { voices: { id: string }[] } }; requests: unknown[] };
+    expect(voices.requests).toEqual([]);
+    expect(voices.result.data.voices.map((voice) => voice.id)).toContain("en_male_tim_uranus_bigtts");
+    expect(voices.result.text).toContain("en_male_tim_uranus_bigtts  Tim  male, en");
   });
 
   test("OpenRouter: pictures in one request, videos as a job checked against its catalog, any model by id", async () => {

@@ -494,6 +494,10 @@ describe("with the engine", () => {
     expect(omg("models", "image").stdout).toContain("volcengine/doubao-seedream-5-0-pro-260628");
     expect(omg("models", "video").stdout).toContain("volcengine/dreamina-seedance-2-5-260628");
     expect(omg("gen", "image", "a castle", "--model", "volcengine/doubao-seedream-5-0-260128", "--resolution", "4K", "--yes").stderr).toContain("omg plugin config volcengine apiKey <value>");
+    // Its sound: Seed Audio in omg models audio and gen audio, on the speech key; voices listed without one.
+    expect(omg("models", "audio").stdout).toContain("volcengine/seed-audio-1.0");
+    expect(omg("gen", "audio", "rain on a tin roof", "--model", "volcengine/seed-audio-1.0", "--seconds", "8", "--yes").stderr).toContain("omg plugin config volcengine speechKey <value>");
+    expect(omg("volcengine", "voices", "--language", "en", "--search", "tim").stdout).toContain("en_male_tim_uranus_bigtts");
     expect(omg("plugin", "remove", "volcengine", "--yes").code).toBe(0);
     // OpenRouter: its preferred models in omg models, any other by id through --options.
     expect(omg("plugin", "add", "openrouter", "--yes").code).toBe(0);
