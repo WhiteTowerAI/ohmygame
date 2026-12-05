@@ -209,6 +209,24 @@ function asText(bytes: Buffer): string | undefined {
   }
 }
 
+/** A file's change line by line, from its bytes before and after (none on a side it wasn't on): sizes only when large or not text. */
+export function compareBytes(change: FileChange, before: Buffer | undefined, after: Buffer | undefined): FileDiff {
+  const bytes = { ...(before ? { before: before.length } : {}), ...(after ? { after: after.length } : {}) };
+  if ((before?.length ?? 0) > MAX_DIFF_BYTES || (after?.length ?? 0) > MAX_DIFF_BYTES) return { ...change, added: 0, removed: 0, large: true, bytes };
+  const [beforeText, afterText] = [before ? asText(before) : "", after ? asText(after) : ""];
+  if (beforeText === undefined || afterText === undefined) return { ...change, added: 0, removed: 0, binary: true, bytes };
+  const all = lineDiff(beforeText, afterText);
+  let given = 0;
+  const hunks = all
+    .map((hunk) => {
+      const shown = hunk.slice(0, Math.max(0, MAX_DIFF_LINES - given));
+      given += hunk.length;
+      return shown;
+    })
+    .filter((hunk) => hunk.length);
+  return { ...change, ...countLines(all), hunks, ...(given > MAX_DIFF_LINES ? { clipped: true as const } : {}), bytes };
+}
+
 /** What a turn did to each file it changed (or to `only`), line by line for text, from the contents kept for it. */
 export async function checkpointDiff(root: string, id: string, only?: string): Promise<FileDiff[]> {
   const stored = await readCheckpoint(root, id);
@@ -218,24 +236,7 @@ export async function checkpointDiff(root: string, id: string, only?: string): P
   const result: FileDiff[] = [];
   for (const change of changes) {
     const [before, after] = await Promise.all([read(stored.before[change.path]), read(stored.after[change.path])]);
-    const bytes = { ...(before ? { before: before.length } : {}), ...(after ? { after: after.length } : {}) };
-    if ((before?.length ?? 0) > MAX_DIFF_BYTES || (after?.length ?? 0) > MAX_DIFF_BYTES) {
-      result.push({ ...change, added: 0, removed: 0, large: true, bytes });
-      continue;
-    }
-    const [beforeText, afterText] = [before ? asText(before) : "", after ? asText(after) : ""];
-    if (beforeText === undefined || afterText === undefined) {
-      result.push({ ...change, added: 0, removed: 0, binary: true, bytes });
-      continue;
-    }
-    const all = lineDiff(beforeText, afterText);
-    let given = 0;
-    const hunks = all.map((hunk) => {
-      const shown = hunk.slice(0, Math.max(0, MAX_DIFF_LINES - given));
-      given += hunk.length;
-      return shown;
-    }).filter((hunk) => hunk.length);
-    result.push({ ...change, ...countLines(all), hunks, ...(given > MAX_DIFF_LINES ? { clipped: true as const } : {}), bytes });
+    result.push(compareBytes(change, before, after));
   }
   return result;
 }

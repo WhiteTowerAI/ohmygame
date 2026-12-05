@@ -876,6 +876,43 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg file changes and diff read a project's Git changes since its last commit, and only its own repository's", () => {
+    const gitHome = path.join(home, "git-home");
+    mkdirSync(gitHome);
+    const there = (cwd: string, ...args: string[]) => run({ home: gitHome, cwd }, args);
+    const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args], { cwd, stdio: "pipe" });
+    try {
+      expect(there(gitHome, "new", "versioned").code).toBe(0);
+      const game = path.join(gitHome, "versioned");
+      expect(there(game, "file", "changes")).toMatchObject({ code: 0, stdout: "This project isn't a Git repository." });
+      gitIn(game, "init", "-q");
+      // Before a first commit, every file is new.
+      const first = there(game, "file", "changes").stdout;
+      expect(first).toMatch(/^No commit yet; all of it is new:\nA {2}\.gitignore/);
+      expect(first).toContain("A  game.js  +");
+      expect(first).not.toContain(".ohmygame");
+      gitIn(game, "add", "-A");
+      gitIn(game, "commit", "-qm", "start");
+      expect(there(game, "file", "changes").stdout).toBe("Nothing changed since the last commit.");
+      writeFileSync(path.join(game, "game.js"), `${readFileSync(path.join(game, "game.js"), "utf8")}// faster\n`);
+      writeFileSync(path.join(game, "notes.txt"), "one\ntwo\n");
+      rmSync(path.join(game, "index.html"));
+      const listed = there(game, "file", "changes");
+      expect(listed.stdout).toMatch(/^Since the last commit \([0-9a-f]{7}\):\nM {2}game\.js {2}\+1 -0\nD {2}index\.html {2}\+0 -\d+\nA {2}notes\.txt {2}\+2 -0 {2}\(new to Git\)$/);
+      expect(there(game, "file", "diff", "game.js").stdout).toMatch(/^--- a\/game\.js\n\+\+\+ b\/game\.js\n@@ [\s\S]*\n\+\/\/ faster$/);
+      expect(JSON.parse(there(game, "file", "diff", "notes.txt", "--json").stdout).result.data).toMatchObject({ change: "added", added: 2, removed: 0 });
+      expect(there(game, "file", "diff", "../outside.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("../outside.txt isn't in the project.") });
+      // A project inside another repository isn't one of its own: the parent's changes aren't shown.
+      mkdirSync(path.join(game, "inner"));
+      writeFileSync(path.join(game, "inner", "ohmygame.json"), "{}\n");
+      expect(there(path.join(game, "inner"), "file", "changes").stdout).toBe("This project isn't a Git repository.");
+      // Nothing was staged for the person.
+      expect(execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: game }).toString()).toBe("");
+    } finally {
+      run({ home: gitHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("the Tiled plugin's template plays its map, and the map checks without Tiled", () => {
     // Its own engine, with no tiled on its PATH: a .tmj map needs none.
     const tiledHome = path.join(home, "tiled-home");

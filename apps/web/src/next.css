@@ -1773,3 +1773,12 @@ a.project-row-open {
   flex: none;
   font-size: var(--text-xs);
 }
+
+/* Files changed since the last commit, marked in the code panel's tree by colour, as editors mark them. */
+.file-tree-git-modified {
+  color: var(--color-warning);
+}
+
+.file-tree-git-added {
+  color: var(--diff-added);
+}

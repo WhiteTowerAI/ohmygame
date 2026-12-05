@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleCheck,
   FileCode2,
   FileDocument,
   FilePlain,
@@ -40,6 +41,7 @@ import {
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { type FileTarget, useFileActions } from "./code-actions.tsx";
+import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, MenuAtPoint, SearchInput, Tabs, Tooltip, useToast } from "../ui/index.ts";
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
@@ -121,6 +123,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [assets, setAssets] = useState<Asset[]>();
   const [files, setFiles] = useState<ProjectFile[]>();
   const [folders, setFolders] = useState<string[]>([]);
+  const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
@@ -153,6 +156,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         setFolders(data.folders ?? []);
       })
       .catch(fail);
+    void client.run("file_changes", {}).then(
+      (result) => setGit(result.data as GitState),
+      (cause: unknown) => setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) }),
+    );
   }, [client, fail]);
   const jobs = useGenerating(paid, project.root, loadContents);
   const fileActions = useFileActions(project.root, { selected: codeFile, onSelect: setCodeFile, onChanged: loadContents });
@@ -369,7 +376,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
     assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
-    files: () => <CodePanel root={project.root} files={files} folders={folders} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
+    files: () => <CodePanel root={project.root} files={files} folders={folders} git={git} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
     chat: <ChatActions state={chat} />,
@@ -852,8 +859,14 @@ function fileIcon(name: string): { icon: IconComponent; tone: string } {
  * The project's files, as OhMyGame's code panel: a folding tree with a filter on the left, the picked file on the right
  * (code with line numbers, Markdown read, media played, models turned). On a phone the file takes the panel, with a way back.
  */
-function CodePanel({ root, files, folders, actions, selected, onSelect, onRefresh, narrow }: { root: string; files: ProjectFile[] | undefined; folders: string[]; actions: ReturnType<typeof useFileActions>; selected: string | undefined; onSelect: (path: string | undefined) => void; onRefresh: () => void; narrow: boolean }) {
+function CodePanel({ root, files, folders, git, actions, selected, onSelect, onRefresh, narrow }: { root: string; files: ProjectFile[] | undefined; folders: string[]; git: GitState | undefined; actions: ReturnType<typeof useFileActions>; selected: string | undefined; onSelect: (path: string | undefined) => void; onRefresh: () => void; narrow: boolean }) {
   const [filter, setFilter] = useState("");
+  // As OhMyGame's: in a Git repository, the files or what changed since the last commit.
+  const [view, setView] = useState<"files" | "changes">("files");
+  const [changePath, setChangePath] = useState<string>();
+  const changes = git && "available" in git && git.available ? git.changes : undefined;
+  const changing = view === "changes" && !!changes;
+  const changed = useMemo(() => new Map((changes ?? []).map((item) => [item.path, item.change])), [changes]);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number; target?: FileTarget }>();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
@@ -863,7 +876,7 @@ function CodePanel({ root, files, folders, actions, selected, onSelect, onRefres
     setOpen((current) => new Set([...current, ...parts.map((_, index) => parts.slice(0, index + 1).join("/"))]));
   }, [selected]);
   const [width, setWidth] = useState(240);
-  const view = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const tree = useMemo(() => {
     const top: FolderNode = { path: "", folders: new Map(), files: [] };
     const folderOf = (parts: string[]) => {
@@ -889,10 +902,37 @@ function CodePanel({ root, files, folders, actions, selected, onSelect, onRefres
       return next;
     });
   if (!files) return null;
-  const showFile = narrow && file;
+  const showFile = narrow && (changing ? !!changePath : !!file);
+  const shownChanges = (changes ?? []).filter((item) => item.path.toLocaleLowerCase().includes(term));
   return (
-    <div className="code-view" ref={view} style={{ "--file-explorer-width": `${width}px` } as CSSProperties}>
-      <div className="file-explorer" hidden={!!showFile}>
+    <div className="code-view" ref={box} style={{ "--file-explorer-width": `${width}px` } as CSSProperties}>
+      <div className="file-explorer" hidden={showFile}>
+        {git && ("failed" in git || git.available) ? (
+          <div className="file-explorer-views">
+            {"failed" in git ? (
+              <span className="git-changes-note" role="alert" title={git.failed}>
+                {t("files.gitFailed")}
+              </span>
+            ) : (
+              <nav aria-label={t("files.views")}>
+                <button type="button" aria-pressed={!changing} onClick={() => setView("files")}>
+                  {t("files.viewFiles")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={changing}
+                  onClick={() => {
+                    setView("changes");
+                    onRefresh();
+                  }}
+                >
+                  {t("files.viewChanges")}
+                  <span className="git-change-count">{changes?.length}</span>
+                </button>
+              </nav>
+            )}
+          </div>
+        ) : null}
         <div className="file-explorer-filter">
           <label className="file-filter">
             <Search size="sm" aria-hidden="true" />
@@ -912,7 +952,25 @@ function CodePanel({ root, files, folders, actions, selected, onSelect, onRefres
             )}
           />
         </div>
+        {changing ? (
+          <div className="git-changes-list scroll-on-hover" aria-label={t("files.viewChanges")}>
+            {shownChanges.length ? (
+              shownChanges.map((item) => (
+                <button key={item.path} type="button" className={`git-change-row${item.path === changePath ? " is-selected" : ""}`} aria-pressed={item.path === changePath} title={item.path} onClick={() => setChangePath(item.path)}>
+                  <span className={`git-change-kind git-change-kind-${item.change}`} title={item.untracked ? t("files.gitUntracked") : t(`chat.changes.kind.${item.change}`)}>
+                    {item.change === "added" ? "A" : item.change === "removed" ? "D" : "M"}
+                  </span>
+                  <span className="git-change-path">{item.path}</span>
+                  {item.added === undefined ? <span className="git-change-unknown">—</span> : <ChangeCounts added={item.added} removed={item.removed ?? 0} />}
+                </button>
+              ))
+            ) : (
+              <p className="git-changes-note">{changes?.length ? t("files.gitNoMatch") : t("files.gitClean")}</p>
+            )}
+          </div>
+        ) : null}
         <div
+          hidden={changing}
           className="file-tree scroll-on-hover"
           role="tree"
           aria-label={t("panels.files")}
@@ -949,7 +1007,16 @@ function CodePanel({ root, files, folders, actions, selected, onSelect, onRefres
                     return <Icon className={`file-tree-file-icon ${tone}`} size={14} aria-hidden="true" />;
                   })()
                 )}
-                <span>{name}</span>
+                {(() => {
+                  const mark = folder ? undefined : changed.get(path);
+                  return mark === "added" || mark === "modified" ? (
+                    <span className={`file-tree-git-${mark}`} title={t(mark === "added" ? "files.gitAdded" : "files.gitModified")}>
+                      {name}
+                    </span>
+                  ) : (
+                    <span>{name}</span>
+                  );
+                })()}
               </div>
             </div>
           ))}
@@ -967,7 +1034,7 @@ function CodePanel({ root, files, folders, actions, selected, onSelect, onRefres
             event.preventDefault();
             const target = event.currentTarget;
             target.setPointerCapture(event.pointerId);
-            const start = { x: event.clientX, width: target.previousElementSibling!.getBoundingClientRect().width, maximum: Math.min(480, view.current!.clientWidth - 241) };
+            const start = { x: event.clientX, width: target.previousElementSibling!.getBoundingClientRect().width, maximum: Math.min(480, box.current!.clientWidth - 241) };
             const move = (moved: PointerEvent) => setWidth(Math.round(Math.max(140, Math.min(start.maximum, start.width + moved.clientX - start.x))));
             const stop = () => {
               target.removeEventListener("pointermove", move);
@@ -978,8 +1045,14 @@ function CodePanel({ root, files, folders, actions, selected, onSelect, onRefres
           }}
         />
       )}
-      <div className="file-content" aria-label={file?.path} hidden={narrow && !file}>
-        {file ? (
+      <div className="file-content" aria-label={changing ? changePath : file?.path} hidden={narrow && !showFile}>
+        {changing ? (
+          changePath && changes?.some((item) => item.path === changePath) ? (
+            <GitDiff key={changePath} root={root} path={changePath} first={!(git as { head?: string }).head} reload={git} narrow={narrow} onBack={() => setChangePath(undefined)} />
+          ) : (
+            <Empty fill icon={<CircleCheck size="md" />} title={changes?.length ? t("files.pick") : t("files.gitClean")} />
+          )
+        ) : file ? (
           <>
             {narrow && (
               <div className="file-content-header">
@@ -1076,6 +1149,69 @@ function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onO
     <>
       <HighlightedCode path={file.path} content={text.content} />
       {note}
+    </>
+  );
+}
+
+interface GitChange {
+  path: string;
+  change: "added" | "modified" | "removed";
+  untracked?: true;
+  added?: number;
+  removed?: number;
+}
+/** `omg file changes`, or why it couldn't be read. */
+type GitState = { available: false } | { available: true; head?: string; changes: GitChange[]; truncated?: true } | { failed: string };
+
+/** One file against the last commit, as OhMyGame's Changes view: its path, counts and base, then the lines. */
+function GitDiff({ root, path, first, reload, narrow, onBack }: { root: string; path: string; first: boolean; reload: unknown; narrow: boolean; onBack: () => void }) {
+  const [diff, setDiff] = useState<FileDiff | { failed: string }>();
+  useEffect(() => {
+    let live = true;
+    void projectClient(root)
+      .run("file_diff", { path })
+      .then(
+        (result) => live && setDiff(result.data as FileDiff),
+        (cause: unknown) => live && setDiff({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) }),
+      );
+    return () => {
+      live = false;
+    };
+  }, [root, path, reload]);
+  let body: ReactNode;
+  if (!diff) body = <Empty fill icon={<Spinner size="md" />} title={t("files.loading")} />;
+  else if ("failed" in diff)
+    body = (
+      <p className="git-changes-note" role="alert">
+        {diff.failed}
+      </p>
+    );
+  else if (diff.unsupported) body = <p className="git-changes-note">{t("files.gitUnsupported")}</p>;
+  else if (diff.large) body = <p className="git-changes-note">{t("files.gitTooLarge")}</p>;
+  else if (diff.binary) body = <p className="git-changes-note">{t("files.gitBinary")}</p>;
+  else if (!diff.hunks?.length) body = <p className="git-changes-note">{diff.bytes.before && diff.bytes.after ? t("files.gitNoTextChanges") : t("chat.changes.emptyFile")}</p>;
+  else
+    body = (
+      <>
+        <DiffHunks hunks={diff.hunks} />
+        {diff.clipped ? <p className="git-changes-note">{t("chat.changes.diffTruncated")}</p> : null}
+      </>
+    );
+  return (
+    <>
+      <div className="file-content-header">
+        {narrow && (
+          <button type="button" className="file-content-back" onClick={onBack} aria-label={t("files.back")}>
+            <ChevronLeft size="sm" aria-hidden="true" />
+          </button>
+        )}
+        <span className="file-content-path" title={path}>
+          {path}
+        </span>
+        {diff && !("failed" in diff) && diff.hunks ? <ChangeCounts added={diff.added} removed={diff.removed} /> : null}
+        <span className="git-diff-base">{t(first ? "files.gitFirstCommit" : "files.gitBase")}</span>
+      </div>
+      <div className="git-diff-content scroll-on-hover">{body}</div>
     </>
   );
 }

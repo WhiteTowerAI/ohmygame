@@ -7,6 +7,7 @@ import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, ty
 import { navigate } from "../app.tsx";
 import { ago, fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
+import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
 import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
@@ -42,18 +43,6 @@ export interface PickedElement {
 export const MAX_PICKS = 6;
 /** `<button> "Start"`: a picked element as the chat names it, the engine's words for it. */
 export const pickLabel = (pick: Pick<PickedElement, "tag" | "text">) => `<${pick.tag}>${pick.text?.trim() ? ` "${pick.text.trim()}"` : ""}`;
-
-/** One file of `omg chat diff`: lines for text, sizes only for a binary or large file. */
-interface FileDiff {
-  path: string;
-  added: number;
-  removed: number;
-  hunks?: { kind: "same" | "added" | "removed"; text: string; before?: number; after?: number }[][];
-  binary?: true;
-  large?: true;
-  clipped?: true;
-  bytes: { before?: number; after?: number };
-}
 
 /** One project's chats: the list, the one shown, what it says, and what can be done with it. */
 export function useChat(client: EngineClient, root: string) {
@@ -868,7 +857,6 @@ function TurnChanges({ item, busy, onUndo, onDiff }: { item: Changes; busy: bool
   );
 }
 
-const SIGNS = { same: " ", added: "+", removed: "-" } as const;
 const sizeOf = (bytes: number | undefined) => (bytes === undefined ? "—" : bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
 
 /** A file the turn changed; opening it shows what the turn did to it, line by line, as OhMyGame's. */
@@ -895,21 +883,7 @@ function ChangedFile({ item, path, change, load }: { item: string; path: string;
     if (!diff.hunks?.length) return <p className="turn-changes-note">{t(diff.bytes.before && diff.bytes.after ? "chat.changes.sameLines" : "chat.changes.emptyFile")}</p>;
     return (
       <>
-        <div className="turn-change-diff">
-          {diff.hunks.map((hunk, index) => (
-            <div key={index}>
-              {index > 0 ? <hr className="turn-change-gap" /> : null}
-              {hunk.map((line, row) => (
-                <div key={row} className={`turn-change-line turn-change-line-${line.kind}`}>
-                  <span className="turn-change-line-number">{line.before}</span>
-                  <span className="turn-change-line-number">{line.after}</span>
-                  <span className="turn-change-line-sign">{SIGNS[line.kind]}</span>
-                  <span className="turn-change-line-text">{line.text}</span>
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
+        <DiffHunks hunks={diff.hunks} />
         {diff.clipped ? <p className="turn-changes-note">{t("chat.changes.diffTruncated")}</p> : null}
       </>
     );
@@ -922,10 +896,7 @@ function ChangedFile({ item, path, change, load }: { item: string; path: string;
           <span>{path}</span>
         </span>
         {diff && !("failed" in diff) && diff.hunks ? (
-          <span className="change-counts">
-            <span className={`change-count-added${diff.added ? "" : " is-zero"}`}>+{diff.added}</span>
-            <span className={`change-count-removed${diff.removed ? "" : " is-zero"}`}>−{diff.removed}</span>
-          </span>
+          <ChangeCounts added={diff.added} removed={diff.removed} />
         ) : (
           <span className="turn-change-kind">{t(`chat.changes.kind.${change}`)}</span>
         )}

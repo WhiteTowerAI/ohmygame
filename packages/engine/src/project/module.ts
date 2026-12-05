@@ -15,6 +15,7 @@ import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { fileEntries } from "./edit.ts";
+import { gitEntries } from "./git.ts";
 import { UPLOADS } from "../server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
@@ -473,7 +474,7 @@ export function projectModule(): EngineModule {
         },
       }),
     );
-    catalog.register(...fileEntries());
+    catalog.register(...fileEntries(), ...gitEntries());
     catalog.register(
       defineEntry({
         name: "project_assets",

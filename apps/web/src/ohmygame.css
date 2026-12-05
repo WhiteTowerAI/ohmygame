@@ -7390,6 +7390,125 @@ summary.work-summary:hover {
   flex: 1;
 }
 
+.file-explorer-views, .file-explorer-views nav {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.file-explorer-views {
+  justify-content: space-between;
+  padding: 6px 8px 0;
+}
+
+.file-explorer-views nav button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.file-explorer-views nav button:hover,
+.file-explorer-views nav button[aria-pressed="true"] {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.file-explorer-views > .icon-button {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.file-explorer-views > .icon-button:hover:not(:disabled) {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.git-change-count {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.git-changes-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 3px 6px;
+}
+
+.git-change-row {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 3px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  text-align: left;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.git-change-row:hover, .git-change-row.is-selected {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.git-change-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-change-kind {
+  flex: 0 0 10px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.git-change-unknown { color: var(--color-text-tertiary); }
+
+.git-changes-note {
+  margin: 0;
+  padding: 9px 8px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.git-changes-note[role="alert"] { color: var(--color-danger); }
+
+.git-diff-base { margin-left: auto; color: var(--color-text-tertiary); }
+
+.git-diff-content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.git-diff-content .turn-change-diff {
+  max-height: none;
+  margin: 0;
+}
+
 .file-tree-node {
   display: flex;
   width: calc(100% - 2 * var(--space-2));

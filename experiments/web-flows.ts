@@ -1022,6 +1022,30 @@ try {
   }
   step("Code: New file, Rename (refusing a name that's taken), Delete with Undo, Recently deleted's Restore, Open in VS Code (light, dark)");
 
+  // In a Git repository, as OhMyGame's: Files | Changes, what changed since the last commit marked in the tree and compared.
+  const gitHere = (...args: string[]) => execFileSync("git", ["-c", "user.name=Flows", "-c", "user.email=flows@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: second, stdio: "pipe" });
+  gitHere("init", "-q");
+  gitHere("add", "-A");
+  gitHere("commit", "-qm", "start");
+  writeFileSync(path.join(second, "game.js"), `${readFileSync(path.join(second, "game.js"), "utf8")}// Faster on the bend\n`);
+  writeFileSync(path.join(second, "levels.json"), '{ "levels": 3 }\n');
+  await page.click(".file-explorer-filter button[aria-label='Refresh files']");
+  await page.waitForSelector(".file-explorer-views button:has-text('Changes') .git-change-count:text-is('2')");
+  await page.waitForSelector(".file-tree-node .file-tree-git-modified:text-is('game.js')");
+  await page.waitForSelector(".file-tree-node .file-tree-git-added:text-is('levels.json')");
+  await page.click(".file-explorer-views button:has-text('Changes')");
+  await page.click(".git-change-row:has-text('game.js')");
+  await page.waitForSelector(".git-diff-content .turn-change-line-added:has-text('Faster on the bend')");
+  await page.waitForSelector(".file-content-header .git-diff-base:text-is('Since the last commit')");
+  await page.screenshot({ path: path.join(out, "code-changes.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "code-changes-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  if (execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: second }).toString()) throw new Error("Looking at the changes staged something");
+  await page.click(".file-explorer-views button:has-text('Files')");
+  step("Code: in a Git repository, Changes lists what changed since the last commit and compares it; the tree marks changed and new files (light, dark)");
+
   // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
