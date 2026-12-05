@@ -11,7 +11,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -181,6 +181,7 @@ export const CODEX_INSTALL: AgentInstall = { command: "npm install -g @openai/co
 export function codexDriver(options: CodexOptions = {}): AgentDriver {
   return {
     title: "Codex",
+    instructions: INSTRUCTIONS,
     forks: "through",
     install: CODEX_INSTALL,
     installed: () => Boolean(options.command) || isFound(codexPath()),
@@ -304,7 +305,7 @@ class CodexSession {
 
   async #open(start: StartOptions): Promise<string> {
     await this.#handshake();
-    const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: INSTRUCTIONS, ...(start.model ? { model: relayModel(start.model) } : {}) };
+    const settings = { cwd: start.cwd, approvalPolicy: "on-request", sandbox: "workspace-write", developerInstructions: withInstructions(INSTRUCTIONS, start.instructions), ...(start.model ? { model: relayModel(start.model) } : {}) };
     let thread: Message | undefined;
     // Going back: a new thread with the old one's turns through the one named. Failing that, nothing is started: a
     // thread without them would carry on as if the conversation hadn't happened.

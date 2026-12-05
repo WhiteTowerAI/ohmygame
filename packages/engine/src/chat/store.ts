@@ -3,7 +3,7 @@
 // or replace the one with the same id; `{"turn": {...}}` lines note where the agent's own session was at a turn
 // (later ones for the same user item win). It is what people read back, not the agent's context: the agent keeps
 // that itself, and `meta.session` says which of its sessions to resume.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { ChatItem } from "@omg/protocol";
 
@@ -24,6 +24,8 @@ export interface ChatMeta {
   fork?: { session: string; through?: string; before?: string } | null;
   /** Told to the agent with the next message: the conversation so far, for a session that starts without it. */
   handoff?: string | null;
+  /** When the person archived it; null once brought back. */
+  archived?: string | null;
 }
 
 /**
@@ -95,6 +97,11 @@ export function readChat(project: string, id: string): StoredChat | undefined {
   if (!meta.id || !meta.agent || (meta.version ?? 0) > VERSION) return undefined;
   const list = [...items.values()];
   return { meta: meta as ChatMeta, items: list, turns, updatedAt: list.at(-1)?.at ?? meta.createdAt ?? "" };
+}
+
+/** Removes a chat's record for good. */
+export function deleteChat(project: string, id: string): void {
+  rmSync(file(project, id), { force: true });
 }
 
 /** Every chat in the project, newest activity first. */

@@ -18,7 +18,7 @@ import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
 import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
-import { Alert, Avatar, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Avatar, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, notificationsAvailable } from "../run-alerts.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
@@ -762,6 +762,7 @@ function Agents() {
   };
   if (!agents && !failed) return null;
   return (
+    <>
     <Group description={t("settings.agentsHint")}>
       {failed ? <Row title={failed} /> : null}
       {agents?.map((agent) => (
@@ -777,6 +778,59 @@ function Agents() {
           )}
         </Row>
       ))}
+    </Group>
+    <AgentInstructions />
+    </>
+  );
+}
+
+/** At most this many characters, as the engine's chat.instructions check. */
+const INSTRUCTIONS_MAX = 4000;
+
+/** Settings › Agents: the person's own instructions, which every chat's agent gets after OhMyGame's (`chat.instructions`). */
+function AgentInstructions() {
+  const config = useConfig();
+  const saved = config.value("chat.instructions") ?? "";
+  const [draft, setDraft] = useState<string>();
+  const [done, setDone] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const text = draft ?? saved;
+  const length = text.trim().length;
+  const changed = text.trim() !== saved.trim();
+  const save = async () => {
+    setSaving(true);
+    await config.change("chat.instructions", text.trim());
+    setSaving(false);
+    setDraft(undefined);
+    setDone(true);
+  };
+  return (
+    <Group title={t("settings.instructions")} description={t("settings.instructionsHint")} bare>
+      <div className="agent-instructions-editor">
+        {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+        <Textarea
+          value={text}
+          rows={6}
+          disabled={saving}
+          placeholder={t("settings.instructionsPlaceholder")}
+          aria-label={t("settings.instructions")}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setDone(false);
+          }}
+        />
+        <div className="agent-instructions-actions">
+          <span className={`agent-instructions-count${length > INSTRUCTIONS_MAX ? " is-over" : ""}`}>{t("settings.instructionsCount", { count: length, max: INSTRUCTIONS_MAX })}</span>
+          {done && !changed ? (
+            <span className="agent-instructions-saved" role="status">
+              {t("settings.instructionsSaved")}
+            </span>
+          ) : null}
+          <Button size="sm" variant="primary" disabled={!changed || length > INSTRUCTIONS_MAX || saving} onClick={() => void save()}>
+            {t("common.save")}
+          </Button>
+        </div>
+      </div>
     </Group>
   );
 }

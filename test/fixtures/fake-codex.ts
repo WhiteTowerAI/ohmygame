@@ -221,6 +221,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       cwd = params.cwd ?? cwd;
       threads.add(params.threadId);
       totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
+      if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
       return reply({ thread: { id: params.threadId } });
     case "thread/fork": {
       const id = randomUUID();

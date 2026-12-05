@@ -10,20 +10,24 @@
 //   (Save as a Skill)  writes .agents/skills/level-tips/SKILL.md and says so
 //   exhausted  stops at a usage limit that resets in an hour, as Claude Code and Codex report one
 //   recall  says the messages its session has (their first lines), and whether it was told what was said before
+//   your instructions  says the instructions it was started with
 // Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large; its `/` commands: /wave and /compact
 // (said back like any message). Asked for a project's name, it gives
 // what follows "call it" in the request, or none. Its sessions go back "through" a turn, as Claude Code's do.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { AgentDriver } from "./driver.ts";
+import { type AgentDriver, withInstructions } from "./driver.ts";
 
 let sessions = 0;
 /** Each session's messages, with the mark of the turn each started. */
 const histories = new Map<string, { mark: string; text: string }[]>();
 
+const INSTRUCTIONS = "You are a fake agent in a test, working on the game in the current folder.";
+
 export const fakeDriver: AgentDriver = {
   title: "Fake agent",
+  instructions: INSTRUCTIONS,
   forks: "through",
   models: async () => [
     { id: "fake-small", title: "Fake Small", description: "Quick", default: true },
@@ -104,6 +108,10 @@ export const fakeDriver: AgentDriver = {
       }
       if (text.includes("recall")) {
         sink.text(id, `I remember: ${history.map((each) => each.text.split("\n")[0]).join(" | ")}${text.includes("This chat went back") ? " (told what was said)" : ""}`);
+        return sink.ended({});
+      }
+      if (text.includes("your instructions")) {
+        sink.text(id, withInstructions(INSTRUCTIONS, options.instructions));
         return sink.ended({});
       }
       if (text.includes("which model")) {

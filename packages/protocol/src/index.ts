@@ -124,6 +124,7 @@ export const EVENT_TYPES = [
   "chat.delta",
   "chat.queue",
   "chat.later",
+  "chat.changed",
   "canvas.changed",
   "preview.changed",
   "preview.tuning",
@@ -162,6 +163,8 @@ export interface ChatSummary {
   status: ChatStatus;
   /** Messages waiting for the agent's turn to end, first to go first; absent when none wait. */
   queued?: ChatQueued[];
+  /** When it was archived: out of the list until brought back (`chat_archive --restore`, or a message sent to it). */
+  archivedAt?: string;
 }
 
 /** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */
@@ -281,6 +284,13 @@ export interface ChatLater {
   at: string;
   missed?: boolean;
   afterLimit?: boolean;
+}
+/** `chat.changed`'s data: a chat was renamed, archived or brought back (its summary as it is now), or deleted. */
+export interface ChatChangedEvent {
+  chat: string;
+  project: string;
+  summary?: ChatSummary;
+  deleted?: true;
 }
 /** `chat.later`'s data: the chat's scheduled messages as they are now. */
 export interface ChatLaterEvent {

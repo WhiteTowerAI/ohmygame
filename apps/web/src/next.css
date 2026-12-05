@@ -1793,3 +1793,14 @@ a.project-row-open {
   flex-direction: column;
   gap: var(--space-4);
 }
+
+/* A touch screen has no hover: a chat's rename and archive buttons show on every row of the history, over its time. */
+@media (hover: none) {
+  .conversation-row-actions {
+    opacity: 1;
+  }
+  .conversation-row .conversation-option-meta,
+  .conversation-row .conversation-option-mark {
+    opacity: 0;
+  }
+}

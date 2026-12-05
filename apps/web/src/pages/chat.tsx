@@ -3,14 +3,14 @@
 // entries and the event stream; `omg chat` sees the same chat.
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError, type EngineClient } from "@omg/client";
-import type { ChatAnswer, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { ago, fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts";
+import { fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -18,6 +18,7 @@ import { Button, DropdownMenu, Empty, IconButton, Kbd, type MenuEntry } from "..
 import type { CanvasFocus } from "./canvas.tsx";
 import { boardName } from "./canvas-boards.tsx";
 import { place } from "./panels.tsx";
+import { ChatHistory } from "./chat-history.tsx";
 
 interface Agent {
   name: string;
@@ -32,6 +33,15 @@ interface Agent {
 }
 
 export type ChatState = ReturnType<typeof useChat>;
+
+/** `chat_instructions`' data: Next's instructions for the agent, the person's own, and what else it gets. */
+export interface ChatInstructions {
+  agent: string;
+  instructions?: string;
+  own?: string;
+  skills: string[];
+  mcp: string[];
+}
 
 /** An element picked in the game preview, as the preview's bridge describes it; chat_send takes up to six. */
 export interface PickedElement {
@@ -122,6 +132,16 @@ export function useChat(client: EngineClient, root: string) {
         if (!event.type.startsWith("chat.")) return;
         const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent | ChatLaterEvent;
         if (data.project !== root) return;
+        if (event.type === "chat.changed") {
+          const { summary } = data as ChatChangedEvent;
+          // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
+          if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
+          else {
+            setChats((list) => list?.filter((chat) => chat.id !== data.chat));
+            if (data.chat === currentRef.current) setCurrent(undefined);
+          }
+          return;
+        }
         if (event.type === "chat.later") {
           if (data.chat === currentRef.current) setLater((data as ChatLaterEvent).later);
           return;
@@ -264,6 +284,15 @@ export function useChat(client: EngineClient, root: string) {
       const response = await client.call("chat_edit", { item, chat: current, ...(text !== undefined ? { text } : {}), ...(conflicts ? { conflicts } : {}) }, { wait: 2000 });
       if ("error" in response) throw new EngineCallError(response.error);
     },
+    rename: (id: string, title: string) => client.run("chat_rename", { title, chat: id }).then(() => undefined),
+    archive: (id: string) => client.run("chat_archive", { chat: id }).then(() => undefined),
+    /** The archived chats (`omg chats --archived`), to bring back or delete. */
+    archived: () => client.run("chats", { archived: true }).then((result) => (result.data as { chats: ChatSummary[] }).chats),
+    restore: (id: string) => client.run("chat_archive", { chat: id, restore: true }).then(() => undefined),
+    /** For good: asked first in the menu. */
+    remove: (id: string) => client.run("chat_delete", { chat: id }, { yes: true }).then(() => undefined),
+    /** What Next tells the chat's agent (`omg chat instructions`). */
+    instructions: (id: string) => client.run("chat_instructions", { chat: id }).then((result) => result.data as ChatInstructions),
     /** A new chat with the conversation through the turn `item` is in; it is shown. */
     branch: (item: string) =>
       void client
@@ -294,26 +323,7 @@ export function ChatActions({ state }: { state: ChatState }) {
         </span>
       )}
       {/* As OhMyGame's: history is always there, empty while there is none. */}
-      {state.chats && (
-        <DropdownMenu
-          placement="bottom-end"
-          items={[
-            { heading: t("chat.history") },
-            ...state.chats.map((option) => ({
-              label: option.title || t("chat.newConversation"),
-              description: ago(option.updatedAt),
-              checked: option.id === state.current,
-              radio: true,
-              onSelect: () => state.open(option.id),
-            })),
-          ]}
-          trigger={(props) => (
-            <IconButton {...props} size="sm" label={t("chat.history")} disabled={!state.chats?.length}>
-              <History size="md" />
-            </IconButton>
-          )}
-        />
-      )}
+      {state.chats && <ChatHistory state={state} />}
       <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
         <MessageSquarePlus size="md" />
       </IconButton>

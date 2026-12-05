@@ -189,6 +189,28 @@ describe("chats", () => {
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
   });
 
+  test("renaming, archiving and deleting a chat are told as events; a working chat can't be archived, nor one in use deleted", async () => {
+    const { chat } = await send("hello");
+    await client.run("chat_rename", { title: "  A   greeting  " });
+    const slow = await sendLater("slow please");
+    await eventsUntil((event) => event.type === "chat.delta");
+    expect(await failure(client.run("chat_archive", { chat: chat.id }))).toMatchObject({ code: "conflict", message: expect.stringContaining("stop it before archiving") });
+    await client.run("chat_stop");
+    await finished(slow);
+    expect(await failure(client.run("chat_delete", { chat: chat.id }, { yes: true }))).toMatchObject({ code: "conflict" });
+    await client.run("chat_archive", { chat: chat.id });
+    // The latest chat is one in use: none is left.
+    expect(await failure(client.run("chat_show"))).toMatchObject({ code: "not_found" });
+    await client.run("chat_delete", { chat: chat.id }, { yes: true });
+    const changes = (await eventsUntil((event) => event.type === "chat.changed" && !!(event.data as { deleted?: true }).deleted)).filter((event) => event.type === "chat.changed").map((event) => event.data);
+    expect(changes).toEqual([
+      { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting" }) },
+      { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting", archivedAt: expect.any(String) }) },
+      { chat: chat.id, project, deleted: true },
+    ]);
+    expect(await failure(client.run("chat_show", { chat: chat.id }))).toMatchObject({ code: "not_found" });
+  });
+
   test("while an agent works the computer is kept awake, unless power.keepAwake is off", async () => {
     const log = path.join(temp, "awake.log");
     const fake = path.join(temp, "caffeinate");

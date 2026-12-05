@@ -1026,6 +1026,41 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "later", "soon"])).toMatchObject({ code: 2, stderr: expect.stringContaining("isn't a time to send at") });
   });
 
+  test("omg chat gives agents the person's instructions, and renames, archives and deletes chats", () => {
+    const game = path.join(home, "history-game");
+    mkdirSync(game);
+    writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+    const omg = (...args: string[]) => run({ home, cwd: game }, args);
+    try {
+      expect(omg("config", "set", "chat.instructions", "x".repeat(4001))).toMatchObject({ code: 2, stderr: expect.stringContaining("at most 4,000 characters") });
+      expect(omg("config", "set", "chat.instructions", "Reply in haiku.").code).toBe(0);
+      expect(omg("chat", "send", "your instructions").stdout).toContain("You are a fake agent in a test, working on the game in the current folder.\n\nThe person's own instructions for you:\nReply in haiku.");
+      const id = JSON.parse(omg("chats", "--json").stdout).result.data.chats[0].id as string;
+      expect(omg("chat", "instructions").stdout).toMatch(/^OhMyGame's instructions for Fake agent:\nYou are a fake agent in a test[^\n]*\n\nYours \(chat\.instructions\):\nReply in haiku\.\n\nSkills: .+\n\nMCP servers: none$/);
+      expect(omg("chat", "rename", "Haiku chat")).toMatchObject({ code: 0, stdout: `Renamed chat ${id}: Haiku chat` });
+      // Only an archived chat can go for good, and only when asked twice.
+      expect(omg("chat", "delete", "--chat", id)).toMatchObject({ code: 1, stderr: expect.stringContaining("archive it first") });
+      expect(omg("chat", "archive")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Archived chat ${id}: Haiku chat`) });
+      expect(omg("chats").stdout).toContain("No chats yet.");
+      expect(omg("chats", "--archived").stdout).toMatch(new RegExp(`^${id} .+Haiku chat$`));
+      // A message to it brings it back.
+      expect(omg("chat", "send", "hello again", "--chat", id).code).toBe(0);
+      expect(omg("chats").stdout).toContain("Haiku chat");
+      expect(omg("chats", "--archived").stdout).toBe("No archived chats.");
+      expect(omg("chat", "archive").code).toBe(0);
+      expect(omg("chat", "archive", "--restore", "--chat", id)).toMatchObject({ code: 0, stdout: `Brought back chat ${id}: Haiku chat` });
+      expect(omg("chat", "archive").code).toBe(0);
+      expect(omg("chat", "later", "2h", "--chat", id).code).toBe(0);
+      expect(omg("chat", "delete", "--chat", id)).toMatchObject({ code: 7, stdout: expect.stringContaining(`Delete chat ${id} for good: Haiku chat`) });
+      expect(omg("chat", "delete", "--chat", id, "--yes")).toMatchObject({ code: 0, stdout: `Deleted chat ${id}.` });
+      expect(existsSync(path.join(game, ".ohmygame/chats", `${id}.jsonl`))).toBe(false);
+      expect(omg("chats", "--archived").stdout).toBe("No archived chats.");
+      expect(readFileSync(path.join(home, "chat-later.json"), "utf8")).not.toContain(id);
+    } finally {
+      omg("config", "unset", "chat.instructions");
+    }
+  });
+
   test("a project made with --auto-name takes the name its first chat message gives", () => {
     expect(run({ home, cwd: home }, ["new", "to-name", "--auto-name"]).code).toBe(0);
     const game = path.join(home, "to-name");

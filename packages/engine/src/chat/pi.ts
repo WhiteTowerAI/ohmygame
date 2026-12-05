@@ -16,7 +16,7 @@ import { providerKeys } from "../providers.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
-import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, imageType, isFound, programVersion, runOnce } from "./driver.ts";
+import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, imageType, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Pi on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -211,6 +211,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
   };
   return {
     title: "Pi",
+    instructions: INSTRUCTIONS,
     forks: "before",
     steers: true,
     providerKeys: true,
@@ -254,7 +255,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const from = start.fork?.session ?? start.resume;
       const resume = from ? sessionFile(sessions, from, start.cwd) : undefined;
       const mcp = piMcp(env.PI_CODING_AGENT_DIR!, start.mcp ?? []);
-      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", INSTRUCTIONS];
+      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start.instructions)];
       const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
     },

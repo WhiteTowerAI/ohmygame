@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ChatAnswer, ChatCommand, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatCommand, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -26,7 +26,7 @@ import { unified } from "../line-diff.ts";
 import { type AgentDriver, type AgentInstall, type AgentLimit, type DriverSession, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, LIMIT_MARGIN_MS, Later, laterTime } from "./later.ts";
 import { readBoard, readIndex } from "../canvas/store.ts";
-import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, deleteChat, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
 
 export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
 
@@ -148,17 +148,24 @@ export class Chats {
     this.#awake = new KeepAwake(() => context.config.get("power.keepAwake").value !== "off");
     const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
     // Changed MCP connections reach every agent: its process starts over, now or after its turn.
-    const unwatchMcp = mcpServers(context.home).onChange(() => {
-      for (const chat of this.#chats.values()) {
-        if (!chat.agent) continue;
-        if (chat.turn) chat.restart = true;
-        else void this.#closeAgent(chat);
-      }
+    const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAll());
+    // The person's own instructions reach agents as they start: each starts over, now or after its turn.
+    context.config.onChange((changed) => {
+      if (changed === "chat.instructions") this.#restartAll();
     });
     this.#unwatch = () => {
       unwatchKeys();
       unwatchMcp();
     };
+  }
+
+  /** Every agent starts over: idle ones now (the next message starts them), working ones after their turn. */
+  #restartAll(): void {
+    for (const chat of this.#chats.values()) {
+      if (!chat.agent) continue;
+      if (chat.turn) chat.restart = true;
+      else void this.#closeAgent(chat);
+    }
   }
 
   /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
@@ -199,15 +206,16 @@ export class Chats {
     );
   }
 
-  list(project: string): ChatSummary[] {
+  /** The project's chats, newest first: the ones in use, or with `archived` the archived ones. */
+  list(project: string, archived = false): ChatSummary[] {
     const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
-    return stored.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return stored.filter((chat) => !!chat.archivedAt === archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  /** The chat named, or the project's latest; undefined when the project has none. */
+  /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */
   find(project: string, id?: string): Chat | undefined {
     if (id === undefined) {
-      const latest = listChats(project)[0];
+      const latest = listChats(project).find((chat) => !chat.meta.archived);
       return latest && this.find(project, latest.meta.id);
     }
     const known = this.#chats.get(key(project, id));
@@ -218,6 +226,56 @@ export class Chats {
     const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
     this.#chats.set(key(project, id), chat);
     return chat;
+  }
+
+  #changed(chat: Chat, deleted = false): void {
+    this.#context.publish("chat.changed", { chat: chat.meta.id, project: chat.project, ...(deleted ? { deleted: true as const } : { summary: chat.summary() }) } satisfies ChatChangedEvent);
+  }
+
+  rename(chat: Chat, title: string): void {
+    const named = title.replace(/\s+/g, " ").trim().slice(0, TITLE_LENGTH);
+    if (!named) throw new EngineError("invalid_input", "A chat's name can't be empty.");
+    chat.meta.title = named;
+    appendMeta(chat.project, chat.meta.id, { title: named });
+    this.#changed(chat);
+  }
+
+  /** Out of the list, its agent closed; or brought back. Not while its agent works. */
+  async archive(chat: Chat, archived: boolean): Promise<void> {
+    if (!!chat.meta.archived === archived) return;
+    if (archived && chat.turn) throw new EngineError("conflict", "This chat's agent is working; stop it before archiving the chat.", { next: "omg chat stop" });
+    if (archived) await this.#closeAgent(chat);
+    chat.meta.archived = archived ? new Date().toISOString() : null;
+    appendMeta(chat.project, chat.meta.id, { archived: chat.meta.archived });
+    this.#changed(chat);
+  }
+
+  /** Gone for good, record and all; only an archived chat, so nothing in use goes by mistake. */
+  async delete(chat: Chat): Promise<void> {
+    if (!chat.meta.archived) throw new EngineError("conflict", "Only an archived chat can be deleted; archive it first.", { next: `omg chat archive --chat ${chat.meta.id}` });
+    await this.#closeAgent(chat);
+    deleteChat(chat.project, chat.meta.id);
+    this.#chats.delete(key(chat.project, chat.meta.id));
+    this.#changed(chat, true);
+  }
+
+  /** What OhMyGame tells the chat's agent, with the person's own instructions, and what else it gets (Skills, MCP servers). */
+  instructions(chat: Chat): { agent: string; instructions?: string; own?: string; skills: string[]; mcp: string[] } {
+    const own = this.#ownInstructions();
+    const driver = this.#drivers[chat.meta.agent];
+    return {
+      agent: driver?.title ?? chat.meta.agent,
+      ...(driver?.instructions ? { instructions: driver.instructions } : {}),
+      ...(own ? { own } : {}),
+      skills: sessionSkills(this.#context.home, chat.project).map((folder) => path.basename(folder)),
+      mcp: mcpServers(this.#context.home)
+        .forAgents()
+        .map((server) => server.name),
+    };
+  }
+
+  #ownInstructions(): string | undefined {
+    return this.#context.config.get("chat.instructions").value?.trim() || undefined;
   }
 
   /**
@@ -276,6 +334,8 @@ export class Chats {
   /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
   /** While the agent is busy, the message waits in the chat's queue and goes when the turns before it end. */
   async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+    // A message to an archived chat brings it back.
+    if (chat.meta.archived) await this.archive(chat, false);
     if (chat.turn || chat.settling || chat.handoff || chat.queue.length) {
       // Sent now into the turn running (`sendNow`): it ends with that turn.
       const sent = await this.#wait(chat, message, progress, signal);
@@ -721,6 +781,7 @@ export class Chats {
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
         mcp: mcpServers(this.#context.home).forAgents(),
+        ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
       },
       {
         session: (id) => {
@@ -953,8 +1014,8 @@ function queuedOf({ id, text, images, at }: ChatQueued): ChatQueued {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, title, createdAt } = meta;
-  return { id, project, agent, ...(model ? { model } : {}), title, createdAt, updatedAt, status: "off" };
+  const { id, agent, model, title, createdAt, archived } = meta;
+  return { id, project, agent, ...(model ? { model } : {}), title, createdAt, updatedAt, status: "off", ...(archived ? { archivedAt: archived } : {}) };
 }
 
 /** An element picked in the game preview, as the preview's bridge describes it (OhMyGame's preview pick). */
@@ -1165,12 +1226,14 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "read",
         scope: "project",
         experimental: true,
-        input: Type.Object({}),
-        async run(_input, call) {
-          const list = chats.list(await project(call.cwd));
+        input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })) }),
+        async run(input, call) {
+          const list = chats.list(await project(call.cwd), input.archived ?? false);
           const text = list.length
             ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
-            : 'No chats yet. Start one with omg chat send "<message>".';
+            : input.archived
+              ? "No archived chats."
+              : 'No chats yet. Start one with omg chat send "<message>".';
           const agents = chats.agents.map((name) => {
             const install: AgentInstall | undefined = options.drivers[name]?.install;
             return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(options.drivers[name]?.steers ? { steers: true } : {}) };
@@ -1414,6 +1477,78 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chat = await named(call.cwd, input.chat);
           const { queued: moved, steered } = await chats.sendNow(chat, input.id);
           return { text: steered ? `Sent ${moved.id} into the turn: the agent reads it after its current step.` : `Stopping the turn; ${moved.id} goes next.`, data: { queued: moved, steered, chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_rename",
+        command: ["chat", "rename"],
+        summary: "Rename a chat",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        positional: ["title"],
+        input: Type.Object({ title: Type.String({ minLength: 1, maxLength: 200, description: `The chat's new name (up to ${TITLE_LENGTH} characters are kept)` }), chat: chatInput }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          chats.rename(chat, input.title);
+          return { text: `Renamed chat ${chat.meta.id}: ${chat.meta.title}`, data: { chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_archive",
+        command: ["chat", "archive"],
+        summary: "Archive a chat: out of the list, its agent closed; or bring one back",
+        description: "The record stays in .ohmygame/chats/ (`omg chats --archived` lists them). Sending a message to an archived chat brings it back too. Not while its agent works.",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({ chat: chatInput, restore: Type.Optional(Type.Boolean({ description: "Bring the archived chat back instead" })) }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          await chats.archive(chat, !input.restore);
+          return { text: input.restore ? `Brought back chat ${chat.meta.id}: ${chat.meta.title || "(no messages)"}` : `Archived chat ${chat.meta.id}: ${chat.meta.title || "(no messages)"} (omg chat archive --restore --chat ${chat.meta.id} brings it back)`, data: { chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_delete",
+        command: ["chat", "delete"],
+        summary: "Delete an archived chat for good",
+        description: "Its record in .ohmygame/chats/ and its scheduled messages go; the project's files and the agent's own session files (Claude Code's, Codex's, Pi's) stay. Only an archived chat: `omg chat archive` first.",
+        risk: "write",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({ chat: Type.String({ pattern: "^[a-z0-9]+$", description: "Which archived chat (see `omg chats --archived`)" }) }),
+        async preview(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          if (!chat.meta.archived) throw new EngineError("conflict", "Only an archived chat can be deleted; archive it first.", { next: `omg chat archive --chat ${chat.meta.id}` });
+          return { text: `Delete chat ${chat.meta.id} for good: ${chat.meta.title || "(no messages)"}, ${chat.items.size} items. It can't be brought back.`, data: { chat: chat.summary() } };
+        },
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          await chats.delete(chat);
+          later.drop(chat.project, chat.meta.id);
+          return { text: `Deleted chat ${chat.meta.id}.`, data: { deleted: chat.meta.id } };
+        },
+      }),
+      defineEntry({
+        name: "chat_instructions",
+        command: ["chat", "instructions"],
+        summary: "Show what OhMyGame tells a chat's agent: its instructions, yours, and the Skills and MCP servers it gets",
+        description: "The agent's own system prompt isn't included: Claude Code, Codex and Pi keep it themselves. Your instructions for every agent are the chat.instructions setting.",
+        risk: "read",
+        scope: "project",
+        experimental: true,
+        input: Type.Object({ chat: chatInput }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          const shown = chats.instructions(chat);
+          const text = [
+            `OhMyGame's instructions for ${shown.agent}:\n${shown.instructions ?? "(none)"}`,
+            `Yours (chat.instructions):\n${shown.own ?? "(none)"}`,
+            `Skills: ${shown.skills.join(", ") || "none"}`,
+            `MCP servers: ${shown.mcp.join(", ") || "none"}`,
+          ].join("\n\n");
+          return { text, data: shown };
         },
       }),
       defineEntry({

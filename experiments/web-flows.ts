@@ -428,9 +428,9 @@ try {
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");
   await page.click("button[aria-label='Conversation history']");
-  await page.waitForSelector("[role=menuitemradio]:has-text('a little racing game')");
+  await page.waitForSelector(".conversation-option:has-text('a little racing game')");
   await page.screenshot({ path: path.join(out, "chat-list.png") });
-  await page.click("[role=menuitemradio]:has-text('a little racing game')");
+  await page.click(".conversation-option:has-text('a little racing game')");
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: New conversation starts another; the history switches between them");
 
@@ -466,7 +466,7 @@ try {
   await page.press(field, "Enter");
   await page.waitForSelector(".assistant-message:has-text('I remember:'):has-text('recall in the branch')");
   await page.click("button[aria-label='Conversation history']");
-  await page.waitForSelector("[role=menuitemradio]:has-text('(branch)')");
+  await page.waitForSelector(".conversation-option:has-text('(branch)')");
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.click('text="Chat" >> visible=true');
@@ -478,6 +478,65 @@ try {
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1440, height: 900 });
   step("Chat: a message edited goes again from there, its later file changes put back and what came after folded; Send again from here does it as it was; Branch starts a new chat with the conversation (light, dark, phone)");
+
+  // The history: a chat renamed there, archived, brought back from the archived ones, archived again and deleted for good.
+  await page.click("button[aria-label='Conversation history']");
+  const history = page.locator("#chat-history-popover");
+  const secondRow = history.locator(".conversation-row:has-text('a second chat')");
+  await secondRow.hover();
+  await secondRow.locator("button[aria-label='Rename a second chat']").click();
+  await history.locator("input[aria-label='Conversation title']").fill("Second try");
+  await history.locator("input[aria-label='Conversation title']").press("Enter");
+  const renamedRow = history.locator(".conversation-row:has-text('Second try')");
+  await renamedRow.waitFor();
+  await renamedRow.hover();
+  await page.screenshot({ path: path.join(out, "chat-history.png") });
+  await renamedRow.locator("button[aria-label='Archive Second try']").click();
+  await renamedRow.waitFor({ state: "detached" });
+  await history.locator("button:has-text('Archived conversations')").click();
+  const archivedRow = history.locator(".conversation-row.is-archived:has-text('Second try')");
+  await archivedRow.waitFor();
+  await page.screenshot({ path: path.join(out, "chat-archived.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "chat-archived-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await archivedRow.locator("button[aria-label='Restore Second try']").click();
+  await archivedRow.waitFor({ state: "detached" });
+  await history.locator("button[aria-label='Back to conversations']").click();
+  await renamedRow.hover();
+  await renamedRow.locator("button[aria-label='Archive Second try']").click();
+  await renamedRow.waitFor({ state: "detached" });
+  await history.locator("button:has-text('Archived conversations')").click();
+  const deleteButton = archivedRow.locator("button[aria-label='Delete Second try for good']");
+  await deleteButton.click();
+  await deleteButton.locator("text=Delete for good").waitFor();
+  await page.screenshot({ path: path.join(out, "chat-delete.png") });
+  await deleteButton.click();
+  await archivedRow.waitFor({ state: "detached" });
+  await history.locator("text=No archived conversations").waitFor();
+  if (omg(["chats", "--archived"], path.join(work, "second")) !== "No archived chats.") throw new Error("Delete for good left the chat");
+  await history.locator("button[aria-label='Back to conversations']").click();
+  // What the agent is told: OhMyGame's instructions, the person's own (none yet), its Skills and MCP servers.
+  await history.locator("button:has-text(\"This conversation's instructions\")").click();
+  const told = page.locator(".ui-dialog:has-text(\"This conversation's instructions\")");
+  await told.locator(".ui-code-block:has-text(\"OhMyGame's instructions\")").waitFor();
+  await told.locator("text=No instructions of your own. Add them in Settings › Agents.").waitFor();
+  await page.screenshot({ path: path.join(out, "chat-instructions.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "chat-instructions-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await told.locator("button:has-text('Close')").click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('text="Chat" >> visible=true');
+  await page.click("button[aria-label='Conversation history'] >> visible=true");
+  await page.locator("#chat-history-popover .conversation-row").first().waitFor();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "chat-history-phone.png") });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  step("Chat: the history renames a chat, archives it, brings it back from Archived conversations and deletes one for good after asking; This conversation's instructions shows what the agent is told (light, dark, phone)");
 
   // /later sets a message to go later, listed above the box; Edit puts the command back, Remove takes it out.
   await page.fill(field, "/later");
@@ -1908,7 +1967,24 @@ try {
   await codexRow.locator("text=Default").waitFor();
   if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
   omg(["config", "unset", "chat.agent", "--yes"]);
-  step("Settings: Agents shows each agent's version; Make default picks the one new chats use");
+  // My instructions: saved as chat.instructions, which every agent gets.
+  const mine = page.locator(".settings-group[aria-label='My instructions']");
+  await mine.locator("textarea").fill("Reply in haiku.");
+  await mine.locator("text=15 / 4000 characters").waitFor();
+  await mine.locator("button:has-text('Save')").click();
+  await mine.locator("text=Saved").waitFor();
+  if (omg(["config", "get", "chat.instructions"]) !== "Reply in haiku.") throw new Error("My instructions weren't saved as chat.instructions");
+  await page.screenshot({ path: path.join(out, "settings-instructions.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "settings-instructions-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  omg(["config", "unset", "chat.instructions", "--yes"]);
+  step("Settings: Agents shows each agent's version; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
 
   if (flags.includes("--lan")) {
     // The phone signs in itself when the computer isn't.

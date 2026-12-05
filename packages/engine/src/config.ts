@@ -34,6 +34,10 @@ export const CONFIG_KEYS = {
   "chat.agent": {
     description: "The agent new chats use, as `omg agents` names it (claude, codex); the first one installed when unset or not installed",
   },
+  "chat.instructions": {
+    description: "Your own instructions for every chat's agent, added after OhMyGame's (at most 4,000 characters); agents get changes when they next start",
+    check: (value: string) => (value.length > 4000 ? "chat.instructions is at most 4,000 characters" : undefined),
+  },
   "cloud.url": {
     description: "OhMyGame's cloud (publish API) address, where `omg share` uploads",
     env: "OMG_CLOUD_URL",

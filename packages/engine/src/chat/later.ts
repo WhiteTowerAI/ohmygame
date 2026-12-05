@@ -119,6 +119,15 @@ export class Later {
     return gone;
   }
 
+  /** Takes out every message set for a chat that is gone. */
+  drop(project: string, chat: string): void {
+    const kept = this.#items.filter((item) => item.project !== project || item.chat !== chat);
+    if (kept.length === this.#items.length) return;
+    this.#items = kept;
+    this.#save();
+    this.#hooks.changed(project, chat);
+  }
+
   /** Sends what came due. */
   #check(): void {
     const now = Date.now();

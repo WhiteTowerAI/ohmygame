@@ -12,7 +12,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -245,6 +245,7 @@ export const CLAUDE_INSTALL: AgentInstall = {
 export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
   return {
     title: "Claude Code",
+    instructions: INSTRUCTIONS,
     forks: "through",
     install: CLAUDE_INSTALL,
     installed: () => Boolean(options.command) || isFound(claudePath()),
@@ -286,7 +287,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--allowedTools", "Bash(omg:*)", "Bash(ohmygame:*)",
         // Its multiple-choice questions need their own card; until then it asks in its reply.
         "--disallowedTools", "AskUserQuestion",
-        "--append-system-prompt", INSTRUCTIONS,
+        "--append-system-prompt", withInstructions(INSTRUCTIONS, start.instructions),
         // Going back: a new session from the old one, through the message `--resume-session-at` names.
         ...(start.fork ? ["--resume", start.fork.session, "--fork-session", ...(start.fork.through ? ["--resume-session-at", start.fork.through] : [])] : start.resume ? ["--resume", start.resume] : []),
         ...(start.model ? ["--model", relayModel(start.model)] : []),

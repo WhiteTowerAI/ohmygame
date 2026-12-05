@@ -91,11 +91,20 @@ export interface StartOptions {
    * agent for this process only, the values through the environment, never its argument list.
    */
   mcp?: McpForAgent[];
+  /** The person's own instructions for every agent (`chat.instructions`), added after the driver's (`withInstructions`). */
+  instructions?: string;
+}
+
+/** The driver's instructions with the person's own after them, as the agent gets them. */
+export function withInstructions(base: string, own: string | undefined): string {
+  return own?.trim() ? `${base}\n\nThe person's own instructions for you:\n${own.trim()}` : base;
 }
 
 export interface AgentDriver {
   /** Shown in the UI, e.g. "Claude Code". */
   title: string;
+  /** What Next adds to the agent's own system prompt (`chat_instructions` shows it); the agent's own prompt isn't known. */
+  instructions?: string;
   /** Its sessions have `steer`: a message sent now goes into the turn running rather than stopping it. */
   steers?: boolean;
   /**

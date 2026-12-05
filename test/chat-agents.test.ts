@@ -58,6 +58,8 @@ const AGENTS = [
       });
       expect(env).toMatchObject({ OMG_MCP_0_E0: "token-1", OMG_MCP_1_H0: "Bearer docs-2" });
     },
+    /** What it was told besides its own system prompt, as it last started. */
+    instructions: (args: string[]) => args[args.indexOf("--append-system-prompt") + 1],
     checkArgs(args: string[]) {
       expect(args.slice(0, 5)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
       expect(args).toEqual(expect.arrayContaining(["--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits", "Bash(omg:*)", "--append-system-prompt"]));
@@ -103,6 +105,7 @@ const AGENTS = [
       );
       expect(env).toMatchObject({ MCPTEST_TOKEN: "token-1", OMG_MCP_1_H0: "Bearer docs-2" });
     },
+    instructions: () => (JSON.parse(readFileSync(process.env.FAKE_CODEX_THREAD!, "utf8")) as { developerInstructions: string }).developerInstructions,
     checkArgs(args: string[]) {
       expect(args[0]).toBe("app-server");
       // A generation answers in one tool call: Codex waits ten minutes, and the engine nine before it gives a job id.
@@ -386,6 +389,22 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(readFileSync(argsFile, "utf8")).not.toMatch(/files-server|docs\.example/);
   });
 
+  test("gets the person's own instructions after OhMyGame's; a change starts it again", async () => {
+    process.env.FAKE_CODEX_THREAD = path.join(temp, "thread.json");
+    const told = () => agent.instructions(JSON.parse(readFileSync(argsFile, "utf8")) as string[]);
+    try {
+      await send("hello");
+      expect(told()).not.toContain("The person's own instructions");
+      await client.run("config_set", { key: "chat.instructions", value: "Reply in haiku." }, { yes: true });
+      await send("again");
+      expect(told()).toMatch(/\S\n\nThe person's own instructions for you:\nReply in haiku\.$/);
+      const { chat } = (await client.run("chat_show")).data as { chat: ChatSummary };
+      expect((await client.run("chat_instructions", { chat: chat.id })).data).toMatchObject({ agent: agent.title, instructions: expect.stringMatching(/omg/), own: "Reply in haiku." });
+    } finally {
+      delete process.env.FAKE_CODEX_THREAD;
+    }
+  });
+
   test("its permission requests become questions in the chat", async () => {
     const asked = await sendAndAsk("run the cleanup");
     expect(asked.question).toMatchObject({ title: "Run rm -rf build", detail: "Remove the build folder", always: true });
@@ -606,6 +625,16 @@ describe("Pi", () => {
         else process.env[name] = value;
       await cloud.close();
     }
+  });
+
+  test("gets the person's own instructions after OhMyGame's in its system prompt; a change starts it again", async () => {
+    const system = () => JSON.stringify(model.requests.at(-1)!.messages.filter((message) => message.role === "system" || message.role === "developer"));
+    await send("hello");
+    expect(system()).toContain("omg");
+    expect(system()).not.toContain("The person's own instructions");
+    await client.run("config_set", { key: "chat.instructions", value: "Reply in haiku." }, { yes: true });
+    await send("again");
+    expect(system()).toContain("The person's own instructions for you:\\nReply in haiku.");
   });
 
   test("replies and steps stream in, a turn reports what it spent, and a new process resumes its session", async () => {
