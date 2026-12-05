@@ -189,6 +189,27 @@ try {
   if ((await page.inputValue(".dock-area-left textarea[aria-label=Message]")) !== "half written") throw new Error("The chat panel's composer lost what was typed in the bar");
   await page.fill(".dock-area-left textarea[aria-label=Message]", "");
   step("Maximizing the game floats the chat over it: a message sent there shows above it, it folds, and opens back into the chat panel with what was typed");
+  // Picking an element in the game, as OhMyGame's: the next click in the game names it for the chat instead of
+  // reaching the game; it goes with the next message, and the agent is told where it is.
+  await page.click(".dock-area-center button[aria-label='Pick an element in the game']");
+  await page.locator(".preview-pick-hint").waitFor();
+  const picked = page.frameLocator(".dock-area-center iframe.preview-frame");
+  await picked.locator("canvas#game").hover({ position: { x: 200, y: 200 } });
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `pick-element-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await picked.locator("canvas#game").click({ position: { x: 200, y: 200 } });
+  await page.locator(".preview-pick-hint").waitFor({ state: "detached" });
+  await page.locator(".dock-area-left .composer-context:has-text('<canvas>')").waitFor();
+  await page.fill(".dock-area-left textarea[aria-label=Message]", "make this brighter");
+  await page.press(".dock-area-left textarea[aria-label=Message]", "Enter");
+  await page.locator(".user-message-context:has-text('<canvas>')").waitFor();
+  await page.locator(".assistant-message:has-text('CSS path: #game')").waitFor();
+  if (await page.locator(".composer-context:has-text('<canvas>')").count()) throw new Error("The picked element stayed for the next message");
+  step("Pick an element: a click in the game puts it in the composer instead of reaching the game, and it goes with the next message");
 
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });

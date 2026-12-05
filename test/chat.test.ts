@@ -138,6 +138,18 @@ describe("chats", () => {
     expect(texts(gone.items)[1]).toBe("agent:You said: and now?");
   });
 
+  test("elements picked in the game go with a message: the agent is told where they are, the chat names them", async () => {
+    const start = { tag: "button", text: "  Start ", selector: "#menu > button.start", box: { x: 10.4, y: 20, width: 120, height: 32.6 }, page: "/" };
+    const turn = await send("make this bigger", { elements: [start, { tag: "canvas", selector: "canvas", box: { x: 0, y: 0, width: 800, height: 600 }, page: "/level.html" }] });
+    expect(turn.items[0]).toMatchObject({ kind: "user", text: "make this bigger", elements: ['<button> "Start"', "<canvas>"] });
+    expect(texts(turn.items)[1]).toBe(
+      'agent:You said: make this bigger\n\n(The person picked these elements in the game preview:\n- <button> "Start" on page /; CSS path: #menu > button.start; box in page pixels: x 10, y 20, 120×33\n- <canvas> on page /level.html; CSS path: canvas; box in page pixels: x 0, y 0, 800×600\nFind them in the project\'s source from the text, classes and structure; elements a script creates have no markup of their own.)',
+    );
+    expect((await client.run("chat_show")).text).toContain('You: make this bigger [picked in the game: <button> "Start", <canvas>]');
+    // What a page can't have made: a tag that isn't one.
+    await expect(send("and this", { elements: [{ ...start, tag: "<script>" }] })).rejects.toThrow();
+  });
+
   test("tool calls show as items, and a question waits for whoever answers first", async () => {
     const { data } = await client.run("chat_start", {});
     const chat = (data as ChatSummary).id;

@@ -7,7 +7,7 @@ import { existsSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ChatAnswer, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
@@ -41,13 +41,17 @@ export interface ChatOptions {
 }
 
 /** A message waiting for the turn to end; `release` lets it go (true) or takes it out (false). */
-/** A message to send. `context`: told to the agent after the text, not shown; `canvas`: the board it was about, shown. */
+/**
+ * A message to send. `context`: told to the agent after the text, not shown; `canvas`: the board it was about, and
+ * `elements`: what was picked in the game, shown.
+ */
 interface Outgoing {
   text: string;
   images?: string[];
   model?: string;
   context?: string;
   canvas?: { name: string; selected: number };
+  elements?: string[];
 }
 
 interface Waiting extends ChatQueued {
@@ -287,7 +291,7 @@ export class Chats {
     const { text } = message;
     const images = message.images ?? [];
     const agent = chat.agent!;
-    this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}) });
+    this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}) });
     this.#status(chat, "working");
     if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
@@ -419,7 +423,7 @@ export class Chats {
       const steered = await session.steer({ text: message.text + (message.context ?? ""), images }).catch(() => false);
       if (steered) {
         this.#flush(chat);
-        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(message.canvas ? { canvas: message.canvas } : {}) });
+        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}) });
         waiting!.release(turn.whole);
         return { queued: queuedOf(waiting!), steered: true };
       }
@@ -740,11 +744,32 @@ function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSumm
   return { id, project, agent, ...(model ? { model } : {}), title, createdAt, updatedAt, status: "off" };
 }
 
+/** An element picked in the game preview, as the preview's bridge describes it (OhMyGame's preview pick). */
+const PickedElement = Type.Object({
+  tag: Type.String({ pattern: "^[a-z][a-z0-9-]{0,40}$" }),
+  text: Type.Optional(Type.String({ maxLength: 120, description: "Its label: aria-label, alt, title or text" })),
+  selector: Type.String({ minLength: 1, maxLength: 500, description: "A CSS path to it" }),
+  box: Type.Object({ x: Type.Number(), y: Type.Number(), width: Type.Number(), height: Type.Number() }, { description: "Where it is in the page, in CSS pixels" }),
+  page: Type.String({ minLength: 1, maxLength: 2000, description: "The page's path in the project" }),
+});
+const MAX_ELEMENTS = 6;
+
+/** What the agent is told about elements picked in the game, and how the chat names them (`<button> "Start"`). */
+export function elementContext(elements: Static<typeof PickedElement>[]): Pick<Outgoing, "context" | "elements"> {
+  const label = (element: Static<typeof PickedElement>) => `<${element.tag}>${element.text?.trim() ? ` "${element.text.trim()}"` : ""}`;
+  const lines = elements.map((element) => `- ${label(element)} on page ${element.page}; CSS path: ${element.selector}; box in page pixels: x ${Math.round(element.box.x)}, y ${Math.round(element.box.y)}, ${Math.round(element.box.width)}×${Math.round(element.box.height)}`);
+  const one = elements.length === 1;
+  return {
+    context: `\n\n(The person picked ${one ? "this element" : "these elements"} in the game preview:\n${lines.join("\n")}\nFind ${one ? "it" : "them"} in the project's source from the text, classes and structure; elements a script creates have no markup of their own.)`,
+    elements: elements.map(label),
+  };
+}
+
 /** A chat as text: what people and agents read. */
 export function describeItem(item: ChatItem, agent: string): string {
   switch (item.kind) {
     case "user":
-      return `You: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}`;
+      return `You: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":
@@ -987,13 +1012,17 @@ export function chatModule(options: ChatOptions): EngineModule {
           model: modelInput,
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The canvas board the person has open: the agent is told which it is" })),
           nodes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { maxItems: 500, description: "The nodes selected on that board, which the message is about" })),
+          elements: Type.Optional(Type.Array(PickedElement, { maxItems: MAX_ELEMENTS, description: "Elements the person picked in the game preview, which the message is about" })),
         }),
         async run(input, call) {
           const root = await project(call.cwd);
           const chat = (input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat)) ?? chats.start(root, input.agent, "", input.model);
           const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
           const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
-          const turn = await chats.send(chat, { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...canvas }, (message) => call.progress(message), call.signal);
+          const picked = input.elements?.length ? elementContext(input.elements) : undefined;
+          const context = (canvas?.context ?? "") + (picked?.context ?? "");
+          const outgoing: Outgoing = { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}) };
+          const turn = await chats.send(chat, outgoing, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;

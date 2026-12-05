@@ -6260,6 +6260,21 @@ summary.work-summary:hover {
   min-height: 0;
 }
 
+.preview-pick-hint {
+  position: absolute;
+  bottom: var(--space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .coding-workspace-preview-panel[hidden] {
   display: none;
 }

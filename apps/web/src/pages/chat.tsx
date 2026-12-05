@@ -7,7 +7,7 @@ import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, ty
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Pencil, Plus, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, ChevronRight, Copy, CornerDownRight, DangerCircle, ExternalLink, History, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, MousePointer2, Pencil, Plus, Spinner, Stop, Terminal, Trash2, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -29,6 +29,18 @@ interface Agent {
 }
 
 export type ChatState = ReturnType<typeof useChat>;
+
+/** An element picked in the game preview, as the preview's bridge describes it; chat_send takes up to six. */
+export interface PickedElement {
+  tag: string;
+  text?: string;
+  selector: string;
+  box: { x: number; y: number; width: number; height: number };
+  page: string;
+}
+export const MAX_PICKS = 6;
+/** `<button> "Start"`: a picked element as the chat names it, the engine's words for it. */
+export const pickLabel = (pick: Pick<PickedElement, "tag" | "text">) => `<${pick.tag}>${pick.text?.trim() ? ` "${pick.text.trim()}"` : ""}`;
 
 /** One file of `omg chat diff`: lines for text, sizes only for a binary or large file. */
 interface FileDiff {
@@ -169,8 +181,11 @@ export function useChat(client: EngineClient, root: string) {
     );
   }, [client, agent, commands]);
 
-  /** `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about. */
-  const send = async (text: string, images: string[] = [], focus?: CanvasFocus) => {
+  /**
+   * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
+   * `elements`: what was picked in the game.
+   */
+  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = []) => {
     setFailed(undefined);
     try {
       let id = current;
@@ -182,7 +197,7 @@ export function useChat(client: EngineClient, root: string) {
       // A model changed in the menu goes with the message; the chat keeps it for the next ones.
       const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}) }, { wait: 0 });
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}) }, { wait: 0 });
       if (change) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, model: change } : candidate)));
       setPicked(undefined);
     } catch (cause) {
@@ -322,14 +337,14 @@ export function ChatPane({ state, input, floating, start, onOpenFile }: { state:
 }
 
 /** The question waiting for an answer and the composer, which the chat panel and the floating bar take turns to hold. */
-export function ChatInput({ state, placeholder, focus }: { state: ChatState; placeholder?: string; focus?: CanvasFocus }) {
+export function ChatInput({ state, placeholder, focus, picks }: { state: ChatState; placeholder?: string; focus?: CanvasFocus; picks?: Picks }) {
   const { items, status, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
   const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
   return (
     <>
       {waiting && <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} />}
-      <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} />
+      <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} />
     </>
   );
 }
@@ -358,12 +373,20 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
         </div>
       ) : null}
       <div className="user-message">{item.text}</div>
-      {item.canvas ? (
+      {item.canvas || item.elements?.length ? (
         <div className="user-message-contexts" aria-label={t("chat.context")}>
-          <div className="user-message-context" title={boardName(item.canvas.name)}>
-            <Layers3 size={12} />
-            <span>{focusLabel(boardName(item.canvas.name), item.canvas.selected)}</span>
-          </div>
+          {item.canvas ? (
+            <div className="user-message-context" title={boardName(item.canvas.name)}>
+              <Layers3 size={12} />
+              <span>{focusLabel(boardName(item.canvas.name), item.canvas.selected)}</span>
+            </div>
+          ) : null}
+          {item.elements?.map((label, index) => (
+            <div key={index} className="user-message-context" title={label}>
+              <MousePointer2 size={12} />
+              <span>{label}</span>
+            </div>
+          ))}
         </div>
       ) : null}
     </div>
@@ -860,7 +883,14 @@ const dataUrl = (file: File) =>
 /** "Levels (2 selected)": a canvas board a message is about, as OhMyGame's chips name it. */
 const focusLabel = (name: string, selected: number) => `${name}${selected ? t("chat.selectedCount", { count: selected }) : ""}`;
 
-function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy: boolean; placeholder?: string; focus?: CanvasFocus }) {
+/** Elements picked in the game, which go with the next message and leave with it. */
+export interface Picks {
+  list: PickedElement[];
+  remove: (index: number) => void;
+  sent: (sent: PickedElement[]) => void;
+}
+
+function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState; busy: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks }) {
   // As OhMyGame's: the open board goes with each message until taken off; a new board or selection brings it back.
   const focusKey = focus ? `${focus.board}:${focus.nodes.join(",")}` : undefined;
   const [dismissed, setDismissed] = useState<string>();
@@ -908,7 +938,9 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
     if (!message || sending) return;
     setSending(true);
     try {
-      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried);
+      const elements = picks?.list ?? [];
+      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements);
+      picks?.sent(elements);
       setText("");
       pictures.forEach((picture) => URL.revokeObjectURL(picture.url));
       setPictures([]);
@@ -975,15 +1007,26 @@ function Composer({ state, busy, placeholder, focus }: { state: ChatState; busy:
       />
       <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropPictures")}</div> : null}
-        {carried ? (
+        {carried || picks?.list.length ? (
           <div className="composer-contexts" aria-label={t("chat.contexts")}>
-            <div className="composer-context is-canvas-board" title={carried.name}>
-              <Layers3 size={12} />
-              <span>{focusLabel(carried.name, carried.nodes.length)}</span>
-              <button type="button" onClick={() => setDismissed(focusKey)} aria-label={t("chat.removeContext", { label: carried.name })}>
-                <X size="xs" />
-              </button>
-            </div>
+            {carried ? (
+              <div className="composer-context is-canvas-board" title={carried.name}>
+                <Layers3 size={12} />
+                <span>{focusLabel(carried.name, carried.nodes.length)}</span>
+                <button type="button" onClick={() => setDismissed(focusKey)} aria-label={t("chat.removeContext", { label: carried.name })}>
+                  <X size="xs" />
+                </button>
+              </div>
+            ) : null}
+            {picks?.list.map((pick, index) => (
+              <div key={`${pick.page}:${pick.selector}`} className="composer-context" title={`${pick.page} · ${pick.selector}`}>
+                <MousePointer2 size={12} />
+                <span>{pickLabel(pick)}</span>
+                <button type="button" onClick={() => picks.remove(index)} aria-label={t("chat.removeContext", { label: pickLabel(pick) })}>
+                  <X size="xs" />
+                </button>
+              </div>
+            ))}
           </div>
         ) : null}
         {pictures.length ? (

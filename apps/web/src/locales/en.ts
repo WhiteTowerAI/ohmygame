@@ -616,6 +616,9 @@ export default {
     },
   },
   game: {
+    pickElement: "Pick an element in the game",
+    stopPicking: "Stop picking",
+    pickHint: "Click an element in the game to add it to the chat · Esc to cancel",
     playtest: "Playtest",
     reload: "Reload preview",
     notRunning: "The game didn't start",

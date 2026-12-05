@@ -617,6 +617,9 @@ const zhCN: typeof en = {
     },
   },
   game: {
+    pickElement: "点选游戏里的元素",
+    stopPicking: "退出点选",
+    pickHint: "点游戏里的元素把它加入对话 · Esc 取消",
     playtest: "AI 试玩",
     reload: "重新加载预览",
     notRunning: "游戏没能启动",

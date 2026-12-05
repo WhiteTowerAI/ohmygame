@@ -2,7 +2,7 @@
 // project's name and Share, and the panels in four areas that tabs drag between (panels.tsx): the chat on the left,
 // the game, the canvas and whatever else is open in the middle until moved. On a phone the panels share one area,
 // the game first.
-import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, lazy, type ReactNode, type RefObject, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
@@ -22,6 +22,7 @@ import {
   FolderOpen,
   Image,
   MoreHorizontal,
+  MousePointer2,
   PanelToggle,
   Play,
   CirclePlus,
@@ -39,7 +40,7 @@ import { useProjectMenu } from "./project-menu.tsx";
 import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, Tooltip, useToast } from "../ui/index.ts";
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
-import { ChatActions, ChatInput, ChatPane, chatTitle, useChat } from "./chat.tsx";
+import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
 import { FloatingChat } from "./floating-chat.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
@@ -274,6 +275,44 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       .catch(() => setPluginPanels([]));
   }, [client]);
 
+  // Picking an element in the game, as OhMyGame's: the preview's bridge (preview/tuning.ts) says it is there, takes
+  // the next click as a pick while asked to, and posts it back. Only a pick asked of the game shown here is taken;
+  // picks go with the next message.
+  const gameFrame = useRef<HTMLIFrameElement>(null);
+  const [pickable, setPickable] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [picks, setPicks] = useState<PickedElement[]>([]);
+  const pickingNow = useRef(picking);
+  pickingNow.current = picking;
+  useEffect(() => {
+    const heard = (event: MessageEvent) => {
+      const frame = gameFrame.current?.contentWindow;
+      const data = event.data as { ohmygame?: string; pick?: unknown } | null;
+      if (!frame || event.source !== frame || !data || typeof data !== "object") return;
+      if (data.ohmygame === "bridge") setPickable(true);
+      if (data.ohmygame !== "picked" || !pickingNow.current) return;
+      setPicking(false);
+      const pick = pickedElement(data.pick);
+      if (!pick) return;
+      setPicks((list) => (list.some((each) => each.page === pick.page && each.selector === pick.selector) ? list : [...list, pick].slice(-MAX_PICKS)));
+      if (narrow) show("chat");
+    };
+    window.addEventListener("message", heard);
+    return () => window.removeEventListener("message", heard);
+  });
+  useEffect(() => {
+    gameFrame.current?.contentWindow?.postMessage({ ohmygame: "pick", active: picking }, "*");
+    if (!picking) return;
+    const escape = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setPicking(false);
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [picking]);
+  // A page loading anew says again whether it can pick.
+  useEffect(() => {
+    setPickable(false);
+    setPicking(false);
+  }, [preview, reloads]);
+
   // The question waiting for an answer and the composer: in the chat panel, or in the floating bar over the area in
   // front while the chat panel is out of sight (not on a phone, where the chat is a tab like the rest).
   const [chatInput] = useState(() => Object.assign(document.createElement("div"), { className: "chat-input" }));
@@ -282,7 +321,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
     chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={kind && kindStart(kind)} onOpenFile={openFile} />,
     game: () => (
-      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
+      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking}>
         {tuning && tunable && (
           <TuningPanel
             client={client}
@@ -320,6 +359,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       : {}),
     game: (
       <div className="preview-controls">
+        <IconButton size="sm" className="preview-pick-button" label={picking ? t("game.stopPicking") : t("game.pickElement")} active={picking} disabled={!pickable && !picking} onClick={() => setPicking((now) => !now)}>
+          <MousePointer2 size="md" />
+        </IconButton>
         <IconButton size="sm" label={t("game.playtest")} onClick={() => void playtestNow()} disabled={playing}>
           {playing ? <Spinner size="md" /> : <Running size="md" />}
         </IconButton>
@@ -420,7 +462,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           onPhoneSelect={setPhoneActive}
           overlay={floating ? <FloatingChat key={chat.current} state={chat} input={chatInput} onExpand={() => show("chat")} onOpenFile={openFile} /> : undefined}
         />
-        {createPortal(<ChatInput state={chat} placeholder={kind && kindPlaceholder(kind)} focus={canvasShown ? canvasFocus : undefined} />, chatInput)}
+        {createPortal(
+          <ChatInput
+            state={chat}
+            placeholder={kind && kindPlaceholder(kind)}
+            focus={canvasShown ? canvasFocus : undefined}
+            picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
+          />,
+          chatInput,
+        )}
       </div>
     </div>
   );
@@ -479,7 +529,18 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
 }
 
 /** OhMyGame's game panel: the preview filling the panel. */
-function GamePanel({ title, preview, empty, reloads, error, onRetry, children }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; children?: ReactNode }) {
+/** A picked element as the bridge sent it, if it is one: a page can post anything. */
+function pickedElement(value: unknown): PickedElement | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { tag, text, selector, box, page } = value as Record<string, unknown>;
+  const numbers = box && typeof box === "object" ? (["x", "y", "width", "height"] as const).map((key) => (box as Record<string, unknown>)[key]) : [];
+  if (typeof tag !== "string" || !/^[a-z][a-z0-9-]{0,40}$/.test(tag) || typeof selector !== "string" || !selector || typeof page !== "string" || !page) return undefined;
+  if (numbers.length !== 4 || !numbers.every((number) => typeof number === "number" && Number.isFinite(number))) return undefined;
+  const [x, y, width, height] = numbers as number[];
+  return { tag, ...(typeof text === "string" && text.trim() ? { text: text.replace(/\s+/g, " ").trim().slice(0, 120) } : {}), selector: selector.slice(0, 500), box: { x: x!, y: y!, width: width!, height: height! }, page: page.slice(0, 2000) };
+}
+
+function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, picking, children }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; children?: ReactNode }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one.
   if (empty && !error)
     return (
@@ -503,9 +564,14 @@ function GamePanel({ title, preview, empty, reloads, error, onRetry, children }:
       <div className="coding-workspace-preview-panel">
         <div className="viewer-stage viewer-stage-fit">
           <div className="preview-frame-wrap">
-            {preview && <iframe key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad" />}
+            {preview && <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad" />}
           </div>
         </div>
+        {picking ? (
+          <span className="preview-pick-hint" role="status">
+            {t("game.pickHint")}
+          </span>
+        ) : null}
         {children}
       </div>
     </section>
