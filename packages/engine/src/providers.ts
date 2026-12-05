@@ -1,0 +1,180 @@
+// Providers: the companies whose keys give OhMyGame its models. A language model's key goes to Pi (through its
+// environment, never into its files); a media one's to the plugin that speaks that company's API, installed when the
+// key is first given. A company with both (OpenAI: Pi's chats and GPT Image) keeps one key for the two.
+import path from "node:path";
+import { Type } from "typebox";
+import { defineEntry } from "./entry.ts";
+import { EngineError } from "./errors.ts";
+import type { EngineModule } from "./module.ts";
+import { bundledPlugins } from "./plugins/bundled.ts";
+import { Secret } from "./secrets.ts";
+
+export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+
+export interface ProviderSpec {
+  id: string;
+  title: string;
+  kinds: ProviderKind[];
+  /** Where people make a key. */
+  keyUrl: string;
+  /** Pi's provider and the environment variable it reads the key from. */
+  pi?: { provider: string; env: string };
+  /** The plugin that makes its media, and which of its secrets is this key. */
+  plugin?: { name: string; secret: string; kinds: ProviderKind[] };
+}
+
+/** The list Settings shows, in its order: the ones most people have first. */
+export const PROVIDERS: ProviderSpec[] = [
+  { id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", pi: { provider: "openai", env: "OPENAI_API_KEY" }, plugin: { name: "openai", secret: "apiKey", kinds: ["image"] } },
+  { id: "anthropic", title: "Anthropic", kinds: ["language"], keyUrl: "https://console.anthropic.com/settings/keys", pi: { provider: "anthropic", env: "ANTHROPIC_API_KEY" } },
+  { id: "google", title: "Google Gemini", kinds: ["language", "image"], keyUrl: "https://aistudio.google.com/apikey", pi: { provider: "google", env: "GEMINI_API_KEY" }, plugin: { name: "gemini", secret: "apiKey", kinds: ["image"] } },
+  { id: "openrouter", title: "OpenRouter", kinds: ["language", "image", "video"], keyUrl: "https://openrouter.ai/settings/keys", pi: { provider: "openrouter", env: "OPENROUTER_API_KEY" }, plugin: { name: "openrouter", secret: "apiKey", kinds: ["image", "video"] } },
+  { id: "deepseek", title: "DeepSeek", kinds: ["language"], keyUrl: "https://platform.deepseek.com/api_keys", pi: { provider: "deepseek", env: "DEEPSEEK_API_KEY" } },
+  { id: "fal", title: "fal", kinds: ["image", "video", "audio", "3d"], keyUrl: "https://fal.ai/dashboard/keys", plugin: { name: "fal", secret: "apiKey", kinds: ["image", "video", "audio", "3d"] } },
+  { id: "volcengine", title: "Volcengine Ark", kinds: ["image", "video"], keyUrl: "https://console.volcengine.com/ark", plugin: { name: "volcengine", secret: "apiKey", kinds: ["image", "video"] } },
+  { id: "minimax", title: "MiniMax", kinds: ["language", "video"], keyUrl: "https://platform.minimax.io", pi: { provider: "minimax", env: "MINIMAX_API_KEY" }, plugin: { name: "minimax", secret: "apiKey", kinds: ["video"] } },
+  { id: "elevenlabs", title: "ElevenLabs", kinds: ["audio"], keyUrl: "https://elevenlabs.io/app/settings/api-keys", plugin: { name: "elevenlabs", secret: "apiKey", kinds: ["audio"] } },
+  { id: "meshy", title: "Meshy", kinds: ["3d"], keyUrl: "https://www.meshy.ai/settings/api", plugin: { name: "meshy", secret: "apiKey", kinds: ["3d"] } },
+  { id: "tripo", title: "Tripo", kinds: ["3d"], keyUrl: "https://platform.tripo3d.ai/api-keys", plugin: { name: "tripo", secret: "apiKey", kinds: ["3d"] } },
+  { id: "hyper3d", title: "Hyper3D Rodin", kinds: ["3d"], keyUrl: "https://hyper3d.ai/api-dashboard", plugin: { name: "hyper3d", secret: "apiKey", kinds: ["3d"] } },
+  { id: "xai", title: "xAI", kinds: ["language"], keyUrl: "https://console.x.ai", pi: { provider: "xai", env: "XAI_API_KEY" } },
+  { id: "mistral", title: "Mistral", kinds: ["language"], keyUrl: "https://console.mistral.ai/api-keys", pi: { provider: "mistral", env: "MISTRAL_API_KEY" } },
+  { id: "groq", title: "Groq", kinds: ["language"], keyUrl: "https://console.groq.com/keys", pi: { provider: "groq", env: "GROQ_API_KEY" } },
+  { id: "moonshot", title: "Moonshot AI (Kimi)", kinds: ["language"], keyUrl: "https://platform.moonshot.ai/console/api-keys", pi: { provider: "moonshotai", env: "MOONSHOT_API_KEY" } },
+];
+
+/** The provider whose key a plugin's secret is, when it is one. */
+export function sharedProvider(plugin: string, secret: string): ProviderSpec | undefined {
+  return PROVIDERS.find((provider) => provider.plugin?.name === plugin && provider.plugin.secret === secret);
+}
+
+/** One engine home's provider keys, kept like the sign-in; tells its listeners when one changes. */
+export class ProviderKeys {
+  readonly #secret: Secret;
+  readonly #listeners = new Set<(id: string) => void>();
+
+  constructor(home: string) {
+    this.#secret = new Secret(home, "provider-keys.json", "provider keys");
+  }
+
+  get keptIn(): string {
+    return this.#secret.keptIn;
+  }
+
+  read(): Record<string, string> {
+    try {
+      return JSON.parse(this.#secret.read() ?? "{}") as Record<string, string>;
+    } catch {
+      return {};
+    }
+  }
+
+  get(id: string): string | undefined {
+    return this.read()[id] || undefined;
+  }
+
+  /** An empty value clears it. */
+  set(id: string, value: string): void {
+    const all = this.read();
+    if (value) all[id] = value;
+    else delete all[id];
+    if (Object.keys(all).length) this.#secret.write(JSON.stringify(all));
+    else this.#secret.delete();
+    for (const listener of this.#listeners) listener(id);
+  }
+
+  onChange(listener: (id: string) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** The variables Pi reads its keys from, for the language model providers that have one. */
+  env(): Record<string, string> {
+    const keys = this.read();
+    return Object.fromEntries(PROVIDERS.flatMap((provider) => (provider.pi && keys[provider.id] ? [[provider.pi.env, keys[provider.id]!]] : [])));
+  }
+}
+
+const byHome = new Map<string, ProviderKeys>();
+
+/** The one `ProviderKeys` of `home`, shared by the modules and drivers of an engine. */
+export function providerKeys(home: string): ProviderKeys {
+  const resolved = path.resolve(home);
+  let keys = byHome.get(resolved);
+  if (!keys) byHome.set(resolved, (keys = new ProviderKeys(resolved)));
+  return keys;
+}
+
+/** Whether Pi has a key for some language model: one given here, or one in the engine's own environment. */
+export function piHasKey(home: string): boolean {
+  const keys = providerKeys(home).read();
+  return PROVIDERS.some((provider) => provider.pi && (keys[provider.id] || process.env[provider.pi.env]));
+}
+
+export function providersModule(): EngineModule {
+  return ({ home, catalog }) => {
+    const keys = providerKeys(home);
+    const listed = async () => {
+      const bundled = new Set((await bundledPlugins()).map((plugin) => plugin.manifest.name));
+      const set = keys.read();
+      // A media part whose plugin doesn't come with this Next is left out.
+      return PROVIDERS.flatMap((provider) => {
+        const plugin = provider.plugin && bundled.has(provider.plugin.name) ? provider.plugin : undefined;
+        const kinds = provider.kinds.filter((kind) => (kind === "language" ? provider.pi : plugin?.kinds.includes(kind)));
+        if (!kinds.length) return [];
+        return [{ id: provider.id, title: provider.title, kinds, keyUrl: provider.keyUrl, set: Boolean(set[provider.id]), ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}) }];
+      });
+    };
+    catalog.register(
+      defineEntry({
+        name: "providers",
+        command: ["providers"],
+        summary: "List the model providers and whose key is set",
+        description: "A language model provider's key is for Pi's chats; a media one's installs its plugin. One key per company: OpenAI's is for both Pi and GPT Image.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({}),
+        run: async () => {
+          const providers = await listed();
+          const width = Math.max(...providers.map((provider) => provider.id.length));
+          const text = providers.map((provider) => `${provider.id.padEnd(width)}  ${provider.set ? "set    " : "not set"}  ${provider.title}: ${provider.kinds.join(", ")}`).join("\n");
+          return { text, data: { providers, keptIn: keys.keptIn } };
+        },
+      }),
+      defineEntry({
+        name: "provider_key",
+        command: ["provider", "key"],
+        summary: "Set or clear a model provider's key",
+        description: "Kept like the sign-in (the system keychain, else a file only you can read) and never printed. A media provider's plugin is installed with its first key. Chats with Pi that are waiting start over with the new key.",
+        risk: "secret",
+        scope: "global",
+        positional: ["provider", "value"],
+        input: Type.Object({
+          provider: Type.String({ minLength: 1, description: "Which provider (see `omg providers`)" }),
+          value: Type.Optional(Type.String({ description: "The key; an empty one clears it" })),
+        }),
+        run: async (input, context) => {
+          const provider = (await listed()).find((each) => each.id === input.provider);
+          if (!provider) throw new EngineError("invalid_input", `No provider ${input.provider}`, { next: "omg providers" });
+          if (input.value === undefined) return { text: `${provider.title}'s key is ${provider.set ? "set" : "not set"}`, data: { set: provider.set } };
+          const value = input.value.trim();
+          keys.set(provider.id, value);
+          const lines = [`${value ? "Set" : "Cleared"} ${provider.title}'s key (kept in ${keys.keptIn})`];
+          let installed: string | undefined;
+          const plugins = (await catalog.get("plugin_list")?.run({}, context))?.data as { plugins?: { name: string }[] } | undefined;
+          if (value && provider.plugin && !plugins?.plugins?.some((plugin) => plugin.name === provider.plugin)) {
+            const add = catalog.get("plugin_add");
+            if (add) {
+              await add.run({ source: provider.plugin }, context);
+              installed = provider.plugin;
+              lines.push(`Installed the ${provider.plugin} plugin for ${provider.kinds.filter((kind) => kind !== "language").join(", ")}`);
+            }
+          }
+          return { text: lines.join("\n"), data: { set: Boolean(value), keptIn: keys.keptIn, ...(installed ? { installed } : {}) } };
+        },
+      }),
+    );
+    return { async stop() {} };
+  };
+}

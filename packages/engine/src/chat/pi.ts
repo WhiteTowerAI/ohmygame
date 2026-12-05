@@ -11,6 +11,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import { providerKeys } from "../providers.ts";
 import { describeTool, toolStep } from "./claude.ts";
 import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, imageType, isFound, programVersion, runOnce } from "./driver.ts";
 
@@ -20,7 +21,7 @@ const INSTRUCTIONS =
 /** How long `omg` waits before it hands back a job id. Pi's shell has no time limit of its own. */
 const COMMAND_WAIT_S = 540;
 const STOP_GRACE_MS = 3_000;
-const NO_MODEL = "Pi has no model to use yet: add a key for a model provider in Settings, then send the message again.";
+const NO_MODEL = "Pi has no model to use yet: add a key for a language model provider in Settings → Providers (or omg provider key), then send the message again.";
 const REQUEST_TIMEOUT_MS = 60_000;
 
 type Message = Record<string, any>;
@@ -54,7 +55,8 @@ export const piFolder = (home: string) => path.join(home, "pi");
 function piEnv(env: Record<string, string>): Record<string, string> {
   const home = env.OMG_HOME ?? process.env.OMG_HOME;
   if (!home) throw new Error("Pi needs the engine's folder (OMG_HOME).");
-  return { ...env, PI_CODING_AGENT_DIR: piFolder(home), PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" };
+  // The keys given in Settings, as the variables Pi reads: they never go into Pi's files.
+  return { ...env, PI_CODING_AGENT_DIR: piFolder(home), PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1", ...providerKeys(home).env() };
 }
 
 /**
@@ -208,6 +210,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
   return {
     title: "Pi",
     steers: true,
+    providerKeys: true,
     installed: () => Boolean(options.command) || (process.env.OMG_PI ? isFound(process.env.OMG_PI) : Boolean(bundledPi())),
     version() {
       const [program, ...first] = command();

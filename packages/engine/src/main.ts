@@ -15,6 +15,7 @@ import { generateModule } from "./generate/module.ts";
 import { pluginsModule } from "./plugins/module.ts";
 import { previewModule } from "./preview/module.ts";
 import { projectModule } from "./project/module.ts";
+import { providersModule } from "./providers.ts";
 import { shareModule } from "./share/module.ts";
 
 const { positionals, values } = parseArgs({
@@ -43,7 +44,7 @@ async function main(): Promise<void> {
       port: Number(values.port ?? 0),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
-      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver(), pi: piDriver() } })],
+      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), providersModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver(), pi: piDriver() } })],
     });
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());

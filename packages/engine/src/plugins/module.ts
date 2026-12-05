@@ -14,6 +14,7 @@ import { EngineError } from "../errors.ts";
 import type { Check, EngineModule } from "../module.ts";
 import { findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
+import { providerKeys, sharedProvider } from "../providers.ts";
 import { Secret } from "../secrets.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, MANIFEST, readManifest } from "./manifest.ts";
@@ -73,12 +74,43 @@ export function pluginsModule(): EngineModule {
       await writeFile(`${stateFile}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
       await rename(`${stateFile}.tmp`, stateFile);
     };
-    const readKeys = (): Record<string, Record<string, string>> => {
+    const shared = providerKeys(home);
+    /** Each plugin's own keys, as stored: what writes start from. */
+    const ownKeys = (): Record<string, Record<string, string>> => {
       try {
         return JSON.parse(keys.read() ?? "{}") as Record<string, Record<string, string>>;
       } catch {
         return {};
       }
+    };
+    /** The keys plugins use: their own, with a provider's shared key in place of the secret it is (OpenAI's apiKey). */
+    const readKeys = (): Record<string, Record<string, string>> => {
+      const all = ownKeys();
+      const providers = shared.read();
+      for (const [name, manifest] of [...loaded].map(([name, current]) => [name, current.manifest] as const))
+        for (const secret of Object.keys(manifest.secrets)) {
+          const provider = sharedProvider(name, secret);
+          if (provider && providers[provider.id]) (all[name] ??= {})[secret] = providers[provider.id]!;
+        }
+      return all;
+    };
+    // Compatibility (M25 task 8): a key given to a plugin before providers shared them becomes its provider's, so
+    // Pi uses it too. Goes before Next's first release.
+    const shareOldKeys = () => {
+      const all = ownKeys();
+      let moved = false;
+      for (const [name, secrets] of Object.entries(all))
+        for (const [secret, value] of Object.entries(secrets)) {
+          const provider = sharedProvider(name, secret);
+          if (!provider) continue;
+          if (!shared.get(provider.id)) shared.set(provider.id, value);
+          delete secrets[secret];
+          moved = true;
+        }
+      if (!moved) return;
+      for (const name of Object.keys(all)) if (!Object.keys(all[name]!).length) delete all[name];
+      if (Object.keys(all).length) keys.write(JSON.stringify(all));
+      else keys.delete();
     };
 
     /** Puts a plugin's secrets into a request for one of its hosts; the plugin only ever wrote placeholders. */
@@ -606,7 +638,7 @@ export function pluginsModule(): EngineModule {
           await writeState(state);
           await rm(path.join(folder, input.name), { recursive: true, force: true });
           await rm(path.join(home, "plugin-data", input.name), { recursive: true, force: true });
-          const all = readKeys();
+          const all = ownKeys();
           if (all[input.name]) {
             delete all[input.name];
             if (Object.keys(all).length) keys.write(JSON.stringify(all));
@@ -631,17 +663,24 @@ export function pluginsModule(): EngineModule {
         run: async (input) => {
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
-          const all = readKeys();
-          const mine = all[input.plugin] ?? {};
+          const mine = readKeys()[input.plugin] ?? {};
           const listed = () => Object.entries(current.manifest.secrets).map(([key, about]) => `${key}  ${mine[key] ? "set" : "not set"}  ${about}`);
           if (input.key === undefined)
             return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(current.manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
           if (!(input.key in current.manifest.secrets))
             throw new EngineError("invalid_input", `${input.plugin} has no key ${input.key}; it has ${Object.keys(current.manifest.secrets).join(", ") || "none"}`);
           if (input.value === undefined) return { text: `${input.key} is ${mine[input.key] ? "set" : "not set"}`, data: { set: Boolean(mine[input.key]) } };
-          if (input.value) mine[input.key] = input.value;
-          else delete mine[input.key];
-          all[input.plugin] = mine;
+          // A provider's key is kept once, for Pi and the plugin alike.
+          const provider = sharedProvider(input.plugin, input.key);
+          if (provider) {
+            shared.set(provider.id, input.value);
+            return { text: `${input.value ? "Set" : "Cleared"} ${input.plugin} ${input.key}, ${provider.title}'s key for every use (kept in ${shared.keptIn})`, data: { set: Boolean(input.value), keptIn: shared.keptIn, provider: provider.id } };
+          }
+          const all = ownKeys();
+          const own = all[input.plugin] ?? {};
+          if (input.value) own[input.key] = input.value;
+          else delete own[input.key];
+          all[input.plugin] = own;
           keys.write(JSON.stringify(all));
           return { text: `${input.value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(input.value), keptIn: keys.keptIn } };
         },
@@ -673,6 +712,7 @@ export function pluginsModule(): EngineModule {
 
     loading(
       exclusive(async () => {
+        shareOldKeys();
         const state = await readState();
         await Promise.all(Object.keys(state.plugins).map((name) => load(name).catch((cause: unknown) => log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`))));
       }),

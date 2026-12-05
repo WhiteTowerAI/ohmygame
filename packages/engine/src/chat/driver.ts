@@ -65,6 +65,8 @@ export interface AgentDriver {
   title: string;
   /** Its sessions have `steer`: a message sent now goes into the turn running rather than stopping it. */
   steers?: boolean;
+  /** Reads the provider keys given in Settings when it starts (Pi): a changed key means starting it again. */
+  providerKeys?: boolean;
   start(options: StartOptions, sink: DriverSink): DriverSession;
   /** The models the agent offers this person, asked without a model request (so without cost). */
   models(options: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]>;

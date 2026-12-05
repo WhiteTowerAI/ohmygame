@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
-import { pluginsModule, previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { pluginsModule, previewModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
 let source: string;
@@ -230,6 +230,41 @@ describe("updating", () => {
     await client().run("plugin_add", { source }, { yes: true });
     expect((await client().run("plugin_update", { name: "demo" })).text).toBe(`demo came from ${source}: add that folder again to update it (omg plugin add ${JSON.stringify(source)}).`);
     await expect(client().run("plugin_update", { name: "nope" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  });
+});
+
+describe("providers", () => {
+  afterEach(() => {
+    delete process.env.OMG_PLUGINS_DIR;
+  });
+
+  test("a provider's first key installs its plugin; the plugin and Pi share that one key, and a key the plugin had becomes the provider's", async () => {
+    // The openai plugin that comes with Next, played by the demo.
+    process.env.OMG_PLUGINS_DIR = path.join(home, "shipped");
+    writePlugin(path.join(home, "shipped/openai"), { ...manifest, name: "openai", displayName: "OpenAI" });
+    const begin = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] }));
+    await begin();
+    const openai = async () => ((await client().run("providers")).data as { providers: { id: string }[] }).providers.find((provider) => provider.id === "openai");
+    expect(await openai()).toEqual({ id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", set: false, plugin: "openai", pluginKey: "apiKey" });
+
+    const set = await client().run("provider_key", { provider: "openai", value: " sk-test " });
+    expect(set.text).toBe("Set OpenAI's key (kept in a file only you can read)\nInstalled the openai plugin for image");
+    expect(JSON.stringify(set)).not.toContain("sk-test");
+    expect((await client().run("openai_ask", { url: `${origin}/data` }, { yes: true })).text).toBe("200 key ok");
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "openai", keys: { apiKey: true } }] });
+    expect(existsSync(path.join(home, "plugin-keys.json"))).toBe(false);
+    // Cleared from the plugin, it is cleared for every use.
+    expect((await client().run("plugin_config", { plugin: "openai", key: "apiKey", value: "" })).text).toBe("Cleared openai apiKey, OpenAI's key for every use (kept in a file only you can read)");
+    expect(await openai()).toMatchObject({ set: false });
+    await expect(client().run("provider_key", { provider: "nope", value: "x" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg providers" } });
+
+    // A key given to the plugin before keys were shared moves to the provider when the engine starts.
+    await engine!.close();
+    writeFileSync(path.join(home, "plugin-keys.json"), JSON.stringify({ openai: { apiKey: "sk-test" } }));
+    await begin();
+    expect((await client().run("openai_ask", { url: `${origin}/data` }, { yes: true })).text).toBe("200 key ok");
+    expect(await openai()).toMatchObject({ set: true });
+    expect(existsSync(path.join(home, "plugin-keys.json"))).toBe(false);
   });
 });
 

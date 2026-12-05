@@ -1412,3 +1412,25 @@ a.project-row-open {
     grid-template-columns: 56px minmax(0, 1fr);
   }
 }
+
+/* Settings → Providers: the key dialog, a field and where to get a key. */
+.provider-key-form {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.provider-key-link {
+  justify-self: start;
+  color: var(--color-accent);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+
+.provider-key-link:hover {
+  text-decoration: underline;
+}
+
+/* OhMyGame's rows put a description before the kinds; these have none, so the first kind has no dot. */
+.settings-provider-details > .settings-meta > .settings-cap:first-child::before {
+  content: none;
+}

@@ -160,6 +160,13 @@ a yes. Sending a queued message now puts it into Pi's running turn instead of
 stopping it. Pi already has OhMyGame's Skill; it needs a key for a model
 provider. `OMG_PI` points at another `pi`.
 
+Providers are the companies whose keys give OhMyGame its models: `omg
+providers` lists them, `omg provider key <provider> <key>` sets one (Settings →
+Providers does the same). A language model's key goes to Pi through its
+environment; a media one's installs its plugin. A company with both keeps one
+key: OpenAI's is for Pi's chats and GPT Image alike. Chats with Pi that are
+waiting start over when a key changes.
+
 The canvas (experimental) is OhMyGame's own: the same `canvas/` files, so a
 project opens in both. While generation comes from the OhMyGame app's daemon,
 that daemon writes them: `omg canvas read` summarizes the canvas, `omg canvas

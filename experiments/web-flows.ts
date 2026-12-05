@@ -888,6 +888,35 @@ try {
   await page.click("[role=option]:has-text('Automatic')");
   for (let tries = 0; tries < 50 && omg(["config", "list"]).includes("gen.image = codex"); tries++) await page.waitForTimeout(100);
   step("Settings: the account menu opens them; Providers is a section of its own, where a default model is picked and put back to Automatic");
+  // Providers: one list; connecting one only takes its key, which never shows again; it moves to Added and back.
+  await page.waitForSelector(".settings-catalogue .settings-provider-row:has-text('DeepSeek')");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `providers-${scheme}.png`), fullPage: true });
+  }
+  await page.click("[role=tab]:has-text('3D')");
+  await page.waitForSelector(".settings-provider-row:has-text('Meshy')");
+  if (await page.isVisible(".settings-provider-row:has-text('DeepSeek')")) throw new Error("The 3D filter still shows DeepSeek");
+  await page.click("[role=tab]:has-text('All')");
+  await page.click("button[aria-label='Connect DeepSeek']");
+  await page.fill(".ui-dialog input[type=password]", "sk-flow-123");
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "providers-key.png") });
+  await page.click(".ui-dialog button:has-text('Save')");
+  await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('DeepSeek')");
+  if (!/^deepseek\s+set\b/m.test(omg(["providers"]))) throw new Error("The DeepSeek key wasn't kept");
+  if ((await page.content()).includes("sk-flow-123")) throw new Error("The page shows the key");
+  const settingsSize = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "providers-phone.png") });
+  await page.setViewportSize(settingsSize);
+  await page.click("button[aria-label='Manage DeepSeek']");
+  await page.click(".ui-dialog button:has-text('Remove key')");
+  await page.waitForSelector("button[aria-label='Connect DeepSeek']");
+  if (!/^deepseek\s+not set\b/m.test(omg(["providers"]))) throw new Error("The DeepSeek key wasn't removed");
+  step("Settings → Providers: filtered by kind; a key connects one, which moves to Added, and is removed again (dark, light, phone)");
   await page.click(".settings-nav-item:has-text('General')");
 
   // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.

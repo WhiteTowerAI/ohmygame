@@ -458,18 +458,20 @@ export function useChecks(): Check[] | undefined {
 export function Missing({ checks }: { checks: Check[] | undefined }) {
   const missing = checks?.filter((check) => check.status === "fail") ?? [];
   if (!missing.length) return null;
+  // Only a key missing (Pi with none): that is fixed on Providers.
+  const key = missing.every((check) => check.code === "agents.noKey");
   return (
     <div className="projects-missing">
       <Alert
         tone="danger"
-        title={t("projects.computerMissing")}
+        title={key ? t("projects.keyMissing") : t("projects.computerMissing")}
         action={
-          <Button size="sm" onClick={() => navigate("/settings/computer")}>
-            {t("projects.computerMissingSee")}
+          <Button size="sm" onClick={() => navigate(key ? "/settings/providers" : "/settings/computer")}>
+            {key ? t("projects.keyMissingAdd") : t("projects.computerMissingSee")}
           </Button>
         }
       >
-        {missing.map((check) => checkTitle(check.name)).join(" · ")}
+        {key ? t("projects.keyMissingHint") : missing.map((check) => checkTitle(check.name)).join(" · ")}
       </Alert>
     </div>
   );

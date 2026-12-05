@@ -20,26 +20,12 @@ import { Alert, Avatar, Button, IconButton, Input, Select, useConfirm, useToast 
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
+import { Providers } from "./providers.tsx";
 
-const MEDIA = ["image", "video", "3d", "audio"] as const;
-
-interface Listed {
-  name: string;
-  label?: string;
-  default?: boolean;
-}
-
-interface Provider {
-  name: string;
-  entries: string[];
-  keys: Record<string, boolean>;
-  keyNotes: Record<string, string>;
-}
-
-const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+export const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
 /** One setting: what it is on the left, its control on the right (OhMyGame's SettingsRow). */
-function Row({ title, description, compact = false, children }: { title: ReactNode; description?: ReactNode; compact?: boolean; children?: ReactNode }) {
+export function Row({ title, description, compact = false, children }: { title: ReactNode; description?: ReactNode; compact?: boolean; children?: ReactNode }) {
   return (
     <div className={`settings-row${compact ? " is-compact" : ""}`}>
       <div className="settings-row-text">
@@ -52,7 +38,7 @@ function Row({ title, description, compact = false, children }: { title: ReactNo
 }
 
 /** A card of rows, maybe titled (OhMyGame's SettingsGroup); `bare` has no card, for what lays itself out. */
-function Group({ title, description, actions, bare = false, label, children }: { title?: string; description?: ReactNode; actions?: ReactNode; bare?: boolean; label?: string; children: ReactNode }) {
+export function Group({ title, description, actions, bare = false, label, children }: { title?: string; description?: ReactNode; actions?: ReactNode; bare?: boolean; label?: string; children: ReactNode }) {
   return (
     <section className="settings-group" aria-label={label ?? title}>
       {title || description || actions ? (
@@ -146,7 +132,7 @@ export function Settings({ section }: { section?: SettingsSection }) {
 }
 
 /** The settings `omg config` keeps: what they are set to here (not their defaults), and a way to change one. */
-function useConfig(): { value: (key: string) => string | undefined; change: (key: string, value: string) => Promise<void>; failed?: string } {
+export function useConfig(): { value: (key: string) => string | undefined; change: (key: string, value: string) => Promise<void>; failed?: string } {
   const [settings, setSettings] = useState<{ key: string; value?: string; from: string }[]>([]);
   const [failed, setFailed] = useState<string>();
   const load = useCallback(async () => {
@@ -252,77 +238,6 @@ function Appearance() {
             </ThemeTile>
           ))}
         </div>
-      </Group>
-    </>
-  );
-}
-
-function Providers() {
-  const local = isLocal();
-  const config = useConfig();
-  const [models, setModels] = useState<Record<string, Listed[]>>();
-  const [providers, setProviders] = useState<Provider[]>();
-  const [failed, setFailed] = useState<string>();
-  const load = useCallback(async () => {
-    try {
-      const [listed, plugins, catalog] = await Promise.all([engine.run("models", {}), engine.run("plugin_list", {}).catch(() => undefined), engine.catalog()]);
-      // A provider is a plugin with keys whose entries make media.
-      const makers = new Set((catalog.entries as { name: string; provides?: string }[]).filter((entry) => entry.provides).map((entry) => entry.name));
-      setModels(Object.fromEntries((listed.data as { media: { media: string; models: Listed[] }[] }).media.map((list) => [list.media, list.models])));
-      setProviders(((plugins?.data as { plugins?: Provider[] } | undefined)?.plugins ?? []).filter((plugin) => Object.keys(plugin.keys).length && plugin.entries.some((entry) => makers.has(entry))));
-      setFailed(undefined);
-    } catch (cause) {
-      setFailed(failure(cause));
-    }
-  }, []);
-  useEffect(() => void load(), [load]);
-  const error = failed ?? config.failed;
-  return (
-    <>
-      {error ? <Alert tone="danger" title={error} /> : null}
-      <Group title={t("settings.models")} description={t("settings.modelsHint")}>
-        {MEDIA.map((media) => {
-          const list = models?.[media] ?? [];
-          const current = config.value(`gen.${media}`);
-          const automatic = list.find((model) => model.default);
-          const options = [
-            { value: "", label: t("settings.automatic") },
-            ...list.map((model) => ({ value: model.name, label: model.label ?? model.name })),
-            // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
-            ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
-          ];
-          return (
-            <Row
-              key={media}
-              compact
-              title={t(`settings.media.${media}`)}
-              description={current ? undefined : automatic ? t("settings.automaticIs", { model: automatic.label ?? automatic.name }) : list.length ? t("settings.appDefault") : t("settings.noModels")}
-            >
-              <Select size="sm" label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
-            </Row>
-          );
-        })}
-      </Group>
-      <Group
-        title={t("settings.providers")}
-        description={t("settings.providersHint")}
-        actions={
-          <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
-            {t("plugins.title")}
-          </Button>
-        }
-      >
-        {providers?.length ? (
-          providers.flatMap((provider) =>
-            Object.entries(provider.keys).map(([key, set]) => (
-              <Row key={`${provider.name}.${key}`} title={Object.keys(provider.keys).length > 1 ? `${provider.name} · ${key}` : provider.name} description={provider.keyNotes[key]}>
-                <KeyControl plugin={provider.name} name={key} set={set} local={local} onChanged={load} />
-              </Row>
-            )),
-          )
-        ) : providers ? (
-          <Row title={t("settings.noProviders")} description={t("settings.noProvidersHint")} />
-        ) : null}
       </Group>
     </>
   );
@@ -649,7 +564,7 @@ function Computer() {
 }
 
 /** A key in a row: set or not; a new one typed here goes to the engine and isn't shown again. */
-function KeyControl({ plugin, name, set, local, onChanged }: { plugin: string; name: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
+export function KeyControl({ plugin, name, set, local, onChanged }: { plugin: string; name: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);

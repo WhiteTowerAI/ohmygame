@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 
-import { type AgentDriver, chatModule, claudeDriver, codexDriver, piDriver, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { type AgentDriver, chatModule, claudeDriver, codexDriver, piDriver, projectModule, PROVIDERS, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import type { ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
@@ -130,7 +130,7 @@ async function sendAndAsk(text: string): Promise<{ question: ChatItem & { kind: 
 describe.each(AGENTS)("$title", (agent) => {
   async function start(command = [process.execPath, path.join(root, "test/fixtures", agent.fake)]) {
     const drivers: Record<string, AgentDriver> = { [agent.name]: agent.driver(command) };
-    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), chatModule({ drivers })] });
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), providersModule(), chatModule({ drivers })] });
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
   }
 
@@ -335,16 +335,24 @@ describe("Pi", () => {
   let model: FakeModel;
 
   async function start(drivers: Record<string, AgentDriver> = { pi: piDriver() }) {
-    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), chatModule({ drivers })] });
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), providersModule(), chatModule({ drivers })] });
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
   }
 
+  // Keys this computer's own environment may have for real providers stay out of these tests.
+  const outside: Record<string, string | undefined> = {};
   beforeAll(async () => {
     model = await fakeModel();
     process.env.FAKE_MODEL_KEY = "test-key";
+    for (const provider of PROVIDERS) {
+      if (!provider.pi) continue;
+      outside[provider.pi.env] = process.env[provider.pi.env];
+      delete process.env[provider.pi.env];
+    }
   });
   afterAll(async () => {
     delete process.env.FAKE_MODEL_KEY;
+    for (const [name, value] of Object.entries(outside)) if (value !== undefined) process.env[name] = value;
     await model.close();
   });
 
@@ -500,7 +508,7 @@ describe("Pi", () => {
     expect(await yes.finish()).toMatch(/Pi: omg said: Done after 10 ms$/);
   });
 
-  test("names a project, and without Pi the chat says how to fix it", async () => {
+  test("names a project; without a key the chat and the doctor point to Settings, and a key given there is used at once; without Pi the chat says how to fix it", async () => {
     const answer = await piDriver().answer!({ prompt: "Name it.\n<request>make a frog game, call it Frog Pond</request>", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
     expect(JSON.parse(answer)).toEqual({ name: "Frog Pond" });
 
@@ -508,7 +516,19 @@ describe("Pi", () => {
     await engine.close();
     rmSync(path.join(temp, "home/pi"), { recursive: true });
     await start();
-    expect(await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "failed", message: "Pi has no model to use yet: add a key for a model provider in Settings, then send the message again." });
+    expect(await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "failed", message: "Pi has no model to use yet: add a key for a language model provider in Settings → Providers (or omg provider key), then send the message again." });
+    const agentsCheck = async () => ((await client.run("doctor")).data as { checks: { name: string; status: string; code?: string }[] }).checks.find((check) => check.name === "Agents");
+    expect(await agentsCheck()).toMatchObject({ status: "fail", code: "agents.noKey" });
+
+    // A key given as DeepSeek's (sent to the fake model here) reaches the Pi that is waiting in this chat: it starts over.
+    writeFileSync(path.join(temp, "home/pi/models.json"), JSON.stringify({ providers: { deepseek: { baseUrl: model.url } } }));
+    expect((await client.run("provider_key", { provider: "deepseek", value: "deepseek-key" })).text).toMatch(/^Set DeepSeek's key \(kept in /);
+    expect(((await client.run("providers")).data as { providers: { id: string; set: boolean }[] }).providers.find((provider) => provider.id === "deepseek")).toMatchObject({ set: true });
+    expect(await agentsCheck()).toMatchObject({ status: "ok" });
+    model.requests.length = 0;
+    expect(texts(((await client.run("chat_send", { text: "hello again" })).data as Turn).items).at(-1)).toBe("agent:You said: hello again");
+    expect(model.requests.map((request) => request.key)).toEqual(["Bearer deepseek-key"]);
+    for (const file of readdirSync(path.join(temp, "home/pi"))) if (file.endsWith(".json")) expect(readFileSync(path.join(temp, "home/pi", file), "utf8")).not.toContain("deepseek-key");
 
     await engine.close();
     await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });
@@ -540,7 +560,7 @@ test("omg agents says which agents are here and their versions; chat.agent picks
   writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
   const fake = (name: string) => [process.execPath, path.join(root, "test/fixtures", name)];
   const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }), other: { ...claudeDriver(), title: "Other", installed: () => false } };
-  const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers })] });
+  const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), providersModule(), chatModule({ drivers })] });
   try {
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
     const listed = await client.run("agents", {});

@@ -137,6 +137,22 @@ Newest first. Each entry: the decision, why, and what it replaces.
   started); otherwise the chat starts Pi over, as Codex does with a lost
   thread. Pi's extensions aren't turned off (`-ne`): its folder is Next's,
   so only Next's own are there. `OMG_PI` points at another `pi`.
+- **Providers are a list in the engine, one key per company (M25 task 8).**
+  `providers.ts` lists the companies Settings offers: a language model part is
+  Pi's provider and the variable it reads (`OPENAI_API_KEY`), a media part is
+  the bundled plugin and which of its secrets is that key. Keys are kept like
+  the sign-in (`provider-keys.json` or the keychain); Pi gets them through its
+  environment when it starts, never in its files (not `auth.json`, which
+  would put them on disk), and the plugins module reads the provider's key in
+  place of the plugin's own secret, so `omg plugin config openai apiKey` and
+  `omg provider key openai` change the same key. A key a plugin had before is
+  moved to its provider when the engine starts. A changed key drops Pi's
+  model list and starts its waiting processes over (a working one after its
+  turn), since a process keeps the environment it started with. A media
+  provider's first key installs its plugin. Pi alone with no key fails the
+  doctor's Agents check (`agents.noKey`), which sends the page to Providers.
+  The list is short on purpose (16 companies Pi or a bundled plugin already
+  speaks); task 9 adds the rest as custom providers.
 - **Pi ships in the package with OhMyGame's Skill (M25 task 7).** The
   package carries Pi's bundled CLI with `jiti` (its extension loader) and
   photon-node (images), +14 MB unpacked, +3.3 MB compressed, so a chat works

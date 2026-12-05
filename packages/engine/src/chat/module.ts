@@ -12,6 +12,7 @@ import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
+import { piHasKey, providerKeys } from "../providers.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
@@ -90,6 +91,8 @@ class Chat {
   queued = 0;
   /** A queued message let go that hasn't started its turn yet: nothing else may start meanwhile. */
   handoff = false;
+  /** A provider key changed during the turn: the agent starts again once it ends. */
+  restart = false;
 
   constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string) {
     this.project = project;
@@ -112,11 +115,23 @@ export class Chats {
   readonly #names = new Map<string, string>();
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
+  readonly #unwatch: () => void;
 
   constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
     this.#drivers = options.drivers;
     this.#idleMs = options.idleMs ?? IDLE_MS;
     this.#context = context;
+    this.#unwatch = providerKeys(context.home).onChange(() => this.#keysChanged());
+  }
+
+  /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
+  #keysChanged(): void {
+    for (const [agent, driver] of Object.entries(this.#drivers)) if (driver.providerKeys) this.#models.delete(agent);
+    for (const chat of this.#chats.values()) {
+      if (!chat.agent || !this.#drivers[chat.meta.agent]?.providerKeys) continue;
+      if (chat.turn) chat.restart = true;
+      else void this.#closeAgent(chat);
+    }
   }
 
   get agents(): string[] {
@@ -480,6 +495,7 @@ export class Chats {
   }
 
   async close(): Promise<void> {
+    this.#unwatch();
     await Promise.allSettled([...this.#chats.values()].map((chat) => this.#closeAgent(chat)));
   }
 
@@ -520,6 +536,7 @@ export class Chats {
     // Reports from a process that has since been replaced are dropped. Drivers may report while starting.
     const live = () => chat.agent === handle;
     chat.agent = handle;
+    chat.restart = false;
     const ours = (item: string) => ids.get(item) ?? ids.set(item, String(chat.items.size + 1)).get(item)!;
     let session: DriverSession;
     try {
@@ -565,9 +582,11 @@ export class Chats {
           if (outcome.stopped) this.#add(chat, { kind: "note", text: "Stopped." });
           if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage });
-          this.#status(chat, "idle");
+          // Let go before the turn ends, so a queued message starts the agent again with the new key.
+          if (chat.restart) this.#letGo(chat);
+          else this.#status(chat, "idle");
           chat.turn?.done(outcome.error);
-          this.#idleLater(chat);
+          if (chat.agent) this.#idleLater(chat);
         },
         exited: (error) => {
           if (!live()) return;
@@ -595,6 +614,16 @@ export class Chats {
     clearTimeout(chat.idle);
     chat.idle = setTimeout(() => void this.#closeAgent(chat), this.#idleMs);
     chat.idle.unref();
+  }
+
+  /** Lets the agent's process go after a turn that has ended: the next message starts a new one. */
+  #letGo(chat: Chat): void {
+    const agent = chat.agent;
+    chat.agent = undefined;
+    chat.restart = false;
+    clearTimeout(chat.idle);
+    this.#status(chat, "off");
+    if (agent) void agent.session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
   }
 
   async #closeAgent(chat: Chat): Promise<void> {
@@ -806,6 +835,10 @@ export function chatModule(options: ChatOptions): EngineModule {
       const missing = agents.filter((agent) => !agent.here);
       if (!here.length)
         return [{ name: "Agents", status: "fail", detail: "none is on this computer, so chats can't start", commands: missing.flatMap((agent) => (agent.driver.install ? [{ label: agent.driver.title, command: agent.driver.install.command }] : [])), code: "agents.none" }];
+      // Pi alone, with no key for a language model: there, but no chat can start.
+      const keyless = agents.filter((agent) => agent.here && agent.driver.providerKeys);
+      if (keyless.length === here.length && !piHasKey(context.home))
+        return [{ name: "Agents", status: "fail", detail: `only ${here.join(", ")} is here, and it has no key for a language model yet, so chats can't start`, fix: "Add a key in Settings → Providers.", commands: [{ command: "omg provider key <provider> <key>" }], code: "agents.noKey", values: { found: here.join(", ") } }];
       const absent = missing.map((agent) => agent.driver.title).join(", ");
       const values: Record<string, string> = missing.length ? { found: here.join(", "), missing: absent } : { found: here.join(", ") };
       return [{ name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (not installed: ${absent}; one is enough)` : ""}`, code: missing.length ? "agents.some" : "agents.all", values }];
