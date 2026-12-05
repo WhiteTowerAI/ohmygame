@@ -17,6 +17,17 @@ Newest first. Each entry: the decision, why, and what it replaces.
   Replaces "no agent of our own" only in that Pi is shipped; the engine still
   holds no agent code.
 
+- **A plugin is one more frontend of the catalog: entries, pages in places,
+  and the entries it uses.** Pages go in the sidebar, Settings, the project
+  or Home; the sidebar can be customised; `uses` (shown at install) lets a
+  page or `host.call` reach other entries, paid and public ones through the
+  same confirm card as an agent's; project calls may use the project folder
+  directly. Keys never reach a plugin, pages stay sandboxed. Why: "only your
+  own entries" was what kept plugins from usage dashboards, model routing or
+  a better project page; richness should come from the catalog growing, not
+  from a plugin API per feature. Replaces "its panel can only call its own
+  entries" above.
+
 - **Generation goes through entries with `provides`; a model's abilities are
   its entry's input schema.** `omg gen <media>` and `omg models <media>` become
   the engine's own entries: they list every `provides` entry's `model` enum
