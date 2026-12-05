@@ -3,13 +3,14 @@
 // `.ohmygame/trash/`, where it can be brought back for 7 days: the engine has no Electron to put it in the system's
 // trash, and a phone can undo it too. Opening in an editor is for the computer running the engine.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import { PROJECT_FILE, projectRoot } from "./paths.ts";
+import { UPLOADS } from "../server.ts";
 
 const TRASH = path.join(".ohmygame", "trash");
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
@@ -31,13 +32,15 @@ const relativeOf = (root: string, file: string) => path.relative(root, file).spl
  * `given` (relative to the project, forward or back slashes) as a full path inside `root`: not the project itself,
  * not outside it, not in .ohmygame or .git, not ohmygame.json, and the folder it is in really inside (no symlink out).
  */
-async function inside(root: string, given: string): Promise<string> {
+async function inside(root: string, given: string, media = false): Promise<string> {
   const cleaned = given.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
   const full = path.resolve(root, cleaned);
   const relative = path.relative(root, full);
   if (!cleaned || !relative || relative.startsWith("..") || path.isAbsolute(relative)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   const top = relative.split(path.sep)[0]!;
-  if (OWN.has(top)) throw new EngineError("invalid_input", `${top} is kept by OhMyGame and Git; its files aren't changed from here.`);
+  // A copy may go among the generated media, as a trimmed video beside the one it came from.
+  const inMedia = media && relative.split(path.sep).slice(0, 2).join("/") === ".ohmygame/media" && relative.split(path.sep).length > 2;
+  if (OWN.has(top) && !inMedia) throw new EngineError("invalid_input", `${top} is kept by OhMyGame and Git; its files aren't changed from here.`);
   if (relative === PROJECT_FILE) throw new EngineError("invalid_input", `${PROJECT_FILE} makes the folder a project; it isn't renamed or deleted from here.`);
   // The nearest folder that is there must really be in the project.
   let folder = path.dirname(full);
@@ -128,27 +131,43 @@ export function fileEntries(): Entry[] {
     defineEntry({
       name: "file_new",
       command: ["file", "new"],
-      summary: "Make a file or folder in the project",
-      description: "Makes an empty file (or with --folder, a folder) at a path in the project, with the folders it is in. Never over something already there; not in .ohmygame or .git.",
+      summary: "Make a file or folder in the project, empty or a copy of another file",
+      description:
+        "Makes an empty file (or with --folder, a folder) at a path in the project, with the folders it is in; with --from, a copy of that file (one on this computer, or one a page uploaded, as a trimmed video), which may also go in .ohmygame/media/. Never over something already there: with --free, a number is added to the name until it is free. Not elsewhere in .ohmygame, nor in .git.",
       risk: "write",
       scope: "project",
       positional: ["path"],
       input: Type.Object({
         path: Type.String({ minLength: 1, description: "Where, relative to the project, such as src/enemy.js" }),
         folder: Type.Boolean({ default: false, description: "Make a folder, not a file" }),
+        from: Type.Optional(Type.String({ minLength: 1, description: "Copy this file" })),
+        free: Type.Boolean({ default: false, description: "Add a number to the name when it is taken" }),
       }),
       async run(input, context) {
-        const root = await projectRoot(context.cwd ?? process.cwd());
-        const full = await inside(root, input.path);
+        const cwd = context.cwd ?? process.cwd();
+        const root = await projectRoot(cwd);
+        if (input.from && input.folder) throw new EngineError("invalid_input", "--from copies a file; leave out --folder.");
+        let full = await inside(root, input.path, !!input.from);
         checkName(path.basename(full));
+        const source = input.from ? path.resolve(cwd, input.from) : undefined;
+        if (source && !(await stat(source).catch(() => undefined))?.isFile()) throw new EngineError("invalid_input", `There is no file ${input.from}.`);
+        if (input.free) {
+          const extension = input.folder ? "" : path.extname(full);
+          const stem = full.slice(0, full.length - extension.length);
+          for (let number = 2; existsSync(full); number++) full = `${stem} ${number}${extension}`;
+        }
         const relative = relativeOf(root, full);
         if (existsSync(full)) throw new EngineError("conflict", `${relative} is already there; give another name.`);
         if (input.folder) await mkdir(full, { recursive: true });
         else {
           await mkdir(path.dirname(full), { recursive: true });
-          await writeFile(full, "", { flag: "wx" });
+          if (source) {
+            await copyFile(source, full, constants.COPYFILE_EXCL);
+            // A page's upload is used once.
+            if (path.dirname(source) === path.join(context.home, UPLOADS)) await rm(source, { force: true });
+          } else await writeFile(full, "", { flag: "wx" });
         }
-        return { text: `Made ${relative}${input.folder ? "/" : ""}.`, data: { root, path: relative, folder: input.folder } };
+        return { text: `${source ? "Copied to" : "Made"} ${relative}${input.folder ? "/" : ""}.`, data: { root, path: relative, folder: input.folder } };
       },
     }),
     defineEntry({

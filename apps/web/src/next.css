@@ -1815,3 +1815,21 @@ a.project-row-open {
 .file-history-note {
   font-size: var(--text-xs);
 }
+
+/* A video node's trim button, beside its versions, as small as their arrows. */
+.canvas-node-trim {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.canvas-node-trim:hover { background: var(--color-hover); color: var(--color-text); }
+

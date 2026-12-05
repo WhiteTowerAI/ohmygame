@@ -58,6 +58,7 @@ import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
+import { saveTrimmed, VideoDialog, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -724,11 +725,17 @@ function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
   );
 }
 
-/** Opens a file: a model in the viewer, the rest in a tab of their own. */
+/** Opens a file: a model in the viewer, a video where it can be trimmed, the rest in a tab of their own. */
 function useOpenFile(root: string): [(path: string) => void, ReactNode] {
   const [model, setModel] = useState<string>();
-  const openFile = (path: string) => (viewable(path) ? setModel(path) : open(fileUrl(root, path), "_blank"));
-  const dialog = model ? <ModelDialog url={fileUrl(root, model)} name={model.slice(model.lastIndexOf("/") + 1)} onClose={() => setModel(undefined)} /> : null;
+  const [video, setVideo] = useState<string>();
+  const toast = useToast();
+  const openFile = (path: string) => (viewable(path) ? setModel(path) : MEDIA[extensionOf(path)] === "video" ? setVideo(path) : open(fileUrl(root, path), "_blank"));
+  const dialog = model ? (
+    <ModelDialog url={fileUrl(root, model)} name={model.slice(model.lastIndexOf("/") + 1)} onClose={() => setModel(undefined)} />
+  ) : video ? (
+    <VideoDialog root={root} path={video} onClose={() => setVideo(undefined)} onSaved={(saved) => (setVideo(undefined), toast({ title: t("videoTrim.saved", { path: saved }) }))} />
+  ) : null;
   return [openFile, dialog];
 }
 
@@ -1144,6 +1151,13 @@ function treeRows(top: FolderNode, term: string, open: Set<string>): { depth: nu
 }
 
 /** One file as OhMyGame's code panel shows it. */
+/** A video in the code panel, as OhMyGame's: it plays and trims in place; the kept part is saved beside it and opened. */
+function FileVideo({ root, path, onSaved }: { root: string; path: string; onSaved: (path: string) => void }) {
+  const url = fileUrl(root, path);
+  const load = useCallback(() => videoFile(url, path), [url, path]);
+  return <VideoTrimmer url={url} label={nameOf(path)} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />;
+}
+
 function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onOpen: (path: string) => void }) {
   const url = fileUrl(root, file.path);
   const media = MEDIA[extensionOf(file.path)];
@@ -1167,7 +1181,7 @@ function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onO
   if (media)
     return (
       <div className="workspace-media-preview">
-        {media === "image" ? <img src={url} alt={nameOf(file.path)} /> : media === "audio" ? <audio src={url} controls /> : <video src={url} controls />}
+        {media === "image" ? <img src={url} alt={nameOf(file.path)} /> : media === "audio" ? <audio src={url} controls /> : <FileVideo root={root} path={file.path} onSaved={onOpen} />}
       </div>
     );
   if (viewable(file.path))

@@ -855,6 +855,15 @@ describe("with the engine", () => {
       expect(there(game, "file", "new", "away/x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("away/x.js isn't in the project.") });
       expect(existsSync(path.join(filesHome, "outside/x.js"))).toBe(false);
       expect(there(game, "file", "new", ".ohmygame/x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining(".ohmygame is kept by OhMyGame and Git") });
+      // A copy of another file, as a trimmed video is saved: beside its original, among the generated media too, with a free name.
+      writeFileSync(path.join(filesHome, "clip.webm"), "webm");
+      expect(there(game, "file", "new", "videos/intro (trimmed).webm", "--from", path.join(filesHome, "clip.webm"))).toMatchObject({ code: 0, stdout: "Copied to videos/intro (trimmed).webm." });
+      expect(there(game, "file", "new", "videos/intro (trimmed).webm", "--from", path.join(filesHome, "clip.webm"), "--free")).toMatchObject({ code: 0, stdout: "Copied to videos/intro (trimmed) 2.webm." });
+      expect(readFileSync(path.join(game, "videos/intro (trimmed) 2.webm"), "utf8")).toBe("webm");
+      expect(there(game, "file", "new", ".ohmygame/media/codex/clip.webm", "--from", path.join(filesHome, "clip.webm"))).toMatchObject({ code: 0, stdout: "Copied to .ohmygame/media/codex/clip.webm." });
+      expect(there(game, "file", "new", ".ohmygame/clip.webm", "--from", path.join(filesHome, "clip.webm"))).toMatchObject({ code: 2, stderr: expect.stringContaining(".ohmygame is kept by OhMyGame and Git") });
+      expect(there(game, "file", "new", "x.webm", "--from", path.join(filesHome, "none.webm"))).toMatchObject({ code: 2, stderr: expect.stringContaining("There is no file") });
+      expect(existsSync(path.join(filesHome, "clip.webm"))).toBe(true);
       expect(there(game, "file", "delete", "ohmygame.json")).toMatchObject({ code: 2, stderr: expect.stringContaining("ohmygame.json makes the folder a project") });
       expect(there(game, "file", "rename", "src/enemy.js", "../boss.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("give one without slashes") });
       expect(there(game, "file", "rename", "src/enemy.js", "boss.js")).toMatchObject({ code: 0, stdout: "Renamed src/enemy.js to src/boss.js." });

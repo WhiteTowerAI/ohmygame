@@ -13,7 +13,7 @@
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
@@ -1089,6 +1089,64 @@ try {
   omg(["plugin", "remove", "stock", "--yes"]);
   await page.waitForSelector(".assets [role=tab]:has-text('This project')", { state: "detached" });
   step("Assets: a plugin's source has a tab; a result added from it lands in the project's media with its credit in CREDITS.md");
+
+  // A video to trim: the playtest's recording (WebM), copied into the game.
+  const recordings = execFileSync("find", [work, "-name", "recording.webm", "-path", "*/.ohmygame/*"], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
+  if (!recordings.length) throw new Error("No playtest recording to trim");
+  copyFileSync(recordings[0]!, path.join(work, "second/clip.webm"));
+  await page.waitForSelector(".assets .ui-media:has-text('clip.webm')");
+  await page.click(".assets .ui-media:has-text('clip.webm')");
+  await page.waitForSelector(".ui-dialog .video-trimmer-frames img");
+  await page.focus(".ui-dialog .video-trimmer-handle.is-start");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForSelector(".ui-dialog .video-trimmer-summary:has-text('Keep 0:01.0')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "video-trim.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "video-trim-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByRole("button", { name: "Save as new video" }).click();
+  await page.waitForSelector("text=Saved clip (trimmed).webm", { timeout: 60_000 });
+  const trimmed = readFileSync(path.join(work, "second/clip (trimmed).webm"));
+  if (trimmed.readUInt32BE(0) !== 0x1a45dfa3) throw new Error("The trimmed video isn't WebM");
+  if (existsSync(path.join(work, "home", "uploads")) && readdirSync(path.join(work, "home", "uploads")).length) throw new Error("The trimmed video's upload was left behind");
+  step("Assets: a video opens where it can be trimmed; the kept part is encoded in the page and saved beside it as WebM (light, dark)");
+
+  // The code panel plays and trims a video in place.
+  await openPanel(page, "Code");
+  await page.fill(".file-filter input", "clip.webm");
+  await page.click(".file-tree-node:has-text('clip.webm')");
+  await page.waitForSelector(".workspace-media-preview .video-trimmer-frames img");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "video-trim-code.png") });
+  await page.fill(".file-filter input", "");
+  // A video node on the canvas: its trim button, and the kept part as a node beside it.
+  omg(["canvas", "import", "clip.webm"], path.join(work, "second"));
+  await openPanel(page, "Canvas");
+  await page.waitForSelector(".canvas-node-trim");
+  const videos = await page.locator(".canvas-media-node video").count();
+  await page.click(".canvas-node-trim");
+  await page.waitForSelector(".ui-dialog .video-trimmer-frames img");
+  await page.focus(".ui-dialog .video-trimmer-handle.is-end");
+  await page.keyboard.press("ArrowLeft");
+  await page.getByRole("button", { name: "Save as new video" }).click();
+  await page.waitForFunction(`document.querySelectorAll(".canvas-media-node video").length === ${videos + 1}`, undefined, { timeout: 60_000 });
+  if (!existsSync(path.join(work, "second/clip (trimmed) 2.webm"))) throw new Error("The canvas's trim wasn't saved beside the video");
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: path.join(out, "video-trim-canvas.png") });
+  // A phone has no WebCodecs over the network, but here it does: the dialog fits.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click(".dock-tab-button:has-text('Assets')");
+  await page.click(".assets .ui-media:has-text('clip.webm')");
+  await page.waitForSelector(".ui-dialog .video-trimmer-frames img");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "video-trim-phone.png") });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.reload();
+  await page.waitForSelector(".dock-tab");
+  step("Code and canvas: a video trims in the code panel, and a video node's trim button puts the kept part beside it (light, phone)");
 
   await openPanel(page, "Code");
   await page.fill(".file-filter input", "jump");
