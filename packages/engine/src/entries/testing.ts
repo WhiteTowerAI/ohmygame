@@ -35,8 +35,9 @@ export function testEntries(): Entry[] {
       scope: "global",
       positional: ["ms"],
       input: Type.Object({ ms: Type.Integer({ minimum: 0, maximum: 60_000, description: "How long to take" }) }),
-      // A paid entry that can say what it runs on, as generations do; 0 ms is free.
+      // A paid entry that can say what it runs on, as generations do; 0 ms is free, 404 names no model there is.
       async cost(input) {
+        if (input.ms === 404) throw new EngineError("not_found", "No test model 404.");
         return input.ms === 0 ? { model: "Test model", free: true, note: "Free: it does nothing." } : { model: "Test model", free: false, note: "It spends nothing real." };
       },
       async run(input, context) {

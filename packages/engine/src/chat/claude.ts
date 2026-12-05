@@ -14,6 +14,9 @@ import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
   "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the `omg` command for OhMyGame (generating images and sounds, playtesting with `omg play`; see `omg help`). Run the OhMyGame commands that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask. Each `omg` command run on its own (no `cd`, `&&`, `;`, pipes or loops around it) runs without the person approving it; every other shell command waits for their approval, so edit files with your edit tools rather than sed or scripts, and use `omg` for pictures: `omg gen image` (several at once: run each with `--wait 0`, then `omg job wait <id> <id>…`), `omg image cutout <file> --trim --max-size 256` (transparent, cropped and smaller).";
+/** How long `omg` waits before it hands back a job id: under the two minutes Claude Code gives a command,
+ * so a generation answers in one command rather than a round of `omg job wait`. */
+const COMMAND_WAIT_S = 110;
 const STOP_GRACE_MS = 3_000;
 const MODELS_TIMEOUT_MS = 20_000;
 
@@ -212,7 +215,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         ...(start.resume ? ["--resume", start.resume] : []),
         ...(start.model ? ["--model", start.model] : []),
       ];
-      const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new ClaudeSession(child, program!, start, sink);
     },
   };

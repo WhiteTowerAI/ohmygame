@@ -170,8 +170,14 @@ export function createEngineServer(options: ServerOptions): Server {
           const context = { ...base, signal, progress: () => {} };
           const preview = entry.preview ? await entry.preview(input, context) : undefined;
           const nothingToAsk = entry.preview && !preview && entry.descriptor.risk !== "paid" && entry.descriptor.risk !== "public";
-          // What it runs on, when the entry can tell; a card without it still asks, as for spending.
-          const cost = entry.cost ? await entry.cost(input, context).catch(() => undefined) : undefined;
+          // What it runs on, when the entry can tell; a card without it still asks, as for spending. A call that can't
+          // run (a model that isn't there) fails here: nobody should say yes to it.
+          const cost = entry.cost
+            ? await entry.cost(input, context).catch((cause: unknown) => {
+                if (cause instanceof EngineError && (cause.code === "not_found" || cause.code === "invalid_input")) throw cause;
+                return undefined;
+              })
+            : undefined;
           const verb = entry.descriptor.risk === "public" ? "Make public" : entry.descriptor.risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
           const title = `${verb}: omg ${entry.descriptor.command.join(" ")}${subject ? ` "${subject.length > 80 ? `${subject.slice(0, 79)}…` : subject}"` : ""}`;
           const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);

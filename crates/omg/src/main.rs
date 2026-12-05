@@ -21,6 +21,18 @@ use std::{env, fs};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_WAIT: Duration = Duration::from_secs(45);
+/// The longest a call waits, from `--wait` or `OMG_WAIT`.
+const MAX_WAIT: f64 = 3600.0;
+
+/// How long calls wait before they hand back a job id: `OMG_WAIT` seconds when set (a chat sets it
+/// to what its agent allows a command or tool), else `fallback`.
+pub(crate) fn env_wait(fallback: Duration) -> Duration {
+    env::var("OMG_WAIT")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map_or(fallback, |value| Duration::from_secs_f64(value.min(MAX_WAIT)))
+}
 
 struct Globals {
     json: bool,
@@ -54,7 +66,7 @@ fn run(args: Vec<String>) -> Exit {
 
 /// Takes the flags every command shares out of the arguments, wherever they are.
 fn split_globals(args: Vec<String>) -> Result<(Globals, Vec<String>), CliError> {
-    let mut globals = Globals { json: false, yes: false, wait: DEFAULT_WAIT, no_start: false, help: false, version: false };
+    let mut globals = Globals { json: false, yes: false, wait: env_wait(DEFAULT_WAIT), no_start: false, help: false, version: false };
     let mut rest = Vec::new();
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -80,8 +92,8 @@ fn seconds(value: Option<&str>) -> Result<Duration, CliError> {
     value
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value >= 0.0)
-        .map(|value| Duration::from_secs_f64(value.min(300.0)))
-        .ok_or_else(|| CliError::usage("--wait needs a number of seconds (0 to 300)"))
+        .map(|value| Duration::from_secs_f64(value.min(MAX_WAIT)))
+        .ok_or_else(|| CliError::usage("--wait needs a number of seconds (0 to 3600)"))
 }
 
 fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, CliError> {

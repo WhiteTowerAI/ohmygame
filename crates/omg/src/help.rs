@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub const GLOBAL_FLAGS: &str = "Flags for every command:
   --json           Print the engine's answer as one line of JSON
   --yes, -y        Do public actions instead of previewing them
-  --wait <seconds> How long to wait for a result before returning a job (default 45)
+  --wait <seconds> How long to wait for a result before returning a job (default 45, or OMG_WAIT)
   --no-start       Fail instead of starting the engine
   --help, -h       Show help
   --version, -V    Show the version";

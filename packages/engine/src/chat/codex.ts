@@ -12,7 +12,7 @@ import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
-  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with `play`); the `omg` command can't reach OhMyGame from your sandbox. Run the OhMyGame tools that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask.";
+  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with `play`); the `omg` command can't reach OhMyGame from your sandbox. Make images with its `gen_image` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. Run the OhMyGame tools that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask.";
 const STOP_GRACE_MS = 3_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 
@@ -26,10 +26,17 @@ export interface CodexOptions {
 /** Where Codex is: `OMG_CODEX`, the PATH, or where its installers put it. */
 export const codexPath = (env: NodeJS.ProcessEnv = process.env) => findProgram("codex", env.OMG_CODEX, [], env);
 
+/**
+ * How long one OhMyGame tool call may take in a chat. A generation answers in that one call instead of a job id the
+ * agent asks about again: every ask is another model request carrying the whole context. It covers waiting for the
+ * person's yes too.
+ */
+const TOOL_WAIT_S = 540;
+
 /** `-c` settings for this process: the engine as an MCP server that may run its tools without asking Codex's own approval. */
 function mcpSettings(start: StartOptions): string[] {
   const omg = start.env.OMG_CLI ?? process.env.OMG_CLI ?? "omg";
-  const env = Object.entries({ OMG_HOME: start.env.OMG_HOME, OMG_CHAT: start.env.OMG_CHAT })
+  const env = Object.entries({ OMG_HOME: start.env.OMG_HOME, OMG_CHAT: start.env.OMG_CHAT, OMG_WAIT: String(TOOL_WAIT_S) })
     .filter(([, value]) => value)
     .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
     .join(",");
@@ -39,6 +46,7 @@ function mcpSettings(start: StartOptions): string[] {
     `mcp_servers.ohmygame.env={${env}}`,
     // The engine asks the person itself about anything that spends or publishes.
     'mcp_servers.ohmygame.default_tools_approval_mode="approve"',
+    `mcp_servers.ohmygame.tool_timeout_sec=${TOOL_WAIT_S + 60}`,
   ].flatMap((setting) => ["-c", setting]);
 }
 

@@ -96,9 +96,10 @@ Both print how to use them; the SDK's guide is `ohmygame/AGENT_GUIDE.md`.
 
 ## Long work, results and errors
 
-- Commands wait up to 45 seconds. If work takes longer, `omg` exits 5 and
-  prints a job id: run `omg job wait <id>` (repeat while it exits 5). Do not
-  start the command again.
+- Commands wait up to 45 seconds (just under two minutes in an OhMyGame
+  chat). If work takes longer, `omg` exits 5 and prints a job id: run
+  `omg job wait <id>` (repeat while it exits 5). Do not start the command
+  again.
 - Exit codes: 0 done, 1 failed, 2 wrong arguments, 3 engine unavailable,
   4 sign-in needed, 5 still running, 6 outcome unknown (check `omg jobs`
   before retrying), 7 needs `--yes`.

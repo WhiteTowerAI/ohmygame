@@ -20,7 +20,8 @@ if (args.includes("--version")) {
   console.log("2.9.0 (Claude Code)");
   process.exit(0);
 }
-if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify(args));
+// With how long the `omg` it runs waits, which the chat sets: the last argument, after the real ones.
+if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify([...args, `OMG_WAIT=${process.env.OMG_WAIT}`]));
 const resume = args.indexOf("--resume");
 const session = resume >= 0 ? args[resume + 1]! : randomUUID();
 const out = (message: Message): void => void process.stdout.write(`${JSON.stringify(message)}\n`);

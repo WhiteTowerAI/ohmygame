@@ -37,6 +37,8 @@ const AGENTS = [
     checkArgs(args: string[]) {
       expect(args.slice(0, 5)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
       expect(args).toEqual(expect.arrayContaining(["--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits", "Bash(omg:*)", "--append-system-prompt"]));
+      // A generation answers in one command: `omg` waits just under Claude Code's two minutes for a command.
+      expect(args.at(-1)).toBe("OMG_WAIT=110");
     },
   },
   {
@@ -57,8 +59,9 @@ const AGENTS = [
     pictures: (files: string[]) => `(pictures: ${files.map((file) => path.basename(file)).join(", ")})`,
     checkArgs(args: string[]) {
       expect(args[0]).toBe("app-server");
-      expect(args).toEqual(expect.arrayContaining([`mcp_servers.ohmygame.command=${JSON.stringify(omg)}`, 'mcp_servers.ohmygame.args=["mcp"]', 'mcp_servers.ohmygame.default_tools_approval_mode="approve"']));
-      expect(args.find((arg) => arg.startsWith("mcp_servers.ohmygame.env="))).toMatch(/^mcp_servers\.ohmygame\.env=\{OMG_HOME=".+",OMG_CHAT="[a-z0-9]+"\}$/);
+      // A generation answers in one tool call: Codex waits ten minutes, and the engine nine before it gives a job id.
+      expect(args).toEqual(expect.arrayContaining([`mcp_servers.ohmygame.command=${JSON.stringify(omg)}`, 'mcp_servers.ohmygame.args=["mcp"]', 'mcp_servers.ohmygame.default_tools_approval_mode="approve"', "mcp_servers.ohmygame.tool_timeout_sec=600"]));
+      expect(args.find((arg) => arg.startsWith("mcp_servers.ohmygame.env="))).toMatch(/^mcp_servers\.ohmygame\.env=\{OMG_HOME=".+",OMG_CHAT="[a-z0-9]+",OMG_WAIT="540"\}$/);
     },
   },
 ] as const;
@@ -266,6 +269,9 @@ describe.each(AGENTS)("$title", (agent) => {
         body: JSON.stringify({ ms }),
       }).then((response) => response.json());
     const openQuestions = async () => ((await client.run("chat_show")).data as { items: ChatItem[] }).items.filter((item) => item.kind === "confirm" && !item.answer);
+    // A call that can't run fails before it asks: nobody should say yes to it.
+    expect(await spend(404)).toMatchObject({ ok: false, error: { code: "not_found", message: "No test model 404." } });
+    expect(await openQuestions()).toEqual([]);
     // A call that costs nothing beyond what the person has says so, and names its model.
     const free = spend(0);
     let open: ChatItem[] = [];

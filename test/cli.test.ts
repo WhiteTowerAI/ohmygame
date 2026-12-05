@@ -204,6 +204,9 @@ describe("with the engine", () => {
     const { job, next } = JSON.parse(started.stdout);
     expect(next).toBe(`omg job wait ${job.id}`);
     expect(omg("job", "wait", job.id)).toMatchObject({ code: 0, stdout: "Done after 800 ms" });
+    // A chat sets how long its agent's commands may wait; --wait still wins.
+    expect(run({ home, env: { OMG_WAIT: "0.1" } }, ["test", "slow", "--ms", "800"]).code).toBe(5);
+    expect(run({ home, env: { OMG_WAIT: "0.1" } }, ["test", "slow", "--ms", "300", "--wait", "5"])).toMatchObject({ code: 0, stdout: "Done after 300 ms" });
   });
 
   test("--wait 0 starts work and exits 0; one job wait takes several jobs", () => {
@@ -937,7 +940,7 @@ describe("with the legacy bridge", () => {
     const models = withCodex("models", "image");
     expect(models.stdout).toContain("codex/codex-image  Codex Image  (default)\n");
     expect(models.stdout).not.toContain("codex-cli/");
-    expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").stdout).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png$/);
+    expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").stdout).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png: 1 × 1 PNG, transparent background\.$/);
 
     // The canvas: Next writes it and runs its nodes.
     const edits = [
@@ -966,10 +969,10 @@ describe("with the legacy bridge", () => {
 });
 
 describe("omg mcp", () => {
-  async function session() {
+  async function session(env: Record<string, string> = {}) {
     const child = spawn(binary, ["mcp"], {
       cwd: home,
-      env: { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath },
+      env: { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, ...env },
       stdio: ["pipe", "pipe", "inherit"],
     });
     const waiting = new Map<number, (value: Record<string, any>) => void>();
@@ -1014,4 +1017,15 @@ describe("omg mcp", () => {
     child.stdin!.end();
     await new Promise((resolve) => child.once("exit", resolve));
   });
+
+  test("OMG_WAIT sets how long a call waits before it gives a job id, as a chat sets it for Codex", async () => {
+    const { child, request, callTool } = await session({ OMG_WAIT: "2" });
+    await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    const { tools } = (await request("tools/list")).result;
+    expect(tools.find((tool: { name: string }) => tool.name === "job_wait").description).toBe("Wait up to 2 seconds for a job to finish and return its result; call again while it is still running.");
+    expect((await callTool("test_slow", { ms: 1000, yes: true })).content[0].text).toContain("Done after 1000 ms");
+    expect((await callTool("test_slow", { ms: 4000, yes: true })).content[0].text).toMatch(/^Still running as job /);
+    child.stdin!.end();
+    await new Promise((resolve) => child.once("exit", resolve));
+  }, 30_000);
 });

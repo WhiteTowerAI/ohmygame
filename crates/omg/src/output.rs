@@ -151,7 +151,10 @@ impl Output {
         }
         // A file or link the text already gives isn't printed twice.
         for file in result["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|file| !text.contains(file)) {
-            self.data(&display_path(file));
+            let shown = display_path(file);
+            if !text.contains(&shown) {
+                self.data(&shown);
+            }
         }
         for link in result["links"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|link| !text.contains(link)) {
             self.data(link);
@@ -185,7 +188,7 @@ impl Output {
 }
 
 /// Paths under the working folder print relative to it.
-fn display_path(file: &str) -> String {
+pub fn display_path(file: &str) -> String {
     let Ok(cwd) = std::env::current_dir() else { return file.to_owned() };
     std::path::Path::new(file)
         .strip_prefix(&cwd)

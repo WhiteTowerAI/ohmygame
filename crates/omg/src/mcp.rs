@@ -5,6 +5,7 @@
 
 use crate::client::{Client, Reply};
 use crate::engine;
+use crate::output::display_path;
 use crate::protocol::{risk_note, Catalog, Entry};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -12,26 +13,34 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Below Codex's 60 s tool timeout.
+/// Below Codex's 60 s tool timeout. A client with a longer one (the chat sets Codex's) says so in
+/// `OMG_WAIT`, in seconds: a generation then answers in one call, without the agent asking again.
 const WAIT: Duration = Duration::from_secs(45);
 const PROTOCOL: &str = "2025-06-18";
 /// Entries that make no sense for an agent to call.
 const HIDDEN: [&str; 2] = ["engine_stop", "legacy_stop"];
 
-const INSTRUCTIONS: &str = "OhMyGame tools for making games: generate images, video, 3D and audio with the person's configured models, and manage the project in the working folder.
+fn instructions(wait: Duration) -> String {
+    format!(
+        "OhMyGame tools for making games: generate images, video, 3D and audio with the person's configured models, and manage the project in the working folder.
 Run project tools in a project folder; if one says the folder is not a project, call `init` first.
-A tool that takes longer than 45 seconds returns a job id; call `job_wait` with it until it finishes, and never start the same generation again.
+A tool that takes longer than {} seconds returns a job id; call `job_wait` with it until it finishes, and never start the same generation again.
 Tools marked as costing money spend the person's credits: make each call count.
-Public actions only preview unless you pass yes: true; show the preview to the person first.";
+Public actions only preview unless you pass yes: true; show the preview to the person first.",
+        wait.as_secs()
+    )
+}
 
 struct State {
     home: PathBuf,
+    wait: Duration,
     catalog: Mutex<Option<Catalog>>,
     out: Mutex<std::io::Stdout>,
 }
 
 pub fn serve(home: &Path) -> i32 {
-    let state = Arc::new(State { home: home.to_owned(), catalog: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
+    let wait = crate::env_wait(WAIT);
+    let state = Arc::new(State { home: home.to_owned(), wait, catalog: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
     let stdin = std::io::stdin();
     let mut workers = Vec::new();
     for line in stdin.lock().lines() {
@@ -75,7 +84,7 @@ fn handle(state: &State, message: &Value) {
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": "ohmygame", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions(state.wait),
         })),
         "ping" => Ok(json!({})),
         "tools/list" => tools(state).map(|tools| json!({ "tools": tools })),
@@ -135,14 +144,14 @@ fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
     let job = |name: &str, description: &str| {
         json!({ "name": name, "description": description, "inputSchema": { "type": "object", "properties": { "job_id": { "type": "string", "description": "The job id a tool returned" } }, "required": ["job_id"], "additionalProperties": false } })
     };
-    tools.push(job("job_wait", "Wait up to 45 seconds for a job to finish and return its result; call again while it is still running."));
+    tools.push(job("job_wait", &format!("Wait up to {} seconds for a job to finish and return its result; call again while it is still running.", state.wait.as_secs())));
     tools.push(job("job_get", "Report a job's status, with its result once finished, without waiting."));
     tools.push(job("job_cancel", "Cancel a running job. A provider may still charge for work it already started."));
     Ok(tools)
 }
 
 fn call(state: &State, name: &str, mut arguments: Value) -> Value {
-    let connect = || engine::connect(&state.home, true).map(|endpoint| Client::new(endpoint, WAIT)).map_err(|error| error.message);
+    let connect = || engine::connect(&state.home, true).map(|endpoint| Client::new(endpoint, state.wait)).map_err(|error| error.message);
     if let Some(action) = name.strip_prefix("job_") {
         let Some(id) = arguments["job_id"].as_str().map(str::to_owned) else { return failure("job_id is required", None) };
         let client = match connect() {
@@ -150,7 +159,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> Value {
             Err(message) => return failure(&format!("{message} Jobs end when the engine stops."), None),
         };
         let reply = match action {
-            "wait" => client.job(&id, WAIT),
+            "wait" => client.job(&id, state.wait),
             "get" => client.job(&id, Duration::ZERO),
             "cancel" => client.cancel(&id),
             _ => return failure(&format!("Unknown tool {name}"), None),
@@ -172,7 +181,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> Value {
         Ok(client) => client,
         Err(message) => return failure(&message, None),
     };
-    let mut reply = client.call(&entry.name, &arguments, yes, WAIT);
+    let mut reply = client.call(&entry.name, &arguments, yes, state.wait);
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
@@ -184,7 +193,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> Value {
             Ok(endpoint) => client.set_endpoint(endpoint),
             Err(error) => return failure(&error.message, None),
         }
-        reply = client.call(&entry.name, &arguments, yes, WAIT);
+        reply = client.call(&entry.name, &arguments, yes, state.wait);
     }
     answer(reply, &entry.risk, state)
 }
@@ -197,7 +206,7 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
                 let mut lines: Vec<String> = if text.is_empty() { Vec::new() } else { vec![text.to_owned()] };
                 // A file or link the text already gives isn't said twice.
                 for key in ["files", "links"] {
-                    lines.extend(result[key].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|item| !text.contains(item)).map(str::to_owned));
+                    lines.extend(result[key].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|item| !text.contains(item) && !text.contains(&display_path(item))).map(str::to_owned));
                 }
                 let mut value = json!({ "content": [{ "type": "text", "text": lines.join("\n") }] });
                 if result["data"].is_object() {

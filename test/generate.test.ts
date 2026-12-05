@@ -76,7 +76,8 @@ describe("with plugins", () => {
     expect((await client().run("models", { media: "audio" })).text).toContain("pics/beep  (default)");
 
     const first = await client().run("gen_image", { prompt: "a ship", model: "pics/sketch" });
-    expect(first.text).toBe("Drew drawing.png");
+    // What the picture is, so the agent doesn't open it to check.
+    expect(first.text).toBe("Drew drawing.png\n.ohmygame/media/plugins/pics/drawing.png: 32 × 32 PNG, no transparency.");
     expect(first.data).toMatchObject({ model: "pics/sketch", prompt: "a ship", aspectRatio: null });
     expect(first.files).toEqual([path.join(game, ".ohmygame/media/plugins/pics/drawing.png")]);
     expect((await client().run("gen_image", { prompt: "a ship", model: "pics/paint", aspectRatio: "16:9" })).data).toMatchObject({ model: "pics/paint", aspectRatio: "16:9" });
@@ -93,6 +94,8 @@ describe("with plugins", () => {
   test("an unknown model or a setting the model doesn't take is refused, not ignored", async () => {
     await start();
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/oil" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg models image" } });
+    // The model's own name is enough when one plugin has it, as agents often write it.
+    expect((await client().run("gen_image", { prompt: "a ship", model: "sketch" })).data).toMatchObject({ model: "pics/sketch" });
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes no resolution." } });
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes aspect ratio 1:1, 16:9, not 4:3." } });
     await expect(client().run("gen_video", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable" } });
@@ -218,7 +221,7 @@ describe("Codex Image", () => {
     mkdirSync(path.join(game, "art"));
     writeFileSync(path.join(game, "art/hero.png"), "not really");
     const made = await client().run("gen_image", { prompt: "a red ship", images: ["art/hero.png"] });
-    expect(made.text).toBe("Drew it with Codex Image:");
+    expect(made.text).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-[\d-]+-[0-9a-f]+\.png: 1 × 1 PNG, transparent background\.$/);
     expect(path.relative(game, made.files![0]!)).toMatch(/^\.ohmygame\/media\/codex\/codex-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
     expect(made.data).toMatchObject({ model: "codex/codex-image", revisedPrompt: "a red ship (pictures: hero.png)" });
     expect(readFileSync(made.files![0]!).subarray(1, 4).toString()).toBe("PNG");
@@ -231,11 +234,11 @@ describe("Codex Image", () => {
     expect((await client().run("gen_image", { prompt: "a tall sky", aspectRatio: "2:3" })).data).toMatchObject({ revisedPrompt: "a tall sky\n\nMake it a portrait picture, 1024×1536." });
     // Other shapes: drawn at the nearest size and cropped around the middle (the border's top and bottom go).
     const wide = await client().run("gen_image", { prompt: "a wide sky", aspectRatio: "16:9" });
-    expect(wide.text).toBe("Drew it with Codex Image at 3:2 (1536×1024) and cropped the middle to 16:9 (1536×864):");
+    expect(wide.text).toMatch(/^Drew it with Codex Image at 3:2 \(1536×1024\) and cropped the middle to 16:9 \(1536×864\):\n.+: 1536 × 864 PNG, no transparency\.$/);
     expect(wide.data).toMatchObject({ revisedPrompt: "a wide sky\n\nMake it a landscape picture, 1536×1024. It will be cropped to 16:9 (1536×864) around the middle, so keep everything that matters inside that." });
     const cropped = await readPicture(wide.files![0]!);
     expect([cropped.width, cropped.height, [...cropped.data.subarray(0, 4)], [...cropped.data.subarray(4 * 5, 4 * 6)]]).toEqual([1536, 864, [255, 0, 0, 255], [0, 0, 255, 255]]);
-    expect((await client().run("gen_image", { prompt: "a tower", aspectRatio: "9:16" })).text).toBe("Drew it with Codex Image at 2:3 (1024×1536) and cropped the middle to 9:16 (864×1536):");
+    expect((await client().run("gen_image", { prompt: "a tower", aspectRatio: "9:16" })).text).toMatch(/^Drew it with Codex Image at 2:3 \(1024×1536\) and cropped the middle to 9:16 \(864×1536\):\n.+: 864 × 1536 PNG, no transparency\.$/);
     await expect(client().run("gen_image", { prompt: "a sky", aspectRatio: "7:3" })).rejects.toMatchObject({ body: { message: expect.stringMatching(/^codex\/codex-image takes aspect ratio 1:1, 3:2, 2:3, 16:9, .+, not 7:3\.$/) } });
   });
 

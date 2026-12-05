@@ -11,6 +11,7 @@ import type { Config, ConfigKey } from "../config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import { cutoutFile, describeCutout, ON_MAGENTA } from "../image/module.ts";
+import { readPicture } from "../image/cutout.ts";
 import type { EngineModule } from "../module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { findProject, projectRoot } from "../project/module.ts";
@@ -123,7 +124,9 @@ function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: s
     return { model: found.name, via: "entry", entry, ...(id ? { id } : {}) };
   };
   if (asked) {
-    const found = ours.find((candidate) => candidate.name === asked);
+    // A model's own name without its plugin, when only one plugin has it: agents often leave the plugin out.
+    const alone = asked.includes("/") ? [] : ours.filter((candidate) => candidate.name.endsWith(`/${asked}`));
+    const found = ours.find((candidate) => candidate.name === asked) ?? (alone.length === 1 ? alone[0] : undefined);
     if (found) return pick(found);
     // The old app's names are its provider and id; it says itself whether it knows them.
     if (legacy && asked.includes("/")) return { model: asked, via: "legacy", entry: legacy };
@@ -273,7 +276,28 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
     await finishRun(run, result.file ? { file: result.file, prompt: value.prompt ?? "" } : { error: "The model named no file" }).catch((cause: unknown) => (note = `\nNot put on the canvas: ${message(cause)}`));
   }
   const { file: _file, ...rest } = result;
+  // What the picture is, so the agent needn't open it to check its size or background: each check is another request.
+  if (media === "image" && !value.transparent) note = (await describePicture(rest.files?.at(-1), context.cwd ?? process.cwd())) + note;
   return { ...rest, text: rest.text + note, data: { ...(rest.data as object | undefined), model: choice.model, ...(run ? { board: run.boardId, node: run.nodeId } : {}) } };
+}
+
+/** "\nassets/ship.png: 1254 × 1254 PNG, transparent background", or nothing for a picture this can't read. */
+async function describePicture(file: string | undefined, cwd: string): Promise<string> {
+  if (!file) return "";
+  try {
+    const picture = await readPicture(file);
+    let transparent = false;
+    for (let index = 3; index < picture.data.length; index += 4) {
+      if (picture.data[index]! < 255) {
+        transparent = true;
+        break;
+      }
+    }
+    const kind = path.extname(file).slice(1).toUpperCase() || "picture";
+    return `\n${path.relative(cwd, file)}: ${picture.width} × ${picture.height} ${kind}, ${transparent ? "transparent background" : "no transparency"}.`;
+  } catch {
+    return "";
+  }
 }
 
 /** The kind of media each node type makes. */
