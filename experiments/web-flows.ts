@@ -115,6 +115,11 @@ try {
   await page.waitForSelector(".project-name:has-text('second')");
   if (!readFileSync(path.join(work, "second/index.html"), "utf8").includes("<title>second</title>")) throw new Error("The game's title didn't take the name");
   step("The first message names the project: its folder and title, and the page follows");
+  await page.click(".dock-area-left button[aria-label=Maximize]");
+  await page.locator(".dock-area-center").waitFor({ state: "hidden" });
+  await page.click(".dock-area-left button[aria-label=Restore]");
+  await page.locator(".dock-area-center").waitFor();
+  step("Maximize fills the page with the chat; Restore brings the game back");
 
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });
@@ -280,7 +285,9 @@ try {
   const tuned = path.join(work, "second");
   const gameJs = readFileSync(path.join(tuned, "game.js"), "utf8");
   await page.getByRole("tab", { name: "Game", exact: true }).click();
-  await page.click("button[aria-label='Tune the game']");
+  // In the game's More menu, as OhMyGame's.
+  await page.click("button[aria-label='More game actions']");
+  await page.click("[role=menuitemcheckbox]:has-text('Tune the game'), [role=menuitem]:has-text('Tune the game')");
   await page.waitForSelector(".game-tuning-panel :text('Nothing to tune yet')");
   await page.screenshot({ path: path.join(out, "tuning-empty.png") });
   await page.click(".game-tuning-panel button:has-text('Ask the agent to set this up')");

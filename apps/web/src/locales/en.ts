@@ -311,6 +311,8 @@ export default {
     add: "Add panel",
     close: "Close {{name}}",
     resizeChat: "Resize chat",
+    maximize: "Maximize",
+    restore: "Restore",
   },
   chat: {
     queue: "Queued messages",
@@ -395,6 +397,7 @@ export default {
     notRunning: "The game didn't start",
     tryAgain: "Try again",
     openInBrowser: "Open in browser",
+    more: "More game actions",
   },
   gameTuning: {
     title: "Tune the game",

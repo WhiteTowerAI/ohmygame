@@ -312,6 +312,8 @@ const zhCN: typeof en = {
     add: "添加面板",
     close: "关闭{{name}}",
     resizeChat: "调整对话宽度",
+    maximize: "最大化",
+    restore: "还原",
   },
   chat: {
     queue: "排队中的消息",
@@ -396,6 +398,7 @@ const zhCN: typeof en = {
     notRunning: "游戏没能启动",
     tryAgain: "重试",
     openInBrowser: "在浏览器中打开",
+    more: "更多游戏操作",
   },
   gameTuning: {
     title: "调手感",

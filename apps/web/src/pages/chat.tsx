@@ -6,7 +6,7 @@ import type { ChatAnswer, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatModel, Ch
 import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ago, fileUrl, onEvents, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, ChevronDown, ChevronRight, CornerDownRight, DangerCircle, ExternalLink, FileText, History, type IconComponent, InfoCircle, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, Trash2, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, ChevronDown, ChevronRight, CornerDownRight, DangerCircle, ExternalLink, FileText, History, type IconComponent, InfoCircle, MessageSquarePlus, Pencil, Plus, Search, Spinner, Stop, Terminal, Toolbox, Trash2, WandSparkles, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { Button, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
@@ -226,7 +226,8 @@ export function ChatActions({ state }: { state: ChatState }) {
           {t("chat.usageTotal", { total: tokenCount(total.read + total.output) })}
         </span>
       )}
-      {state.chats && state.chats.length > 0 && (
+      {/* As OhMyGame's: history is always there, empty while there is none. */}
+      {state.chats && (
         <DropdownMenu
           placement="bottom-end"
           items={[
@@ -240,14 +241,14 @@ export function ChatActions({ state }: { state: ChatState }) {
             })),
           ]}
           trigger={(props) => (
-            <IconButton {...props} size="sm" label={t("chat.history")}>
+            <IconButton {...props} size="sm" label={t("chat.history")} disabled={!state.chats?.length}>
               <History size="md" />
             </IconButton>
           )}
         />
       )}
       <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
-        <Pencil size="md" />
+        <MessageSquarePlus size="md" />
       </IconButton>
     </div>
   );

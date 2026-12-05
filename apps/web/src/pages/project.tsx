@@ -15,10 +15,16 @@ import {
   GalleryWide,
   Gamepad2,
   Image,
+  Maximize,
+  Minimize,
+  MoreHorizontal,
   PanelToggle,
   Plug,
   Play,
   Plus,
+  CirclePlus,
+  ExternalLink,
+  Search,
   RefreshCw,
   Running,
   SlidersHorizontal,
@@ -28,7 +34,8 @@ import {
 } from "../icons.ts";
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
-import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, Tooltip, useToast } from "../ui/index.ts";
+import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatPane, chatTitle, useChat } from "./chat.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -185,6 +192,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   });
   const [center, setCenter] = useState<PanelId>(kind === "assets" ? "canvas" : "game");
   const [phoneActive, setPhoneActive] = useState<PanelId>(kind === "assets" ? "canvas" : "game");
+  // One area filling the body, as OhMyGame's Maximize; the other stays mounted out of sight.
+  const [maximized, setMaximized] = useState<"left" | "center">();
   const [mounted, setMounted] = useState(new Set<PanelId>(["chat", "game", ...(kind === "assets" ? (["canvas"] as const) : [])]));
   const show = (id: PanelId) => {
     setMounted((set) => (set.has(id) ? set : new Set(set).add(id)));
@@ -311,11 +320,19 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         <IconButton size="sm" label={t("game.reload")} onClick={() => void loadPreview()}>
           <RefreshCw size="md" />
         </IconButton>
-        {tunable && (
-          <IconButton size="sm" label={t("gameTuning.title")} active={tuning} onClick={() => setTuning((open) => !open)}>
-            <SlidersHorizontal size="md" />
-          </IconButton>
-        )}
+        {/* As OhMyGame's: tuning and the browser in the game's More menu. */}
+        <DropdownMenu
+          placement="bottom-end"
+          items={[
+            ...(tunable ? [{ label: t("gameTuning.title"), icon: <SlidersHorizontal size="md" />, checked: tuning, onSelect: () => setTuning((open) => !open) }] : []),
+            ...(preview ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+          ]}
+          trigger={(props) => (
+            <IconButton {...props} size="sm" label={t("game.more")} disabled={!tunable && !preview}>
+              <MoreHorizontal size="md" />
+            </IconButton>
+          )}
+        />
       </div>
     ),
   };
@@ -350,7 +367,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       onClose={close}
       add={name === "center" ? addMenu : undefined}
       toolbar={toolbars[active]}
-      extra={extra}
+      extra={maximized ? undefined : extra}
+      maximize={narrow ? undefined : { on: maximized === name, toggle: () => setMaximized((now) => (now ? undefined : name)) }}
+      hidden={!narrow && !!maximized && maximized !== name}
     >
       {ids.map((id) => (
         <div key={id} role="tabpanel" aria-label={panelOf(id).label()} className="dock-panel" hidden={id !== active}>
@@ -420,7 +439,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             {area("center", ["game", "chat", "canvas", ...extras], phoneActive, setPhoneActive)}
           </div>
         ) : (
-          <ChatColumns>
+          <ChatColumns maximized={maximized}>
             {(resizer) => (
               <>
                 {area("left", ["chat"], "chat", () => {}, resizer)}
@@ -435,7 +454,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 }
 
 /** The two areas side by side; the chat's edge drags its width, which is kept. */
-function ChatColumns({ children }: { children: (resizer: ReactNode) => ReactNode }) {
+function ChatColumns({ maximized, children }: { maximized?: "left" | "center"; children: (resizer: ReactNode) => ReactNode }) {
   const [width, setWidth] = useState(() => Number(localStorage.getItem(CHAT_WIDTH_KEY)) || 380);
   const dock = useRef<HTMLDivElement>(null);
   const drag = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -468,7 +487,11 @@ function ChatColumns({ children }: { children: (resizer: ReactNode) => ReactNode
     <div
       ref={dock}
       className="dock"
-      style={{ gridTemplateColumns: `minmax(160px, ${width}px) minmax(320px, 1fr)`, gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: '"left center"' } as CSSProperties}
+      style={
+        (maximized
+          ? { gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: `"${maximized}"` }
+          : { gridTemplateColumns: `minmax(160px, ${width}px) minmax(320px, 1fr)`, gridTemplateRows: "minmax(0, 1fr)", gridTemplateAreas: '"left center"' }) as CSSProperties
+      }
     >
       {children(resizer)}
     </div>
@@ -492,6 +515,8 @@ function DockArea({
   add,
   toolbar,
   extra,
+  maximize,
+  hidden = false,
   children,
 }: {
   name: "left" | "center";
@@ -502,15 +527,17 @@ function DockArea({
   add?: ReactNode;
   toolbar?: ReactNode;
   extra?: ReactNode;
+  maximize?: { on: boolean; toggle: () => void };
+  hidden?: boolean;
   children: ReactNode;
 }) {
   return (
-    <section className={`dock-area dock-area-${name}`} style={{ gridArea: name === "left" ? "left" : undefined }}>
+    <section className={`dock-area dock-area-${name}`} style={{ gridArea: name === "left" ? "left" : undefined, display: hidden ? "none" : undefined }}>
       <div className={`dock-tabs${tabs.length === 1 ? " is-single" : ""}`}>
         <div className="dock-tab-list" role="tablist">
           {tabs.map(({ id, label, icon: Icon, badge, closable }) => (
             <div key={id} className={`dock-tab${id === active ? " is-active" : ""}`}>
-              <button type="button" role="tab" aria-selected={id === active} tabIndex={id === active ? 0 : -1} className="dock-tab-button" onClick={() => onSelect(id)}>
+              <button type="button" role="tab" aria-selected={id === active} tabIndex={id === active ? 0 : -1} className="dock-tab-button" onClick={() => onSelect(id)} onDoubleClick={maximize?.toggle}>
                 <span className="dock-tab-icon" aria-hidden="true">
                   <Icon size="md" />
                 </span>
@@ -530,6 +557,11 @@ function DockArea({
           <div className="dock-toolbar">
             <div className="dock-view-toolbar">{toolbar}</div>
           </div>
+        ) : null}
+        {maximize ? (
+          <IconButton size="sm" className="dock-maximize" label={t(maximize.on ? "panels.restore" : "panels.maximize")} onClick={maximize.toggle}>
+            {maximize.on ? <Minimize size="md" /> : <Maximize size="md" />}
+          </IconButton>
         ) : null}
       </div>
       <div className="dock-body">{children}</div>
@@ -568,12 +600,20 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
               );
             })}
         </div>
-        <a href="/" className="sidebar-app sidebar-app-new" aria-label={t("sidebar.newProject")} title={t("sidebar.newProject")} onClick={(event) => follow(event, "/")}>
-          <Plus size="md" />
-        </a>
+        <Tooltip content={t("sidebar.newProject")} placement="right-start">
+          <a href="/" className="sidebar-app sidebar-app-new" aria-label={t("sidebar.newProject")} onClick={(event) => follow(event, "/")}>
+            <CirclePlus size="md" />
+          </a>
+        </Tooltip>
       </div>
       <span className="sidebar-spacer" />
       <div className="sidebar-group">
+        <button type="button" className="sidebar-item" aria-label={t("sidebar.search")} title={t("sidebar.search")} onClick={openCommandMenu}>
+          <span className="sidebar-item-icon" aria-hidden="true">
+            <Search size="md" />
+          </span>
+          <span className="sidebar-item-label">{t("sidebar.search")}</span>
+        </button>
         <div className="sidebar-account-row">
           <AccountMenu avatarSize={28} />
         </div>
