@@ -161,13 +161,23 @@ try {
     await page.screenshot({ path: path.join(out, `four-areas-${scheme}.png`) });
   }
   await page.emulateMedia({ colorScheme: "light" });
+  // A phone has one area for them all, whatever the layout: the game first, then the chat and the canvas.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(".dock-tab-label:text-is('Chat')").waitFor();
+  const phoneTabs = (await page.locator(".dock-tab-label").allTextContents()).join(",");
+  if (phoneTabs !== "Game,Chat,Canvas") throw new Error(`A phone's tabs are ${phoneTabs}`);
+  await page.click(".dock-tab-button:has-text('Chat')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "four-areas-phone.png") });
+  await page.click(".dock-tab-button:has-text('Game')");
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.reload();
   await page.locator(".dock-area-right .dock-tab:has-text('Game')").waitFor();
   await page.click(".dock-area-right .dock-tab:has-text('Game')", { button: "right" });
   await page.click(".ui-menu [role=menuitem]:has-text('Restore default layout')");
   await page.locator(".dock-area-center .dock-tab:has-text('Game')").waitFor();
   if (await page.locator(".dock-area-right").isVisible()) throw new Error("The right area stayed after the default came back");
-  step("The Game tab drags to the right side without reloading the game; the project keeps it; the tab's menu restores the default");
+  step("The Game tab drags to the right side without reloading the game; a phone still has them all as tabs; the project keeps it; the tab's menu restores the default (dark, light, phone)");
   // The game maximized: the chat floats over it, as OhMyGame's command bar, with the same composer; a message sent
   // there shows above it; it folds to a pill and opens back into the chat panel.
   await page.click(".dock-area-center button[aria-label=Maximize]");
@@ -980,7 +990,7 @@ try {
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(new URL("/", page.url()).href);
   await page.reload();
-  await page.locator(".sidebar [data-sidebar-entry]").first().waitFor();
+  await page.locator(".sidebar [data-sidebar-entry='plugin:notes:board']").waitFor();
   if ((await sidebarIds()) !== "plugin:notes:board,home,community,projects,plugins") throw new Error(`The sidebar shows ${await sidebarIds()}`);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: path.join(out, "sidebar-order-phone.png") });
@@ -989,7 +999,7 @@ try {
   await page.click(".settings-group:has(.sidebar-order) button:has-text('Reset')");
   await page.locator(".settings-group:has(.sidebar-order) button:has-text('Reset')").waitFor({ state: "detached" });
   await page.goto(new URL("/", page.url()).href);
-  await page.locator(".sidebar [data-sidebar-entry]").first().waitFor();
+  await page.locator(".sidebar [data-sidebar-entry='plugin:notes:board']").waitFor();
   if ((await sidebarIds()) !== "home,projects,community,plugins,plugin:notes:board") throw new Error(`Reset left ${await sidebarIds()}`);
   await page.goto(back);
   step("Sidebar: an entry hides from its menu; Settings shows it again and orders them by dragging or Alt+arrows; kept after a reload, and Reset puts them back (dark, light, phone)");

@@ -222,6 +222,26 @@ a:is(.sidebar-item, .sidebar-brand, .sidebar-app, .project-card-open, .ui-icon-b
   .dock-toolbar {
     flex: none;
   }
+
+  /* A tap leaves a tab "hovered", and the close button then faded its name out ("Ch…"): on a phone only the front
+     tab has one, beside its whole name. */
+  .dock-tab .dock-tab-button,
+  .dock-tab:is(:hover, :has(:focus-visible)):has(.dock-tab-close) .dock-tab-button {
+    mask-image: none;
+  }
+
+  .dock-tab:not(.is-active) .dock-tab-close,
+  .dock-tab:not(.is-active):is(:hover, :has(:focus-visible)) .dock-tab-close {
+    display: none;
+  }
+
+  .dock-tab.is-active .dock-tab-close {
+    display: grid;
+  }
+
+  .dock-tab.is-active .dock-tab-button {
+    padding-right: 28px;
+  }
 }
 
 /* OhMyGame's prompt editor is a rich editor; Next's is a textarea, which brings its own frame and handle. */
