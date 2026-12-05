@@ -1332,3 +1332,8 @@ button.project-name > svg {
   opacity: 0.5;
   cursor: default;
 }
+
+/* Community: a card's title is a link to the game's page (OhMyGame's is a button), so it drops a link's underline. */
+.community-card-open {
+  text-decoration: none;
+}

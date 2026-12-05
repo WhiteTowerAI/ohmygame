@@ -38,6 +38,7 @@ const zhCN: typeof en = {
     showRail: "显示项目栏",
     hideRail: "隐藏项目栏",
     signIn: "登录",
+    community: "社区",
     plugins: "插件",
   },
   account: {
@@ -427,6 +428,15 @@ const zhCN: typeof en = {
     play: "播放",
     pause: "暂停",
     clip: "动画",
+  },
+  community: {
+    loading: "正在加载游戏",
+    failed: "社区没加载出来",
+    retry: "重试",
+    empty: "还没有游戏",
+    emptyHint: "大家发布的游戏会出现在这里。",
+    views: "{{count}} 次浏览",
+    likes: "{{count}} 个赞",
   },
   canvas: {
     none: {

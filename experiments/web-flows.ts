@@ -755,6 +755,36 @@ try {
   if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
   step("Settings: the account and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
 
+  // Community: the listed games from the cloud, each opening its page in a new tab.
+  const coverOf = async (name: string, colour: number[]) => {
+    const file = path.join(work, `${name}.png`);
+    await writePicture(file, { width: 160, height: 90, data: new Uint8Array(160 * 90 * 4).map((_, index) => [...colour, 255][index % 4]!) });
+    return readFileSync(file);
+  };
+  cloud.others.push(
+    { id: "game-41", title: "Slime Hop", author: "Sam Rivera", views: 12_400, likes: 312, cover: await coverOf("slime", [96, 186, 120]) },
+    { id: "game-42", title: "Meteor Run", author: "Ada", views: 980, likes: 41, cover: await coverOf("meteor", [64, 72, 160]) },
+    { id: "game-43", title: "Tiny Dungeon", author: "Kim", views: 15, likes: 0 },
+  );
+  await page.click(".sidebar a:has-text('Community')");
+  await page.waitForURL(/\/community$/);
+  const slimeCard = page.locator(".community-card:has-text('Slime Hop')");
+  await slimeCard.locator("text=12.4K").waitFor();
+  if ((await slimeCard.locator("a.community-card-open").getAttribute("href")) !== "https://ohmygame.example/g/game-41" || (await slimeCard.locator("a.community-card-open").getAttribute("target")) !== "_blank") throw new Error("A card doesn't open the game's page in a new tab");
+  await page.waitForFunction("[...document.querySelectorAll('.community-card img.community-card-cover')].filter((image) => image.complete && image.naturalWidth > 0).length === 2");
+  await page.locator(".community-card:has-text('Tiny Dungeon') .community-card-cover.is-empty").waitFor();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `community-${scheme}.png`) });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "community-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(new URL("/settings", page.url()).href);
+  step("Community: the community's games with covers, makers, views and likes; a card opens the game's page (dark, light, phone)");
+
   // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
   const codexRow = page.locator("section[aria-label='Agents'] .settings-row:has-text('Codex')");
   await codexRow.locator("text=codex-cli 0.130.0").waitFor();

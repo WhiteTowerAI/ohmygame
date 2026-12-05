@@ -37,6 +37,19 @@ export interface MyGame {
   updatedAt: string;
 }
 
+/** A game listed in OhMyGame's community, as `GET /v1/community/games` gives it (the cloud's PublishCommunityGame). */
+export interface CommunityGame {
+  id: string;
+  title: string;
+  description?: string;
+  playUrl: string;
+  pageUrl?: string;
+  coverUrl?: string;
+  publishedAt: string;
+  author: { id: string; displayName: string; avatarUrl?: string };
+  stats?: { viewCount: number; likeCount: number };
+}
+
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 
 export class Cloud {
@@ -48,6 +61,18 @@ export class Cloud {
     this.#config = config;
     this.#account = account;
     this.#fetch = fetcher;
+  }
+
+  /** The cloud's address; throws when there is none. */
+  url(): string {
+    const url = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
+    if (!url) throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", { next: "omg config set cloud.url <url>", retryable: false });
+    return url;
+  }
+
+  /** The community's games, newest listed first, with their views and likes; anyone may look, signed in or not. */
+  community(limit: number, signal?: AbortSignal): Promise<CommunityGame[]> {
+    return this.#request(`/v1/community/games?metrics=true&limit=${limit}`, { signal, anonymous: true });
   }
 
   /** Throws unless both the cloud and a sign-in are there, before anything is built. */
@@ -103,10 +128,11 @@ export class Cloud {
     await this.#request(`/v1/games/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   }
 
-  async #request<T>(pathname: string, options: { method?: string; json?: unknown; body?: FormData; idempotencyKey?: string; signal?: AbortSignal | undefined; timeoutMs?: number } = {}): Promise<T> {
-    const { url } = this.ready();
-    const token = await this.#account.accessToken(options.signal);
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  /** `anonymous`: the cloud answers without a sign-in, so one is sent only when there is one. */
+  async #request<T>(pathname: string, options: { method?: string; json?: unknown; body?: FormData; idempotencyKey?: string; signal?: AbortSignal | undefined; timeoutMs?: number; anonymous?: boolean } = {}): Promise<T> {
+    const url = options.anonymous ? this.url() : this.ready().url;
+    const headers: Record<string, string> = {};
+    if (!options.anonymous || this.#account.user()) headers.authorization = `Bearer ${await this.#account.accessToken(options.signal)}`;
     if (options.json !== undefined) headers["content-type"] = "application/json";
     if (options.idempotencyKey) headers["idempotency-key"] = options.idempotencyKey;
     const timeout = AbortSignal.timeout(options.timeoutMs ?? 60_000);

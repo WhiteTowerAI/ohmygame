@@ -317,6 +317,37 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
           return { text, data: { shares } };
         },
       }),
+      defineEntry({
+        name: "community",
+        command: ["community"],
+        summary: "List the games people have published to OhMyGame's community",
+        description: "The newest listed games in OhMyGame's community, with who made them, their views and likes, and the link to play each. Anyone can look; no sign-in needed.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({ limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "How many games, at most 50 (24 when left out)" })) }),
+        async run(input, context) {
+          let listed: Awaited<ReturnType<Cloud["community"]>>;
+          try {
+            listed = await cloud.community(input.limit ?? 24, context.signal);
+          } catch (cause) {
+            throw cloudFailure(cause);
+          }
+          const games = (Array.isArray(listed) ? listed : []).map((game) => ({
+            id: game.id,
+            title: game.title,
+            author: game.author?.displayName ?? "",
+            url: game.pageUrl ?? game.playUrl,
+            ...(game.coverUrl ? { coverUrl: game.coverUrl } : {}),
+            ...(game.author?.avatarUrl ? { avatarUrl: game.author.avatarUrl } : {}),
+            ...(game.stats ? { views: game.stats.viewCount, likes: game.stats.likeCount } : {}),
+            publishedAt: game.publishedAt,
+          }));
+          const text = games.length
+            ? games.map((game) => `${game.title}  by ${game.author}${game.views === undefined ? "" : `  ${game.views} views, ${game.likes} likes`}  ${game.url}`).join("\n")
+            : "No games in the community yet. `omg publish` lists yours there.";
+          return { text, data: { games } };
+        },
+      }),
     );
     return { stop: async () => {} };
   };

@@ -89,7 +89,7 @@ describe("before the engine runs", () => {
     }
   }, 60_000);
 
-  test("omg shares lists the account's shared games; omg unshare --game takes one down from anywhere", async () => {
+  test("omg shares lists the account's shared games; omg unshare --game takes one down from anywhere; omg community lists the community", async () => {
     const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-shares-")));
     const cloud = await fakeCloud();
     try {
@@ -101,6 +101,9 @@ describe("before the engine runs", () => {
       expect(await runAsync({ home: other, env }, ["unshare", "--game", "game-7"])).toMatchObject({ code: 7, stdout: expect.stringContaining('Deletes "Moon Hop" from OhMyGame') });
       expect(await runAsync({ home: other, env }, ["unshare", "--game", "game-7", "--yes"])).toMatchObject({ code: 0, stdout: 'Deleted "Moon Hop". https://ohmygame.example/g/game-7 no longer works.' });
       expect(cloud.games.size).toBe(0);
+      // The community, which anyone can look at.
+      cloud.others.push({ id: "game-42", title: "Slime Hop", author: "Sam", views: 12, likes: 3 });
+      expect(await runAsync({ home: other, env }, ["community", "--limit", "5"])).toMatchObject({ code: 0, stdout: "Slime Hop  by Sam  12 views, 3 likes  https://ohmygame.example/g/game-42" });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();

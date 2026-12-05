@@ -34,6 +34,7 @@ const SOURCES = [
   "model-selector.css",
   "plugins.css",
   "settings.css",
+  "community.css",
   "styles/shell.css",
   "styles/settings.css",
   "styles/pages.css",

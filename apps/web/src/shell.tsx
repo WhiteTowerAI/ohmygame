@@ -20,6 +20,8 @@ import {
   PanelToggle,
   Plug,
   PlugBold,
+  UsersGroupRounded,
+  UsersGroupRoundedBold,
   Planet,
   Rocket,
 } from "./icons.ts";
@@ -84,7 +86,7 @@ export function follow(event: React.MouseEvent, to: string): void {
   navigate(to);
 }
 
-export function PageFrame({ active, children }: { active: "projects" | "plugins" | "settings"; children: ReactNode }) {
+export function PageFrame({ active, children }: { active: "projects" | "community" | "plugins" | "settings"; children: ReactNode }) {
   const { collapsed, narrow } = useSidebarLayout();
   const list = useProjects();
   return (
@@ -114,6 +116,7 @@ export function PageFrame({ active, children }: { active: "projects" | "plugins"
             active={active === "projects"}
             href="/"
           />
+          <SidebarItem icon={active === "community" ? <UsersGroupRoundedBold size="md" /> : <UsersGroupRounded size="md" />} label={t("sidebar.community")} active={active === "community"} href="/community" />
           <SidebarItem icon={active === "plugins" ? <PlugBold size="md" /> : <Plug size="md" />} label={t("sidebar.plugins")} active={active === "plugins"} href="/plugins" />
         </div>
         {list?.length ? (

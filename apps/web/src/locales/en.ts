@@ -37,6 +37,7 @@ export default {
     showRail: "Show projects",
     hideRail: "Hide projects",
     signIn: "Sign in",
+    community: "Community",
     plugins: "Plugins",
   },
   account: {
@@ -426,6 +427,15 @@ export default {
     play: "Play",
     pause: "Pause",
     clip: "Animation",
+  },
+  community: {
+    loading: "Loading games",
+    failed: "Couldn't load the community",
+    retry: "Try again",
+    empty: "No games yet",
+    emptyHint: "Games people publish show up here.",
+    views: "{{count}} views",
+    likes: "{{count}} likes",
   },
   canvas: {
     none: {

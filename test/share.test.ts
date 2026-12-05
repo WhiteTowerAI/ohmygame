@@ -290,6 +290,25 @@ describe("omg share", () => {
     expect((await client().run("share", {}, { yes: true })).text).toContain("Unlisted: only people with the link can find it.");
   });
 
+  test("omg community lists the community's games with their makers, views and likes, signed in or not", async () => {
+    write("index.html", "<title>Moon Hop</title>");
+    write("ohmygame.json", "{}");
+    expect((await client().run("community", {})).text).toBe("No games in the community yet. `omg publish` lists yours there.");
+    await client().run("publish", {}, { yes: true });
+    cloud.others.push({ id: "game-42", title: "Slime Hop", author: "Sam", views: 1200, likes: 31, cover: Buffer.from("png") });
+    const listed = await client().run("community", {});
+    expect(listed.text).toBe("Moon Hop  by Pat Example  0 views, 0 likes  https://ohmygame.example/g/game-1\nSlime Hop  by Sam  1200 views, 31 likes  https://ohmygame.example/g/game-42");
+    expect((listed.data as { games: unknown[] }).games[1]).toEqual({ id: "game-42", title: "Slime Hop", author: "Sam", url: "https://ohmygame.example/g/game-42", coverUrl: `${cloud.url}/covers/game-42.png`, views: 1200, likes: 31, publishedAt: expect.any(String) });
+    expect(cloud.seen.at(-1)).toEqual({ method: "GET", path: "/v1/community/games", signedIn: true });
+    expect(((await client().run("community", { limit: 1 })).data as { games: unknown[] }).games).toHaveLength(1);
+    // Signed out, it still lists them, asking without a sign-in.
+    rmSync(path.join(home, "account.json"));
+    await engine!.close();
+    engine = await startEngine({ home, modules: [projectModule(), shareModule()] });
+    expect((await client().run("community", {})).text).toContain("Slime Hop  by Sam");
+    expect(cloud.seen.at(-1)).toEqual({ method: "GET", path: "/v1/community/games" });
+  });
+
   test("signed out, a refused sign-in or no cloud set up each say what to do", async () => {
     write("index.html", "x");
     write("ohmygame.json", "{}");

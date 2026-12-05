@@ -82,8 +82,10 @@ export interface FakeGame {
 
 export interface FakeCloud {
   url: string;
-  seen: { method: string; path: string; idempotencyKey?: string }[];
+  seen: { method: string; path: string; idempotencyKey?: string; signedIn?: boolean }[];
   games: Map<string, FakeGame>;
+  /** Other people's listed games, after FAKE_USER's listed ones in the community; `cover` is served at coverUrl. */
+  others: { id: string; title: string; author: string; views: number; likes: number; cover?: Buffer }[];
   close(): Promise<void>;
 }
 
@@ -96,8 +98,34 @@ export async function fakeCloud(): Promise<FakeCloud> {
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
-    fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}) });
+    fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
     const json = reply(response);
+    // The community: anyone may look. FAKE_USER's listed games, newest first, then the others.
+    if (request.method === "GET" && url.pathname === "/v1/community/games") {
+      const mine = [...fake.games.values()]
+        .filter((game) => game.listed && game.deployments.length)
+        .map((game) => ({ id: game.id, title: game.title, description: "", deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
+      const others = fake.others.map((game, index) => ({
+        id: game.id,
+        title: game.title,
+        description: "",
+        deploymentId: "deployment-1",
+        playUrl: `${fake.url}/play/${game.id}/`,
+        pageUrl: `https://ohmygame.example/g/${game.id}`,
+        ...(game.cover ? { coverUrl: `${fake.url}/covers/${game.id}.png` } : {}),
+        publishedAt: new Date(Date.UTC(2026, 11, 1) - index * 86_400_000).toISOString(),
+        author: { id: `author-${index}`, displayName: game.author },
+        ...(url.searchParams.get("metrics") === "true" ? { stats: { viewCount: game.views, likeCount: game.likes } } : {}),
+      }));
+      return json(200, [...mine, ...others].slice(0, Number(url.searchParams.get("limit") ?? 50)));
+    }
+    const cover = /^\/covers\/([\w-]+)\.png$/.exec(url.pathname);
+    if (request.method === "GET" && cover) {
+      const bytes = fake.others.find((game) => game.id === cover[1])?.cover;
+      if (!bytes) return json(404, { error: { code: "not_found", message: "No cover" } });
+      response.writeHead(200, { "content-type": "image/png", "content-length": bytes.length });
+      return void response.end(bytes);
+    }
     if (!/^Bearer access-\d+$/.test(request.headers.authorization ?? "")) return json(401, { error: { code: "unauthorized", message: "Sign in again" } });
     const shown = (game: FakeGame) => ({
       id: game.id,
@@ -149,7 +177,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     json(404, { error: { code: "not_found", message: "No route" } });
   });
-  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), close: closing(server) };
+  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], close: closing(server) };
   return fake;
 }
 
