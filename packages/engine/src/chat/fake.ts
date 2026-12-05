@@ -14,7 +14,7 @@
 //   exhausted  stops at a usage limit that resets in an hour, as Claude Code and Codex report one
 //   recall  says the messages its session has (their first lines), and whether it was told what was said before
 //   your instructions  says the instructions it was started with
-// Anything else: it replies "You said: <message>", and how many pictures came with it. A resumed session says so
+// Anything else: it replies "You said: <message>", how many pictures came with it and where the other files are. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large, which thinks at low, medium or high; its `/` commands: /wave and /compact
 // (said back like any message). Asked for a project's name, it gives
 // what follows "call it" in the request, or none. Its sessions go back "through" a turn, as Claude Code's do.
@@ -62,7 +62,7 @@ export const fakeDriver: AgentDriver = {
     sink.session(session);
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    async function run(text: string, images: string[], plan = false): Promise<void> {
+    async function run(text: string, images: string[], plan = false, files: string[] = []): Promise<void> {
       const id = `t${++turn}`;
       stopped = false;
       const mark = `${session}#${history.length + 1}`;
@@ -143,6 +143,7 @@ export const fakeDriver: AgentDriver = {
       sink.text(id, "You said: ");
       sink.text(id, text);
       if (images.length) sink.text(id, ` (with ${images.length === 1 ? "a picture" : `${images.length} pictures`})`);
+      if (files.length) sink.text(id, ` (files: ${files.map((file) => path.relative(options.cwd, file)).join(", ")})`);
       sink.ended(text.includes("count") ? { usage: { input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340 } } : {});
     }
 
@@ -150,7 +151,7 @@ export const fakeDriver: AgentDriver = {
       send: (message) => {
         model = message.model ?? model;
         effort = message.effort;
-        void run(message.text, message.images, message.plan);
+        void run(message.text, message.images, message.plan, message.files);
       },
       stop: () => {
         stopped = true;

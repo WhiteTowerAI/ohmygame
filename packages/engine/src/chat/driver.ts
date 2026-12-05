@@ -50,6 +50,8 @@ export interface UserMessage {
   text: string;
   /** Pictures sent with it, absolute paths inside the project. */
   images: string[];
+  /** Other files sent with it, absolute paths inside the project: the agent is told where they are, to read as it needs. */
+  files?: string[];
   /** The model for this turn and later ones, by the agent's id; the one it has when absent. */
   model?: string;
   /** A turn in plan mode (a driver that `plans`): the agent reads and plans, changes nothing, and proposes a plan. */
@@ -224,9 +226,13 @@ export const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg"
 export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file).toLowerCase()] ?? "image/png";
 
 /** Said after the person's text, so the agent knows where the pictures are kept and can use them as files. */
-export function attachedNote(images: string[], cwd: string): string {
-  if (!images.length) return "";
-  return `\n\n(${images.length === 1 ? "A picture is" : `${images.length} pictures are`} attached, saved in the project at ${images.map((file) => path.relative(cwd, file)).join(", ")}.)`;
+export function attachedNote(message: Pick<UserMessage, "images" | "files">, cwd: string): string {
+  const where = (files: string[]) => files.map((file) => path.relative(cwd, file)).join(", ");
+  const files = message.files ?? [];
+  return (
+    (message.images.length ? `\n\n(${message.images.length === 1 ? "A picture is" : `${message.images.length} pictures are`} attached, saved in the project at ${where(message.images)}.)` : "") +
+    (files.length ? `\n\n(${files.length === 1 ? "A file is" : `${files.length} files are`} attached, saved in the project at ${where(files)}. Read them as you need.)` : "")
+  );
 }
 
 /**

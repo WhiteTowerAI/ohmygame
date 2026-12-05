@@ -51,9 +51,10 @@ export async function serveFile(
     return fail(400, "Bad path");
   }
   let file = path.join(root, pathname);
-  // Chats can hold anything a person pasted; frontends read them through the chat entries.
+  // Chats can hold anything a person pasted; frontends read them through the chat entries. Only their pictures are
+  // served: a page sent as a file would run as the engine's own.
   const parts = path.relative(root, file).split(path.sep);
-  const picture = options.chatPictures && parts.length === 5 && parts[3] === "files";
+  const picture = options.chatPictures && parts.length === 5 && parts[3] === "files" && /\.(png|jpe?g|webp|gif)$/i.test(file);
   if (parts.slice(0, 2).join("/") === ".ohmygame/chats" && !picture) return fail(404, "Not found");
   // Only files inside the project, even through symlinks.
   const inside = (candidate: string) => candidate === root || candidate.startsWith(`${root}${path.sep}`);

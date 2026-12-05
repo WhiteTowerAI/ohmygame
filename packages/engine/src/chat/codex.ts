@@ -356,7 +356,7 @@ class CodexSession {
         // `/<skill> …` runs one of its Skills, as `$<skill> …` with the Skill attached does in Codex's own app.
         const command = /^\/(\S+)/.exec(message.text);
         const skill = command ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
-        const text = (skill ? `$${message.text.slice(1)}` : message.text) + attachedNote(message.images, this.#cwd);
+        const text = (skill ? `$${message.text.slice(1)}` : message.text) + attachedNote(message, this.#cwd);
         const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
         this.#base = this.#total;
         // A model given for a turn stays the thread's from then on.

@@ -1031,6 +1031,13 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-large", "--effort", "high"])).toMatchObject({ code: 0, stdout: "Fake agent: Effort: high" });
     expect(run({ home, cwd: game }, ["chat", "send", "what effort now"]).stdout).toBe("Fake agent: Effort: high");
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-small"]).stdout).toBe("Fake agent: Effort: its own");
+    // Any file goes with a message, into the chat's folder; a small picture among them is sent as one.
+    writeFileSync(path.join(home, "brief.md"), "# Brief");
+    writeFileSync(path.join(home, "dot.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+    const attached = run({ home, cwd: game }, ["chat", "send", "read the brief", "--files", path.join(home, "brief.md"), "--files", path.join(home, "dot.png")]);
+    expect(attached).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Fake agent: You said: read the brief \(with a picture\) \(files: \.ohmygame\/chats\/[a-z0-9]+\/files\/brief\.md\)$/) });
+    expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: read the brief \[a picture: \S+\.png\] \[a file: \S+\/brief\.md\]\n/);
+    expect(run({ home, cwd: game }, ["chat", "send", "read it", "--files", home])).toMatchObject({ code: 2, stderr: expect.stringContaining("is a folder; send the files in it, or a ZIP of it.") });
     const wrote = run({ home, cwd: game }, ["chat", "send", "write notes.txt hi"]);
     expect(wrote.stdout).toMatch(/~ \[(\d+)\] 1 file changed: \+notes\.txt$/);
     const item = /~ \[(\d+)\]/.exec(wrote.stdout)![1]!;

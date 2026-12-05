@@ -6596,6 +6596,41 @@ button {
   object-fit: cover;
 }
 
+.user-message-attachments {
+  display: flex;
+  max-width: min(86%, 520px);
+  align-self: flex-end;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.user-message-attachment {
+  display: grid;
+  max-width: 100%;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--control-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.user-message-attachment > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-message-attachment small {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
 .user-message-contexts {
   display: flex;
   max-width: min(86%, 520px);
@@ -8209,6 +8244,53 @@ summary.work-summary:hover {
   min-width: 0;
   flex-wrap: wrap;
   gap: 7px;
+}
+
+.composer-attachments {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composer-attachment {
+  display: flex;
+  max-width: 260px;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px 4px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--control-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.composer-attachment > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment button {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.composer-attachment button:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 
 .composer-image {

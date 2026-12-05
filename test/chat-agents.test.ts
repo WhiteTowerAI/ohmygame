@@ -261,6 +261,20 @@ describe.each(AGENTS)("$title", (agent) => {
     const record = (await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: `.ohmygame/chats/${sent.chat.id}.jsonl` })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status;
     expect(record).toBe(404);
 
+    // Other files: copied in by their own names (a second of one numbered); the agent is told where they are.
+    const doc = path.join(temp, "design.html");
+    writeFileSync(doc, "<script>alert(1)</script>");
+    const zip = path.join(temp, "levels.zip");
+    writeFileSync(zip, "PK");
+    const attached = (await client.run("chat_send", { text: "read these", files: [doc, zip, doc] })).data as Turn;
+    const asking = attached.items.find((item) => item.kind === "user");
+    const files = asking?.kind === "user" ? (asking.files ?? []) : [];
+    expect(files).toEqual(["design.html", "levels.zip", "design-2.html"].map((name) => `.ohmygame/chats/${attached.chat.id}/files/${name}`));
+    expect(texts(attached.items).at(-1)).toContain(`3 files are attached, saved in the project at ${files.join(", ")}. Read them as you need.`);
+    // Kept, but not served: a page sent as a file would run as the engine's own.
+    expect(readFileSync(path.join(project, files[0]!), "utf8")).toBe("<script>alert(1)</script>");
+    expect((await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: files[0]! })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status).toBe(404);
+
     const refused = await client.run("chat_send", { text: "x", images: [path.join(temp, "notes.txt")] }).catch((cause: EngineCallError) => cause.body);
     expect(refused).toMatchObject({ code: "invalid_input", message: expect.stringContaining("isn't a PNG, JPEG, WebP or GIF picture") });
   });

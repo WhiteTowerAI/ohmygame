@@ -6,11 +6,11 @@ import { EngineCallError, type EngineClient } from "@omg/client";
 import type { ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { type ClipboardEvent, type ReactNode, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { fileUrl, isLocal, onEvents, projectClient, useNow } from "../engine.ts";
+import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, FileText, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -20,6 +20,7 @@ import { boardName } from "./canvas-boards.tsx";
 import { place } from "./panels.tsx";
 import { ChatHistory } from "./chat-history.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
+import { size } from "./file-history.tsx";
 
 interface Agent {
   name: string;
@@ -223,7 +224,8 @@ export function useChat(client: EngineClient, root: string) {
     setCurrent(started.id);
     return started.id;
   };
-  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false) => {
+  /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
+  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = []) => {
     setFailed(undefined);
     try {
       const id = await ensureChat();
@@ -231,7 +233,7 @@ export function useChat(client: EngineClient, root: string) {
       const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
       const level = mine?.effort;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
       if (change || level) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }) } : candidate)));
       setPicked(undefined);
     } catch (cause) {
@@ -474,6 +476,16 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
         <div className="user-message-images">
           {item.images.map((file, number) => (
             <img key={file} src={fileUrl(state.root, file)} alt={t("chat.picture", { number: number + 1 })} />
+          ))}
+        </div>
+      ) : null}
+      {item.files?.length ? (
+        <div className="user-message-attachments" aria-label={t("chat.files")}>
+          {item.files.map((file) => (
+            <div key={file} className="user-message-attachment" title={file}>
+              <FileText size="sm" />
+              <span>{file.slice(file.lastIndexOf("/") + 1)}</span>
+            </div>
           ))}
         </div>
       ) : null}
@@ -1276,6 +1288,10 @@ const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const MAX_PICTURES = 4;
 const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
 const PICTURE_FILE = /\.(png|jpe?g|webp|gif)$/i;
+/** Other files, as OhMyGame's attachments: each up to 500 MB, a thousand and 1 GB at a time. */
+const MAX_FILES = 1000;
+const MAX_FILE_BYTES = 500 * 1024 ** 2;
+const MAX_FILES_BYTES = 1024 ** 3;
 const PICTURE_TYPE: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
 
 /** A picture picked from a project, as a file to send like one from this computer. */
@@ -1291,6 +1307,12 @@ interface Picture {
   id: string;
   file: File;
   url: string;
+}
+
+/** A file to send that isn't shown as a picture: uploaded when the message goes. */
+interface Attached {
+  id: string;
+  file: File;
 }
 
 const dataUrl = (file: File) =>
@@ -1319,6 +1341,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
   const carried = focus && focusKey !== dismissed ? focus : undefined;
   const [text, setText] = useState("");
   const [pictures, setPictures] = useState<Picture[]>([]);
+  const [attached, setAttached] = useState<Attached[]>([]);
   const [notice, setNotice] = useState<string>();
   const [dropping, setDropping] = useState(false);
   const [sending, setSending] = useState(false);
@@ -1341,13 +1364,17 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
   shown.current = pictures;
   useEffect(() => () => shown.current.forEach((picture) => URL.revokeObjectURL(picture.url)), []);
 
+  // Any file, as OhMyGame's: the agent sees a small picture, while there is room for one; it gets the rest's paths.
   const add = (files: File[]) => {
-    const fitting = files.filter((file) => PICTURE_TYPES.includes(file.type));
-    if (fitting.length < files.length) return setNotice(t("chat.picturesOnly"));
-    if (fitting.some((file) => file.size > MAX_PICTURE_BYTES)) return setNotice(t("chat.pictureTooLarge"));
-    if (pictures.length + fitting.length > MAX_PICTURES) return setNotice(t("chat.tooManyPictures", { count: MAX_PICTURES }));
+    const shownPictures: File[] = [];
+    const others: File[] = [];
+    for (const file of files) (PICTURE_TYPES.includes(file.type) && file.size <= MAX_PICTURE_BYTES && pictures.length + shownPictures.length < MAX_PICTURES ? shownPictures : others).push(file);
+    if (others.some((file) => file.size > MAX_FILE_BYTES)) return setNotice(t("chat.fileTooLarge"));
+    if (attached.length + others.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
+    if ([...attached.map((each) => each.file), ...others].reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
     setNotice(undefined);
-    setPictures((list) => [...list, ...fitting.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
+    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
+    setAttached((list) => [...list, ...others.map((file) => ({ id: crypto.randomUUID(), file }))]);
   };
   const remove = (id: string) =>
     setPictures((list) => {
@@ -1366,7 +1393,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
     const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
     if (later) {
       if (!later[1]) return setNotice(t("chat.laterInvalid"));
-      if (pictures.length || carried || picks?.list.length || savingSkill) return setNotice(t("chat.laterTextOnly"));
+      if (pictures.length || attached.length || carried || picks?.list.length || savingSkill) return setNotice(t("chat.laterTextOnly"));
       setSending(true);
       try {
         await state.schedule(later[1], later[2]?.trim() || undefined);
@@ -1381,15 +1408,19 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
     setSending(true);
     try {
       const elements = picks?.list ?? [];
-      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, savingSkill, state.planning);
+      // Files go up first (PUT /v1/uploads); the message takes them from there.
+      const files = await Promise.all(attached.map(async (each) => ({ path: await upload(each.file, each.file.name), name: each.file.name })));
+      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, savingSkill, state.planning, files);
       picks?.sent(elements);
       setSavingSkill(false);
       setText("");
       pictures.forEach((picture) => URL.revokeObjectURL(picture.url));
       setPictures([]);
+      setAttached([]);
       setNotice(undefined);
-    } catch {
-      // Said in the timeline; the text and pictures stay to try again.
+    } catch (cause) {
+      // A message that went wrong is said in the timeline; an upload that did, here. The text and files stay to try again.
+      if (!(cause instanceof EngineCallError)) setNotice(cause instanceof Error ? cause.message : String(cause));
     }
     setSending(false);
   };
@@ -1472,7 +1503,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
         onRemove={(id) => void state.unqueue(id)}
       />
       <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
-        {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropPictures")}</div> : null}
+        {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropFiles")}</div> : null}
         {carried || picks?.list.length || savingSkill ? (
           <div className="composer-contexts" aria-label={t("chat.contexts")}>
             {savingSkill ? (
@@ -1516,6 +1547,19 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
             ))}
           </div>
         ) : null}
+        {attached.length ? (
+          <div className="composer-attachments" aria-label={t("chat.files")}>
+            {attached.map((each) => (
+              <div key={each.id} className="composer-attachment" title={`${each.file.name} · ${size(each.file.size)}`}>
+                <FileText size="sm" />
+                <span>{each.file.name}</span>
+                <button type="button" onClick={() => setAttached((list) => list.filter((other) => other.id !== each.id))} title={t("chat.removeFile", { name: each.file.name })} aria-label={t("chat.removeFile", { name: each.file.name })}>
+                  <X size="xs" />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
         {slash.open ? <CommandMenu {...slash} onPick={pick} /> : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
@@ -1544,11 +1588,11 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
               placement="top-start"
               items={[
                 { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: pictures.length >= MAX_PICTURES, onSelect: () => setPicking(true) },
-                { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, disabled: pictures.length >= MAX_PICTURES, onSelect: () => picker.current?.click() },
+                { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, onSelect: () => picker.current?.click() },
                 ...(state.plans ? (["separator", { label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: state.planning, onSelect: () => state.setPlanning(!state.planning) }] as const) : []),
               ]}
               trigger={(props) => (
-                <button {...props} className="icon-button composer-attach-button" type="button" aria-label={t("chat.addPictures")} title={t("chat.addPictures")}>
+                <button {...props} className="icon-button composer-attach-button" type="button" aria-label={t("chat.addFiles")} title={t("chat.addFiles")}>
                   <Plus size="md" />
                 </button>
               )}
@@ -1582,7 +1626,6 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
               ref={picker}
               className="visually-hidden"
               type="file"
-              accept={PICTURE_TYPES.join(",")}
               multiple
               tabIndex={-1}
               aria-hidden="true"
@@ -1764,8 +1807,8 @@ function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: C
           <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />
           <span className="message-queue-text">{item.text}</span>
           <div className="message-queue-actions">
-            {/* Pictures can't go back into the box, so one with pictures is removed and sent again instead. */}
-            <button type="button" disabled={Boolean(item.images?.length)} onClick={() => onEdit(item)} title={item.images?.length ? t("chat.queueEditPictures") : undefined} aria-label={t("chat.queueEdit")}>
+            {/* Files can't go back into the box, so one with files is removed and sent again instead. */}
+            <button type="button" disabled={Boolean(item.images?.length || item.files?.length)} onClick={() => onEdit(item)} title={item.images?.length || item.files?.length ? t("chat.queueEditPictures") : undefined} aria-label={t("chat.queueEdit")}>
               <Pencil size="xs" />
             </button>
             <button type="button" onClick={() => onSendNow(item.id)} title={t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle")}>

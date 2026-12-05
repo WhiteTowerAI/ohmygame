@@ -445,6 +445,34 @@ try {
   }
   step("Chat: the model menu sets how hard a model with levels thinks; it shows by the model's name and stays until Default (dark, light, phone)");
 
+  {
+    // Any file goes with a message: a chip in the box, uploaded when it goes, then a chip in the message; the agent
+    // is told where it is in the chat's folder.
+    const brief = path.join(work, "level brief.md");
+    writeFileSync(brief, "# Levels\n\nThree of them.");
+    const sounds = path.join(work, "sounds.zip");
+    writeFileSync(sounds, "PK\u0005\u0006".padEnd(22, "\0"));
+    await page.setInputFiles(".composer input[type=file]", [brief, sounds]);
+    await page.locator(".composer-attachment:has-text('level brief.md')").waitFor();
+    await page.locator(".composer-attachment:has-text('sounds.zip')").waitFor();
+    await page.fill(field, "use these");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `chat-files-${scheme}.png`) });
+    }
+    await page.press(field, "Enter");
+    await page.waitForSelector("text=/You said: use these .*files: \\.ohmygame\\/chats\\/[a-z0-9]+\\/files\\/level brief\\.md, \\.ohmygame\\/chats\\/[a-z0-9]+\\/files\\/sounds\\.zip/");
+    await page.locator(".user-message-attachment:has-text('level brief.md')").waitFor();
+    if (await page.locator(".composer-attachment").count()) throw new Error("The sent files stayed in the composer");
+    const wide = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-files-phone.png") });
+    await page.setViewportSize(wide);
+  }
+  step("Chat: any file goes with a message from +, shown as a chip in the box and then in the message; the agent gets its path (dark, light, phone)");
+
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
   await page.waitForSelector("button[aria-label=Stop]", { timeout: 5000 });
@@ -462,7 +490,7 @@ try {
   await page.emulateMedia({ colorScheme: "light" });
   const wide = page.viewportSize()!;
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.click("text=Chat >> visible=true");
+  await page.click('text="Chat" >> visible=true');
   await page.waitForSelector(".message-queue-row:has-text('queued one') >> visible=true");
   await page.screenshot({ path: path.join(out, "chat-queue-phone.png") });
   await page.setViewportSize(wide);

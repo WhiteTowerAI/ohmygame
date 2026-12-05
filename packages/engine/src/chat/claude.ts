@@ -390,7 +390,7 @@ class ClaudeSession {
       this.#effort = message.effort;
       this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: { effortLevel: message.effort ?? null } } });
     }
-    const text = message.text + attachedNote(message.images, this.#cwd);
+    const text = message.text + attachedNote(message, this.#cwd);
     const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
     this.#write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
   }

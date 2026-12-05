@@ -176,6 +176,8 @@ export interface ChatQueued {
   text: string;
   /** Pictures going with it, relative to the project. */
   images?: string[];
+  /** Other files going with it, relative to the project. */
+  files?: string[];
   at: string;
 }
 
@@ -242,12 +244,13 @@ export interface ChatStep {
 export type ChatItem = { id: string; at: string } & (
   /**
    * `images`: pictures sent with it, project-relative, in the chat's own folder (`GET /v1/files` serves them).
+   * `files`: other files sent with it (documents, ZIPs, sounds…), the same way but not served; the agent got their paths.
    * `canvas`: the canvas board the person had open, and how many of its nodes were selected; the agent was told which.
    * `elements`: what the person picked in the game preview, as the chat names each (`<button> "Start"`); the agent was
    * told where they are. `skill`: the person asked for what the chat worked out to be saved as a Skill. `plan`: sent
    * in plan mode: the agent plans and changes nothing (`chat_send --plan`).
    */
-  | { kind: "user"; text: string; images?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; plan?: true }
+  | { kind: "user"; text: string; images?: string[]; files?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; plan?: true }
   | { kind: "agent"; text: string }
   | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */

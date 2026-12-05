@@ -6,7 +6,8 @@ import { isOwnModel } from "../gateway.ts";
 import { OHMYGAME_PROVIDER } from "../custom-providers.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { UPLOADS } from "../server.ts";
 import path from "node:path";
 import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { type Static, Type } from "typebox";
@@ -40,6 +41,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 4;
+/** Other files with a message, as OhMyGame's attachments: each up to 500 MB, a thousand and 1 GB at a time. */
+const MAX_FILES = 1000;
+const MAX_FILE_BYTES = 500 * 1024 ** 2;
+const MAX_FILES_BYTES = 1024 ** 3;
 /** How long an agent's list of models is kept before asking it again. */
 const MODELS_TTL_MS = 10 * 60_000;
 /** Commands change as the person adds Skills, so they are asked again sooner. */
@@ -61,6 +66,8 @@ export interface ChatOptions {
 interface Outgoing {
   text: string;
   images?: string[];
+  /** Other files, absolute paths in the chat's folder. */
+  files?: string[];
   model?: string;
   /** An effort level for this turn and later ones; "default" for the agent's own. */
   effort?: string;
@@ -416,8 +423,9 @@ export class Chats {
   async #run(chat: Chat, message: Outgoing, signal: AbortSignal, finished: Promise<TurnResult>): Promise<TurnResult> {
     const { text } = message;
     const images = message.images ?? [];
+    const files = message.files ?? [];
     const agent = chat.agent!;
-    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.plan ? { plan: true as const } : {}) });
+    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.plan ? { plan: true as const } : {}) });
     this.#status(chat, "working");
     if (chat.turn) chat.turn.user = user.id;
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
@@ -436,7 +444,7 @@ export class Chats {
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     if (signal.aborted) this.stop(chat);
-    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
+    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
     let result: TurnResult;
     try {
       result = await finished;
@@ -495,7 +503,8 @@ export class Chats {
       const waiting: Waiting = {
         id: `q${++chat.queued}`,
         text: message.text,
-        ...(message.images?.length ? { images: message.images.map((file) => path.relative(chat.project, file).split(path.sep).join("/")) } : {}),
+        ...(message.images?.length ? { images: message.images.map((file) => relativeTo(chat.project, file)) } : {}),
+        ...(message.files?.length ? { files: message.files.map((file) => relativeTo(chat.project, file)) } : {}),
         at: new Date().toISOString(),
         message,
         release: (go) => {
@@ -559,10 +568,10 @@ export class Chats {
     if (turn && session?.steer && !waiting!.message.plan) {
       const { message } = waiting!;
       const images = message.images ?? [];
-      const steered = await session.steer({ text: message.text + (message.context ?? ""), images }).catch(() => false);
+      const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }).catch(() => false);
       if (steered) {
         this.#flush(chat);
-        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}) });
+        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}) });
         waiting!.release(turn.whole);
         return { queued: queuedOf(waiting!), steered: true };
       }
@@ -692,7 +701,8 @@ export class Chats {
     appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff });
     const rewound = this.#add(chat, { kind: "rewound", from: id, edited: text !== undefined && text !== item.text });
     const images = (item.images ?? []).map((file) => path.join(chat.project, file));
-    const result = await this.send(chat, { text: text ?? item.text, images, ...(item.plan ? { plan: true } : {}) }, progress, signal);
+    const files = (item.files ?? []).map((file) => path.join(chat.project, file));
+    const result = await this.send(chat, { text: text ?? item.text, images, ...(files.length ? { files } : {}), ...(item.plan ? { plan: true } : {}) }, progress, signal);
     return { ...result, items: [rewound, ...result.items] };
   }
 
@@ -1127,8 +1137,8 @@ function describeLater(item: ChatLater): string {
   return `Later [${item.id}] ${item.missed ? "missed, was due" : "at"} ${localTime(item.at)}${item.afterLimit ? " (when the usage limit resets)" : ""}: ${oneLine(item.text, TITLE_LENGTH)}`;
 }
 
-function queuedOf({ id, text, images, at }: ChatQueued): ChatQueued {
-  return { id, text, ...(images ? { images } : {}), at };
+function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
+  return { id, text, ...(images ? { images } : {}), ...(files ? { files } : {}), at };
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
@@ -1190,7 +1200,7 @@ export function describeItem(item: ChatItem, agent: string): string {
   switch (item.kind) {
     case "user":
       // Numbered, as `omg chat edit` and `branch` take it.
-      return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.skill ? " [save as a Skill]" : ""}${item.plan ? " [plan mode]" : ""}`;
+      return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.files?.length ? ` [${item.files.length === 1 ? "a file" : `${item.files.length} files`}: ${item.files.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.skill ? " [save as a Skill]" : ""}${item.plan ? " [plan mode]" : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":
@@ -1277,6 +1287,55 @@ async function savePictures(project: string, chat: string, cwd: string, images: 
     await mkdir(folder, { recursive: true });
     const target = path.join(folder, `${Date.now().toString(36)}-${index + 1}${extension}`);
     await writeFile(target, bytes);
+    saved.push(target);
+  }
+  return saved;
+}
+
+/** A project-relative path with forward slashes, as items keep them. */
+function relativeTo(project: string, file: string): string {
+  return path.relative(project, file).split(path.sep).join("/");
+}
+
+/**
+ * Keeps the other files sent with a message in the chat's folder, by their own names (`-2` added when taken): a page's
+ * upload (in the engine's uploads, named by `names`) is moved there, any other file copied. A picture small enough
+ * joins `pictures` instead while there is room, so the agent sees it. Returns where the rest are now.
+ */
+async function saveFiles(project: string, chat: string, cwd: string, home: string, given: string[], names: string[], pictures: string[]): Promise<string[]> {
+  const uploads = path.join(home, UPLOADS);
+  const found = await Promise.all(
+    given.map(async (each, index) => {
+      const source = path.resolve(cwd, each);
+      const uploaded = path.dirname(source) === uploads;
+      const name = path.basename(uploaded ? names[index] || source : source).replace(/[\\/:*?"<>|]/g, "_").replace(/\p{Cc}/gu, "_").replace(/^\.+/, "") || "file";
+      const info = await stat(source).catch(() => undefined);
+      if (info?.isDirectory()) throw new EngineError("invalid_input", `${each} is a folder; send the files in it, or a ZIP of it.`);
+      if (!info?.isFile()) throw new EngineError("invalid_input", `There is no file ${uploaded ? name : each}.`);
+      if (info.size > MAX_FILE_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_FILE_BYTES / 1024 ** 2} MB.`);
+      return { source, uploaded, name, size: info.size };
+    }),
+  );
+  const total = found.reduce((sum, each) => sum + each.size, 0);
+  if (total > MAX_FILES_BYTES) throw new EngineError("invalid_input", `The files come to more than ${MAX_FILES_BYTES / 1024 ** 3} GB; send fewer at a time.`);
+  const folder = path.join(project, CHATS_FOLDER, chat, "files");
+  await mkdir(folder, { recursive: true });
+  const saved: string[] = [];
+  for (const file of found) {
+    const extension = path.extname(file.name).toLowerCase();
+    if (IMAGE_TYPES[extension] && file.size <= MAX_IMAGE_BYTES && pictures.length < MAX_IMAGES) {
+      pictures.push(...(await savePictures(project, chat, cwd, [file.source])));
+      if (file.uploaded) await rm(file.source, { force: true });
+      continue;
+    }
+    const stem = file.name.slice(0, file.name.length - extension.length) || file.name;
+    let target = path.join(folder, file.name);
+    for (let count = 2; existsSync(target); count++) target = path.join(folder, `${stem}-${count}${extension}`);
+    if (file.uploaded) await rename(file.source, target).catch(async () => {
+      await copyFile(file.source, target);
+      await rm(file.source, { force: true });
+    });
+    else await copyFile(file.source, target);
     saved.push(target);
   }
   return saved;
@@ -1513,6 +1572,8 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({
           text: Type.String({ minLength: 1, description: "The message" }),
           images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_IMAGES, description: "Pictures to send with it: files, or data: URLs (PNG, JPEG, WebP, GIF; up to 5 MB each)" })),
+          files: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_FILES, description: "Other files to send with it (documents, ZIPs, sounds…, up to 500 MB each and 1 GB in all): copied into the chat's folder, and the agent told where; a small picture among them is sent as a picture" })),
+          names: Type.Optional(Type.Array(Type.String({ maxLength: 255 }), { maxItems: MAX_FILES, description: "The files' own names, in the same order, for ones a page uploaded (PUT /v1/uploads)" })),
           chat: chatInput,
           agent: agentInput,
           model: modelInput,
@@ -1537,10 +1598,11 @@ export function chatModule(options: ChatOptions): EngineModule {
           }
           const chat = found ?? chats.start(root, input.agent, "", input.model);
           const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
+          const files = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : [];
           const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
           const picked = input.elements?.length ? elementContext(input.elements) : undefined;
           const context = (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL : "");
-          const outgoing: Outgoing = { text: input.text, images, ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.plan ? { plan: true } : {}) };
+          const outgoing: Outgoing = { text: input.text, images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.plan ? { plan: true } : {}) };
           const turn = await chats.send(chat, outgoing, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
