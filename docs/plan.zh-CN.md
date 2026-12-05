@@ -157,7 +157,8 @@ docs/              本计划、decisions.md（记决定和原因）
 | M17 | 自用期间（七） | 对话排队发；画布导入文件；试玩录屏；项目图标 | Agent 忙时不用等；外面的文件能放上画布 |
 | M18 | 自用期间（八） | 画布文档就地写、表格；侧边栏社区 | 画布的文档和表格能就地改 |
 | M19 | 自用期间（九） | 画布节点改大小、文件节点；试玩调参 | 画布节点都能改；手感不用改代码就能调 |
-| M20 | 模型商 | 照旧版补 3D（Meshy、Tripo）、MiniMax、火山引擎（Seedream、Seedance）的插件 | 对照表里「模型商还少」不再挡替换 |
+| M20 | 模型商 | 照旧版补 3D（Meshy、Tripo）、MiniMax、火山引擎（Seedream、Seedance）的插件 | 旧版大半的媒体模型商有了 |
+| M21 | 模型商（二） | 旧版剩下的媒体模型商：OpenRouter 出图、Hyper3D Rodin、火山引擎语音和音效 | 对照表里「模型商还少」不再挡替换 |
 
 ## 6. 实验规则
 
@@ -209,7 +210,8 @@ docs/              本计划、decisions.md（记决定和原因）
 | M17 | 完成（2026-12-05），真机待维护者：对话排队、画布导入文件、试玩录屏、项目图标 |
 | M18 | 完成（2026-12-05），真机待维护者：画布文档就地写、表格节点、侧边栏社区 |
 | M19 | 完成（2026-12-05），真机待维护者：画布节点改大小、文件节点、试玩调参（`omg tune`） |
-| M20 | 进行中：模型商（任务见下） |
+| M20 | 完成（2026-12-05），真机待维护者：Meshy、Tripo、MiniMax、火山引擎（含 BytePlus）插件 |
+| M21 | 进行中：模型商（二）（任务见下） |
 
 每次开工先看这里：做完一项就勾上，并在同一个提交里更新。下一项永远是第一个没勾的；写明「交给维护者」的跳过。
 
@@ -479,5 +481,16 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **3. 火山引擎**：读旧版 `seedream-provider.ts`、`seedance-provider.ts`（火山方舟），做一个插件：Seedream 出图、Seedance 视频，一个密钥。插件测试、cli 测试覆盖。
   - 完成：`plugins/volcengine`，两个条目：`omg volcengine image`（Seedream 5.0 Pro、Flash、5.0；`provides: image`）和 `omg volcengine video`（Seedance 2.5、2.0；`provides: video`）。照旧版：Seedream 一次请求、回 b64 图（或链接再下），尺寸按模型和比例查表（Pro/Flash 1K、2K，5.0 是 2K、4K 并关掉组图），参考图 10 或 14 张；Seedance 是任务：content 里提示词和首尾帧或参考图，带声音、不加水印，2.5 用首尾帧时画幅只能 adaptive、4–30 秒、最多 30 张参考图，2.0 能 4K、4–15 秒、9 张。旧版的 Seedance 还接了 BytePlus ModelArk（国际版，Dreamina 模型），一起做了，用第二个密钥 `byteplusKey`。插件测试（请求形状、尺寸表、BytePlus 地址、各项限制、失败、过期、坏 key）、cli 测试（`omg models image/video`、要密钥）。视频下载在 TOS（`*.volces.com`、`*.bytepluses.com`），真机时确认。
 - [ ] **4. 真机（交给维护者）**：每个新插件用真密钥各跑一次最便宜的生成；加上 M19 第 4 项。
-- [ ] **5. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改；按维护者自用的记录排下一个里程碑。
+- [x] **5. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改；按维护者自用的记录排下一个里程碑。（2026-12-05：回顾写了，对照表、评估随各项改过；还没有自用记录。`git grep` 旧版：媒体模型商里还没有 OpenRouter 出图、Hyper3D、火山引擎语音和音效，M21 补齐）
+
+### M21 任务
+
+还在等维护者自用；记录一来就排到最前。把旧版剩下的媒体模型商补齐，照 M20 的做法：先读旧版的代码（只读）定范围，一家一个插件（同一家的放进已有插件），测试只用假服务。
+
+- [ ] **1. OpenRouter 出图**：读旧版 `openrouter-media.ts`，做 `plugins/openrouter`：用 OpenRouter 的出图模型（旧版怎么列模型、怎么发参考图就怎么做），`provides: image`。插件测试、cli 测试覆盖。
+- [ ] **2. Hyper3D Rodin**：读旧版 `hyper3d-provider.ts` 和它的模型列表，做 `plugins/hyper3d`：文字或图片出 GLB，`provides: 3d`。插件测试、cli 测试覆盖。
+- [ ] **3. 火山引擎的声音**：读旧版 `volcengine-tts-provider.ts`、`volcengine-seed-audio-provider.ts`、`doubao-speech-provider.ts`，给 `plugins/volcengine` 加 `audio` 条目（语音，音效或音乐看旧版有什么），`provides: audio`，`--kind` 照 ElevenLabs 插件的用法。插件测试、cli 测试覆盖。
+- [ ] **4. 真机（交给维护者）**：新插件各用真密钥跑一次最便宜的生成；加上 M20 第 4 项。
+- [ ] **5. 回顾**：写进 `docs/retros.zh-CN.md`，对照表和评估跟着改（「生成」一行该不再挡替换）；按维护者自用的记录排下一个里程碑。
+
 
