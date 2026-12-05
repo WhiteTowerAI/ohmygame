@@ -109,6 +109,10 @@ export const CONFIG_KEYS = {
     description: "The search tool of search.customUrl's server; web_search when unset. It must take a string query",
     check: (value: string) => (/^[A-Za-z0-9_.-]{1,64}$/.test(value) ? undefined : "search.customTool is a tool's name"),
   },
+  "files.historyDays": {
+    description: "Clear each project's file history older than this many days (7, 30, 90 or 365), at most once a day, when its agents are done; unset keeps it all. Those turns can no longer be undone",
+    check: (value: string) => (["7", "30", "90", "365"].includes(value) ? undefined : "files.historyDays is 7, 30, 90 or 365"),
+  },
   "power.keepAwake": {
     description: "on (the default) keeps a Mac from sleeping while an agent works (caffeinate; the display may still sleep); off lets it sleep. Other systems aren't kept awake",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "power.keepAwake is on or off"),

@@ -1025,6 +1025,13 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toContain(`Later [${laterId}] at `);
     expect(run({ home, cwd: game }, ["chat", "unschedule", laterId]).stdout).toBe(`Took out ${laterId}: check the build`);
     expect(run({ home, cwd: game }, ["chat", "later", "soon"])).toMatchObject({ code: 2, stderr: expect.stringContaining("isn't a time to send at") });
+    // The file history keeps every turn until it is cleared, after asking; cleared turns can't be undone.
+    expect(run({ home, cwd: game }, ["file", "history"]).stdout).toMatch(/^\d+ turns kept, [\d.]+ (B|KB), since .+$/);
+    expect(run({ home, cwd: game }, ["file", "history-clear", "0"])).toMatchObject({ code: 7, stdout: expect.stringMatching(/^Clear the file history from before .+: \d+ turns can no longer be undone, .+ freed\. This can't be undone\.$/) });
+    expect(run({ home, cwd: game }, ["file", "history-clear", "0", "--yes"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Cleared the file history: \d+ turns can no longer be undone/) });
+    const original = (JSON.parse(run({ home, cwd: game }, ["chats", "--json"]).stdout).result.data.chats as { id: string; title: string }[]).find((chat) => chat.title === "use a tool")!.id;
+    expect(run({ home, cwd: game }, ["chat", "undo", item, "--chat", original])).toMatchObject({ code: 1, stderr: expect.stringContaining("no longer kept") });
+    expect(run({ home, cwd: game }, ["file", "history"]).stdout).toBe("No turns kept.");
   });
 
   test("omg search asks Exa or Parallel, the other when one fails, or a custom MCP server; keys stay secret", async () => {

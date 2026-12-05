@@ -16,8 +16,6 @@ import { projectFiles } from "../project/contents.ts";
 export const CHECKPOINTS_FOLDER = path.join(".ohmygame", "checkpoints");
 /** Larger files aren't kept, so a turn's change to one can't be undone. */
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
-/** Turns whose changes stay undoable, per project. */
-const KEEP = 30;
 const VERSION = 1;
 
 /** Project path → SHA-256 of its content. */
@@ -97,12 +95,11 @@ export function diff(before: Snapshot, after: Snapshot): FileChange[] {
   });
 }
 
-/** Keeps a turn's before and after and returns its id; older turns beyond the last KEEP stop being undoable. */
+/** Keeps a turn's before and after and returns its id. Kept until the person clears that time's history. */
 export async function saveCheckpoint(root: string, before: Snapshot, after: Snapshot): Promise<string> {
   const id = `${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
   const stored: Stored = { version: VERSION, createdAt: new Date().toISOString(), before, after };
   await writeAtomic(path.join(folder(root), `${id}.json`), Buffer.from(`${JSON.stringify(stored)}\n`));
-  await prune(root);
   return id;
 }
 
@@ -118,20 +115,87 @@ async function readCheckpoint(root: string, id: string): Promise<Stored> {
   return stored;
 }
 
-/** Removes checkpoints beyond the last KEEP, then contents no checkpoint refers to. */
-async function prune(root: string): Promise<void> {
-  const names = (await readdir(folder(root)).catch(() => [] as string[])).filter((name) => name.endsWith(".json")).sort();
-  for (const name of names.slice(0, Math.max(0, names.length - KEEP))) await rm(path.join(folder(root), name), { force: true });
-  if (names.length <= KEEP) return;
-  const used = new Set<string>();
-  for (const name of names.slice(-KEEP)) {
-    const stored = await readCheckpoint(root, name.slice(0, -5)).catch(() => undefined);
-    for (const sha of [...Object.values(stored?.before ?? {}), ...Object.values(stored?.after ?? {})]) used.add(sha);
-  }
+/** The project's file history: how many turns, how much disk, from when; and what clearing before `before` takes. */
+export interface History {
+  turns: number;
+  bytes: number;
+  oldest?: string;
+  /** Turns from before `before`, and the bytes clearing them frees: contents no later turn keeps. */
+  clearable?: { turns: number; bytes: number };
+}
+
+interface Kept {
+  id: string;
+  createdAt: number;
+  bytes: number;
+  /** Contents it refers to; undefined for one another version kept, which is never cleared. */
+  objects?: Set<string>;
+}
+
+async function sizeOf(file: string): Promise<number> {
+  return (await lstat(file).catch(() => undefined))?.size ?? 0;
+}
+
+/** The turns kept, oldest first, with the time each was made (from its id when its file can't be read). */
+async function keptTurns(root: string): Promise<Kept[]> {
+  const names = (await readdir(folder(root)).catch(() => [] as string[])).filter((name) => /^[a-z0-9]+\.json$/.test(name)).sort();
+  return Promise.all(
+    names.map(async (name): Promise<Kept> => {
+      const id = name.slice(0, -5);
+      const file = path.join(folder(root), name);
+      const stored = await readFile(file, "utf8").then((text) => JSON.parse(text) as Stored, () => undefined);
+      const made = Date.parse(stored?.createdAt ?? "") || parseInt(id.slice(0, -6), 36);
+      const current = stored?.version === VERSION;
+      return { id, createdAt: made, bytes: await sizeOf(file), ...(current ? { objects: new Set([...Object.values(stored.before), ...Object.values(stored.after)]) } : {}) };
+    }),
+  );
+}
+
+/** Every content kept, with its size. */
+async function keptObjects(root: string): Promise<Map<string, number>> {
   const objects = path.join(folder(root), "objects");
+  const sizes = new Map<string, number>();
   for (const prefix of await readdir(objects).catch(() => [] as string[]))
-    for (const rest of await readdir(path.join(objects, prefix)).catch(() => [] as string[]))
-      if (!used.has(prefix + rest)) await rm(path.join(objects, prefix, rest), { force: true });
+    for (const rest of await readdir(path.join(objects, prefix)).catch(() => [] as string[])) sizes.set(prefix + rest, await sizeOf(path.join(objects, prefix, rest)));
+  return sizes;
+}
+
+/** What clearing the turns from before `before` would take: those turns, and the contents only they refer to. */
+async function plan(root: string, before: number) {
+  const turns = await keptTurns(root);
+  const objects = await keptObjects(root);
+  // A turn kept by another version, whose contents can't be told, keeps them all: nothing it may need goes.
+  const unreadable = turns.some((turn) => !turn.objects);
+  const going = turns.filter((turn) => turn.objects && turn.createdAt < before);
+  const used = new Set(turns.filter((turn) => !going.includes(turn)).flatMap((turn) => [...(turn.objects ?? [])]));
+  const freed = unreadable ? [] : [...objects.keys()].filter((sha) => !used.has(sha));
+  return { turns, objects, going, freed };
+}
+
+export async function history(root: string, before?: number): Promise<History> {
+  const { turns, objects, going, freed } = await plan(root, before ?? 0);
+  const bytes = turns.reduce((sum, turn) => sum + turn.bytes, 0) + [...objects.values()].reduce((sum, size) => sum + size, 0);
+  const oldest = turns[0] ? new Date(turns[0].createdAt).toISOString() : undefined;
+  const clearable = before === undefined ? undefined : { turns: going.length, bytes: going.reduce((sum, turn) => sum + turn.bytes, 0) + freed.reduce((sum, sha) => sum + (objects.get(sha) ?? 0), 0) };
+  return { turns: turns.length, bytes, ...(oldest ? { oldest } : {}), ...(clearable ? { clearable } : {}) };
+}
+
+/**
+ * Clears the turns from before `before`: they can't be undone or redone after. Contents no turn left refers to go
+ * too, so this runs only while nothing in the project is taking a snapshot (no agent working there).
+ */
+export async function clearHistory(root: string, before: number): Promise<{ turns: number; bytes: number }> {
+  const { objects, going, freed } = await plan(root, before);
+  let bytes = 0;
+  for (const turn of going) {
+    await rm(path.join(folder(root), `${turn.id}.json`), { force: true });
+    bytes += turn.bytes;
+  }
+  for (const sha of freed) {
+    await rm(objectFile(root, sha), { force: true });
+    bytes += objects.get(sha) ?? 0;
+  }
+  return { turns: going.length, bytes };
 }
 
 export interface ApplyResult {

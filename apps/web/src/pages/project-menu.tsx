@@ -1,5 +1,6 @@
 // The menu every project has wherever it shows (its card, its page's title), as OhMyGame's (project-card.tsx): open
-// (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, and remove it
+// (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its file
+// history, and remove it
 // from the list. Renaming and removing ask first; a project's page follows its project to the new name, or back to
 // the list. Removing leaves the folder, as OhMyGame's does for a project outside its own folder.
 import { type ReactNode, useState } from "react";
@@ -7,7 +8,8 @@ import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
-import { Copy, Download, Duplicate, FolderOpen, Pencil, Play, Trash2 } from "../icons.ts";
+import { Copy, Download, Duplicate, FolderOpen, History, Pencil, Play, Trash2 } from "../icons.ts";
+import { FileHistoryDialog } from "./file-history.tsx";
 import { projectPath, publishProjects } from "../shell.tsx";
 import { Button, Dialog, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
 
@@ -19,6 +21,7 @@ const nameOf = (root: string) => root.slice(root.lastIndexOf("/") + 1);
 /** `open` is a card's: its menu opens the project too. */
 export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode } {
   const [renaming, setRenaming] = useState(false);
+  const [history, setHistory] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const here = () => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
@@ -81,6 +84,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
     { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: exportZip },
+    { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
     "separator",
     forgetItem,
   ];
@@ -98,6 +102,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
           }}
         />
       ) : null}
+      {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
       {confirmDialog}
     </>
   );

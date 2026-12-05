@@ -21,11 +21,12 @@ import { UNNAMED_FILE } from "../project/paths.ts";
 import { PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
-import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
+import { applyCheckpoint, checkpointDiff, clearHistory, diff, type FileDiff, history, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
 import { unified } from "../line-diff.ts";
 import { type AgentDriver, type AgentInstall, type AgentLimit, type DriverSession, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, LIMIT_MARGIN_MS, Later, laterTime } from "./later.ts";
 import { readBoard, readIndex } from "../canvas/store.ts";
+import { formatBytes } from "../share/pack.ts";
 import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, deleteChat, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
 
 export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
@@ -33,6 +34,7 @@ export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions
 /** Without a message, an agent process stops after this long. */
 const IDLE_MS = 10 * 60_000;
 const TITLE_LENGTH = 60;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 4;
@@ -140,6 +142,8 @@ export class Chats {
   readonly #limits = new Map<string, AgentLimit[]>();
   readonly #unwatch: () => void;
   readonly #awake: KeepAwake;
+  /** File history being cleared, by project: a turn's snapshot waits for it. */
+  readonly #clearing = new Map<string, Promise<unknown>>();
 
   constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
     this.#drivers = options.drivers;
@@ -350,6 +354,7 @@ export class Chats {
     } finally {
       this.#next(chat);
       void this.#renameWhenFree(chat.project);
+      void this.#autoClear(chat.project);
     }
   }
 
@@ -411,6 +416,8 @@ export class Chats {
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
+    // A clearing of the file history running now goes first: it may remove contents the snapshot would keep.
+    await this.#clearing.get(chat.project);
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     if (signal.aborted) this.stop(chat);
@@ -586,11 +593,51 @@ export class Chats {
   async undo(chat: Chat, id: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite"): Promise<{ item: ChatItem; changed: string[]; kept: string[] }> {
     const item = chat.items.get(id);
     if (item?.kind !== "changes") throw new EngineError("not_found", `Chat ${chat.meta.id} has no file changes ${id}; \`omg chat show\` lists them.`);
-    const working = [...this.#chats.values()].find((other) => other.project === chat.project && (other.turn || other.settling));
+    const working = this.working(chat.project);
     if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
     const { changed, kept } = await applyCheckpoint(chat.project, item.checkpoint, direction, conflicts);
     const updated = this.#change(chat, id, (current) => ({ ...current, undone: direction === "undo", kept: kept.length }) as ChatItem);
     return { item: updated, changed, kept };
+  }
+
+  /** Whether an agent is working in the project: its files may be changing, and a snapshot being taken. */
+  working(project: string): Chat | undefined {
+    return [...this.#chats.values()].find((other) => other.project === project && (other.turn || other.settling));
+  }
+
+  /** Clears the project's file history from before `before` (a time); not while an agent works there. */
+  async clearHistory(project: string, before: number): Promise<{ turns: number; bytes: number }> {
+    const working = this.working(project);
+    if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
+    const running = this.#clearing.get(project);
+    if (running) await running;
+    const clearing = clearHistory(project, before);
+    this.#clearing.set(project, clearing);
+    try {
+      return await clearing;
+    } finally {
+      this.#clearing.delete(project);
+    }
+  }
+
+  /**
+   * Settings › General's automatic clearing (`files.historyDays`): once a day at most for a project, when its agents
+   * are done, the history older than that many days goes. The last day is always kept.
+   */
+  async #autoClear(project: string): Promise<void> {
+    const days = Number(this.#context.config.get("files.historyDays").value ?? 0);
+    if (!days || this.working(project)) return;
+    const marker = path.join(project, ".ohmygame", "checkpoints", "cleared");
+    const last = Date.parse((await readFile(marker, "utf8").catch(() => "")).trim());
+    if (Date.now() - last < DAY_MS) return;
+    try {
+      const { turns, bytes } = await this.clearHistory(project, Date.now() - Math.max(days, 1) * DAY_MS);
+      await mkdir(path.dirname(marker), { recursive: true });
+      await writeFile(marker, `${new Date().toISOString()}\n`);
+      if (turns || bytes) this.#context.log(`${project}: cleared ${turns} turns of file history older than ${days} days`);
+    } catch (cause) {
+      this.#context.log(`${project}: file history not cleared: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
   }
 
   /** Notes where the agent's session is at a turn. */
@@ -1154,6 +1201,23 @@ async function savePictures(project: string, chat: string, cwd: string, images: 
   return saved;
 }
 
+const beforeInput = Type.String({ pattern: "^([0-9]+d?|[0-9]{4}-[0-9]{2}-[0-9]{2})$", description: "A number of days ago (30 or 30d), or a date (2026-11-01, from its start on this computer's clock)" });
+
+/** The time `before` names: that many days ago, or a date's midnight here; never later than now. */
+export function cutoffOf(before: string, now = Date.now()): number {
+  const days = /^([0-9]+)d?$/.exec(before);
+  const time = days ? now - Number(days[1]) * DAY_MS : new Date(`${before}T00:00:00`).getTime();
+  if (!Number.isFinite(time)) throw new EngineError("invalid_input", `${before} isn't a date.`);
+  if (time > now) throw new EngineError("invalid_input", `${before} is in the future.`);
+  return time;
+}
+
+function describeClear(clearing: { turns: number; bytes: number }): string {
+  if (!clearing.turns && !clearing.bytes) return "nothing to clear.";
+  if (!clearing.turns) return `no turn loses its undo; ${formatBytes(clearing.bytes)} of files no turn uses freed.`;
+  return `${clearing.turns} turn${clearing.turns === 1 ? "" : "s"} can no longer be undone, ${formatBytes(clearing.bytes)} freed.`;
+}
+
 const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Which chat; the project's latest by default (see `omg chats`)" }));
 
 export function chatModule(options: ChatOptions): EngineModule {
@@ -1615,6 +1679,43 @@ export function chatModule(options: ChatOptions): EngineModule {
           },
         }),
       ),
+      defineEntry({
+        name: "file_history",
+        command: ["file", "history"],
+        summary: "Show the project's file history: the turns whose file changes can be undone, and the disk they take",
+        description: "Every chat turn that changed files is kept so it can be undone, until you clear that time's history (`omg file history-clear`) or the files.historyDays setting clears it. With --before, also what clearing would take.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({ before: Type.Optional(beforeInput) }),
+        async run(input, call) {
+          const root = await project(call.cwd);
+          const cutoff = input.before === undefined ? undefined : cutoffOf(input.before);
+          const kept = await history(root, cutoff);
+          const lines = [kept.turns ? `${kept.turns} turn${kept.turns === 1 ? "" : "s"} kept, ${formatBytes(kept.bytes)}, since ${localTime(kept.oldest!)}` : `No turns kept${kept.bytes ? ` (${formatBytes(kept.bytes)} of files no turn uses)` : ""}.`];
+          if (kept.clearable && cutoff !== undefined) lines.push(`Clearing before ${localTime(new Date(cutoff).toISOString())}: ${describeClear(kept.clearable)}`);
+          return { text: lines.join("\n"), data: kept };
+        },
+      }),
+      defineEntry({
+        name: "file_history_clear",
+        command: ["file", "history-clear"],
+        summary: "Clear the project's file history from before a time: those turns can no longer be undone",
+        description: "Your files and chats stay as they are. Not while an agent works in the project.",
+        risk: "write",
+        scope: "project",
+        positional: ["before"],
+        input: Type.Object({ before: beforeInput }),
+        async preview(input, call) {
+          const cutoff = cutoffOf(input.before);
+          const { clearable } = await history(await project(call.cwd), cutoff);
+          return { text: `Clear the file history from before ${localTime(new Date(cutoff).toISOString())}: ${describeClear(clearable!)} This can't be undone.`, data: { before: new Date(cutoff).toISOString(), ...clearable } };
+        },
+        async run(input, call) {
+          const cutoff = cutoffOf(input.before);
+          const cleared = await chats.clearHistory(await project(call.cwd), cutoff);
+          return { text: `Cleared the file history: ${describeClear(cleared)}`, data: { before: new Date(cutoff).toISOString(), ...cleared } };
+        },
+      }),
       defineEntry({
         name: "chat_diff",
         command: ["chat", "diff"],

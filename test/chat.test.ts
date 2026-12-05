@@ -338,6 +338,54 @@ describe("chats", () => {
     expect(removed).toMatchObject({ files: [{ path: "ohmygame.json", change: "removed" }, { path: "src/game.js", change: "added" }] });
   });
 
+  test("the file history keeps every turn until cleared: cleared turns can't be undone, later ones can; files.historyDays clears it after a turn", async () => {
+    const turn = async (text: string) => (await send(text)).items.at(-1) as ChatItem & { kind: "changes"; checkpoint: string };
+    const checkpoint = (item: { checkpoint: string }) => path.join(project, ".ohmygame/checkpoints", `${item.checkpoint}.json`);
+    /** Makes a turn's history as old as `days`. */
+    const age = (item: { checkpoint: string }, days: number) => {
+      const stored = JSON.parse(readFileSync(checkpoint(item), "utf8"));
+      writeFileSync(checkpoint(item), JSON.stringify({ ...stored, createdAt: new Date(Date.now() - days * 86_400_000).toISOString() }));
+    };
+    const first = await turn("write a.txt one");
+    const second = await turn("write b.txt two");
+    const third = await turn("write a.txt three");
+    age(first, 40);
+    age(second, 35);
+    expect((await client.run("file_history")).data).toMatchObject({ turns: 3, bytes: expect.any(Number), oldest: expect.any(String) });
+    const preview = (await client.run("file_history", { before: "30" })).data as { clearable: { turns: number; bytes: number } };
+    expect(preview.clearable).toMatchObject({ turns: 2 });
+    // b.txt's "two" is only in the second turn: clearing frees it; a.txt's "one" is still the third turn's before.
+    const confirm = await client.call("file_history_clear", { before: "30" });
+    expect(confirm).toMatchObject({ ok: false, confirm: { text: expect.stringContaining("2 turns can no longer be undone") } });
+    expect((await client.run("file_history_clear", { before: "30d" }, { yes: true })).data).toMatchObject({ turns: 2, bytes: preview.clearable.bytes });
+    expect(existsSync(checkpoint(first))).toBe(false);
+    expect(await failure(client.run("chat_undo", { item: second.id }))).toMatchObject({ code: "not_found", message: expect.stringContaining("no longer kept") });
+    expect((await client.run("chat_undo", { item: third.id })).text).toBe("Put back 1 file: a.txt");
+    expect(readFileSync(path.join(project, "a.txt"), "utf8")).toBe("one");
+    expect((await client.run("chat_redo", { item: third.id })).text).toBe("Redid 1 file: a.txt");
+    expect(await failure(client.run("file_history_clear", { before: "2999-01-01" }, { yes: true }))).toMatchObject({ code: "invalid_input" });
+    // Not while an agent works in the project.
+    const slow = await sendLater("slow please");
+    // Once its reply has started: stopped before, the agent would get the message after.
+    const replying = async () => ((await client.run("chat_show")).data as { items: ChatItem[] }).items.at(-1)?.kind === "agent";
+    for (let tries = 0; tries < 200 && !(await replying()); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await failure(client.run("file_history_clear", { before: "1" }, { yes: true }))).toMatchObject({ code: "conflict" });
+    await client.run("chat_stop");
+    await finished(slow);
+    // Automatically, after a turn: once a day.
+    await client.run("config_set", { key: "files.historyDays", value: "30" }, { yes: true });
+    age(third, 31);
+    await send("hello");
+    for (let tries = 0; tries < 100 && existsSync(checkpoint(third)); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(existsSync(checkpoint(third))).toBe(false);
+    const fourth = await turn("write c.txt four");
+    age(fourth, 31);
+    await send("hello again");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(existsSync(checkpoint(fourth))).toBe(true);
+    expect(await failure(client.run("config_set", { key: "files.historyDays", value: "3" }, { yes: true }))).toMatchObject({ code: "invalid_input" });
+  });
+
   test("going back to a message folds what came after, puts its files back and carries on from there; a branch is a new chat", async () => {
     const file = path.join(project, "src/a.txt");
     const hello = (await send("hello")).items[0]!;

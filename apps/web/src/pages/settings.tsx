@@ -30,6 +30,7 @@ import { CopyCommand } from "./parts.tsx";
 import { Providers } from "./providers.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
 import { WebSearch } from "./search-settings.tsx";
+import { FileHistoryAutoClear } from "./file-history.tsx";
 
 export const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
@@ -277,6 +278,7 @@ function General() {
             <Switch checked={config.value("power.keepAwake") !== "off"} label={t("settings.general.keepAwake")} onChange={(on) => void config.change("power.keepAwake", on ? "" : "off")} />
           </Row>
         ) : null}
+        <FileHistoryAutoClear />
       </Group>
       <Group title={t("settings.general.notifications")}>
         <Row title={t("settings.general.runNotifications")} description={!notificationsAvailable() ? t("settings.general.notificationsUnavailable") : permission === "denied" ? t("settings.general.notificationsBlocked") : t("settings.general.runNotificationsHint")}>

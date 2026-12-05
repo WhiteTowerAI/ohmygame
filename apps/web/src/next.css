@@ -1804,3 +1804,14 @@ a.project-row-open {
     opacity: 0;
   }
 }
+
+/* File history: how much is kept, above the clearing; what clearing leaves, below it. */
+.file-history-kept,
+.file-history-note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.file-history-note {
+  font-size: var(--text-xs);
+}

@@ -538,6 +538,37 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   step("Chat: the history renames a chat, archives it, brings it back from Archived conversations and deletes one for good after asking; This conversation's instructions shows what the agent is told (light, dark, phone)");
 
+  // The file history: every turn kept; an old one (made 40 days old here) cleared after seeing what it takes.
+  const checkpoints = path.join(work, "second", ".ohmygame", "checkpoints");
+  const turnFiles = readdirSync(checkpoints).filter((name) => name.endsWith(".json")).sort();
+  const oldest = path.join(checkpoints, turnFiles[0]!);
+  writeFileSync(oldest, JSON.stringify({ ...JSON.parse(readFileSync(oldest, "utf8")), createdAt: new Date(Date.now() - 40 * 86_400_000).toISOString() }));
+  const keptText = (count: number) => (count ? `${count} turn${count === 1 ? "" : "s"} kept` : "No turns kept yet.");
+  await page.click("button.project-name");
+  await page.click("[role=menuitem]:has-text('File history')");
+  const historyDialog = page.locator(".ui-dialog:has-text('File history')");
+  await historyDialog.locator(`.file-history-kept:has-text('${keptText(turnFiles.length)}')`).waitFor();
+  await historyDialog.locator(".project-file-history-stat:has-text('turn loses Undo') strong:text-is('1')").waitFor();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "file-history.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "file-history-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await historyDialog.locator("[role=radio]:has-text('Custom')").click();
+  await historyDialog.locator("input[type=date]").waitFor();
+  await historyDialog.locator("[role=radio]:has-text('30 days')").click();
+  await historyDialog.locator("button:has-text('Clear ')").click();
+  await historyDialog.locator(`.file-history-kept:has-text('${keptText(turnFiles.length - 1)}')`).waitFor();
+  await historyDialog.locator("button:has-text('Nothing to clear')").waitFor();
+  if (existsSync(oldest)) throw new Error("Clearing kept the old turn");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "file-history-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await historyDialog.locator("button:has-text('Close')").first().click();
+  step("File history: the project menu shows the turns kept and their size; clearing the history older than 30 days says what it takes and leaves the rest (light, dark, phone)");
+
   // /later sets a message to go later, listed above the box; Edit puts the command back, Remove takes it out.
   await page.fill(field, "/later");
   await page.waitForSelector("#chat-commands [role=option]:has-text('/later')");
@@ -1718,6 +1749,18 @@ try {
     if (omg(["config", "get", "power.keepAwake"]) !== "off") throw new Error("Keep the computer awake didn't turn off");
     await page.click("button[role=switch][aria-label='Keep the computer awake']");
   }
+  // Clearing old file history by itself asks when it starts or gets shorter; turning it off doesn't.
+  await page.click("[role=combobox][aria-label='Clear old file history automatically']");
+  await page.click("[role=option]:has-text('30 days')");
+  await page.locator(".ui-dialog:has-text('Clear file history older than 30 days automatically?')").waitFor();
+  await page.screenshot({ path: path.join(out, "history-auto-confirm.png") });
+  await page.click(".ui-dialog button:has-text('Turn on')");
+  for (let wait = 0; omg(["config", "list"]).match(/^files\.historyDays = (\S+)/m)?.[1] !== "30" && wait < 50; wait++) await page.waitForTimeout(100);
+  if (omg(["config", "get", "files.historyDays"]) !== "30") throw new Error("Clearing file history automatically didn't set files.historyDays");
+  await page.click("[role=combobox][aria-label='Clear old file history automatically']");
+  await page.click("[role=option]:has-text('Off')");
+  for (let wait = 0; /^files\.historyDays = 30/m.test(omg(["config", "list"])) && wait < 50; wait++) await page.waitForTimeout(100);
+  if (await page.locator(".ui-dialog").count()) throw new Error("Turning automatic clearing off asked");
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);
@@ -1750,7 +1793,7 @@ try {
   await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('Enter') >> nth=0");
   await page.click(".settings-row:has-text('Project location') button:has-text('Clear')");
   await page.waitForSelector(".settings-row:has-text('Beside the newest project')");
-  step("Settings → General: Open to the last project and ⌘/Ctrl+Enter to send, kept in the browser; Project location is projects.folder, where a new project is offered; Keep the computer awake turns off and on (light, dark, phone)");
+  step("Settings → General: Open to the last project and ⌘/Ctrl+Enter to send, kept in the browser; Project location is projects.folder, where a new project is offered; Keep the computer awake turns off and on; automatic file history clearing asks before it starts (light, dark, phone)");
 
   // A run's end notifies (and sounds) when the person isn't in that project, as OhMyGame's; the browser's
   // notifications are recorded here instead of shown.

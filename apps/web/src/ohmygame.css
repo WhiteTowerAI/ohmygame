@@ -4641,6 +4641,102 @@ body {
 
 /*  styles/project-dialogs.css  */
 
+.project-file-history {
+  margin-top: var(--space-2);
+}
+
+.project-file-history-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.project-file-history-period {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.project-file-history-label {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.project-file-history-period .ui-segmented {
+  display: flex;
+}
+
+.project-file-history-period .ui-segmented button {
+  flex: 1;
+  justify-content: center;
+}
+
+.project-file-history-summary {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-hover);
+}
+
+.project-file-history-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+  transition: opacity var(--duration-fast);
+}
+
+.project-file-history-summary.is-loading .project-file-history-stats,
+.project-file-history-summary.is-empty .project-file-history-stats {
+  opacity: 0.5;
+}
+
+.project-file-history-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.project-file-history-stat strong {
+  color: var(--color-text);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.project-file-history-stat span {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.project-file-history-cutoff {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.project-file-history-cutoff span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-file-history-cutoff.is-error {
+  color: var(--color-danger);
+}
+
 .sign-in-dialog {
   max-width: 360px;
 }
