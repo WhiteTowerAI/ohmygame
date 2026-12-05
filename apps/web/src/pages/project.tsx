@@ -7,11 +7,9 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
-  ChatSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Code2,
   FileCode2,
   FileDocument,
   FilePlain,
@@ -21,14 +19,11 @@ import {
   Film,
   Folder,
   FolderOpen,
-  GalleryWide,
-  Gamepad2,
   Image,
   Maximize,
   Minimize,
   MoreHorizontal,
   PanelToggle,
-  Plug,
   Play,
   Plus,
   CirclePlus,
@@ -52,6 +47,7 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { BUILT_INS, builtInPanel, isClosable, isPluginPanel, type PanelDef, type PanelId, pluginPanel } from "./panels.ts";
 import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 
@@ -91,23 +87,6 @@ interface ProjectFile {
   size: number;
 }
 
-type BuiltIn = "chat" | "game" | "canvas" | "playtest" | "assets" | "files";
-/** A built-in panel, or a plugin's (`plugin:<name>`). */
-type PanelId = BuiltIn | `plugin:${string}`;
-/** Opened from the + menu, and closed again; the chat, the game and the canvas always stay. */
-const EXTRAS: PanelId[] = ["playtest", "assets", "files"];
-const isExtra = (id: PanelId) => id.startsWith("plugin:") || EXTRAS.includes(id);
-const PANELS: Record<BuiltIn, { icon: IconComponent; label: () => string }> = {
-  chat: { icon: ChatSquare, label: () => t("panels.chat") },
-  game: { icon: Gamepad2, label: () => t("panels.game") },
-  canvas: { icon: GalleryWide, label: () => t("panels.canvas") },
-  playtest: { icon: Running, label: () => t("panels.playtest") },
-  assets: { icon: Image, label: () => t("panels.assets") },
-  files: { icon: Code2, label: () => t("panels.files") },
-};
-/** A plugin's panel is named after the plugin: pixel-sprites is "Pixel sprites". */
-const panelOf = (id: PanelId) =>
-  id.startsWith("plugin:") ? { icon: Plug, label: () => id.slice(7).replace(/^./, (letter) => letter.toUpperCase()).replaceAll("-", " ") } : PANELS[id as BuiltIn];
 const EXTRAS_KEY = "ohmygame:project-panels";
 const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
 const CHAT_WIDTH_KEY = "ohmygame:chat-width";
@@ -201,7 +180,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // Which panels are open, and which one each area shows.
   const [extras, setExtras] = useState<PanelId[]>(() => {
     try {
-      return (JSON.parse(localStorage.getItem(EXTRAS_KEY) ?? "[]") as PanelId[]).filter(isExtra);
+      return (JSON.parse(localStorage.getItem(EXTRAS_KEY) ?? "[]") as PanelId[]).filter(isClosable);
     } catch {
       return [];
     }
@@ -213,7 +192,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [mounted, setMounted] = useState(new Set<PanelId>(["chat", "game", ...(kind === "assets" ? (["canvas"] as const) : [])]));
   const show = (id: PanelId) => {
     setMounted((set) => (set.has(id) ? set : new Set(set).add(id)));
-    if (isExtra(id) && !extras.includes(id)) {
+    if (isClosable(id) && !extras.includes(id)) {
       const next = [...extras, id];
       setExtras(next);
       localStorage.setItem(EXTRAS_KEY, JSON.stringify(next));
@@ -300,15 +279,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const canvasShown = narrow ? phoneBeside.current === "canvas" : center === "canvas" && maximized !== "left";
 
   // Plugins with a panel, for the + menu.
-  const [pluginPanels, setPluginPanels] = useState<PanelId[]>([]);
+  const [pluginPanels, setPluginPanels] = useState<string[]>();
   useEffect(() => {
     void client
       .run("plugin_list", {})
-      .then((result) => setPluginPanels((result.data as { plugins: { name: string; ui?: boolean }[] }).plugins.filter((plugin) => plugin.ui).map((plugin) => `plugin:${plugin.name}` as const)))
-      .catch(() => {});
+      .then((result) => setPluginPanels((result.data as { plugins: { name: string; ui?: boolean }[] }).plugins.filter((plugin) => plugin.ui).map((plugin) => plugin.name)))
+      .catch(() => setPluginPanels([]));
   }, [client]);
 
-  const views: Record<BuiltIn, () => ReactNode> = {
+  const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
     chat: () => <ChatPane state={chat} placeholder={kind && kindPlaceholder(kind)} start={kind && kindStart(kind)} focus={canvasShown ? canvasFocus : undefined} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()}>
@@ -371,21 +350,27 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       </div>
     ),
   };
-  const tab = (id: PanelId): Tab => ({
-    id,
-    // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
-    label: id === "chat" && !narrow ? chatTitle(chat) : panelOf(id).label(),
-    icon: panelOf(id).icon,
-    badge: id === "assets" && jobs.length ? jobs.length : undefined,
-    closable: isExtra(id),
-  });
+  // Every panel this project can show, the built-in ones and plugins' alike. Until the plugins are listed, the
+  // plugin panels left open count as there.
+  const registry: PanelDef[] = [
+    ...BUILT_INS.map((id) =>
+      builtInPanel(id, views[id], {
+        toolbar: toolbars[id],
+        // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
+        ...(id === "chat" && !narrow ? { heading: chatTitle(chat) } : {}),
+        ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
+      }),
+    ),
+    ...(pluginPanels ?? extras.filter(isPluginPanel).map((id) => id.slice(7))).map((plugin) => pluginPanel(plugin, () => <PluginPanel client={client} plugin={plugin} />)),
+  ];
+  const panelById = new Map(registry.map((panel) => [panel.id, panel]));
+  const tab = (panel: PanelDef): Tab => ({ id: panel.id, label: panel.heading ?? panel.title, icon: panel.icon, badge: panel.badge, closable: panel.closable });
   const addMenu = (
     <DropdownMenu
       placement="bottom-end"
-      items={[...EXTRAS, ...pluginPanels].map((id) => {
-        const Icon = panelOf(id).icon;
-        return { label: panelOf(id).label(), icon: <Icon size="md" />, onSelect: () => show(id) };
-      })}
+      items={registry
+        .filter((panel) => panel.closable)
+        .map(({ id, title, icon: Icon }) => ({ label: title, icon: <Icon size="md" />, onSelect: () => show(id) }))}
       trigger={(props) => (
         <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
           <Plus size="md" />
@@ -393,29 +378,34 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       )}
     />
   );
-  const area = (name: "left" | "center", ids: PanelId[], active: PanelId, select: (id: PanelId) => void, extra?: ReactNode) => (
-    <DockArea
-      name={name}
-      tabs={ids.map(tab)}
-      active={active}
-      onSelect={(id) => (setMounted((set) => (set.has(id) ? set : new Set(set).add(id))), select(id))}
-      onClose={close}
-      add={name === "center" ? addMenu : undefined}
-      toolbar={toolbars[active]}
-      extra={maximized ? undefined : extra}
-      maximize={narrow ? undefined : { on: maximized === name, toggle: () => setMaximized((now) => (now ? undefined : name)) }}
-      hidden={!narrow && !!maximized && maximized !== name}
-    >
-      {ids.map((id) => (
-        <div key={id} role="tabpanel" aria-label={panelOf(id).label()} className="dock-panel" hidden={id !== active}>
-          {/* Hidden, not unmounted: the game keeps running, the chat keeps following, the canvas keeps its place. */}
-          <div className="dock-mount">
-            <div className="dock-view">{mounted.has(id) || id === active ? (id.startsWith("plugin:") ? <PluginPanel client={client} plugin={id.slice(7)} /> : views[id as BuiltIn]()) : null}</div>
+  const area = (name: "left" | "center", ids: PanelId[], active: PanelId, select: (id: PanelId) => void, extra?: ReactNode) => {
+    const shown = ids.flatMap((id) => panelById.get(id) ?? []);
+    // A panel left open whose plugin is gone: the area's first one shows instead.
+    if (!shown.some((panel) => panel.id === active)) active = shown[0]?.id ?? active;
+    return (
+      <DockArea
+        name={name}
+        tabs={shown.map(tab)}
+        active={active}
+        onSelect={(id) => (setMounted((set) => (set.has(id) ? set : new Set(set).add(id))), select(id))}
+        onClose={close}
+        add={name === "center" ? addMenu : undefined}
+        toolbar={panelById.get(active)?.toolbar}
+        extra={maximized ? undefined : extra}
+        maximize={narrow ? undefined : { on: maximized === name, toggle: () => setMaximized((now) => (now ? undefined : name)) }}
+        hidden={!narrow && !!maximized && maximized !== name}
+      >
+        {shown.map((panel) => (
+          <div key={panel.id} role="tabpanel" aria-label={panel.title} className="dock-panel" hidden={panel.id !== active}>
+            {/* Hidden, not unmounted: the game keeps running, the chat keeps following, the canvas keeps its place. */}
+            <div className="dock-mount">
+              <div className="dock-view">{mounted.has(panel.id) || panel.id === active ? panel.content() : null}</div>
+            </div>
           </div>
-        </div>
-      ))}
-    </DockArea>
-  );
+        ))}
+      </DockArea>
+    );
+  };
 
   return (
     <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
