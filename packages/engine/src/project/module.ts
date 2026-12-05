@@ -14,6 +14,7 @@ import { EngineError } from "../errors.ts";
 import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
+import { fileEntries } from "./edit.ts";
 import { UPLOADS } from "../server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
@@ -462,16 +463,17 @@ export function projectModule(): EngineModule {
         input: Type.Object({}),
         async run(_input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const { files, truncated } = await projectFiles(root);
+          const { files, folders, truncated } = await projectFiles(root);
           const shown = files.slice(0, 300).map((file) => `${file.path}  ${size(file.size)}`);
           const more = files.length - shown.length;
           const text = files.length
             ? [...shown, ...(more ? [`… and ${more} more`] : []), ...(truncated ? [`Stopped at ${MAX_FILES} files.`] : [])].join("\n")
             : "No files yet.";
-          return { text, data: { root, files, truncated } };
+          return { text, data: { root, files, folders, truncated } };
         },
       }),
     );
+    catalog.register(...fileEntries());
     catalog.register(
       defineEntry({
         name: "project_assets",

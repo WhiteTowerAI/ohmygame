@@ -39,7 +39,8 @@ import {
 } from "../icons.ts";
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
-import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, Tooltip, useToast } from "../ui/index.ts";
+import { type FileTarget, useFileActions } from "./code-actions.tsx";
+import { Button, CategoryMark, ContextMenu, DropdownMenu, Empty, IconButton, MediaTile, MenuAtPoint, SearchInput, Tabs, Tooltip, useToast } from "../ui/index.ts";
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
@@ -119,6 +120,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [playError, setPlayError] = useState<string>();
   const [assets, setAssets] = useState<Asset[]>();
   const [files, setFiles] = useState<ProjectFile[]>();
+  const [folders, setFolders] = useState<string[]>([]);
   const [codeFile, setCodeFile] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
@@ -145,10 +147,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       .catch(fail);
     void client
       .run("project_files", {})
-      .then((result) => setFiles((result.data as { files: ProjectFile[] }).files))
+      .then((result) => {
+        const data = result.data as { files: ProjectFile[]; folders?: string[] };
+        setFiles(data.files);
+        setFolders(data.folders ?? []);
+      })
       .catch(fail);
   }, [client, fail]);
   const jobs = useGenerating(paid, project.root, loadContents);
+  const fileActions = useFileActions(project.root, { selected: codeFile, onSelect: setCodeFile, onChanged: loadContents });
 
   // Asking for the preview again also rebuilds a game a plugin builds (Godot), so reloading asks first; what goes
   // wrong shows in the game panel, where the game would be.
@@ -362,14 +369,25 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
     assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
-    files: () => <CodePanel root={project.root} files={files} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
+    files: () => <CodePanel root={project.root} files={files} folders={folders} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
     chat: <ChatActions state={chat} />,
-    // OhMyGame's code panel opened the file in an editor; a page opens it in a tab of its own.
+    // As OhMyGame's code panel: the file opens in its default app, an editor or its folder on this computer; a page
+    // anywhere can open it in a tab of its own.
     ...(codeFile && files?.some((file) => file.path === codeFile)
       ? {
-          files: (
+          files: fileActions.local ? (
+            <DropdownMenu
+              placement="bottom-end"
+              items={[...fileActions.openItems({ path: codeFile, folder: false }), "separator", { label: t("files.openInTab"), icon: <Globe2 size="sm" />, onSelect: () => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer") }]}
+              trigger={(props) => (
+                <IconButton {...props} size="sm" label={t("files.open")}>
+                  <ExternalLink size="md" />
+                </IconButton>
+              )}
+            />
+          ) : (
             <IconButton size="sm" label={t("files.openInTab")} onClick={() => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer")}>
               <ExternalLink size="md" />
             </IconButton>
@@ -834,8 +852,9 @@ function fileIcon(name: string): { icon: IconComponent; tone: string } {
  * The project's files, as OhMyGame's code panel: a folding tree with a filter on the left, the picked file on the right
  * (code with line numbers, Markdown read, media played, models turned). On a phone the file takes the panel, with a way back.
  */
-function CodePanel({ root, files, selected, onSelect, onRefresh, narrow }: { root: string; files: ProjectFile[] | undefined; selected: string | undefined; onSelect: (path: string | undefined) => void; onRefresh: () => void; narrow: boolean }) {
+function CodePanel({ root, files, folders, actions, selected, onSelect, onRefresh, narrow }: { root: string; files: ProjectFile[] | undefined; folders: string[]; actions: ReturnType<typeof useFileActions>; selected: string | undefined; onSelect: (path: string | undefined) => void; onRefresh: () => void; narrow: boolean }) {
   const [filter, setFilter] = useState("");
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; target?: FileTarget }>();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
   useEffect(() => {
@@ -847,16 +866,19 @@ function CodePanel({ root, files, selected, onSelect, onRefresh, narrow }: { roo
   const view = useRef<HTMLDivElement>(null);
   const tree = useMemo(() => {
     const top: FolderNode = { path: "", folders: new Map(), files: [] };
-    for (const file of files ?? []) {
+    const folderOf = (parts: string[]) => {
       let folder = top;
-      for (const part of file.path.split("/").slice(0, -1)) {
+      for (const part of parts) {
         if (!folder.folders.has(part)) folder.folders.set(part, { path: folder.path ? `${folder.path}/${part}` : part, folders: new Map(), files: [] });
         folder = folder.folders.get(part)!;
       }
-      folder.files.push(file);
-    }
+      return folder;
+    };
+    // Empty folders show too, so a new one has somewhere to be.
+    for (const path of folders) folderOf(path.split("/"));
+    for (const file of files ?? []) folderOf(file.path.split("/").slice(0, -1)).files.push(file);
     return top;
-  }, [files]);
+  }, [files, folders]);
   const term = filter.trim().toLocaleLowerCase();
   const rows = useMemo(() => treeRows(tree, term, open), [tree, term, open]);
   const file = files?.find((each) => each.path === selected);
@@ -867,7 +889,6 @@ function CodePanel({ root, files, selected, onSelect, onRefresh, narrow }: { roo
       return next;
     });
   if (!files) return null;
-  if (!files.length) return <Empty fill title={t("files.none")} />;
   const showFile = narrow && file;
   return (
     <div className="code-view" ref={view} style={{ "--file-explorer-width": `${width}px` } as CSSProperties}>
@@ -880,10 +901,29 @@ function CodePanel({ root, files, selected, onSelect, onRefresh, narrow }: { roo
           <IconButton size="sm" label={t("files.refresh")} onClick={onRefresh}>
             <RefreshCw size="xs" />
           </IconButton>
+          {/* Right-click has these too; a phone has no right-click. */}
+          <DropdownMenu
+            placement="bottom-end"
+            items={actions.menu()}
+            trigger={(props) => (
+              <IconButton {...props} size="sm" label={t("files.more")}>
+                <MoreHorizontal size="xs" />
+              </IconButton>
+            )}
+          />
         </div>
-        <div className="file-tree scroll-on-hover" role="tree" aria-label={t("panels.files")}>
+        <div
+          className="file-tree scroll-on-hover"
+          role="tree"
+          aria-label={t("panels.files")}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            const row = (event.target as HTMLElement).closest<HTMLElement>("[data-path]");
+            setMenuAt({ x: event.clientX, y: event.clientY, ...(row ? { target: { path: row.dataset.path!, folder: row.dataset.folder === "true" } } : {}) });
+          }}
+        >
           {rows.map(({ depth, folder, path, name }) => (
-            <div key={path} className="file-tree-row" role="treeitem" aria-expanded={folder ? !!term || open.has(path) : undefined} aria-selected={!folder && path === selected}>
+            <div key={path} className="file-tree-row" role="treeitem" data-path={path} data-folder={folder} aria-expanded={folder ? !!term || open.has(path) : undefined} aria-selected={!folder && path === selected}>
               <div
                 className={`file-tree-node${!folder && path === selected ? " file-tree-node-selected" : ""}`}
                 style={{ paddingLeft: depth * 12 }}
@@ -914,6 +954,7 @@ function CodePanel({ root, files, selected, onSelect, onRefresh, narrow }: { roo
             </div>
           ))}
         </div>
+        <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target) : []} onClose={() => setMenuAt(undefined)} />
       </div>
       {!narrow && (
         <div
@@ -951,9 +992,10 @@ function CodePanel({ root, files, selected, onSelect, onRefresh, narrow }: { roo
             <FileView key={file.path} root={root} file={file} onOpen={(path) => onSelect(path)} />
           </>
         ) : (
-          <Empty fill icon={<FolderOpen size="md" />} title={t("files.pick")} />
+          <Empty fill icon={<FolderOpen size="md" />} title={files.length ? t("files.pick") : t("files.none")} />
         )}
       </div>
+      {actions.dialogs}
     </div>
   );
 }

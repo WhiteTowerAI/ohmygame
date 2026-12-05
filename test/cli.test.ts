@@ -822,6 +822,60 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg file makes, renames, deletes and brings back files inside the project only, and opens them in an editor", () => {
+    // Its own engine, whose PATH has fake open, xdg-open, code and zed that write down what they were given.
+    const filesHome = path.join(home, "files-home");
+    const bin = path.join(filesHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    const told = path.join(filesHome, "told.txt");
+    for (const name of ["open", "xdg-open", "code", "zed"]) writeFileSync(path.join(bin, name), `#!/bin/sh\necho "$(basename "$0") $@" >> ${JSON.stringify(told)}\n`, { mode: 0o755 });
+    const there = (cwd: string, ...args: string[]) => run({ home: filesHome, cwd, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
+    try {
+      expect(there(filesHome, "new", "edits").code).toBe(0);
+      const game = path.join(filesHome, "edits");
+      expect(there(game, "file", "new", "src/enemy.js")).toMatchObject({ code: 0, stdout: "Made src/enemy.js." });
+      expect(readFileSync(path.join(game, "src/enemy.js"), "utf8")).toBe("");
+      expect(there(game, "file", "new", "levels", "--folder")).toMatchObject({ code: 0, stdout: "Made levels/." });
+      expect(JSON.parse(there(game, "project", "files", "--json").stdout).result.data.folders).toEqual(expect.arrayContaining(["levels", "src"]));
+      expect(there(game, "file", "new", "game.js")).toMatchObject({ code: 1, stderr: expect.stringContaining("game.js is already there") });
+      // Nothing outside the project, through .. or a symlink, nor in what OhMyGame and Git keep.
+      expect(there(game, "file", "new", "../out.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("../out.js isn't in the project.") });
+      mkdirSync(path.join(filesHome, "outside"));
+      symlinkSync(path.join(filesHome, "outside"), path.join(game, "away"));
+      expect(there(game, "file", "new", "away/x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("away/x.js isn't in the project.") });
+      expect(existsSync(path.join(filesHome, "outside/x.js"))).toBe(false);
+      expect(there(game, "file", "new", ".ohmygame/x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining(".ohmygame is kept by OhMyGame and Git") });
+      expect(there(game, "file", "delete", "ohmygame.json")).toMatchObject({ code: 2, stderr: expect.stringContaining("ohmygame.json makes the folder a project") });
+      expect(there(game, "file", "rename", "src/enemy.js", "../boss.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("give one without slashes") });
+      expect(there(game, "file", "rename", "src/enemy.js", "boss.js")).toMatchObject({ code: 0, stdout: "Renamed src/enemy.js to src/boss.js." });
+      expect(there(game, "file", "rename", "src/boss.js", "game.js")).toMatchObject({ code: 0, stdout: "Renamed src/boss.js to src/game.js." });
+      expect(there(game, "file", "rename", "src/game.js", "boss.js").code).toBe(0);
+      // Deleting goes into recently deleted, from where it comes back; not over something made there since.
+      const deleted = there(game, "file", "delete", "src");
+      expect(deleted).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Deleted src; `omg file restore (d[0-9a-z]+)` brings it back for 7 days\.$/) });
+      const id = /restore (d[0-9a-z]+)/.exec(deleted.stdout)![1]!;
+      expect(existsSync(path.join(game, "src"))).toBe(false);
+      expect(there(game, "file", "restore").stdout).toMatch(new RegExp(`^${id}  src/  `));
+      mkdirSync(path.join(game, "src"));
+      expect(there(game, "file", "restore", id)).toMatchObject({ code: 1, stderr: expect.stringContaining("src is there again") });
+      rmSync(path.join(game, "src"), { recursive: true });
+      expect(there(game, "file", "restore", id)).toMatchObject({ code: 0, stdout: "Brought back src." });
+      expect(existsSync(path.join(game, "src/boss.js"))).toBe(true);
+      expect(there(game, "file", "restore").stdout).toBe("Nothing was deleted in the last 7 days.");
+      // Editors: found by Launch Services on macOS, on the PATH elsewhere.
+      expect(there(game, "file", "open")).toMatchObject({ code: 0, stdout: "Editors found: VS Code (--with code), Zed (--with zed)." });
+      rmSync(told, { force: true });
+      expect(there(game, "file", "open", "src/boss.js", "--with", "code")).toMatchObject({ code: 0, stdout: "Opened src/boss.js in VS Code." });
+      const opened = path.join(game, "src/boss.js");
+      const last = () => (existsSync(told) ? readFileSync(told, "utf8").trim().split("\n").at(-1) : undefined);
+      for (let wait = 0; !last()?.includes(opened) && wait < 50; wait++) execFileSync("sleep", ["0.1"]);
+      expect(last()).toBe(process.platform === "darwin" ? `open -a Visual Studio Code ${opened}` : `code ${opened}`);
+      expect(there(game, "file", "open", "away")).toMatchObject({ code: 2, stderr: expect.stringContaining("away leads outside the project.") });
+    } finally {
+      run({ home: filesHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("the Tiled plugin's template plays its map, and the map checks without Tiled", () => {
     // Its own engine, with no tiled on its PATH: a .tmj map needs none.
     const tiledHome = path.join(home, "tiled-home");

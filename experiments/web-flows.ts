@@ -13,7 +13,7 @@
 // address (by QR link and by typed code), plays through it, unpairs. The
 // listener is gone when the script ends.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
@@ -75,7 +75,8 @@ const openPanel = async (page: Page, name: string) => {
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
 mkdirSync(path.join(work, "bin"));
-for (const name of ["open", "xdg-open"]) writeFileSync(path.join(work, "bin", name), `#!/bin/sh\necho "$@" > ${JSON.stringify(path.join(work, "revealed.txt"))}\n`, { mode: 0o755 });
+// `open -Ra` is the code panel asking which editors there are (every one, here): not something opened.
+for (const name of ["open", "xdg-open"]) writeFileSync(path.join(work, "bin", name), `#!/bin/sh\n[ "$1" = "-Ra" ] && exit 0\necho "$@" > ${JSON.stringify(path.join(work, "revealed.txt"))}\n`, { mode: 0o755 });
 writeFileSync(env.OMG_CODEX!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
 
 try {
@@ -963,6 +964,63 @@ try {
   await page.screenshot({ path: path.join(out, "code-script-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
   step("Code: the tree filters by name; a picked file shows with line numbers and its language's colours (light, dark)");
+
+  // As OhMyGame's: the More button (and right-click) makes files, right-click renames and deletes; deleting can be undone.
+  await page.click(".file-explorer-filter button[aria-label='More file actions']");
+  await page.click("[role=menuitem]:has-text('New file')");
+  await page.fill(".ui-dialog input[aria-label='Name']", "notes.txt");
+  await page.click(".ui-dialog button:has-text('Save')");
+  await page.waitForSelector(".file-tree-node-selected:has-text('notes.txt')");
+  if (!existsSync(path.join(second, "notes.txt"))) throw new Error("New file didn't make the file");
+  await page.click(".file-tree-node:has-text('notes.txt')", { button: "right" });
+  await page.waitForSelector("[role=menuitem]:has-text('Rename')");
+  await page.waitForTimeout(300); // placed at the pointer a frame later
+  await page.screenshot({ path: path.join(out, "code-menu.png") });
+  await page.click("[role=menuitem]:has-text('Rename')");
+  await page.fill(".ui-dialog input[aria-label='Name']", "game.js");
+  await page.click(".ui-dialog button:has-text('Save')");
+  await page.waitForSelector(".ui-field-error:has-text('already there')");
+  await page.fill(".ui-dialog input[aria-label='Name']", "todo.txt");
+  await page.click(".ui-dialog button:has-text('Save')");
+  await page.waitForSelector(".file-tree-node-selected:has-text('todo.txt')");
+  if (!existsSync(path.join(second, "todo.txt")) || existsSync(path.join(second, "notes.txt"))) throw new Error(`Rename didn't rename the file: ${JSON.stringify(readdirSync(second))}`);
+  await page.click(".file-tree-node:has-text('todo.txt')", { button: "right" });
+  await page.click("[role=menuitem]:has-text('Delete')");
+  await page.waitForSelector(".ui-dialog :text('can be restored from Recently deleted for 7 days')");
+  await page.click(".ui-dialog button:has-text('Delete')");
+  await page.waitForSelector(".ui-toast:has-text('Deleted todo.txt')");
+  await page.waitForSelector(".file-tree-node:has-text('todo.txt')", { state: "detached" });
+  if (existsSync(path.join(second, "todo.txt"))) throw new Error("Delete left the file");
+  await page.click(".ui-toast button:has-text('Undo')");
+  await page.waitForSelector(".file-tree-node:has-text('todo.txt')");
+  if (!existsSync(path.join(second, "todo.txt"))) throw new Error("Undo didn't bring the file back");
+  await page.click(".file-tree-node:has-text('todo.txt')", { button: "right" });
+  await page.click("[role=menuitem]:has-text('Delete')");
+  await page.click(".ui-dialog button:has-text('Delete')");
+  await page.waitForSelector(".file-tree-node:has-text('todo.txt')", { state: "detached" });
+  await page.click(".file-explorer-filter button[aria-label='More file actions']");
+  await page.click("[role=menuitem]:has-text('Recently deleted')");
+  await page.waitForSelector(".recently-deleted :text('todo.txt')");
+  await page.screenshot({ path: path.join(out, "code-deleted.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(out, "code-deleted-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click(".recently-deleted button:has-text('Restore')");
+  await page.waitForSelector(".recently-deleted", { state: "detached" }).catch(() => {});
+  await page.waitForSelector(".file-tree-node:has-text('todo.txt')");
+  await page.keyboard.press("Escape");
+  if (process.platform === "darwin") {
+    await page.click(".file-tree-node:has-text('todo.txt')");
+    rmSync(path.join(work, "revealed.txt"), { force: true });
+    await page.click("button[aria-label='Open with']");
+    await page.click("[role=menuitem]:has-text('Open in VS Code')");
+    for (let wait = 0; !existsSync(path.join(work, "revealed.txt")) && wait < 50; wait++) await page.waitForTimeout(100);
+    const opened = readFileSync(path.join(work, "revealed.txt"), "utf8").trim();
+    if (opened !== `-a Visual Studio Code ${path.join(realpathSync(second), "todo.txt")}`) throw new Error(`Open in VS Code didn't open the file in it: ${opened}`);
+    rmSync(path.join(work, "revealed.txt"));
+  }
+  step("Code: New file, Rename (refusing a name that's taken), Delete with Undo, Recently deleted's Restore, Open in VS Code (light, dark)");
 
   // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");

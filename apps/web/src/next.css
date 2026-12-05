@@ -1741,3 +1741,35 @@ a.project-row-open {
   gap: var(--space-2);
   opacity: 0.7;
 }
+
+/* The code panel's recently deleted: one row a file or folder, its way back at the end. */
+.recently-deleted {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recently-deleted li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.recently-deleted-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recently-deleted-time {
+  flex: none;
+  font-size: var(--text-xs);
+}

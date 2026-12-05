@@ -42,6 +42,7 @@
 | 试玩 | `play` | 有 |
 | 最近一次试玩 | `playtest_list`（`omg playtests --limit 1`）；`play` 把报告存成每次试玩文件夹里的 `report.json` | 有 |
 | 文件树 | `project_files`（`omg project files`，跳过 `.git`、`node_modules`、`dist`、`.vite`、`.ohmygame`） | 有 |
+| 改文件 | `file_new`、`file_rename`、`file_delete`、`file_restore`、`file_open`（`omg file new|rename|delete|restore|open`）：只在项目里，不进 `.ohmygame`、`.git`，不动 `ohmygame.json`；删除进项目的 `.ohmygame/trash/`，7 天内 `file restore` 能恢复；`file open` 只在本机，`--with default|reveal|code|zed|text` | 有 |
 | 素材 | `project_assets`（`omg project assets`：游戏里的图片、音频、视频、模型，再加 `.ohmygame/media/` 里生成的，标出 `inGame`）；`project_reveal`（`omg project reveal <file>`：在访达里显示） | 有 |
 | 生成中 | `GET /v1/jobs` 加事件流；任务带 `cwd`（项目条目）和 `subject`（第一个参数，比如提示词），界面据此只显示这个项目的 | 有 |
 | 生成 | `gen image` 等（桥接） | 有 |

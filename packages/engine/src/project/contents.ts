@@ -15,8 +15,9 @@ export interface ProjectFile {
 }
 
 /** Files under `folder` (relative to `root`), not following symlinks, at most `limit`. */
-async function walk(root: string, folder: string, limit: number, skip: (name: string, folder: string) => boolean): Promise<{ files: ProjectFile[]; truncated: boolean }> {
+async function walk(root: string, folder: string, limit: number, skip: (name: string, folder: string) => boolean): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
   const files: ProjectFile[] = [];
+  const folders: string[] = [];
   const pending = [folder];
   while (pending.length) {
     const current = pending.shift()!;
@@ -25,14 +26,16 @@ async function walk(root: string, folder: string, limit: number, skip: (name: st
       if (skip(name, current)) continue;
       const relative = current ? `${current}/${name}` : name;
       const info = await lstat(path.join(root, relative)).catch(() => undefined);
-      if (info?.isDirectory()) pending.push(relative);
-      else if (info?.isFile()) {
-        if (files.length === limit) return { files, truncated: true };
+      if (info?.isDirectory()) {
+        pending.push(relative);
+        folders.push(relative);
+      } else if (info?.isFile()) {
+        if (files.length === limit) return { files, folders, truncated: true };
         files.push({ path: relative, size: info.size, modifiedAt: info.mtime.toISOString() });
       }
     }
   }
-  return { files, truncated: false };
+  return { files, folders, truncated: false };
 }
 
 /**
@@ -45,7 +48,8 @@ const EDITOR_CACHES: { marker: (names: string[]) => boolean; folders: string[] }
   { marker: (names) => names.some((name) => name.endsWith(".uproject")), folders: ["Binaries", "Intermediate", "Saved", "DerivedDataCache"] },
 ];
 
-export async function projectFiles(root: string, limit = MAX_FILES): Promise<{ files: ProjectFile[]; truncated: boolean }> {
+/** The project's files, and its folders (empty ones too) for a tree. */
+export async function projectFiles(root: string, limit = MAX_FILES): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
   const top = await readdir(root).catch(() => [] as string[]);
   const caches = new Set(EDITOR_CACHES.filter((editor) => editor.marker(top)).flatMap((editor) => editor.folders));
   return walk(root, "", limit, (name, folder) => SKIP.has(name) || (folder === "" && caches.has(name)));
