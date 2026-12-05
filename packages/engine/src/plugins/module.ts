@@ -25,6 +25,7 @@ import { findProgram, findPrograms, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcesses, toResult } from "./runner.ts";
 import { netFetch } from "../network.ts";
 import { newer } from "../update.ts";
+import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex } from "./market.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
@@ -59,7 +60,7 @@ interface Loaded {
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
 
 export function pluginsModule(): EngineModule {
-  return ({ home, catalog, log, loading, check, ask }) => {
+  return ({ home, catalog, config, log, loading, check, ask }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -221,7 +222,7 @@ export function pluginsModule(): EngineModule {
     };
 
     /** The entries a plugin calls, with their commands where this engine has them. */
-    const usesOf = (manifest: Manifest | undefined) =>
+    const usesOf = (manifest: { uses?: string[] } | undefined) =>
       (manifest?.uses ?? []).map((wanted) => {
         const entry = catalog.get(wanted)?.descriptor;
         return { name: wanted, ...(entry ? { command: entry.command.join(" "), risk: entry.risk } : {}) };
@@ -355,7 +356,7 @@ export function pluginsModule(): EngineModule {
     };
 
     /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
-    const stage = async (source: string, cwd: string | undefined): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
+    const stage = async (source: string, cwd: string | undefined, index = true): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-"));
       const cleanup = () => rm(dir, { recursive: true, force: true });
       try {
@@ -374,27 +375,59 @@ export function pluginsModule(): EngineModule {
           await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
           recorded = local;
         } else {
-          const match = GITHUB.exec(source);
+          const match = GITHUB.exec(source.replace(/^market:/, ""));
           if (!match)
-            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with Next, a folder, nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
-          root = await download(match[1]!, match[2]!, match[3], dir);
-          recorded = source;
+            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with Next, a folder, a plugin in the index nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
+          // owner/name from the index when it has it: signed, from its mirror or GitHub; else a GitHub release.
+          const listed = match[3] || !index ? undefined : await fromIndex(`${match[1]}/${match[2]}`, source.startsWith("market:"));
+          if (listed) {
+            root = await unpack(await downloadPlugin(listed, config.get("plugins.download").value), dir, listed.id);
+            recorded = `market:${listed.id}`;
+          } else {
+            root = await download(match[1]!, match[2]!, match[3], dir);
+            recorded = source;
+          }
         }
-        return { dir, root, manifest: await readManifest(root), source: recorded, cleanup };
+        const manifest = await readManifest(root);
+        if (recorded.startsWith("market:") && manifest.name !== recorded.split("/")[1])
+          throw new EngineError("invalid_input", `${recorded.slice("market:".length)} downloaded as the plugin ${manifest.name}`);
+        return { dir, root, manifest, source: recorded, cleanup };
       } catch (cause) {
         await cleanup();
         throw cause;
       }
     };
 
+    /** A plugin in the index, its newest version; `required` when only the index will do. */
+    const fromIndex = async (id: string, required: boolean): Promise<MarketPlugin | undefined> => {
+      const url = indexUrl(config.get("plugins.url").value);
+      if (!url) {
+        if (required) throw new EngineError("unavailable", "The plugin index is off (plugins.url)", { next: "omg config set plugins.url <address>" });
+        return undefined;
+      }
+      const found = (await readIndex(home, url, true).catch((cause: unknown) => (required ? Promise.reject(cause) : undefined)))?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id.toLowerCase());
+      if (!found && required) throw new EngineError("not_found", `The plugin index has no ${id}`, { next: "omg plugin market" });
+      return found;
+    };
+
+    /**
+     * A plugin's keys and settings belong to where it came from: one from the index doesn't take the place of one of
+     * the same name from elsewhere, nor the other way round, until that one is removed.
+     */
+    const replaceable = async (name: string, source: string) => {
+      const earlier = (await readState()).plugins[name];
+      if (earlier && earlier.source !== source && (earlier.source.startsWith("market:") || source.startsWith("market:")))
+        throw new EngineError("conflict", `${name} is installed from ${earlier.source}; remove it first, with its keys (omg plugin remove ${name}), to install ${name} from ${source}`, { next: `omg plugin remove ${name}` });
+    };
+
     const describe = (manifest: Manifest, source: string, earlier: Installed | undefined) =>
       [
         // A bundled plugin's source is its name; a folder's is a path, a release's owner/repo.
-        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with Next" : ` from ${source}`}: ${manifest.description}`,
+        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with Next" : source.startsWith("market:") ? ` from the plugin index (${source.slice("market:".length)}, checked and signed)` : ` from ${source}`}: ${manifest.description}`,
         `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${about}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
         ...(manifest.uses?.length ? [`Calls: ${usesOf(manifest).map((each) => (each.command ? `omg ${each.command}` : `${each.name} (not in this engine)`)).join(", ")}`] : []),
         ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${about})`).join("; ")}, in the project's folder`] : []),
-        manifest.entries ? "Its code runs on this computer, uses the internet and can read only its own folder. Install plugins you trust." : "It has no code.",
+        manifest.entries ? "Its code runs on this computer, uses the internet and can read only its own folder and the project it runs in. Install plugins you trust." : "It has no code.",
       ].join("\n");
 
     type Staged = Awaited<ReturnType<typeof stage>>;
@@ -411,9 +444,16 @@ export function pluginsModule(): EngineModule {
       note: string;
     }
 
+    /** The newest version of `market:<id>` in the index as last read, without the network. */
+    const indexedVersion = (source: string): string | undefined => {
+      const url = indexUrl(config.get("plugins.url").value);
+      const id = source.slice("market:".length).toLowerCase();
+      return url ? keptIndex(home, url)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
+    };
+
     /** Where a plugin's newer version comes from: what comes with Next, its GitHub repository; a folder can't say. */
     const updateSource = (name: string, installed: Installed): string | undefined => {
-      if (installed.source === name) return name;
+      if (installed.source === name || installed.source.startsWith("market:")) return installed.source;
       const github = path.isAbsolute(installed.source) ? undefined : GITHUB.exec(installed.source);
       return github ? `${github[1]}/${github[2]}` : undefined;
     };
@@ -425,7 +465,7 @@ export function pluginsModule(): EngineModule {
       const plans: UpdatePlan[] = [];
       try {
         for (const [name, installed] of Object.entries(state.plugins)) {
-          if (only ? name !== only : installed.source !== name) continue;
+          if (only ? name !== only : installed.source !== name && !installed.source.startsWith("market:")) continue;
           const source = updateSource(name, installed);
           const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [], uses: [] } };
           if (!source) {
@@ -437,11 +477,17 @@ export function pluginsModule(): EngineModule {
             plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this Next.` });
             continue;
           }
-          const staged = await stage(source, cwd);
+          // Without a name, one from the index updates when the index as last read has a newer version.
+          if (!only && source.startsWith("market:") && !newer(indexedVersion(source) ?? "0", installed.version)) {
+            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest in the plugin index as last read (omg plugin market --refresh reads it again).` });
+            continue;
+          }
+          // A GitHub one stays a GitHub one, even when the index has it too.
+          const staged = await stage(source, cwd, source === name || source.startsWith("market:"));
           const next = staged.manifest;
           if (next.name !== name || !newer(next.version, installed.version)) {
             await staged.cleanup();
-            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this Next" : ` release of ${source}`}.` });
+            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this Next" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
             continue;
           }
           const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
@@ -513,16 +559,17 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_add",
         command: ["plugin", "add"],
-        summary: "Install a plugin that comes with Next (by name), from a folder, or from a GitHub release (owner/repo[@tag])",
-        description: "Shows the keys the plugin keeps and where each goes, and installs it with --yes. Installing one with the same name replaces it. omg plugin list --all lists the ones that come with Next.",
+        summary: "Install a plugin that comes with Next (by name), from a folder, from the plugin index (owner/name) or from a GitHub release (owner/repo[@tag])",
+        description: "Shows the keys the plugin keeps and where each goes, and installs it with --yes. owner/name comes from the plugin index when it has it (checked and signed; omg plugin market lists it), else from GitHub. Installing one with the same name replaces it, except that one from the index and one from elsewhere don't replace each other: remove the other first. omg plugin list --all lists the ones that come with Next.",
         risk: "write",
         scope: "global",
         positional: ["source"],
-        input: Type.Object({ source: Type.String({ minLength: 1, description: "A plugin's name (one that comes with Next), a folder, or a GitHub owner/repo with an optional @tag" }) }),
+        input: Type.Object({ source: Type.String({ minLength: 1, description: "A plugin's name (one that comes with Next), a folder, a plugin in the index (owner/name), or a GitHub owner/repo with an optional @tag" }) }),
         preview: async (input, context) => {
           const staged = await stage(input.source, context.cwd);
           try {
             const { manifest } = staged;
+            await replaceable(manifest.name, staged.source);
             const earlier = (await readState()).plugins[manifest.name];
             const templates = (await templatesOf(staged.root, manifest)).map(({ name, title }) => ({ name, title }));
             const skills = skillsOf(staged.root, manifest.skills);
@@ -556,6 +603,7 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const staged = await stage(input.source, context.cwd);
           try {
+            await replaceable(staged.manifest.name, staged.source);
             return await exclusive(() => install(staged));
           } finally {
             await staged.cleanup();
@@ -635,7 +683,9 @@ export function pluginsModule(): EngineModule {
           const plugins = Object.entries(state.plugins).map(([name, installed]) => {
             const current = loaded.get(name);
             const icon = icons.get(name);
-            const update = installed.source === name && newer(shipped.get(name) ?? "0", installed.version) ? shipped.get(name) : undefined;
+            // A newer version that comes with this Next, or in the plugin index as last read.
+            const offered = installed.source === name ? shipped.get(name) : installed.source.startsWith("market:") ? indexedVersion(installed.source) : undefined;
+            const update = offered && newer(offered, installed.version) ? offered : undefined;
             const secrets = current ? Object.keys(current.manifest.secrets) : [];
             return {
               name,
@@ -693,11 +743,44 @@ export function pluginsModule(): EngineModule {
             const unset = Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
             return [
               `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
-              ...(plugin.update ? [`  ${plugin.update} comes with this Next: omg plugin update ${plugin.name}`] : []),
+              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") ? "is in the plugin index" : "comes with this Next"}: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
           return { text: [...lines, ...offer].join("\n"), data: { plugins, ...extra } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_market",
+        command: ["plugin", "market"],
+        summary: "List the plugins in the plugin index (plugins.url): checked, signed releases from GitHub, newest version of each",
+        description:
+          "Off until Next's plugin index runs (plugins.url). The last index read serves for half an hour, and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the index again now" })) }),
+        run: async (input) => {
+          const url = indexUrl(config.get("plugins.url").value);
+          if (!url) return { text: "The plugin index is off: Next's index doesn't run yet (plugins.url). The plugins that come with Next: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
+          const { index, saved, problem } = await readIndex(home, url, input.refresh === true);
+          const state = await readState();
+          const installed = new Map(Object.entries(state.plugins).filter(([, each]) => each.source.startsWith("market:")).map(([name, each]) => [each.source.slice("market:".length).toLowerCase(), { name, version: each.version }]));
+          const plugins = index.plugins.map(({ release: _release, github: _github, iconFrom: _iconFrom, secrets, uses, ...plugin }) => {
+            const mine = installed.get(plugin.id.toLowerCase());
+            return {
+              ...plugin,
+              uses: usesOf({ uses }),
+              keyNotes: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { about }]) => [key, about])),
+              keyHosts: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
+              ...(mine ? { installed: mine.version } : {}),
+            };
+          });
+          const lines = plugins.map((plugin) => `${plugin.id} ${plugin.version}${plugin.installed ? ` (installed ${plugin.installed})` : ""}  ${plugin.description}`);
+          const note = saved ? [`The plugin index can't be reached (${problem}); this is the one read before.`] : [];
+          return {
+            text: [...note, ...(lines.length ? lines : ["The plugin index lists no plugins yet."]), ...(lines.length ? ["", "omg plugin add <owner/name> installs one."] : [])].join("\n"),
+            data: { plugins, featured: index.featured, ...(saved ? { saved: true } : {}) },
+          };
         },
       }),
       defineEntry({
@@ -872,6 +955,11 @@ async function download(owner: string, repo: string, tag: string | undefined, di
   if (!response.ok) throw new EngineError("unavailable", `Downloading ${url} failed: ${response.status}`, { retryable: true });
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length > MAX_DOWNLOAD) throw new EngineError("invalid_input", "The plugin's archive is larger than 50 MB");
+  return unpack(bytes, dir, `${owner}/${repo}`);
+}
+
+/** A plugin's .tar.gz unpacked in `dir`: the folder with its manifest, at the top or in the one folder there. */
+async function unpack(bytes: Buffer, dir: string, label: string): Promise<string> {
   const archive = path.join(dir, "plugin.tar.gz");
   await writeFile(archive, bytes);
   const out = path.join(dir, "extracted");
@@ -882,7 +970,7 @@ async function download(owner: string, repo: string, tag: string | undefined, di
   const top = await readdir(out, { withFileTypes: true });
   const only = top.length === 1 && top[0]!.isDirectory() ? path.join(out, top[0]!.name) : undefined;
   if (only && existsSync(path.join(only, MANIFEST))) return only;
-  throw new EngineError("invalid_input", `${owner}/${repo}'s release has no ${MANIFEST} at its top`);
+  throw new EngineError("invalid_input", `${label}'s release has no ${MANIFEST} at its top`);
 }
 
 /** One hash for a folder's files and their names, so an install can be checked later. */

@@ -600,6 +600,17 @@ textarea.prompt-editor {
   height: 240px;
 }
 
+/* A narrow Discover dialog: its buttons go under the name, which then has the line up to the close button. */
+@container (max-width: 540px) {
+  .discover-dialog .plugin-head {
+    padding-right: calc(var(--space-6) + var(--space-4));
+  }
+
+  .discover-dialog .plugin-head-actions {
+    grid-column: 2 / -1;
+  }
+}
+
 .plugin-panel-loading {
   display: grid;
   place-items: center;

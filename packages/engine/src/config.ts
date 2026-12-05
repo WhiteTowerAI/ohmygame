@@ -72,6 +72,14 @@ export const CONFIG_KEYS = {
     description: "The Skills market's address (a pointer to its index); `off` turns the market off",
     env: "OMG_SKILLS_URL",
   },
+  "plugins.url": {
+    description: "The plugin index's address (a pointer to its index), for Discover; off until Next's index runs",
+    env: "OMG_PLUGINS_URL",
+  },
+  "plugins.download": {
+    description: "Where plugins from the index download from first: auto (the mirror in mainland China's time zones, else GitHub), mirror or github; the other is tried next",
+    check: (value: string) => (["auto", "mirror", "github"].includes(value) ? undefined : "plugins.download is auto, mirror or github"),
+  },
   "ui.sidebar": {
     description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, skills, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
     check: sidebarProblem,

@@ -1,6 +1,7 @@
 // Stand-ins for the services the engine talks to, written from their real contracts: Supabase Auth's HTTP API
 // (experiments/H7) and the cloud's publish v1 API (ohmygame-cloud apps/api). Used by the tests and by
 // experiments/web-flows.ts. On 127.0.0.1, random ports; close them when done.
+import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -462,4 +463,94 @@ export async function fakeSkillsMarket(): Promise<FakeSkillsMarket> {
   files.set(`/skills/v2/index.${digest}.json`, index);
   files.set("/skills/v2/index.json", Buffer.from(JSON.stringify({ schemaVersion: 1, latest: `index.${digest}.json`, sha256: digest })));
   return { url: `${origin}/skills/v2/index.json`, keys: JSON.stringify({ "fake-1": publicKey.export({ format: "der", type: "spki" }).toString("base64") }), close: closing(server) };
+}
+
+export interface FakePluginIndex {
+  /** The pointer: plugins.url. */
+  url: string;
+  /** OMG_PLUGINS_KEYS. */
+  keys: string;
+  /** Paths asked for, in order. */
+  requests: string[];
+  /** Makes the mirror or GitHub answer 503, or (`tamper`) serve other bytes than were signed. */
+  fail: { mirror: boolean; github: boolean; tamper: boolean; index: boolean };
+  /** Publishes another version of ada/tint, as the index job would after a release. */
+  release(version: string): void;
+  close(): Promise<void>;
+}
+
+/**
+ * Next's plugin index (src/plugins/market.ts) as the index job would write it: ada/tint (a plugin with one entry and a
+ * key for api.tint.test), a version whose signature doesn't check, a rejected one, and bob/openai, named as a plugin
+ * that comes with Next. Archives on a mirror and on "GitHub", both paths here.
+ */
+export async function fakePluginIndex(): Promise<FakePluginIndex> {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const files = new Map<string, Buffer>();
+  const requests: string[] = [];
+  const fail = { mirror: false, github: false, tamper: false, index: false };
+  const server = createServer((request, response) => {
+    const at = new URL(request.url ?? "/", "http://plugins").pathname;
+    requests.push(at);
+    if ((fail.mirror && at.startsWith("/plugins/mirror/")) || (fail.github && at.startsWith("/github/")) || (fail.index && at.startsWith("/plugins/v2/index"))) return reply(response)(503, { error: "down" });
+    const bytes = files.get(at);
+    if (!bytes) return reply(response)(404, { error: "not found" });
+    response.writeHead(200);
+    response.end(fail.tamper && at.endsWith(".tar.gz") ? Buffer.concat([bytes, Buffer.from("x")]) : bytes);
+  });
+  const origin = await listen(server);
+  const work = mkdtempSync(path.join(os.tmpdir(), "omg-fake-plugins-"));
+  const versions: unknown[] = [];
+  /** A release of `id`, packed, kept on the mirror and GitHub, and signed (with another key when `forged`). */
+  const publish = (id: string, version: string, description: string, extra: Record<string, unknown> = {}, forged = false) => {
+    const name = id.split("/")[1]!;
+    const folder = path.join(work, `${name}-${version}`, name);
+    mkdirSync(folder, { recursive: true });
+    const secrets = { apiKey: { about: "Tint API key, from tint.test", hosts: ["api.tint.test"] } };
+    writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
+    writeFileSync(path.join(folder, "entries.mjs"), `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
+    const archive = path.join(work, `${name}-${version}.tar.gz`);
+    execFileSync("tar", ["-czf", archive, "-C", path.dirname(folder), name]);
+    const bytes = readFileSync(archive);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    files.set(`/plugins/mirror/${id}/${version}.tar.gz`, bytes);
+    files.set(`/github/${id}/${version}.tar.gz`, bytes);
+    const signer = forged ? generateKeyPairSync("ed25519").privateKey : privateKey;
+    const signature = sign(null, Buffer.from(`ohmygame-plugin-release:1\n${id}\n${version}\n${sha256}`), signer).toString("base64");
+    versions.push({
+      repository: `${id.split("/")[0]}/${name}-plugin`,
+      tag: `v${version}`,
+      commit: "0".repeat(40),
+      version,
+      plugin: { id, name, description, categories: ["art"], icon: "assets/tint.svg", secrets, uses: ["project_files"], code: true, ...extra },
+      release: { id, version, url: `${origin}/plugins/mirror/${id}/${version}.tar.gz`, size: bytes.length, sha256, key: "fake-1", signature },
+      github: `${origin}/github/${id}/${version}.tar.gz`,
+    });
+  };
+  const write = () => {
+    const index = Buffer.from(JSON.stringify({ schemaVersion: 2, versions, repositories: { "ada/tint-plugin": { stars: 12 } }, featured: ["ada/tint"] }));
+    const digest = createHash("sha256").update(index).digest("hex");
+    files.set(`/plugins/v2/index.${digest}.json`, index);
+    files.set("/plugins/v2/index.json", Buffer.from(JSON.stringify({ schemaVersion: 2, latest: `index.${digest}.json`, sha256: digest })));
+  };
+  files.set("/plugins/v2/assets/tint.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#c0784a"/></svg>'));
+  publish("ada/tint", "0.1.0", "Tints sprites");
+  publish("ada/forged", "1.0.0", "Signed with a key the market doesn't have", {}, true);
+  publish("bob/openai", "9.0.0", "Not the OpenAI plugin that comes with Next");
+  versions.push({ repository: "eve/bad-plugin", tag: "v1.0.0", commit: "0".repeat(40), version: "1.0.0", rejected: ["omg-plugin.json is missing"] });
+  write();
+  return {
+    url: `${origin}/plugins/v2/index.json`,
+    keys: JSON.stringify({ "fake-1": publicKey.export({ format: "der", type: "spki" }).toString("base64") }),
+    requests,
+    fail,
+    release: (version) => {
+      publish("ada/tint", version, "Tints sprites, now faster");
+      write();
+    },
+    close: async () => {
+      rmSync(work, { recursive: true, force: true });
+      await closing(server)();
+    },
+  };
 }

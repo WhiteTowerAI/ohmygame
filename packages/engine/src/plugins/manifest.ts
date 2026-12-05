@@ -66,8 +66,8 @@ export interface Page {
   area?: (typeof AREAS)[number];
 }
 
-const ICON_TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
-const MAX_ICON_BYTES = 64 * 1024;
+export const ICON_TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
+export const MAX_ICON_BYTES = 64 * 1024;
 
 /** A plugin's icon as a data: URL, for the web page; none when it has none, or one too large or missing. */
 export async function iconOf(folder: string, manifest: Pick<Manifest, "icon">): Promise<string | undefined> {

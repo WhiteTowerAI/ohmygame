@@ -70,9 +70,14 @@ interface Used {
 /** What a plugin's AsksList shows for the entries it calls. */
 const usedCommands = (uses: Used[] | undefined) => (uses ?? []).map((each) => (each.command ? `omg ${each.command}` : each.name));
 
-/** A plugin that comes with Next and isn't installed. */
+/** A plugin that comes with Next, or one in the plugin index, that isn't installed. */
 interface Available {
   name: string;
+  /** What `plugin add` installs: the name for one that comes with Next, `<owner>/<name>` from the index. */
+  source?: string;
+  repository?: string;
+  /** Whether it has code that runs on this computer; one that comes with Next is taken to. */
+  code?: boolean;
   displayName?: string;
   icon?: string;
   version: string;
@@ -85,6 +90,30 @@ interface Available {
   templates?: { name: string; title: string }[];
   ui?: boolean;
 }
+
+/** A plugin in the plugin index, as `plugin market` lists it. */
+interface Indexed {
+  id: string;
+  name: string;
+  displayName?: string;
+  icon?: string;
+  version: string;
+  repository: string;
+  description: string;
+  categories?: string[];
+  keyNotes: Record<string, string>;
+  keyHosts: Record<string, string[]>;
+  uses: Used[];
+  programs?: string[];
+  installed?: string;
+}
+
+/** An index plugin as Discover's dialog shows it: the programs it runs are named, not looked for. */
+const fromIndex = (plugin: Indexed): Available => ({
+  ...plugin,
+  source: plugin.id,
+  programs: (plugin.programs ?? []).map((name) => ({ name, about: "", found: true })),
+});
 
 interface Preview {
   name: string;
@@ -168,11 +197,14 @@ export function Plugins({ selected }: { selected?: string }) {
 
   const load = useCallback(async () => {
     try {
-      const [listed, catalog] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog()]);
+      // The plugin index is off until Next's runs, and can't be reached offline: Discover lists what comes with Next.
+      const [listed, catalog, market] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog(), engine.run("plugin_market", {}).catch(() => undefined)]);
       setEntries(new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry])));
       const data = listed.data as { plugins: Installed[]; available?: Available[] };
+      const names = new Set(data.plugins.map((plugin) => plugin.name));
+      const indexed = ((market?.data as { plugins?: Indexed[] } | undefined)?.plugins ?? []).filter((plugin) => !names.has(plugin.name)).map(fromIndex);
       setPlugins(data.plugins);
-      setAvailable(data.available ?? []);
+      setAvailable([...(data.available ?? []), ...indexed]);
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
@@ -239,7 +271,7 @@ export function Plugins({ selected }: { selected?: string }) {
                   </div>
                   <div className="plugins-grid">
                     {cards.map((plugin) => (
-                      <article key={plugin.name} className="plugin-card">
+                      <article key={plugin.available?.source ?? plugin.name} className="plugin-card">
                         <button className="plugin-card-link" type="button" onClick={() => open(plugin)}>
                           <PluginTile name={plugin.title} icon={plugin.icon} />
                           <span className="plugin-card-text">
@@ -471,7 +503,7 @@ function AsksList({ code, programs, uses }: { code: boolean; programs: string[];
 }
 
 /** The side card: where it's from, what it's for, its version. */
-function Information({ source, name, categories, version, keys }: { source: string; name: string; categories?: string[]; version: string; keys: number }) {
+function Information({ source, repository, name, categories, version, keys }: { source: string; repository?: string; name: string; categories?: string[]; version: string; keys: number }) {
   const group = groupOf({ categories, keys });
   const shown = categories?.length ? categories.map(categoryLabel) : group === "models" ? [t("plugins.modelsCategory")] : [];
   return (
@@ -479,7 +511,17 @@ function Information({ source, name, categories, version, keys }: { source: stri
       <h2>{t("plugins.information")}</h2>
       <dl className="plugin-props">
         <dt>{t("plugins.source")}</dt>
-        <dd>{source === name ? t("plugins.bundled") : source}</dd>
+        <dd>
+          {source === name ? (
+            t("plugins.bundled")
+          ) : repository ? (
+            <a href={`https://github.com/${repository}`} target="_blank" rel="noreferrer">
+              {repository}
+            </a>
+          ) : (
+            source.replace(/^market:/, "")
+          )}
+        </dd>
         {shown.length ? (
           <>
             <dt>{t("plugins.categoriesLabel")}</dt>
@@ -628,7 +670,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
     setFailed(undefined);
     try {
       // The dialog has shown what it reaches, runs and keeps: that is what `omg plugin add` asks before --yes.
-      await engine.run("plugin_add", { source: plugin.name }, { yes: true });
+      await engine.run("plugin_add", { source: plugin.source ?? plugin.name }, { yes: true });
       await onAdded(plugin.name);
     } catch (cause) {
       setFailed(failure(cause));
@@ -659,7 +701,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
         <div className="plugin-layout">
           <div className="plugin-main">
             <AddsList entries={[]} templates={plugin.templates} ui={plugin.ui} />
-            <AsksList code programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} />
+            <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
                 <h2>{t("plugins.keys")}</h2>
@@ -675,7 +717,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
             ) : null}
             <p className="plugins-note">{t("plugins.codeWarning")}</p>
           </div>
-          <Information source={plugin.name} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={Object.keys(plugin.keyNotes).length} />
+          <Information source={plugin.source ?? plugin.name} repository={plugin.repository} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={Object.keys(plugin.keyNotes).length} />
         </div>
       </div>
     </ModalPanel>

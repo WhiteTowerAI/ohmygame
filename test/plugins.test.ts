@@ -9,6 +9,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
+import { fakePluginIndex, type FakePluginIndex } from "./fakes.ts";
 import { defineEntry, type EngineModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -541,6 +542,67 @@ describe("host.call", () => {
     writePlugin(source, { ...manifest, uses: ["Not An Entry"] });
     await start();
     await expect(client().run("plugin_add", { source }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining('"uses" must list up to 50 entry names') } });
+  });
+});
+
+describe("the plugin index", () => {
+  let index: FakePluginIndex;
+  beforeEach(async () => {
+    index = await fakePluginIndex();
+    process.env.OMG_PLUGINS_KEYS = index.keys;
+    process.env.OMG_PLUGINS_URL = index.url;
+  });
+  afterEach(async () => {
+    delete process.env.OMG_PLUGINS_KEYS;
+    delete process.env.OMG_PLUGINS_URL;
+    await index.close();
+  });
+
+  test("lists the newest signed version of each plugin; installs one from the mirror or GitHub only as signed, and updates it", async () => {
+    await start();
+    const market = await client().run("plugin_market", {});
+    // ada/forged's signature doesn't check and eve/bad was rejected: neither is listed.
+    expect((market.data as { plugins: { id: string }[] }).plugins.map((plugin) => plugin.id)).toEqual(["ada/tint", "bob/openai"]);
+    expect(market.data).toMatchObject({ featured: ["ada/tint"], plugins: [{ id: "ada/tint", version: "0.1.0", stars: 12, icon: expect.stringMatching(/^data:image\/svg\+xml;base64,/), keyNotes: { apiKey: "Tint API key, from tint.test" }, keyHosts: { apiKey: ["api.tint.test"] }, uses: [{ name: "project_files", command: "project files" }] }, { id: "bob/openai" }] });
+    expect(market.text).toContain("ada/tint 0.1.0  Tints sprites");
+
+    // Abroad, GitHub first; the mirror when GitHub fails.
+    const preview = (await client().run("plugin_add", { source: "ada/tint" }).catch((cause: unknown) => cause)) as ConfirmRequired;
+    expect(preview.confirm.text).toContain("Install tint 0.1.0 from the plugin index (ada/tint, checked and signed): Tints sprites");
+    expect(preview.confirm.data).toMatchObject({ source: "market:ada/tint" });
+    await client().run("config_set", { key: "plugins.download", value: "github" });
+    index.fail.github = true;
+    index.requests.length = 0;
+    expect((await client().run("plugin_add", { source: "ada/tint" }, { yes: true })).text).toContain("Installed tint 0.1.0: 1 entry");
+    expect(index.requests).toEqual(["/plugins/v2/index.json", expect.stringMatching(/^\/plugins\/v2\/index\./), "/github/ada/tint/0.1.0.tar.gz", "/plugins/mirror/ada/tint/0.1.0.tar.gz"]);
+    expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.1.0");
+    expect((await client().run("plugin_market", {})).data).toMatchObject({ plugins: [{ id: "ada/tint", installed: "0.1.0" }, { id: "bob/openai" }] });
+
+    // A new release: the list says so from the index as last read, and the update downloads it as signed.
+    index.release("0.2.0");
+    await client().run("plugin_market", { refresh: true });
+    expect((await client().run("plugin_list", {})).text).toContain("0.2.0 is in the plugin index: omg plugin update tint");
+    index.fail.tamper = true;
+    await expect(client().run("plugin_update", { name: "tint" }, { yes: true })).rejects.toMatchObject({ body: { code: "unavailable", message: expect.stringContaining("it isn't the archive the market signed") } });
+    index.fail.tamper = false;
+    expect((await client().run("plugin_update", {}, { yes: true })).text).toContain("Updated tint 0.1.0 → 0.2.0");
+    expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.2.0");
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.tint).toMatchObject({ source: "market:ada/tint", version: "0.2.0" });
+  });
+
+  test("one from the index doesn't take the place of one of the same name from elsewhere; offline, the index read before serves", async () => {
+    await start();
+    await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true });
+    await expect(client().run("plugin_add", { source: "bob/openai" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict", next: "omg plugin remove openai" } });
+    await client().run("plugin_market", {});
+    index.fail.index = true;
+    const offline = await client().run("plugin_market", { refresh: true });
+    expect(offline.text).toContain("The plugin index can't be reached");
+    expect(offline.data).toMatchObject({ saved: true, plugins: [{ id: "ada/tint" }, { id: "bob/openai" }] });
+    // Turned off, there is no index to read, and owner/name is a GitHub repository again.
+    process.env.OMG_PLUGINS_URL = "off";
+    expect((await client().run("plugin_market", {})).data).toMatchObject({ off: true, plugins: [] });
+    await expect(client().run("plugin_add", { source: "market:ada/tint" }, { yes: true })).rejects.toMatchObject({ body: { code: "unavailable", message: expect.stringContaining("The plugin index is off") } });
   });
 });
 

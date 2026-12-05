@@ -155,6 +155,17 @@ const call = (entry, input = {}) =>
 - `omg plugin update [插件]`：不带名字时，把 Next 自带、这个 Next 里有更新版本的插件都更新（`omg update` 之后）；带名字时，GitHub 来的也取它最新的 release。文件夹来的不认，重新 `add` 那个文件夹。不带 `--yes` 只列出要变的（版本、新的密钥、密钥新发往的主机、新起的程序）；没有可更新的就直接说，不用 `--yes`。密钥和设置都留着。`omg plugin list` 和插件页在有自带的新版本时提示。
 - `omg plugin remove <插件>`：删文件夹和它的密钥。
 
+### 插件索引
+
+照旧版的插件市场：一份签过名的索引，列出 GitHub 上带 `ohmygame-next-plugin` topic 的公开仓库里通过检查的 Release，包镜像在索引旁边。
+
+- 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件。**默认关着**：Next 的索引还没在跑（要维护者在 `ohmygame-plugins` 里加一个用 Next 检查的任务）。
+- 索引的形状照旧版 v2：指针 `{latest, sha256}` 指向按摘要命名的索引，`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`。公钥是 Next 自己的一把（`ohmygame-next-market-1`），验不过的版本不列；每个 id 只列最新的签过名的版本。
+- `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame-next/plugins-index.json`，半小时内不重读；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
+- `omg plugin add <owner/name>`：索引里有这个 id 就从索引装（没有才当 GitHub 仓库，`owner/repo@tag` 总是 GitHub）。下载顺序看 `plugins.download`：`auto`（默认，中国大陆的时区先镜像，别处先 GitHub）、`mirror`、`github`；一处失败换另一处，核对大小和 sha256 都对才装，清单的 `name` 要和 id 的名字一样。`plugins.json` 记来源 `market:<id>`；`omg plugin update` 从索引取新版本。
+- 索引来的和别处来的同名插件不互相替换（设置和密钥属于一个来源）：先 `omg plugin remove <name>`。
+- 插件页「发现」把索引里没装的插件和自带的一起按组列出；点开看它的仓库、要的密钥和主机、调用的条目，再装。
+
 ## 起程序
 
 插件自己的进程起不了子进程，要用这台电脑上的程序（Godot、Aseprite、Blender）就在 `programs` 里写出来，由引擎替它起。装的时候预览里有一行「Runs: godot (…), in the project's folder」。程序是这个人自己装的，能做的事不受插件的限制：所以只列真要用的。

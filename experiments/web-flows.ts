@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
-import { fakeAuth, fakeCloud, fakeSkillsMarket } from "../test/fakes.ts";
+import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket } from "../test/fakes.ts";
 
 const [out, ...flags] = process.argv.slice(2);
 if (!out) {
@@ -35,6 +35,8 @@ const auth = await fakeAuth();
 const cloud = await fakeCloud();
 // A fake Skills market, signed with its own key.
 const skillsMarket = await fakeSkillsMarket();
+// A fake plugin index, signed with its own key, with ada/tint on its mirror.
+const pluginIndex = await fakePluginIndex();
 const env: Record<string, string | undefined> = {
   ...process.env,
   OMG_HOME: path.join(work, "home"),
@@ -46,6 +48,8 @@ const env: Record<string, string | undefined> = {
   OMG_CLOUD_URL: cloud.url,
   OMG_SKILLS_URL: skillsMarket.url,
   OMG_SKILLS_KEYS: skillsMarket.keys,
+  OMG_PLUGINS_URL: pluginIndex.url,
+  OMG_PLUGINS_KEYS: pluginIndex.keys,
   // Fake sessions stay out of this person's keychain.
   OMG_KEYCHAIN: "file",
   // The fake old daemon, whose models the canvas also runs, and a fake Codex for Codex Image.
@@ -952,6 +956,27 @@ try {
   await page.click(".plugin-main [role=tab]:has-text('About')");
   await page.waitForSelector(".plugin-store-adds :text('Notebook')");
   await page.screenshot({ path: path.join(out, "plugins.png") });
+  // From the plugin index: its card beside those that come with Next; the dialog names its repository and what it
+  // reaches, and installs the archive the index signed.
+  await page.click("[role=tab]:has-text('Discover')");
+  await page.click(".plugin-card:has-text('Tints sprites')");
+  await page.waitForSelector(".discover-dialog a:has-text('ada/tint-plugin')");
+  await page.waitForSelector(".discover-dialog :text('api.tint.test')");
+  await page.waitForSelector(".discover-dialog code:has-text('omg project files')");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugins-index-${scheme}.png`) });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "plugins-index-phone.png") });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click(".discover-dialog button:has-text('Install')");
+  await page.waitForURL(/\/plugins\/tint$/);
+  await page.waitForSelector(".plugin-side dd:has-text('ada/tint')");
+  if (!pluginIndex.requests.some((request) => request.startsWith("/plugins/mirror/ada/tint/"))) throw new Error("ada/tint didn't come from the index's mirror");
+  omg(["plugin", "remove", "tint", "--yes"]);
   step("Plugins: Discover groups what comes with Next; Add shows a plugin's keys, the commands it uses and its templates first, installs, and takes its key, which the page doesn't show again");
   await page.goto(back);
   await openPanel(page, "Notes");
@@ -1497,5 +1522,6 @@ try {
   await auth.close();
   await cloud.close();
   await skillsMarket.close();
+  await pluginIndex.close();
   rmSync(work, { recursive: true, force: true });
 }
