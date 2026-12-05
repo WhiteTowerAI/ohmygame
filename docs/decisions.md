@@ -612,3 +612,5 @@ M28 定的（研究见 [plugin-ecosystem](research/plugin-ecosystem.zh-CN.md)，
 ## 2026-12-06 订阅：引擎上的网关接云端已有的中转
 
 M29 任务 2 定的（[研究](research/subscription.zh-CN.md)）。云端已经有中转（New API，`api.ohmygame.ai`），`POST /api/credential` 用账号令牌换出这个账号的 key。Next 不把这个 key 交给任何 Agent：引擎在自己的本机端口上开 `/gateway/v1/*`，认引擎发的本机 key，转发时换上中转的 key。Pi、Claude Code、Codex 都指向网关（Pi 的 `models.json`、`ANTHROPIC_BASE_URL`、Codex 的 `-c model_providers`），只在用额度时给，不改人自己的配置。引擎端口每次启动不同，所以终端里的 Agent 用 `omg` 的启动器，不写进它们的配置文件。
+
+M29 做完时补的：网关认的就是引擎的令牌，没另发 `omg-gw-` key（令牌已经只在本机、每次启动换，多一个 key 只多一处要管）。启动器叫 `omg claude` 和 `omg codex`（Pi 在对话里已经用上，不要启动器）。Claude Code 走网关时所有档位的默认模型都设成选的那个：它会自己挑 Opus、Sonnet、Haiku 去做子任务，中转未必有。额度用完的 403 由网关改写成一句「去 account.ohmygame.ai 充值」，三个 Agent 都原样说出来，不用各自认错误码。

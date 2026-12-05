@@ -2,6 +2,25 @@
 
 每个里程碑做完时按 [evolution](evolution.zh-CN.md) 第 2 节回顾一次，最新的在上面。
 
+## M29（2026-12-06）
+
+- **做成的**：只登录 OhMyGame、一个 key 不填，就能做出游戏。引擎上开了网关（`/gateway/v1/*`，认引擎自己的令牌），转发给云端已有的中转时换上账号的 key；key 用账号令牌换来、存在机密里，中转不认时重换一次，退出登录就删，不进任何 Agent、配置文件、日志。Pi 的 `models.json` 里有一个跟着账号变的 `ohmygame` 服务商；Claude Code 和 Codex 的模型菜单多出 `ohmygame/` 的模型，选了就只在这个进程里指向网关；终端里用 `omg claude`、`omg codex`。`omg gen` 多了账号的画图模型（花额度）和每天免费的 3D（照旧版 `cloud-models.ts`）。设置「账户」有额度（余额、近 30 天、最近的请求、充值），`omg account usage`；额度用完时对话和生成都说去充值。M28 留下的 `omg plugin shot` 也做了。验收：`first-game.ts --account` 在干净目录里只登录就做出能玩的游戏；真 Claude Code 2.1.337 和 Codex 0.172.0 经启动器对假中转各答了一句；`web-flows.ts` 65 步，深浅色、手机都看过。
+- **自己的失误**：
+  - 测试没和外面的环境隔开。会话从 Agent 里重启后带着它自己的 `ANTHROPIC_BASE_URL` 和令牌，测试原样传给了子进程：任务 5 写的假终端 Agent 按「有没有 `ANTHROPIC_BASE_URL`」决定扮演谁，于是拿这个会话的令牌真发了一次请求（答了 200），Pi 也发了一次（被拒）。现在 `test/hermetic.ts` 在每个测试文件前把模型商的 key、地址、模型变量删掉，假 Agent 只看自己的参数。假的东西只按自己收到的输入行事，不看环境；测试跑在清过的环境里。
+  - 假中转的流是照记忆写的：Anthropic 的流少了 `content_block_start`、`message_delta` 和用量，Responses 少了 item 的事件。测试都过，真 Claude Code 一跑就报「格式不对」，Codex 报「没有 item 的增量」。假的协议照真的格式说明写全，再用真客户端跑一次。
+  - 任务 5 的启动器 `omg codex` 把引擎原有的 `omg codex image` 吃掉了，到任务 6 才发现。占用一个命令词之前，先查目录里有没有以它开头的命令。
+  - 用了一个不存在的颜色变量 `--color-text-primary`，检查都不报，截图才看出没颜色；`<a>` 做的按钮成了浏览器的链接蓝。写样式前先搜一遍 token 的名字；链接做按钮要清掉链接自己的颜色。
+  - 首页给新人的提示还是「Pi 还要一个密钥」，只指向填 key；订阅做完，第一屏却不知道登录也行，到验收才看出来。加了一种入门方式，就回头看第一次打开的那几屏。
+- **好的发现**：
+  - 中转本来就说 OpenAI 和 Anthropic 的格式，三个 Agent 都不用适配，只换地址和令牌：Pi 用 `models.json`，Claude Code 用环境变量，Codex 用 `-c`，都不碰人自己的配置。
+  - 引擎每次启动换端口，写进 Agent 的配置会过期；启动器每次现查，问题就没了。
+  - Claude Code 会自己挑别的档位（Opus、Sonnet、Haiku）做子任务，只设一个模型不够；所有档位都设成选的那个。
+  - 没 Codex 的电脑上，图片的默认模型还是跑不起来的 Codex Image；有了账号的模型才看出来，默认改成第一个跑得起来的。
+  - 额度用完的错误在网关里改写一次，三个 Agent 就都会说同一句话，不用各自认错误码。
+- **没验证的**：真中转和有额度的账号（[真机清单](real-device.zh-CN.md)第 21 行，花真钱）：中转现在开着哪些模型、哪些走得通 `/v1/messages`（Claude Code）和 `/v1/responses`（Codex）、New API 的 403 文字是不是我们认的那样；真的免费 3D；新账号有没有赠送额度；账号额度的视频没接（要中转分支先传参考图）；桌面壳里「充值」打开浏览器没在壳里点过。
+- **决定**：已记进 [decisions](decisions.md)（订阅，做完时补了令牌、启动器、模型档位、额度用完的写法）；对照表里「让 Agent 做游戏」「账号」「设置 › 服务商」跟着改了。
+- **下一步**：M30（对话和代码）：编辑已发的消息、从某条重来、定时发；代码面板的高亮、Git 改动、新建改名删除文件、在编辑器里打开；Pi 的 MCP 连接。
+
 ## M28（2026-12-05）
 
 - **做成的**：在 Next 里让 Agent 做出一个插件并发布。清单的密钥写成 `{ about, hosts }`，不带密钥的 `host.fetch` 能去任意 https；`uses` 和 `host.call` 让插件代码和页面调别的条目（只读直接跑，写的只在这个项目里，花钱和对外的问人）；在项目里跑的插件进程能读写这个项目的文件夹；插件页面用 npm 上的 `@ohmygame/plugin-ui` 的样式和组件，不自己写样式也像 OhMyGame。照旧版 v2 的形状读插件索引（验签、镜像、读不到用存的），插件页「发现」列出索引里的插件。`omg plugin new|check|dev|publish`：搭、查（例子真跑）、链接着改了就重载、用 M27 的 GitHub 登录发 Release。插件项目（首页第四张卡）打开就是「对话 + 插件」面板：检查、试跑（表单从 schema 生成）、页面预览、使用、发布。TapTap Maker 重写成自带插件，包着 Maker 自己的命令行；为它引擎补了 `@node`、`@data/`、`host.mcp`、分开的 `stdout`/`stderr`、`public` 的插件条目。验收：真 Claude Code 一句话做出配色插件，`check`、`dev`、发布到假 GitHub 再装回来都过，127 秒、0.66 美元。`web-flows.ts` 64 步，深浅色、手机都看过。
