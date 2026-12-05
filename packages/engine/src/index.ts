@@ -17,6 +17,7 @@ export { cutout, readPicture, writePicture, type Picture } from "./image/cutout.
 export { findProject, projectModule, projectRoot } from "./project/module.ts";
 export { Account, type AccountAccess, type AccountUser } from "./account.ts";
 export { pluginsModule } from "./plugins/module.ts";
+export { skillsModule } from "./skills/module.ts";
 export { PROVIDERS, providerKeys, providersModule, type ProviderKind, type ProviderSpec } from "./providers.ts";
 export { generateModule, entryModels, GEN_MEDIA, type GenMedia, type Model } from "./generate/module.ts";
 export { shareModule } from "./share/module.ts";

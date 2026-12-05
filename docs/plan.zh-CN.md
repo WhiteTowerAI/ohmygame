@@ -631,7 +631,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 照[大块的设计](foundation.zh-CN.md)「Skill」一节。目标：不开终端能找到、装上、存下 Skill。旧版（只读）已经有技能页、市场（skills.ohmygame.ai）和 GitHub 社区 Skill，先读它再定 Next 的写法；界面只用引擎的条目。
 
 - [ ] **1. 读旧版的技能**：旧版的 `docs/skills-plan.zh-CN.md`、`docs/skills-community-plan.zh-CN.md`、技能页的代码和市场的接口（只读，不调要 key 的写接口）：Skill 装在哪（全局、项目，每个 Agent 认的目录）、「已安装」怎么分组、市场和社区 Skill 怎么列和装、`publisher/name`、存成 Skill、发布。写进 `docs/research/skills.zh-CN.md`，定 Next 的写法。 2026-12-05 完成：范围和位置照旧版（全局在引擎目录的 `skills/`，项目在 `.agents/skills/`，`ohmygame.json` 的 `skills` 关掉全局的）；每次起 Agent 时交给它（Claude Code 用临时插件、Codex 用 `skills/extraRoots/set`、Pi 用 `--skill`），自带的 `ohmygame` 也这样给 Claude Code 和 Codex；市场直接读旧版的 v2 索引，同一个公钥验签；先不做预装合集、画布的「存成风格技能」和 `ohmygame-project-types`。
-- [ ] **2. `omg skill list`**：全局的、这个项目的、插件带的，每个说明哪些 Agent（Claude Code、Codex、Pi）认得到；自带的 `ohmygame` 也在里面。条目和测试。
+- [x] **2. `omg skill list`**：全局的、这个项目的、插件带的，每个说明哪些 Agent（Claude Code、Codex、Pi）认得到；自带的 `ohmygame` 也在里面。条目和测试。 2026-12-05 完成：`skills/library.ts` 和 `skill_list`：自带的、引擎目录 `skills/` 里给所有项目的、项目 `.agents/skills` 的，标出项目关掉的（`ohmygame.json` 的 `skills`）和被项目同名的盖住的；项目 `.claude/skills` 里的只有 Claude Code 认，单列。同时做了交给 Agent：对话起 Agent 时整理这些 Skill，Claude Code 是对话自己的插件（`--plugin-dir`，`/ohmygame:<名>`），Codex 是 `skills/extraRoots/set`，Pi 是 `--skill`；复制的放在 `chat-skills/<对话>/`，Agent 关了就删，引擎启动时清掉剩下的。所以 Claude Code、Codex 的对话现在也带着 `ohmygame` Skill，不用 `omg setup`。插件带的等任务 4。`skills.test.ts` 和三个 Agent 的测试覆盖。
 - [ ] **3. `omg skill add|remove`**：从文件夹、市场或 GitHub（`publisher/name`）装到全局或某个项目，写到每个 Agent 认的位置；卸载干净；装之前先给预览（名字、说明、会写到哪）。假市场、假 GitHub 测。
 - [ ] **4. 插件带 Skill**：清单加 `skills`，装插件时一起出现在「已安装」里，卸插件时一起走；照旧版只有 Skill 的插件看要不要迁。
 - [ ] **5. 侧边栏「技能」页**：照旧版：「已安装」（全局、项目、插件带的）、点开看 `SKILL.md`、卸载；搜索。

@@ -7,6 +7,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
@@ -196,6 +197,8 @@ class CodexSession {
   readonly #exited: Promise<void>;
 
   /** `thread`: false for a process that only answers requests, like listing models. */
+  #skills: StartOptions["skills"];
+
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, thread = true) {
     this.#child = child;
     this.#sink = sink;
@@ -232,6 +235,7 @@ class CodexSession {
         resolve();
       });
     });
+    this.#skills = start.skills;
     this.#ready = thread ? this.#open(start) : this.#handshake().then(() => "");
     this.#ready.catch(() => {});
   }
@@ -240,6 +244,13 @@ class CodexSession {
   async #handshake(): Promise<void> {
     await this.#request("initialize", { clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" }, capabilities: null });
     this.#notify("initialized");
+    // OhMyGame's Skills and the ones for every project, copied to a folder Codex is told to look in too; a project's
+    // .agents/skills it reads itself. A Codex without `skills/extraRoots/set` goes on without them.
+    const skills = this.#skills;
+    if (skills) {
+      const own = path.join(this.#cwd, PROJECT_SKILLS);
+      if (stageSkills(skills.folders.filter((folder) => path.dirname(folder) !== own), skills.staging).length) await this.#request("skills/extraRoots/set", { extraRoots: [skills.staging] }).catch(() => {});
+    }
   }
 
   async #open(start: StartOptions): Promise<string> {

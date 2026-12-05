@@ -18,6 +18,8 @@ const root = path.resolve(import.meta.dirname, "..");
 const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const omg = path.join(root, "crates/omg/target/debug/omg");
 
+const OHMYGAME_SKILL = /description: (.*)/.exec(readFileSync(path.join(root, "skills/ohmygame/SKILL.md"), "utf8"))![1]!;
+
 /** Each agent, its fake, and what differs in what it says. */
 const AGENTS = [
   {
@@ -39,7 +41,10 @@ const AGENTS = [
       { name: "wave", description: "Waves back. Use when the person waves." },
       { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "<optional custom summarization instructions>" },
       { name: "usage", description: "Show plan usage" },
+      // OhMyGame's own, in the chat's plugin.
+      { name: "ohmygame:ohmygame", description: OHMYGAME_SKILL },
     ],
+    skill: (name: string) => `ohmygame:${name}`,
     ranCommand: () => "You said: /wave hi",
     pictures: (files: string[], sizes: number[]) => `(pictures: image/png ${sizes[0]} B, image/jpeg ${sizes[1]} B)`,
     checkArgs(args: string[]) {
@@ -64,7 +69,12 @@ const AGENTS = [
     spent: /Codex: ohmygame said: Done after 10 ms$/,
     refusedSpend: "· Used OhMyGame: test_slow (failed)",
     models: ["gpt-6.2-sol", "gpt-6.2-astra"],
-    commands: [{ name: "wave", description: "Waves back" }],
+    commands: [
+      { name: "wave", description: "Waves back" },
+      // OhMyGame's own, from the folder the chat adds.
+      { name: "ohmygame", description: OHMYGAME_SKILL },
+    ],
+    skill: (name: string) => name,
     // As Codex's own app sends a Skill: `$name` in the text, the Skill attached.
     ranCommand: (project: string) => `You said: $wave hi (skills: wave at ${project}/.agents/skills/wave/SKILL.md)`,
     pictures: (files: string[]) => `(pictures: ${files.map((file) => path.basename(file)).join(", ")})`,
@@ -198,6 +208,22 @@ describe.each(AGENTS)("$title", (agent) => {
     expect((listed.data as { commands: unknown[] }).commands).toEqual(agent.commands);
     expect(listed.text.split("\n")[0]).toMatch(/^\/wave +Waves back/);
     expect(texts((await send("/wave hi")).items).at(-1)).toBe(`agent:${agent.ranCommand(project)}`);
+  });
+
+  test("gets OhMyGame's Skill and the ones for every project, but not one the project turns off", async () => {
+    for (const name of ["glow", "muted"]) {
+      mkdirSync(path.join(temp, "home/skills", name), { recursive: true });
+      writeFileSync(path.join(temp, "home/skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: The ${name} one\n---\nDo it.\n`);
+    }
+    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ skills: { muted: false } }));
+    const { commands } = (await client.run("chat_commands", { agent: agent.name })).data as { commands: { name: string }[] };
+    expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining([agent.skill("ohmygame"), agent.skill("glow")]));
+    expect(commands.map((command) => command.name)).not.toContain(agent.skill("muted"));
+    // A chat's agent gets its own copies, in a folder named by the chat, without the one turned off.
+    await send("hello");
+    const chat = readdirSync(path.join(project, ".ohmygame/chats"))[0]!.replace(/\.jsonl$/, "");
+    const copies = path.join(temp, "home/chat-skills", chat, agent.name === "claude" ? "skills" : "");
+    expect(readdirSync(copies).sort()).toEqual(["glow", "ohmygame"]);
   });
 
   test("replies stream in, it starts as the chat needs, and a new process resumes its session", async () => {

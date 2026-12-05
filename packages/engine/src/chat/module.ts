@@ -2,7 +2,7 @@
 // say and do on the event stream, so the web UI, a phone and `omg chat` all follow the same chat and any of them
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,6 +14,8 @@ import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { piHasKey, providerKeys } from "../providers.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
+import { sessionSkills } from "../skills/library.ts";
+import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, diff, type FileDiff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
 import { unified } from "../line-diff.ts";
@@ -205,7 +207,7 @@ export class Chats {
     const at = key(project, agent);
     const known = this.#commands.get(at);
     if (known && Date.now() - known.at < COMMANDS_TTL_MS) return known.commands;
-    const commands = driver.commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+    const commands = driver.commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() }, skills: { folders: sessionSkills(this.#context.home, project), staging: stagingFolder(this.#context.home, `list-${agent}-${createHash("sha256").update(project).digest("hex").slice(0, 12)}`) } });
     this.#commands.set(at, { at: Date.now(), commands });
     commands.catch(() => this.#commands.delete(at));
     return commands;
@@ -550,6 +552,7 @@ export class Chats {
         ...(chat.meta.session ? { resume: chat.meta.session } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
+        skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
       },
       {
         session: (id) => {
@@ -640,6 +643,8 @@ export class Chats {
     chat.turn?.done("The agent was stopped.");
     this.#status(chat, "off");
     await agent.session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+    // Its copies of the Skills go with it; the next start makes them again.
+    rmSync(stagingFolder(this.#context.home, chat.meta.id), { recursive: true, force: true });
   }
 
   /** Saves the agent's replies still being written, so the record has them before anything after them. */

@@ -4,10 +4,11 @@
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, imageType, type AgentInstall, isFound, programVersion, runOnce } from "./driver.ts";
 
@@ -130,6 +131,28 @@ function resultText(content: unknown): string {
 /** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
 const STREAM_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"];
 
+/** The plugin OhMyGame's Skills reach Claude Code in: they are `ohmygame:<name>` there. */
+const SKILLS_PLUGIN = "ohmygame";
+
+/**
+ * Hands the chat's Skills to Claude Code, which reads only a project's .claude/skills by itself: copied into a plugin
+ * of the chat's own (`--plugin-dir`), whose folder is a working directory too, so reading a Skill's files is no
+ * request to reach outside the project. A Skill the project's .claude/skills has of the same name stays out.
+ */
+function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills">): string[] {
+  const skills = start.skills;
+  if (!skills?.folders.length) return [];
+  const own = path.join(start.cwd, ".claude", "skills");
+  const staged = stageSkills(
+    skills.folders.filter((folder) => !existsSync(path.join(own, path.basename(folder), "SKILL.md"))),
+    path.join(skills.staging, "skills"),
+  );
+  if (!staged.length) return [];
+  mkdirSync(path.join(skills.staging, ".claude-plugin"), { recursive: true });
+  writeFileSync(path.join(skills.staging, ".claude-plugin", "plugin.json"), JSON.stringify({ name: SKILLS_PLUGIN, version: "1.0.0", description: "OhMyGame's Skills for this project" }));
+  return ["--plugin-dir", skills.staging, "--add-dir", skills.staging];
+}
+
 /**
  * Built-in commands that work in `claude -p` and mean something in a chat (tried with Claude Code 2.1.336): the
  * rest are for its terminal (`/color`, `/config`) or ours to do elsewhere (`/model`, `/clear`).
@@ -158,7 +181,7 @@ async function listCommands(program: string, first: string[], start: Omit<StartO
 /** Claude Code's answer to `initialize` on a short-lived process: no model request is made. */
 function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<Message> {
   return new Promise((resolve, reject) => {
-    const child = spawn(program, [...first, ...STREAM_ARGS], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     const finish = (error?: Error, answer?: Message) => {
       clearTimeout(timer);
@@ -238,6 +261,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--append-system-prompt", INSTRUCTIONS,
         ...(start.resume ? ["--resume", start.resume] : []),
         ...(start.model ? ["--model", start.model] : []),
+        ...skillsPlugin(start),
       ];
       const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new ClaudeSession(child, program!, start, sink);

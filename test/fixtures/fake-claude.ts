@@ -10,7 +10,7 @@
 // commands (a Skill and built-ins, some only for its terminal) as Claude Code 2.1.336 does. FAKE_CLAUDE_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
@@ -36,6 +36,13 @@ const COMMANDS = [
   { name: "debug", description: "Enable debug logging for this session and help diagnose issues", argumentHint: "[issue description]", builtin: true },
   { name: "usage", description: "Show session cost, plan usage, and what's contributing to your limits", argumentHint: "", builtin: true, menuDescription: "Show plan usage" },
 ];
+// A plugin's Skills, as Claude Code lists them: `<plugin>:<skill>`.
+const pluginDir = args.includes("--plugin-dir") ? args[args.indexOf("--plugin-dir") + 1]! : undefined;
+if (pluginDir) {
+  const plugin = (JSON.parse(readFileSync(path.join(pluginDir, ".claude-plugin/plugin.json"), "utf8")) as { name: string }).name;
+  for (const name of readdirSync(path.join(pluginDir, "skills")).filter((each) => existsSync(path.join(pluginDir, "skills", each, "SKILL.md"))))
+    COMMANDS.push({ name: `${plugin}:${name}`, description: /description: (.*)/.exec(readFileSync(path.join(pluginDir, "skills", name, "SKILL.md"), "utf8"))?.[1] ?? "", argumentHint: "" });
+}
 const MODELS = [
   { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks" },
   { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks" },

@@ -15,7 +15,7 @@
 // on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { encodePng } from "../../packages/engine/src/image/cutout.ts";
@@ -156,6 +156,9 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
   done();
 }
 
+/** Folders of Skills OhMyGame added (`skills/extraRoots/set`). */
+let extraRoots: string[] = [];
+
 createInterface({ input: process.stdin }).on("line", (line) => {
   trace("<", line);
   const message = JSON.parse(line) as Message;
@@ -209,6 +212,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       void turn(params.threadId, turnId, skills.length ? `${text} (skills: ${skills.join(", ")})` : text, pictures);
       return;
     }
+    case "skills/extraRoots/set":
+      extraRoots = params.extraRoots ?? [];
+      return reply({});
     case "skills/list":
       return reply({
         data: (params.cwds ?? [cwd]).map((folder: string) => ({
@@ -217,6 +223,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           skills: [
             { name: "wave", description: "Waves back. Use when the person waves.", interface: { shortDescription: "Waves back" }, enabled: true, path: `${folder}/.agents/skills/wave/SKILL.md`, scope: "repo" },
             { name: "off", description: "Turned off", enabled: false, path: "/off/SKILL.md", scope: "user" },
+            // The roots OhMyGame added: each folder with a SKILL.md, by its folder's name.
+            ...extraRoots.flatMap((root) =>
+              readdirSync(root)
+                .filter((name) => existsSync(path.join(root, name, "SKILL.md")))
+                .map((name) => ({ name, description: /description: (.*)/.exec(readFileSync(path.join(root, name, "SKILL.md"), "utf8"))?.[1] ?? "", enabled: true, path: path.join(root, name, "SKILL.md"), scope: "user" })),
+            ),
           ],
         })),
       });

@@ -58,6 +58,12 @@ export interface StartOptions {
   env: Record<string, string>;
   /** The model to start with, by the agent's id; its default when absent. */
   model?: string;
+  /**
+   * The Skill folders the agent gets here (skills/library.ts `sessionSkills`): OhMyGame's own, the ones for every
+   * project and the project's `.agents/skills`. A driver passes them as its agent takes Skills, copying what it must
+   * into `staging`, a folder of its own made again each start.
+   */
+  skills?: { folders: string[]; staging: string };
 }
 
 export interface AgentDriver {

@@ -12,6 +12,7 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { providerKeys } from "../providers.ts";
+import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
 import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, imageType, isFound, programVersion, runOnce } from "./driver.ts";
 
@@ -110,24 +111,16 @@ function extensionFile(folder: string): string {
 }
 
 /**
- * OhMyGame's own Skill (how to use `omg`), which Pi gets without a setup step: in a source checkout it is the
- * repository's `skills/ohmygame`, in the package a copy beside the engine's bundle.
+ * The chat's Skills by path (skills/library.ts `sessionSkills`): OhMyGame's own, the ones for every project and the
+ * project's .agents/skills. Pi loads a project's own resources only once it is trusted, which it can't ask about over
+ * RPC, and trusting would also run the project's `.pi` extensions; so they go by path too. Without the chat's list
+ * (a caller that has none), OhMyGame's own and the project's.
  */
-function ohmygameSkill(): string[] {
-  for (const candidate of ["../../../../skills/ohmygame/", "./skills/ohmygame/"]) {
-    const folder = fileURLToPath(new URL(candidate, import.meta.url));
-    if (existsSync(path.join(folder, "SKILL.md"))) return ["--skill", folder];
-  }
-  return [];
-}
-
-/**
- * The project's Skills (`.agents/skills`), loaded by path: Pi loads a project's own resources only once it is
- * trusted, which it can't ask about over RPC, and trusting would also run the project's `.pi` extensions.
- */
-function projectSkills(cwd: string): string[] {
-  const folder = path.join(cwd, ".agents", "skills");
-  return existsSync(folder) ? ["--skill", folder] : [];
+function skillArgs(start: Pick<StartOptions, "cwd" | "skills">): string[] {
+  const builtin = builtinSkill();
+  const project = path.join(start.cwd, PROJECT_SKILLS);
+  const folders = start.skills?.folders ?? [...(builtin ? [builtin] : []), ...(existsSync(project) ? [project] : [])];
+  return folders.flatMap((folder) => ["--skill", folder]);
 }
 
 /** A chat model id as Pi's provider and model: `openai/gpt-5` → `openai`, `gpt-5`. Model ids may have slashes too. */
@@ -248,7 +241,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const env = piEnv(start.env);
       const sessions = path.join(env.PI_CODING_AGENT_DIR!, "sessions");
       const resume = start.resume ? sessionFile(sessions, start.resume, start.cwd) : undefined;
-      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...ohmygameSkill(), ...projectSkills(start.cwd), "--append-system-prompt", INSTRUCTIONS];
+      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", INSTRUCTIONS];
       const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
     },
@@ -257,7 +250,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
 
 /** Runs `ask` against a short-lived Pi that keeps no session: no model request is made. */
 async function asking<T>([program, ...first]: string[], start: Omit<StartOptions, "resume" | "model">, ask: (request: (command: Message) => Promise<Message>) => Promise<T>): Promise<T> {
-  const child = spawn(program!, [...first, "--mode", "rpc", "--no-session", ...ohmygameSkill(), ...projectSkills(start.cwd)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(program!, [...first, "--mode", "rpc", "--no-session", ...skillArgs(start)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
   const session = new PiSession(child, program!, start, QUIET);
   try {
     return await ask((record) => session.request(record));
