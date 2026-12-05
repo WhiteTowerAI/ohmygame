@@ -15,6 +15,10 @@ Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SK
 - 项目在 `ohmygame.json` 里关掉一个不是自己的 Skill：`{ "skills": { "hit-feel": false } }`。
 - 项目 `.claude/skills` 里的只有 Claude Code 自己读，Next 列出来，不转给别的 Agent。
 
+## 写多长
+
+Agent 每一步都带着所有 Skill 的名字和说明，正文用到才读（量过的数见[决定](decisions.md)「Skill 的 token」）：说明写一两句、300 字符内，细节放正文和旁边的文件；只对一个游戏有用的装到项目，不给所有项目。
+
 ## 怎么交给 Agent
 
 对话起 Agent 时整理一次，Agent 关了就删掉复制的那份：
