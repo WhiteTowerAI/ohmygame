@@ -381,6 +381,8 @@ Newest first. Each entry: the decision, why, and what it replaces.
 
 2026-12-05（M23 任务 3）：`omg multiplayer setup <rules>` 照旧版的 `multiplayer_setup`（内置 gomoku、stones、arena、roam，`custom` 游戏自己的规则，`owner` 没规则；人数 2–8、部署名的写法、`drop-in`、`lockstep` 和 `host` 的选法都照旧），包含 `omg sdk setup`，再加房间客户端和规则要 import 的 SDK 文件，在 `manifest.json` 里写 `multiplayer`。和旧版不同的：不写 `multiplayer.json`（旧版因为发布会改 `manifest.json` 才留第二份，Next 只改上传的副本）；文件里的端口不用对，预览发出去时写现在的地址并登记部署；规则用 Node 自己读 TypeScript，在 worker 里 import（`./x.js`、`./x` 找 `./x.ts`，SDK 的入口指到引擎带的那份），不带 esbuild；没有构建的游戏，浏览器直接读规则文件，所以规则要写成 `server/rules.js`。规则测试是 `omg multiplayer test`（旧版的 `multiplayer_rules_test`），有失败就退出 1。
 
+2026-12-05（M23 任务 5）：`omg share`、`publish` 时，上传的 `manifest.json` 里本机的 `multiplayer` 照旧版向游戏服务登记（`POST /v1/games/:gameId/deployments`，发布者的令牌，同样的设置得到同一个部署），换成返回的部署；回答对不上、被拒或连不上都停下不传。这个云没有游戏服务（不是 OhMyGame 的云，也没设 `games.url`）时说清楚、不传。项目里的文件不动，`omg export` 不登记。
+
 ## 2026-12-05 自己更新：和 install.sh 同一个地方，整个目录换掉
 
 `omg update` 从 `install.sh` 下载的地方（设置 `update.url`，默认 GitHub Releases 的 latest）拿 `omg-<系统>-<架构>.version`，比当前的 `lib/omg/VERSION` 新才下 `.tar.gz` 和 `.sha256`；校验通过后解到安装目录旁边，两次改名换上，失败就原样不动。换完引擎自己停，下一条命令起新的。只换安装目录：游戏和 `~/.ohmygame-next` 不动。从源码跑的引擎只报告，不更新（用 git）。装好的引擎每天看一次，结果放进 `omg status` 和设置页；不弹窗，不自己装。不做增量包和回滚版本：包只有几十 MB，坏了重装。签名要维护者的证书，没做。下载只走 HTTPS，本机和局域网可以 http（真机测试用）。

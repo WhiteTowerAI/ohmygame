@@ -20,6 +20,8 @@ interface Preview {
   build?: string;
   /** The picture the community shows for it, inside the project. */
   cover?: string;
+  /** Rooms set up on this computer, which go online with it. */
+  multiplayer?: { mode: string; maxClients: number };
 }
 
 interface Shared {
@@ -129,6 +131,7 @@ function SharePanel({ client, root }: { client: EngineClient; root: string }) {
         <>
           {preview.cover ? <img className="share-cover" src={fileUrl(root, preview.cover)} alt={t("share.cover")} /> : <p className="share-note">{t("share.noCover")}</p>}
           <p className="share-note">{t("share.explain")}</p>
+          {preview.multiplayer && <p className="share-note">{t("share.rooms", { count: preview.multiplayer.maxClients })}</p>}
           <p className="share-note">{contents}</p>
           <Button variant="primary" disabled={!!busy} aria-busy={busy ? true : undefined} icon={spinner} onClick={share}>
             {t("share.button")}

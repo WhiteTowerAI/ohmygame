@@ -3,10 +3,11 @@
 // game service (`cloud`, for cloud saves and leaderboards) and OhMyGame sign-in (`account`), in the uploaded copy
 // only. Before a game is shared, its preview serves the manifest with this computer's game service in it
 // (preview/game-service.ts): saves, leaderboards and test sign-in work there, which is why games pass allowLocalhost.
-// Multiplayer rooms need rules registered with the game service and aren't set up here yet.
+// A game's rooms (`omg multiplayer setup`) are registered with the game service when it is shared, as the publisher.
 import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
+import { isMultiplayerManifestConfig, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import { projectRoot } from "../project/paths.ts";
@@ -82,12 +83,68 @@ export function gameService(configured: string | undefined, cloudUrl: string): s
   }
 }
 
+/** Whether an address is on this computer, as the local game service's are. */
+function onThisComputer(address: unknown): boolean {
+  try {
+    return typeof address === "string" && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(address).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** The local deployment `omg multiplayer setup` wrote into a manifest, which sharing registers online. */
+export function localMultiplayer(manifest: unknown): MultiplayerManifestConfig | undefined {
+  const value = (manifest as { multiplayer?: unknown } | undefined)?.multiplayer;
+  return isMultiplayerManifestConfig(value, { allowLocalhost: true }) && onThisComputer(value.serverUrl) ? value : undefined;
+}
+
+/**
+ * Registers a game's rooms with the game service as its publisher, as OhMyGame does when publishing: the service checks
+ * with the cloud that the game is theirs, and the same settings get the same deployment again. Returns the deployment
+ * the uploaded manifest names.
+ */
+export async function registerDeployment(
+  gamesUrl: string,
+  gameId: string,
+  accessToken: string,
+  local: MultiplayerManifestConfig,
+  signal: AbortSignal | undefined,
+  fetcher: typeof fetch = fetch,
+): Promise<MultiplayerManifestConfig> {
+  const { mode, adapterId, maxClients, roomPolicy, reconnectSeconds, tickMs } = local;
+  let response: Response;
+  try {
+    response = await fetcher(new URL(`v1/games/${encodeURIComponent(gameId)}/deployments`, gamesUrl), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ mode, adapterId, maxClients, roomPolicy, reconnectSeconds, ...(tickMs === undefined ? {} : { tickMs }) }),
+      redirect: "error",
+      signal: AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]),
+    });
+  } catch (cause) {
+    throw new EngineError("unavailable", `OhMyGame's game service couldn't be reached to put the game's rooms online: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+  const value: unknown = await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const why = typeof (value as { error?: unknown } | undefined)?.error === "string" ? (value as { error: string }).error : `HTTP ${response.status}`;
+    throw new EngineError("failed", `OhMyGame's game service refused the game's rooms: ${why}`);
+  }
+  const same = (url: string) => url.replace(/\/+$/, "");
+  if (!isMultiplayerManifestConfig(value) || value.gameId !== gameId || same(value.serverUrl) !== same(gamesUrl) || value.adapterId !== adapterId || value.mode !== mode || value.maxClients !== maxClients || value.roomPolicy !== roomPolicy || value.tickMs !== tickMs)
+    throw new EngineError("failed", "OhMyGame's game service answered with different rooms than the game's.");
+  return value;
+}
+
 /**
  * The manifest.json to upload for a game that has one: its own, with `cloud` naming the game and the game service,
- * and `account` OhMyGame's sign-in (both only over HTTPS). Entries pointing at this computer are dropped. Undefined
- * when the game has no manifest.json.
+ * and `account` OhMyGame's sign-in (both only over HTTPS). Entries pointing at this computer are dropped; rooms set up
+ * on this computer become the deployment `register` gets online. Undefined when the game has no manifest.json.
  */
-export async function sharedManifest(folder: string, game: { id: string; cloudUrl: string; gamesUrl?: string }): Promise<Buffer | undefined> {
+export async function sharedManifest(
+  folder: string,
+  game: { id: string; cloudUrl: string; gamesUrl?: string },
+  register?: (local: MultiplayerManifestConfig, gamesUrl: string) => Promise<MultiplayerManifestConfig>,
+): Promise<Buffer | undefined> {
   let manifest: Record<string, unknown>;
   try {
     manifest = JSON.parse(await readFile(path.join(folder, "manifest.json"), "utf8")) as Record<string, unknown>;
@@ -105,6 +162,11 @@ export async function sharedManifest(folder: string, game: { id: string; cloudUr
     }
   };
   for (const key of ["account", "cloud"]) if (local(manifest[key])) delete manifest[key];
+  const rooms = localMultiplayer(manifest);
+  if (rooms) {
+    if (!game.gamesUrl || !register) throw new EngineError("unavailable", "This game has multiplayer rooms, and sharing them needs OhMyGame's game service, which this cloud has none of. Set games.url (omg config set games.url https://…).");
+    manifest.multiplayer = await register(rooms, game.gamesUrl);
+  }
   if (game.gamesUrl) manifest.cloud = { serverUrl: game.gamesUrl, gameId: game.id };
   if (game.cloudUrl.startsWith("https://")) manifest.account = { issuer: game.cloudUrl.replace(/\/+$/, "") };
   return Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);

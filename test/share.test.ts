@@ -230,6 +230,44 @@ describe("omg share", () => {
     expect((await client().run("sdk_setup", {})).data).toMatchObject({ madeManifest: false });
   });
 
+  test("a multiplayer game's rooms are registered with the game service as the publisher, in the upload only", async () => {
+    // A fake game service at games.example.test, behind the module's fetch.
+    const registered: { path: string; auth: string | null; body: Record<string, unknown> }[] = [];
+    let refuse = false;
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.host !== "games.example.test") return fetch(input, init);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      registered.push({ path: url.pathname, auth: new Headers(init?.headers).get("authorization"), body });
+      if (refuse) return Response.json({ error: "This game isn't yours." }, { status: 403 });
+      const gameId = url.pathname.split("/")[3]!;
+      return Response.json({ enabled: true, protocolVersion: 1, authPolicy: "guest-or-account", serverUrl: "https://games.example.test", gameId, deploymentId: "d-gomoku-2", ...body }, { status: 201 });
+    };
+    await engine!.close();
+    engine = await startEngine({ home, modules: [projectModule(), shareModule({ fetch: fetcher })] });
+    await client(home).run("project_new", { folder: "game" });
+    await client().run("multiplayer_setup", { rules: "gomoku" });
+    const local = readFileSync(path.join(game, "manifest.json"), "utf8");
+    // Without a game service for this cloud, nothing goes up.
+    await expect(client().run("share", {}, { yes: true })).rejects.toMatchObject({ body: { code: "unavailable", message: expect.stringContaining("needs OhMyGame's game service") } });
+    process.env.OMG_GAMES_URL = "https://games.example.test";
+    try {
+      await expect(client().run("share", {})).rejects.toMatchObject({ confirm: { text: expect.stringContaining("Rooms for up to 2 players go online with it, on OhMyGame's game service.") } });
+      await client().run("share", {}, { yes: true });
+      expect(registered).toEqual([{ path: "/v1/games/game-2/deployments", auth: "Bearer access-1", body: { mode: "turn-based", adapterId: "gomoku", maxClients: 2, roomPolicy: "invite-or-public", reconnectSeconds: 120 } }]);
+      const zip = path.join(home, "rooms.zip");
+      writeFileSync(zip, cloud.games.get("game-2")!.deployments[0]!);
+      expect(JSON.parse(execFileSync("unzip", ["-p", zip, "manifest.json"], { encoding: "utf8" })).multiplayer).toMatchObject({ serverUrl: "https://games.example.test", gameId: "game-2", deploymentId: "d-gomoku-2", adapterId: "gomoku" });
+      expect(readFileSync(path.join(game, "manifest.json"), "utf8")).toBe(local);
+      // A refusal stops the share and says why; the version isn't uploaded.
+      refuse = true;
+      await expect(client().run("share", {}, { yes: true })).rejects.toMatchObject({ body: { message: "OhMyGame's game service refused the game's rooms: This game isn't yours." } });
+      expect(cloud.games.get("game-2")!.deployments).toHaveLength(1);
+    } finally {
+      delete process.env.OMG_GAMES_URL;
+    }
+  });
+
   test("the game service is OhMyGame's for OhMyGame's cloud, the setting otherwise, and only over HTTPS", () => {
     expect(gameService(undefined, "https://cloud.ohmygame.ai/")).toBe("https://games.ohmygame.ai/");
     expect(gameService(undefined, "https://cloud.example.test")).toBeUndefined();

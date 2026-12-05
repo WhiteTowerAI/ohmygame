@@ -433,6 +433,7 @@ export default {
     signInTitle: "Sign in to share your game.",
     looking: "Looking at the game…",
     explain: "Anyone with the link can play it. It won't be listed in the community.",
+    rooms: "Its rooms, for up to {{count}} players, go online with it.",
     oneFile: "1 file, {{size}}.",
     files: "{{count}} files, {{size}}.",
     builtWith: "Built with {{tool}}.",

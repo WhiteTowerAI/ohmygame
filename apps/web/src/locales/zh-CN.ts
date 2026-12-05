@@ -434,6 +434,7 @@ const zhCN: typeof en = {
     signInTitle: "登录后分享你的游戏。",
     looking: "正在查看游戏…",
     explain: "有链接的人都能玩，不会出现在社区里。",
+    rooms: "多人房间（最多 {{count}} 人）随游戏一起上线。",
     oneFile: "1 个文件，{{size}}。",
     files: "{{count}} 个文件，{{size}}。",
     builtWith: "用 {{tool}} 构建。",

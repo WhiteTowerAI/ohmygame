@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
+import type { MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { defineEntry, type CallContext } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
@@ -17,7 +18,7 @@ import { Cloud, CloudError, type MyGame } from "./cloud.ts";
 import { COVER_PATH, coverWebp, shareCover } from "./cover.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
-import { gameSdkSetup, gameService, sharedManifest } from "./sdk.ts";
+import { gameSdkSetup, gameService, localMultiplayer, registerDeployment, sharedManifest } from "./sdk.ts";
 
 const LISTED = 20;
 
@@ -96,14 +97,16 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const title = before?.title ?? (await gameTitle(root));
       const cover = await shareCover(root);
       const coverLine = cover ? `Cover: ${path.relative(root, cover).split(path.sep).join("/")}` : "No cover: choose a picture in the project's assets, or playtest once (omg play).";
+      const rooms = localMultiplayer(await readFile(path.join(contents.folder, "manifest.json"), "utf8").then((text) => JSON.parse(text) as unknown, () => undefined));
+      const roomsLine = rooms ? [`Rooms for up to ${rooms.maxClients} players go online with it, on OhMyGame's game service.`] : [];
       const head = publishing
         ? `Lists "${title}" in OhMyGame's community as ${who(user)}: anyone can find it and play it there.${before ? ` Uploads this version first, at ${before.url}.` : " Uploads it first."}`
         : before
           ? `Shares a new version of "${title}" as ${who(user)}, at ${before.url}.`
           : `Shares "${title}" as ${who(user)}, unlisted: anyone with the link can play it.`;
       return {
-        text: `${head}\n${coverLine}\n${describeContents(contents, root)}`,
-        data: { title, ...(cover ? { cover: path.relative(root, cover).split(path.sep).join("/") } : {}), ...(before ? { url: before.url, gameId: before.gameId, listed: !!before.listed } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
+        text: [head, coverLine, ...roomsLine, describeContents(contents, root)].join("\n"),
+        data: { title, ...(rooms ? { multiplayer: { mode: rooms.mode, maxClients: rooms.maxClients } } : {}), ...(cover ? { cover: path.relative(root, cover).split(path.sep).join("/") } : {}), ...(before ? { url: before.url, gameId: before.gameId, listed: !!before.listed } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
       };
     };
 
@@ -131,7 +134,14 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         context.progress("Packing");
         const file = path.join(temporary, "game.zip");
         const replaced: Record<string, Buffer> = {};
-        if (sdk) replaced["manifest.json"] = (await sharedManifest(contents.folder, { id: game!.id, cloudUrl, gamesUrl: gameService(config.get("games.url").value, cloudUrl) }))!;
+        if (sdk) {
+          // Rooms set up on this computer go online with the game, registered as its publisher.
+          const register = async (local: MultiplayerManifestConfig, gamesUrl: string) => {
+            context.progress("Putting the rooms online");
+            return registerDeployment(gamesUrl, game!.id, await account.accessToken(context.signal), local, context.signal, options.fetch);
+          };
+          replaced["manifest.json"] = (await sharedManifest(contents.folder, { id: game!.id, cloudUrl, gamesUrl: gameService(config.get("games.url").value, cloudUrl) }, register))!;
+        }
         // The cover goes where the cloud looks for it; without one (or a browser to draw it) the game still shares.
         const coverFile = await shareCover(root);
         const cover = coverFile ? await coverWebp(coverFile, context.signal) : undefined;

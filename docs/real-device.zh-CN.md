@@ -216,6 +216,9 @@ omg open
 | 14 | 有哪家的 key 就装哪家（Meshy、Tripo、Hyper3D、MiniMax、火山引擎、OpenRouter），`omg plugin config <插件> <key 名> <key>`，用最便宜的模型生成一次（`omg models 3d` 等看全名） | 文件存进项目；没有「isn't in the plugin's "network" list」——有的话把那个主机名记下来，是下载地址的域名写错了（M20、M21） |
 | 15 | 装了 Unity 的话：用 Unity Hub 建一个 2D 项目，在它的文件夹里 `omg init`、`omg plugin add unity --yes`、`omg unity status`、`omg unity check`，故意写错一行 C# 再 `check`；关掉编辑器后 `omg preview` | 找到项目那个版本；错误带文件和行；预览里能玩 WebGL 版（第一次要几分钟）；没装 WebGL 模块时说去 Hub 加（M22） |
 | 16 | 装了 Unreal 的话：用 Epic Games Launcher 建一个 C++ 项目，`omg init`、`omg plugin add unreal --yes`、`omg unreal status`、`omg unreal build`、`omg unreal check`、`omg unreal open`；5.8 起开了 MCP 插件的话 `omg unreal mcp` | 找到项目那个版本；`build` 编译过、写错时带文件和行；`check` 报蓝图；`mcp` 说服务在不在、怎么接（M22） |
+| 17 | 新建一个项目，在对话里说「做成两人联网的井字棋，两台电脑各一个人玩」 | Agent 用 `omg multiplayer setup`（不自己写服务器），用 `omg play --players 2` 自己试玩过（M23） |
+| 18 | 项目页的游戏里开一个房间；另一个浏览器（无痕窗口，或这台电脑上另一个浏览器）打开同一个预览地址，用邀请码加入，下完一局 | 两边都看到对方的棋，轮到谁一样，结果一样；手机经局域网打开时房间连不上是已知的（SDK 只认本机地址） |
+| 19 | 「Share」：卡片里有「多人房间（最多 2 人）随游戏一起上线」；分享后在两台手机上用链接各开一次，一台开房间、一台用邀请码加入，下完一局 | 分享成功（没有「game service」相关的错）；两台手机在同一个房间里玩完（M23） |
 
 ### 记下来
 
