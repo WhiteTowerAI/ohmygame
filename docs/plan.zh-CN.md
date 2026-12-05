@@ -640,4 +640,21 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **8. 发布**：`omg skill publish` 照旧版（GitHub 上的 topic 和 Release，`publisher/name`），界面有按钮；只用假服务测，不对真 GitHub、真市场跑。 2026-12-05 完成：Next 原来没有 GitHub 登录，新加 `github/`：设备码登录（旧版插件发布的同一个 OAuth App，`public_repo`），令牌存在引擎目录的机密里；`omg github login [--background]|status|logout`（`--wait` 是 CLI 自己的参数，所以默认等、`--background` 立刻返回码）。`skill_publish` 照旧版 `skill-github.ts` 搬：一个发到 `<账号>/<名>`，几个发成合集（`--repository`、`--title`、`--description`、`--cover`），topic、内容哈希的 Release、没变不发、删掉的文件跟着删、同名别的仓库不动；只发自己的（来源不是 `market:`、`github:`），发之前按市场的规则查名字、说明、大小和对旁边 Skill 的链接；是 `public`，先给预览。技能页自己的 Skill 菜单里「发布到发现」，弹窗照旧版（登录、码、勾选合集、仓库、标题、简介、封面、发好后在 GitHub 查看）。`test/fixtures/fake-github.ts` 是本地端口上的假 GitHub，测一个、再发没变、改了再发、同名仓库、令牌失效退出、合集带 README 和封面、链接要一起发、不是自己的不发；`web-shots` 加 `OMG_SHOTS_GITHUB`（`signed-in` 预先登录），打开的弹窗里点文字只点弹窗里的。亮暗、手机、中文看过。没有对真 GitHub 发过。
 - [x] **9. Token**：Skill 每轮都算 token：量自带的 `ohmygame` 和多装几个 Skill 时每轮多多少，定 Skill 写多长、什么时候装到项目而不是全局，记进决定。 2026-12-05 完成：`experiments/skill-tokens.ts` 让真 Claude Code、Codex 在临时目录各答一句话（Codex 用只放了 auth.json 的临时 CODEX_HOME，Claude Code 的项目记录事后删掉），读输入 token：自带的 `ohmygame` 每步 +85（Claude Code）、+142（Codex）；每个 110 字符说明的 Skill +55、+44，每个 1,000 字符的 +317、+241；两次基线差 40 内。正文用到才读。定下：说明一两句、300 字符内；细节放正文和旁边的文件；只对一个游戏有用的装到项目；写进决定和 `docs/skills.zh-CN.md`「写多长」，对话里「存成技能」给 Agent 的说明加了 300 字符的上限。Pi 没量（要模型的 key）。
 - [x] **10. 验收**：`web-flows.ts`：发现、装、看、存成、卸载（深色、浅色、手机）。 2026-12-05 完成：`test/fakes.ts` 加 `fakeSkillsMarket`（自己的密钥签名的 v2 索引：dash，和 juice 链接 feel 组成的合集 Arcade kit），web-flows 用它（`OMG_SKILLS_URL`、`OMG_SKILLS_KEYS`），不碰真市场。两步：发现列出 Skill 和合集，dash 装给所有项目，合集装进项目（连带链接的），已安装里看介绍和文件；对话「存成技能」存进项目，那一行「给所有项目用」挪过去、「查看」打开技能页，删除拿掉。测试的假 Agent 认「存成技能」的说明，写 `level-tips`。61 步全过，亮暗、手机看过。发布没进 web-flows：`web-shots` 的 `OMG_SHOTS_GITHUB` 和 skills 测试覆盖了。
-- [ ] **11. 回顾**。
+- [x] **11. 回顾**。 2026-12-05 完成：[回顾](retros.zh-CN.md#m272026-12-05)，GitHub 登录记进决定，对照表里 Skill 改成「有」；M28 的任务见下。
+
+### M28 任务
+
+照[大块的设计](foundation.zh-CN.md)「插件」一节。目标：在 Next 里让 Agent 做出一个插件并发布。旧版（只读）有插件构建器、GitHub 发布、`ohmygame-plugins` 索引和镜像，先读它们再定 Next 的写法；放宽的地方（`uses`、项目文件夹、任意 https）和留着的（密钥不进插件、沙箱页面、装前列出）照设计。
+
+- [ ] **1. 读旧版的插件生态**：插件构建器（草稿、阶段、界面）、`plugin-github.ts` 的发布、`ohmygame-plugins` 仓库的索引格式、Release、镜像和签名、应用里的锁文件，发现页怎么读索引。写进 `docs/research/plugin-ecosystem.zh-CN.md`，定 Next 读哪种索引、插件仓库的约定（topic、Release 资产）、和 Next 清单的差别怎么办。
+- [ ] **2. 域名只绑在密钥上**：清单的密钥写成 `{ about, hosts }`，只填进发往这些主机的请求；不带密钥的 `host.fetch` 能去任意 https，安装预览只说「会联网」。旧写法（字符串的密钥加 `network`）照[兼容](compatibility.md)在读的地方迁移，标上何时删；自带插件改成新写法。测试：密钥不进别的主机、旧清单还能装。
+- [ ] **3. `uses` 和 `host.call`**：清单列出插件代码和页面要调的条目（包括引擎的），装的时候列出来；插件代码 `host.call(entry, input)`，页面也能调声明过的。只读的直接调；写的只在当前项目；花钱和对外的走确认卡（在页面里弹，在对话里问人）。没声明的拒绝。端到端测试。
+- [ ] **4. 项目文件夹**：在项目里跑的条目，插件进程能读写这个项目的文件夹（Node 的权限模型加上这一个），别的还是只读自己的文件夹；要文件路径的库能用。测试读写和越界。
+- [ ] **5. 页面组件**：给插件页面一份 OhMyGame 的样式和几个组件（按钮、输入框、列表、空状态），不自己写样式也像 OhMyGame，深浅色跟着；文档给例子。照旧版的 `plugin-ui.css` 看要什么。
+- [ ] **6. 索引和发现**：照任务 1 定的格式读 GitHub 上的插件索引（验签，读不到用存的），国内走镜像的地址；插件页「发现」列出索引里的插件，不只自带的；装、更新从 Release 下载并核对。假索引测，不碰真索引的写接口。
+- [ ] **7. `omg plugin new|check|dev`**：`new` 搭一个最小插件（清单、一个条目、一个页面、一个 Skill 可选）；`check` 查清单、条目的 schema、页面文件、`uses`，试跑每个条目的例子；`dev` 把文件夹链接装上，改了就重载。Agent 和命令行都能用；测试。
+- [ ] **8. `omg plugin publish`**：用 M27 的 GitHub 登录，照旧版：仓库、`ohmygame-plugin` topic、版本号的 Release 带打好的包；同一个版本再发拒绝。只用假 GitHub 测。
+- [ ] **9. 插件项目**：一种项目，打开就是插件构建器：左边对话（Agent 带着写插件的 Skill），右边清单表单、条目试跑（表单从 schema 生成）、页面预览、发布。照旧版构建器的布局，先出草图再做。
+- [ ] **10. TapTap Maker**：M24 任务 16 定的，M28 做完再重写：条目包 Maker 的工具、带 Skill、外部预览。先看任务 2–4 之后还缺什么；要 Maker 账号、跑 Maker 的程序的部分交给维护者真机验，Next 这边用假的测。
+- [ ] **11. 验收**：真 Agent（临时目录里的 Claude Code）在插件项目里做出一个插件（一个条目加一个页面），`check` 过、`dev` 装上能用、发布到假 GitHub；`web-flows.ts` 走插件项目和发现（深色、浅色、手机）。
+- [ ] **12. 回顾**。

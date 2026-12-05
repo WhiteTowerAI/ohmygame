@@ -591,3 +591,7 @@ M27 任务 9 量的（`node experiments/skill-tokens.ts`：真 Claude Code 2.1.3
 - **正文写步骤和规则，细节放旁边的文件**，`SKILL.md` 里用相对路径指过去，用到才读。
 - **只对一个游戏有用的装到项目**（`.agents/skills`，随项目走），多数项目都用得上的才给所有项目：给所有项目的每个都跟着每个项目的每一步。二十个短说明大约 1,000 token，是基线的 5%，可以接受；长说明的或很少用的放进项目，或者在项目的 `ohmygame.json` 里关掉。
 - 自带的 `ohmygame` 一直带着（不到 150 token）。
+
+## 2026-12-05 GitHub 登录：引擎自己的，设备码，用旧版的 OAuth App
+
+发布 Skill（M27 任务 8）要 GitHub 账号，Next 原来没有。照旧版插件构建器的做法：GitHub 的设备码登录，用同一个 OAuth App（WhiteTowerAI 的「OhMyGame Plugin Publisher」，设备码不要密钥），只要 `public_repo`；令牌和账号名是引擎目录的一份机密（钥匙串或只有自己能读的文件），条目的输出里没有它；GitHub 不认这个令牌时自动退出。`omg github login|status|logout` 是条目，网页、命令行、Agent 同一套；`login` 默认等人输完码（`--wait` 是 CLI 自己的参数），`--background` 立刻给码，网页用这个再轮询 `status`。M28 的插件发布也用它。测试和截图用本机端口上的假 GitHub（`test/fixtures/fake-github.ts`，`OMG_GITHUB_API`、`OMG_GITHUB_LOGIN`）。
