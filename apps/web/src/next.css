@@ -1337,3 +1337,8 @@ button.project-name > svg {
 .community-card-open {
   text-decoration: none;
 }
+
+/* A group lets clicks through to what it holds; its sizing handles still take them. */
+.canvas-group .react-flow__resize-control {
+  pointer-events: auto;
+}

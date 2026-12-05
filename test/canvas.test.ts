@@ -288,6 +288,14 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
   const before = readFileSync(path.join(project, `canvas/boards/${id}.json`), "utf8");
   await expect(edit([{ op: "update", id: "hero", title: "Knight" }, { op: "update", id: "nope", title: "x" }])).rejects.toMatchObject({ body: { code: "invalid_input", message: "No edit was applied: The board has no node nope. Fix that edit and send the whole list again." } });
   await expect(edit([{ op: "add", type: "image", width: 300 }])).rejects.toMatchObject({ body: { message: expect.stringContaining("image nodes size to their content") } });
+  // Sized as the app sizes them: 100 to 4096, and back to the default size when the size is taken off.
+  await edit([{ op: "add", type: "text", id: "sized", data: { text: "x" } }, { op: "update", id: "sized", width: 420, height: 260, position: { x: 10, y: 20 } }]);
+  expect(file(`canvas/boards/${id}.json`).nodes.find((node: { id: string }) => node.id === "sized")).toMatchObject({ width: 420, height: 260, position: { x: 10, y: 20 } });
+  await expect(edit([{ op: "update", id: "sized", width: 50 }])).rejects.toMatchObject({ body: { message: expect.stringContaining("Node sized: its width is 100 to 4096") } });
+  await expect(edit([{ op: "update", id: "sized", height: 5000 }])).rejects.toMatchObject({ body: { message: expect.stringContaining("its height is 100 to 4096") } });
+  await edit([{ op: "update", id: "sized", width: null, height: null }]);
+  expect(file(`canvas/boards/${id}.json`).nodes.find((node: { id: string }) => node.id === "sized").width).toBeUndefined();
+  await edit([{ op: "remove", id: "sized" }]);
   await expect(edit([{ op: "connect", from: "note", to: "ref" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("asset node can't read a text node") } });
   expect(readFileSync(path.join(project, `canvas/boards/${id}.json`), "utf8")).toBe(before);
 

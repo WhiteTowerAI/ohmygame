@@ -334,6 +334,27 @@ try {
   if ((await note.locator("textarea").inputValue()) !== "Slimes bounce twice") throw new Error("The note still shows the undone text");
   step("Canvas: a text node is written in place, saved on leaving it, and Undo takes it back");
 
+  // Sized by its corner: letting go saves the size, and Undo puts the old one back.
+  const noteNode = () => boardOf().board!.nodes.find((node) => node.data.text !== undefined)! as { width?: number; height?: number };
+  await note.locator(".canvas-node-label").click();
+  const corner = (await note.locator(".react-flow__resize-control.handle.bottom.right").boundingBox())!;
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(corner.x + 120, corner.y + 80, { steps: 8 });
+  await page.mouse.up();
+  for (let tries = 0; tries < 50 && !noteNode().width; tries++) await page.waitForTimeout(100);
+  const grown = noteNode();
+  if (!grown.width || grown.width < 300 || !grown.height || grown.height < 180) throw new Error(`The note's new size wasn't saved: ${JSON.stringify(grown)}`);
+  await page.screenshot({ path: path.join(out, "canvas-resize-light.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-resize-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
+  for (let tries = 0; tries < 50 && noteNode().width; tries++) await page.waitForTimeout(100);
+  if (noteNode().width) throw new Error("Undo didn't take the note's size back");
+  step("Canvas: a selected node is sized by its corner, saved on letting go, and Undo takes it back");
+
   omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "document", title: "Design", markdown: "# Slime Hop\n\n- Jump on slimes\n- **Three** lives", position: { x: after.x + 320, y: after.y - 60 } }] })], second);
   const design = page.locator(".react-flow__node-document");
   await design.locator("h3:has-text('Slime Hop')").waitFor();

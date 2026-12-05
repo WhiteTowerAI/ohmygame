@@ -13,6 +13,7 @@ import {
   MarkerType,
   type Node,
   type NodeProps,
+  NodeResizer,
   NodeToolbar,
   Panel,
   Position,
@@ -719,6 +720,7 @@ const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<
   };
   return (
     <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
+      <Resizer node={node} selected={selected} />
       <div className="canvas-text-output">
         <header className="canvas-media-node-label canvas-node-label is-text">
           <Type size={14} aria-hidden="true" />
@@ -777,6 +779,7 @@ const DocumentNode = memo(function DocumentNode({ data: { node, document }, sele
   const editing = editable && selected && writing;
   return (
     <div className={`canvas-node canvas-text-node canvas-document-node${selected ? " is-selected" : ""}`}>
+      <Resizer node={node} selected={selected} />
       <div className="canvas-text-output">
         <header className="canvas-media-node-label canvas-node-label is-document">
           <FileText size={14} aria-hidden="true" />
@@ -958,6 +961,7 @@ const TableNode = memo(function TableNode({ data: { node, table }, selected }: N
   );
   return (
     <div className={`canvas-node canvas-text-node canvas-table-node${selected ? " is-selected" : ""}`}>
+      <Resizer node={node} selected={selected} />
       <div className="canvas-text-output">
         <header className="canvas-media-node-label canvas-node-label is-document">
           <Columns2 size={14} aria-hidden="true" />
@@ -1065,9 +1069,36 @@ const TableNode = memo(function TableNode({ data: { node, table }, selected }: N
   );
 });
 
+/**
+ * The corners and edges a selected text, document, table or group node is sized by, as OhMyGame's: letting go saves
+ * the size (and the place, when a left or top edge moved), one change to undo. Not on a phone.
+ */
+function Resizer({ node, selected }: { node: CanvasNode; selected: boolean }) {
+  const { change, readOnly } = useContext(Actions);
+  return (
+    <NodeResizer
+      isVisible={selected && !readOnly}
+      minWidth={240}
+      minHeight={node.type === "text" ? 100 : 160}
+      maxWidth={4096}
+      maxHeight={4096}
+      color="var(--color-ink)"
+      handleClassName="canvas-node-resize-handle"
+      lineClassName="canvas-node-resize-line"
+      onResizeEnd={(_event, box) => {
+        const size = { width: Math.round(box.width), height: Math.round(box.height) };
+        const position = { x: Math.round(box.x), y: Math.round(box.y) };
+        if (size.width === node.width && size.height === node.height && position.x === node.position.x && position.y === node.position.y) return;
+        void change([{ op: "update", id: node.id, ...size, position }], [{ op: "update", id: node.id, width: node.width ?? null, height: node.height ?? null, position: node.position }]);
+      }}
+    />
+  );
+}
+
 const GroupNode = memo(function GroupNode({ data: { node }, selected }: NodeProps<Shown>) {
   return (
     <div className={`canvas-group${selected ? " is-selected" : ""}`}>
+      <Resizer node={node} selected={selected} />
       <span className="canvas-group-name">{node.title || (node.data.name as string) || t("canvas.group")}</span>
     </div>
   );

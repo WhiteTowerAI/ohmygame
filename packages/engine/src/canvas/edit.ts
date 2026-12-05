@@ -152,6 +152,8 @@ export function boardIssue(board: Board): string | undefined {
     if (!RESIZABLE[node.type] && (node.width !== undefined || node.height !== undefined))
       return `Node ${node.id}: ${node.type} nodes size to their content; remove its width/height (only ${Object.keys(RESIZABLE).join(", ")} nodes are resizable)`;
     if (node.type === "group" && (!node.width || !node.height)) return `Group ${node.id} needs a width and height`;
+    for (const side of ["width", "height"] as const)
+      if (node[side] !== undefined && (typeof node[side] !== "number" || !Number.isFinite(node[side]) || node[side] < 100 || node[side] > 4096)) return `Node ${node.id}: its ${side} is 100 to 4096`;
     const seen = new Set([node.id]);
     for (let parent = node.parentId; parent; parent = byId.get(parent)?.parentId) {
       if (byId.get(parent)?.type !== "group" || seen.has(parent)) return `Node ${node.id} has an invalid parent group`;
