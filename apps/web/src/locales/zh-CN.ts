@@ -91,9 +91,10 @@ const zhCN: typeof en = {
     updated: "使用",
     computerMissing: "这台电脑缺 Next 要用的东西",
     computerMissingSee: "看看缺什么",
-    keyMissing: "Pi 还要一个模型才能对话",
+    keyMissing: "连一个模型就能开始",
     keyMissingHint: "登录就能用 OhMyGame 的模型，或者填一个语言模型的密钥，比如 OpenAI 或 DeepSeek。",
     keyMissingAdd: "填密钥",
+    signedOutHint: "{{agents}} 没登录：在终端里运行 {{command}}，或者登录 OhMyGame 用它的模型。",
     search: "搜索项目",
     open: "打开 {{name}}",
     noMatch: "没有和“{{query}}”匹配的项目",
@@ -276,6 +277,8 @@ const zhCN: typeof en = {
     agentsHint: "新对话用默认的那个；已有的对话一直用它开始时的 Agent。",
     agentInstalled: "已安装",
     agentMissing: "未安装",
+    agentSignedOut: "没登录：在终端里运行这条命令",
+    agentNoKey: "还没有语言模型：登录，或在服务商里填一个 key",
     agentDefault: "默认",
     agentUse: "设为默认",
     signedOut: "未登录",
@@ -315,6 +318,8 @@ const zhCN: typeof en = {
         noKey: "只有 {{found}}，还没有语言模型，对话开不了",
         all: "{{found}}",
         some: "{{found}}（没装 {{missing}}，有一个就够）",
+        signedOut: "{{signedOut}} 没登录，对话开不了",
+        someSignedOut: "{{found}}；{{signedOut}} 没登录",
       },
       playtests: {
         none: "没有 Chromium 内核的浏览器，试玩跑不了",
@@ -354,6 +359,8 @@ const zhCN: typeof en = {
     checkFix: {
       agents: {
         noKey: "登录 OhMyGame 用它的模型，或在设置 → 服务商里填一个 key。",
+        signedOut: "在终端里用下面的命令登录，或者登录 OhMyGame 用它的模型。",
+        someSignedOut: "用下面的命令登录，就能用它自己的模型。",
       },
       playtests: {
         missing: "让 OMG_BROWSER 指向 Chrome 或 Chromium，或者去掉它。",
@@ -895,6 +902,8 @@ const zhCN: typeof en = {
     loadFailed: "对话没能加载",
     noAgent: "还没有编程 Agent",
     noAgentHint: "OhMyGame 通过 Claude Code 或 Codex 工作。在终端里装一个并登录，然后重新检查。",
+    signedOut: "{{agent}} 没登录",
+    signedOutHint: "在终端里运行这条命令登录，再发送。或者换一个 Agent，或用 OhMyGame 的模型。",
     installGuide: "安装说明",
     checkAgain: "重新检查",
     startTitle: "想做点什么？",

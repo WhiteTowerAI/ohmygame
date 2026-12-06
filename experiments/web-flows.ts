@@ -80,7 +80,8 @@ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebK
 mkdirSync(path.join(work, "bin"));
 // `open -Ra` is the code panel asking which editors there are (every one, here): not something opened.
 for (const name of ["open", "xdg-open"]) writeFileSync(path.join(work, "bin", name), `#!/bin/sh\n[ "$1" = "-Ra" ] && exit 0\necho "$@" > ${JSON.stringify(path.join(work, "revealed.txt"))}\n`, { mode: 0o755 });
-writeFileSync(env.OMG_CLAUDE!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
+// Signed out while claude-signed-out is there (the M35 step), as `claude auth status` and its turns say.
+writeFileSync(env.OMG_CLAUDE!, `#!/bin/sh\n[ -f ${JSON.stringify(path.join(work, "claude-signed-out"))} ] && export FAKE_CLAUDE_SIGNED_OUT=1\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
 writeFileSync(env.OMG_CODEX!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
 
 try {
@@ -1894,6 +1895,50 @@ try {
     omg(["plugin", "remove", "pixel-sprites", "--yes"]);
     await page.goto(beforePluginProject);
     step("Plugins: Mine lists the plugin project with Create with AI; Try it puts a plugin's request in a new chat's box in the project picked or a new one, whose Design panel offers to have a document written (light, dark, phone)");
+  }
+  {
+    // An agent that can't answer yet (here Claude Code signed out; Pi without a model shows the same notice): the
+    // box says what to do above it and keeps what was typed; signing in (seen on coming back to the window) lets it go.
+    const before = page.url();
+    // A project of its own, so the chats later steps use stay as they are; its chat is Claude Code's.
+    omg(["new", "signed-out", "--kind", "web"]);
+    omg(["config", "set", "chat.agent", "claude", "--yes"]);
+    await page.goto(new URL("/p/signed-out", page.url()).href);
+    const box = page.locator(".dock-area-left textarea[aria-label=Message]");
+    const sendButton = page.locator(".dock-area-left .send-button");
+    // Claude Code signs out: the turn says how to sign in, once, and the box shows its command.
+    writeFileSync(path.join(work, "claude-signed-out"), "");
+    await box.fill("hello there");
+    await sendButton.click();
+    await page.waitForSelector(".chat-agent-setup:has-text('claude auth login')").catch(async (cause: unknown) => {
+      await page.screenshot({ path: path.join(out, "agent-setup-failed.png") });
+      throw new Error(`No sign-in notice; the chat says: ${(await page.locator(".dock-area-left").innerText()).slice(-600)}`, { cause });
+    });
+    const notes = await page.locator(".dock-area-left .timeline-event-wrap").allInnerTexts();
+    if (notes.filter((note) => note.includes("isn't signed in")).length !== 1 || (await page.locator(".dock-area-left :text('Please run /login')").count())) throw new Error(`The signed-out turn said: ${notes.join(" | ")}`);
+    await box.fill("hello again");
+    if (await sendButton.isEnabled()) throw new Error("Signed-out Claude Code can still send");
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `agent-setup-signed-out-${scheme}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "agent-setup-signed-out-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Signed in in a terminal: coming back to the window asks again (a signed-out answer is kept 5 seconds).
+    rmSync(path.join(work, "claude-signed-out"));
+    await page.waitForTimeout(5500);
+    await page.evaluate("dispatchEvent(new Event('focus'))");
+    await page.waitForSelector(".chat-agent-setup", { state: "detached" });
+    if ((await box.inputValue()) !== "hello again" || !(await sendButton.isEnabled())) throw new Error("After signing in the box lost its words or can't send");
+    await box.fill("");
+    omg(["config", "unset", "chat.agent", "--yes"]);
+    await page.goto(before);
+    omg(["project", "forget", path.join(work, "signed-out")]);
+    step("An agent that can't answer yet: signed-out Claude Code says what to do above the box, which keeps the words and sends once signed in (light, dark, phone)");
   }
   // A TapTap Maker game: the TapTap Maker panel's steps (Maker's fake CLI where prepare puts the real one, signed in),
   // connecting, the preview in Maker Runtime's window; the Game tab says it runs there and opens the panel.

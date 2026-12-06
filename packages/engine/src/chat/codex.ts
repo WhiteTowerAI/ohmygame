@@ -11,7 +11,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -129,7 +129,7 @@ const short = (text: unknown) => {
 async function asking<T>(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, what: string, ask: (request: (method: string, params: Message) => Promise<Message>) => Promise<T>): Promise<T> {
   const child = spawn(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
   const failed = new Promise<never>((_resolve, reject) => {
-    child.once("error", (cause) => reject(new Error(`Could not run Codex (${program}): ${cause.message}. Install it, or set OMG_CODEX to where it is.`)));
+    child.once("error", (cause) => reject(new Error(couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"))));
     child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its ${what}.`)));
   });
   failed.catch(() => {});
@@ -196,6 +196,13 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     version() {
       const [program, ...first] = options.command ?? [codexPath()];
       return programVersion(program!, [...first, "--version"]);
+    },
+    async signedIn() {
+      const [program, ...first] = options.command ?? [codexPath()];
+      const said = await programOutput(program!, [...first, "login", "status"]);
+      if (!said) return undefined;
+      if (/not logged in/i.test(said.text)) return false;
+      return /logged in/i.test(said.text) ? true : undefined;
     },
     async models(start) {
       const [program, ...first] = options.command ?? [codexPath()];
@@ -291,7 +298,7 @@ class CodexSession {
       child.once("error", (cause) => {
         failed = true;
         this.#failPending(cause.message);
-        sink.exited(`Could not run Codex (${program}): ${cause.message}. Install it, or set OMG_CODEX to where it is.`);
+        sink.exited(couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"));
         resolve();
       });
       child.once("exit", (code, signal) => {

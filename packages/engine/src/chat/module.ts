@@ -220,11 +220,36 @@ export class Chats {
     return this.#drivers[agent]?.installed?.() ?? true;
   }
 
-  /** The one the chat.agent setting names while it is installed, else the first installed, else the first. */
+  readonly #signedIn = new Map<string, { at: number; value: boolean | undefined }>();
+
+  /**
+   * Whether an agent's program is signed in, as it says (`AgentDriver.signedIn`), asked at most once a minute;
+   * undefined when it isn't installed, can't tell, or has no sign-in of its own (Pi).
+   */
+  async signedIn(agent: string): Promise<boolean | undefined> {
+    const driver = this.#drivers[agent];
+    if (!driver?.signedIn || !this.installed(agent)) return undefined;
+    const known = this.#signedIn.get(agent);
+    // Signed out is asked again sooner: the person may be signing in in a terminal now.
+    if (known && Date.now() - known.at < (known.value === false ? 5_000 : 60_000)) return known.value;
+    const value = await driver.signedIn().catch(() => undefined);
+    this.#signedIn.set(agent, { at: Date.now(), value });
+    return value;
+  }
+
+  /** Whether the agent said it is signed out the last time it was asked. */
+  signedOut(agent: string): boolean {
+    return this.#signedIn.get(agent)?.value === false;
+  }
+
+  /**
+   * The one the chat.agent setting names while it is installed, else the first installed and not signed out, else
+   * the first installed, else the first.
+   */
   get defaultAgent(): string | undefined {
     const chosen = this.#context.config.get("chat.agent").value;
     if (chosen && this.agents.includes(chosen) && this.installed(chosen)) return chosen;
-    return this.agents.find((agent) => this.installed(agent)) ?? this.agents[0];
+    return this.agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? this.agents.find((agent) => this.installed(agent)) ?? this.agents[0];
   }
 
   /** What to do about an agent that isn't installed: its official install command, then signing in. */
@@ -992,6 +1017,8 @@ export class Chats {
           this.#closeQuestions(chat);
           if (outcome.stopped) this.#add(chat, { kind: "note", text: "Stopped." });
           if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
+          // Known at once, not at the next minute's asking: the composer says how to sign in.
+          if (outcome.signedOut) this.#signedIn.set(chat.meta.agent, { at: Date.now(), value: false });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
           // Let go before the turn ends, so a queued message starts the agent again with the new key.
@@ -1469,22 +1496,46 @@ export function chatModule(options: ChatOptions): EngineModule {
       options.laterTickMs,
     );
     later.start();
+    // Whether Claude Code and Codex are signed in, known before the first chat picks its agent.
+    for (const agent of chats.agents) void chats.signedIn(agent);
     // omg doctor: which agents are here, asked fresh as the chat page does.
-    context.check(() => {
-      const agents = Object.entries(options.drivers).map(([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true }));
+    context.check(async () => {
+      const agents = await Promise.all(Object.entries(options.drivers).map(async ([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true, signedIn: await chats.signedIn(id) })));
       const here = agents.filter((agent) => agent.here).map((agent) => agent.driver.title);
       const missing = agents.filter((agent) => !agent.here);
+      // Signed out ones run only OhMyGame's models; said with how to sign in.
+      const out = agents.filter((agent) => agent.here && agent.signedIn === false);
+      const signIn = out.map((agent) => ({ label: agent.driver.title, command: agent.driver.install?.signIn ?? agent.id }));
       if (!here.length)
         return [{ name: "Agents", status: "fail", detail: "none is on this computer, so chats can't start", commands: missing.flatMap((agent) => (agent.driver.install ? [{ label: agent.driver.title, command: agent.driver.install.command }] : [])), code: "agents.none" }];
       // Pi alone, with no key for a language model: there, but no chat can start.
       const keyless = agents.filter((agent) => agent.here && agent.driver.providerKeys);
-      if (keyless.length === here.length && !piHasKey(context.home))
+      const noKey = keyless.length > 0 && !piHasKey(context.home);
+      if (keyless.length === here.length && noKey)
         return [{ name: "Agents", status: "fail", detail: `only ${here.join(", ")} is here, and it has no language model yet, so chats can't start`, fix: "Sign in to OhMyGame to use its models, or add a key in Settings → Providers.", commands: [{ command: "omg login" }, { command: "omg provider key <provider> <key>" }], code: "agents.noKey", values: { found: here.join(", ") } }];
+      // Every one either signed out or (Pi) without a key: no chat starts with the agent's own models.
+      if (out.length && out.length + keyless.length === here.length && (noKey || !keyless.length)) {
+        const names = out.map((agent) => agent.driver.title).join(", ");
+        return [{ name: "Agents", status: "fail", detail: `${names} ${out.length > 1 ? "aren't" : "isn't"} signed in${keyless.length ? `, and ${keyless.map((agent) => agent.driver.title).join(", ")} has no language model yet` : ""}, so chats can't start`, fix: `Sign in to ${names} in a terminal, or sign in to OhMyGame to use its models.`, commands: [...signIn, { command: "omg login" }], code: "agents.signedOut", values: { found: here.join(", "), signedOut: names } }];
+      }
+      if (out.length) {
+        const names = out.map((agent) => agent.driver.title).join(", ");
+        return [{ name: "Agents", status: "warn", detail: `${here.join(", ")}; ${names} ${out.length > 1 ? "aren't" : "isn't"} signed in`, fix: `Sign in to use ${out.length > 1 ? "them" : "it"} with ${out.length > 1 ? "their" : "its"} own models.`, commands: signIn, code: "agents.someSignedOut", values: { found: here.join(", "), signedOut: names } }];
+      }
       const absent = missing.map((agent) => agent.driver.title).join(", ");
       const values: Record<string, string> = missing.length ? { found: here.join(", "), missing: absent } : { found: here.join(", ") };
       return [{ name: "Agents", status: "ok", detail: `${here.join(", ")}${missing.length ? ` (not installed: ${absent}; one is enough)` : ""}`, code: missing.length ? "agents.some" : "agents.all", values }];
     });
     const project = (cwd: string | undefined) => projectRoot(cwd ?? process.cwd());
+    /**
+     * What an installed agent still needs before its own models answer: signing in to its program (Claude Code,
+     * Codex), or a key for a language model (Pi). OhMyGame's models need neither.
+     */
+    const needsOf = async (name: string): Promise<"signIn" | "key" | undefined> => {
+      if (!chats.installed(name)) return undefined;
+      if (options.drivers[name]?.providerKeys) return piHasKey(context.home) ? undefined : "key";
+      return (await chats.signedIn(name)) === false ? "signIn" : undefined;
+    };
     // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for
     // the rest of the chat (H9: three images were three questions); publishing asks every time.
     context.askInChat(async (request) => {
@@ -1549,10 +1600,13 @@ export function chatModule(options: ChatOptions): EngineModule {
             : input.archived
               ? "No archived chats."
               : 'No chats yet. Start one with omg chat send "<message>".';
-          const agents = chats.agents.map((name) => {
-            const install: AgentInstall | undefined = options.drivers[name]?.install;
-            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(options.drivers[name]?.steers ? { steers: true } : {}), ...(options.drivers[name]?.plans ? { plans: true } : {}) };
-          });
+          const agents = await Promise.all(
+            chats.agents.map(async (name) => {
+              const install: AgentInstall | undefined = options.drivers[name]?.install;
+              const needs = await needsOf(name);
+              return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(options.drivers[name]?.steers ? { steers: true } : {}), ...(options.drivers[name]?.plans ? { plans: true } : {}), ...(needs ? { needs } : {}) };
+            }),
+          );
           const missing = agents.filter((agent) => !agent.installed);
           const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.flatMap((agent) => (agent.install ? [`${agent.title}: ${agent.install.command}`] : [])).join("; ")}.` : "";
           return { text: text + notes, data: { chats: list, agents } };
@@ -1572,12 +1626,14 @@ export function chatModule(options: ChatOptions): EngineModule {
               const driver = options.drivers[name];
               const installed = chats.installed(name);
               const version = installed ? await driver?.version?.().catch(() => undefined) : undefined;
-              return { name, title: titleOf(name), installed, default: name === chats.defaultAgent, ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}) };
+              const needs = await needsOf(name);
+              return { name, title: titleOf(name), installed, default: name === chats.defaultAgent, ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}) };
             }),
           );
           const width = Math.max(0, ...agents.map((agent) => agent.name.length));
+          const needed = (agent: (typeof agents)[number]) => (agent.needs === "signIn" ? `  not signed in${agent.install ? `: ${agent.install.signIn}` : ""}` : agent.needs === "key" ? "  no language model yet: omg login, or omg provider key <provider> <key>" : "");
           const text = agents
-            .map((agent) => `${agent.name.padEnd(width)}  ${agent.title}${agent.installed ? `${agent.version ? `  ${agent.version}` : ""}${agent.default ? "  (new chats)" : ""}` : `  not installed${agent.install ? `: ${agent.install.command}` : ""}`}`)
+            .map((agent) => `${agent.name.padEnd(width)}  ${agent.title}${agent.installed ? `${agent.version ? `  ${agent.version}` : ""}${agent.default ? "  (new chats)" : ""}${needed(agent)}` : `  not installed${agent.install ? `: ${agent.install.command}` : ""}`}`)
             .join("\n");
           return { text: text || "No agents.", data: { agents, setting: context.config.get("chat.agent").value ?? null } };
         },

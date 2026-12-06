@@ -272,7 +272,23 @@ describe("Codex Image", () => {
     await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toThrow("This Codex is too old for Codex Image");
     await engine!.close();
     engine = await startEngine({ home, modules: [projectModule(), generateModule({ codex: { command: [path.join(home, "no-codex")] } })] });
-    await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toThrow("Could not run Codex");
+    await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toThrow("Codex isn't installed on this computer. Install it with `npm install -g @openai/codex` and sign in with `codex login`, or set OMG_CODEX to where it is.");
+  });
+
+  test("without Codex it isn't the default, and with nothing else gen says the ways to get pictures", async () => {
+    process.env.OMG_CODEX = "no-codex-here";
+    try {
+      engine = await startEngine({ home, modules: [projectModule(), canvasModule(), pluginsModule(), generateModule({})] });
+      await client().run("plugin_add", { source: path.join(home, "pics") }, { yes: true });
+      expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch  (default)\n  pics/paint");
+      await engine!.close();
+      engine = await startEngine({ home, modules: [projectModule(), generateModule({})] });
+      await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toMatchObject({
+        body: { message: "Nothing here makes images yet. Sign in to OhMyGame (`omg login`) for its models, connect an image provider in Settings → Providers (`omg provider key <provider> <key>`), or install Codex (`npm install -g @openai/codex`) to draw with your Codex sign-in.", next: "omg login" },
+      });
+    } finally {
+      delete process.env.OMG_CODEX;
+    }
   });
 });
 

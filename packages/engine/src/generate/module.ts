@@ -14,6 +14,7 @@ import { cutoutFile, describeCutout, ON_MAGENTA } from "../image/module.ts";
 import { readPicture } from "../image/cutout.ts";
 import type { EngineModule } from "../module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
+import { CODEX_INSTALL } from "../chat/codex.ts";
 import { findProject, projectRoot } from "../project/module.ts";
 import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import type { Board, Json } from "../canvas/edit.ts";
@@ -101,7 +102,8 @@ export function nodeModel(name: string): { provider: string; id: string } {
 }
 
 /** Without a setting or the old app: Codex Image when there is a Codex, else the first other (it can't run without). */
-const preferred = (own: Model[], codex: boolean) => (codex ? own.find((model) => model.name === CODEX_IMAGE) : own.find((model) => model.name !== CODEX_IMAGE)) ?? own[0];
+/** The default when none is set: Codex Image while Codex is here (no extra cost), else the first of the others. */
+const preferred = (own: Model[], codex: boolean) => (codex ? (own.find((model) => model.name === CODEX_IMAGE) ?? own[0]) : own.find((model) => model.name !== CODEX_IMAGE));
 const CODEX_IMAGE = "codex/codex-image";
 
 interface Choice {
@@ -138,8 +140,13 @@ function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: s
   const first = preferred(ours, codex);
   if (first) return pick(first);
   // Signed in to OhMyGame, there are pictures and 3D from the account.
-  const signIn = media === "image" || media === "3d" ? " Sign in to OhMyGame (`omg login`) for its models, or add a plugin that provides them." : ` A plugin that provides ${media} adds its models.`;
-  throw new EngineError("unavailable", `Nothing here makes ${media === "3d" ? "3D models" : media} yet.${signIn}`, { next: "omg plugin add <folder | owner/repo>" });
+  const signIn =
+    media === "image"
+      ? ` Sign in to OhMyGame (\`omg login\`) for its models, connect an image provider in Settings → Providers (\`omg provider key <provider> <key>\`), or install Codex (\`${CODEX_INSTALL.command}\`) to draw with your Codex sign-in.`
+      : media === "3d"
+        ? " Sign in to OhMyGame (`omg login`) for its models, or connect a 3D provider in Settings → Providers (`omg provider key <provider> <key>`)."
+        : ` Connect a provider that makes ${media} in Settings → Providers (\`omg provider key <provider> <key>\`).`;
+  throw new EngineError("unavailable", `Nothing here makes ${media === "3d" ? "3D models" : media === "image" ? "images" : media} yet.${signIn}`, { next: media === "image" || media === "3d" ? "omg login" : "omg provider key <provider> <key>" });
 }
 
 const input = (media: GenMedia) =>

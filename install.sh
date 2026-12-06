@@ -131,7 +131,7 @@ install() {
 
   say "Installed $("$DATA/bin/omg" --version) in $DATA."
   case ":$PATH:" in
-    *":$BIN:"*) say "Next: omg new my-game" ;;
+    *":$BIN:"*) say "Next: omg open" ;;
     *)
       case ${SHELL:-} in
         */fish) hint="fish_add_path $BIN" ;;
@@ -140,7 +140,7 @@ install() {
       esac
       say "$BIN is not on your PATH. Add it, then open a new terminal:"
       say "  $hint"
-      say "Next: omg new my-game"
+      say "Next: omg open"
       ;;
   esac
 }

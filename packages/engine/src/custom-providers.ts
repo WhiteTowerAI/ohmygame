@@ -73,7 +73,7 @@ export function saveCustom(home: string, custom: CustomProvider[], dropped: stri
 export const OHMYGAME_PROVIDER = "ohmygame";
 
 /** Pi's models.json, or an empty one; throws when it is there but can't be read. */
-function readPiModels(home: string): { providers?: Record<string, unknown> } {
+export function readPiModels(home: string): { providers?: Record<string, unknown> } {
   const piFile = path.join(home, "pi", "models.json");
   if (!existsSync(piFile)) return {};
   try {

@@ -484,12 +484,13 @@ export function useChecks(): Check[] | undefined {
 export function Missing({ checks }: { checks: Check[] | undefined }) {
   const missing = checks?.filter((check) => check.status === "fail") ?? [];
   if (!missing.length) return null;
-  // Only a key missing (Pi with none): that is fixed on Providers.
-  const key = missing.every((check) => check.code === "agents.noKey");
+  // Only a model to connect (Pi with no key, the others signed out): a first step, not something wrong.
+  const key = missing.every((check) => check.code === "agents.noKey" || check.code === "agents.signedOut");
+  const signedOut = missing.find((check) => check.code === "agents.signedOut");
   return (
     <div className="projects-missing">
       <Alert
-        tone="danger"
+        tone={key ? "info" : "danger"}
         title={key ? t("projects.keyMissing") : t("projects.computerMissing")}
         action={
           key ? (
@@ -508,7 +509,7 @@ export function Missing({ checks }: { checks: Check[] | undefined }) {
           )
         }
       >
-        {key ? t("projects.keyMissingHint") : missing.map((check) => checkTitle(check.name)).join(" · ")}
+        {signedOut ? t("projects.signedOutHint", { agents: signedOut.values?.signedOut ?? "", command: signedOut.commands?.[0]?.command ?? "" }) : key ? t("projects.keyMissingHint") : missing.map((check) => checkTitle(check.name)).join(" · ")}
       </Alert>
     </div>
   );

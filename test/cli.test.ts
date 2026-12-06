@@ -1407,6 +1407,19 @@ describe("with the engine", () => {
       expect((await unzip(Buffer.from(await download.arrayBuffer()), downloaded, { maxFiles: 10, maxBytes: 10_000_000 })).sort()).toEqual(["doctor.txt", "engine.log", "settings.txt"]);
       expect(readFileSync(path.join(downloaded, "engine.log"), "utf8")).not.toContain(token);
       expect((await fetch(`${endpoint.url}/v1/doctor-bundle`)).status).toBe(401);
+
+      // Claude Code there but signed out, as `claude auth status` says: doctor and omg agents give what to run.
+      there("stop", "--no-start");
+      const claude = path.join(doctorHome, "claude");
+      writeFileSync(claude, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
+      const signedOut = (...args: string[]) => run({ home: doctorHome, env: { ...env, OMG_CLAUDE: claude, FAKE_CLAUDE_SIGNED_OUT: "1" } }, args);
+      expect(signedOut("doctor").stdout.split("\n").slice(1, 5)).toEqual([
+        "✗ Agents: Claude Code isn't signed in, so chats can't start",
+        "  Sign in to Claude Code in a terminal, or sign in to OhMyGame to use its models.",
+        "  Claude Code: claude auth login",
+        "  omg login",
+      ]);
+      expect(signedOut("agents").stdout.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
     } finally {
       there("stop", "--no-start");
     }

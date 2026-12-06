@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp-servers.ts";
-import { claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
+import { CLAUDE_SIGNED_OUT, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexLimits } from "../packages/engine/src/chat/codex.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
@@ -558,7 +558,8 @@ describe.each(AGENTS)("$title", (agent) => {
     await engine.close();
     await start([path.join(temp, "no-agent")]);
     const failed = await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body);
-    expect(failed).toMatchObject({ code: "failed", message: expect.stringMatching(new RegExp(`^Could not run ${agent.title} \\(.*no-agent\\): .*set ${agent.setting}`)) });
+    // Not there at all: said as not installed, with how to install it and sign in.
+    expect(failed).toMatchObject({ code: "failed", message: expect.stringMatching(new RegExp(`^${agent.title} isn't installed on this computer\\. Install it with .+ and sign in with .+, or set ${agent.setting} to where it is\\.$`)) });
   });
 
   // Calls an agent makes from a chat.
@@ -1015,7 +1016,7 @@ test("omg agents says which agents are here and their versions; chat.agent picks
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
     const listed = await client.run("agents", {});
     expect((listed.data as { agents: unknown[] }).agents).toEqual([
-      { name: "claude", title: "Claude Code", installed: true, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude" }) },
+      { name: "claude", title: "Claude Code", installed: true, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }) },
       { name: "codex", title: "Codex", installed: true, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }) },
       { name: "other", title: "Other", installed: false, default: false, install: expect.any(Object) },
     ]);
@@ -1029,6 +1030,41 @@ test("omg agents says which agents are here and their versions; chat.agent picks
     await client.run("config_set", { key: "chat.agent", value: "other" }, { yes: true });
     expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("claude");
   } finally {
+    await running.close();
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("an agent that isn't signed in: the doctor, omg agents and the chat say how to sign in, and new chats take another", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-signed-out-")));
+  const game = path.join(temp, "game");
+  mkdirSync(game);
+  writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+  const fake = (name: string) => [process.execPath, path.join(root, "test/fixtures", name)];
+  // As `claude auth status` says it; the engine asks when it starts.
+  process.env.FAKE_CLAUDE_SIGNED_OUT = "1";
+  // Left by the suites above, for a folder that is gone.
+  delete process.env.FAKE_CLAUDE_ARGS;
+  const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }) };
+  const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), providersModule(), chatModule({ drivers })] });
+  try {
+    const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
+    const listed = await client.run("agents", {});
+    expect((listed.data as { agents: unknown[] }).agents).toEqual([
+      expect.objectContaining({ name: "claude", default: false, needs: "signIn", install: expect.objectContaining({ signIn: "claude auth login" }) }),
+      expect.objectContaining({ name: "codex", default: true }),
+    ]);
+    expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  not signed in: claude auth login");
+    expect(((await client.run("chats", {})).data as { agents: { name: string; needs?: string }[] }).agents.map((agent) => agent.needs)).toEqual(["signIn", undefined]);
+    const check = ((await client.run("doctor")).data as { checks: { name: string }[] }).checks.find((each) => each.name === "Agents");
+    expect(check).toMatchObject({ status: "warn", code: "agents.someSignedOut", values: { signedOut: "Claude Code" }, commands: [{ label: "Claude Code", command: "claude auth login" }] });
+    // Chatting with it anyway: Claude Code's "Please run /login" (a command of its own terminal) is said as what to do here, once.
+    await client.run("chat_start", { agent: "claude" });
+    await client.run("chat_send", { text: "hi" }).catch(() => {});
+    const items = ((await client.run("chat_show", {})).data as { items: { kind: string; text?: string }[] }).items;
+    expect(items.filter((item) => item.kind !== "user").map((item) => [item.kind, item.text])).toEqual([["note", CLAUDE_SIGNED_OUT]]);
+  } finally {
+    delete process.env.FAKE_CLAUDE_SIGNED_OUT;
     await running.close();
     rmSync(temp, { recursive: true, force: true });
   }

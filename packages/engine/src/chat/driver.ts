@@ -31,8 +31,11 @@ export interface DriverSink {
   questions(questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined>;
   /** Optional: the account's usage limits as the agent reported them; each by `id`, replacing what it said before. */
   limits?(limits: AgentLimit[]): void;
-  /** The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said what it spent. */
-  ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage }): void;
+  /**
+   * The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said
+   * what it spent; `signedOut` when it failed because the program isn't signed in.
+   */
+  ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage; signedOut?: boolean }): void;
   /** The process is gone; `error` when it wasn't asked to go. */
   exited(error?: string): void;
 }
@@ -147,6 +150,11 @@ export interface AgentDriver {
   /** The installed version as the program says it (`--version`); undefined when it can't tell. */
   version?(): Promise<string | undefined>;
   /**
+   * Whether its program is signed in, as the program itself says (no model request; its credential files are never
+   * read); undefined when it can't tell. Signed out, it still runs OhMyGame's models through the engine's gateway.
+   */
+  signedIn?(): Promise<boolean | undefined>;
+  /**
    * One short answer to `prompt` from the agent's model, with no tools, no project and nothing kept: for naming a
    * project. Throws when the program fails or `signal` aborts it.
    */
@@ -198,6 +206,26 @@ export function programVersion(program: string, args: string[]): Promise<string 
       resolve(line ? line.slice(0, 80) : undefined);
     });
   });
+}
+
+/** What `program args` prints, stdout then stderr, and whether it exited 0; undefined when it couldn't run in 10 s. */
+export function programOutput(program: string, args: string[]): Promise<{ text: string; ok: boolean } | undefined> {
+  return new Promise((resolve) => {
+    execFile(program, args, { timeout: 10_000, encoding: "utf8" }, (error, stdout, stderr) => {
+      const code = (error as { code?: unknown } | null)?.code;
+      resolve(error && typeof code !== "number" ? undefined : { text: `${stdout}\n${stderr}`, ok: !error });
+    });
+  });
+}
+
+/**
+ * Why an agent's program didn't start, said as what to do: not there (ENOENT), with its install and sign-in commands;
+ * else the system's reason. `setting` is the OMG_… variable that points at it.
+ */
+export function couldNotRun(title: string, program: string, cause: Error, install: AgentInstall | undefined, setting: string): string {
+  if ((cause as NodeJS.ErrnoException).code === "ENOENT")
+    return `${title} isn't installed on this computer.${install ? ` Install it with \`${install.command}\` and sign in with \`${install.signIn}\`, or set ${setting} to where it is.` : ` Set ${setting} to where it is.`}`;
+  return `Could not run ${title} (${program}): ${cause.message}. Install it, or set ${setting} to where it is.`;
 }
 
 export interface AgentInstall {

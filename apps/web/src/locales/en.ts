@@ -90,9 +90,10 @@ export default {
     updated: "Used",
     computerMissing: "This computer lacks something Next needs",
     computerMissingSee: "See what",
-    keyMissing: "Pi needs a model to chat",
+    keyMissing: "Connect a model to start",
     keyMissingHint: "Sign in to use OhMyGame's, or add a key for one such as OpenAI or DeepSeek.",
     keyMissingAdd: "Add a key",
+    signedOutHint: "{{agents}} isn't signed in: run {{command}} in a terminal, or sign in to OhMyGame to use its models.",
     search: "Search projects",
     open: "Open {{name}}",
     noMatch: "No projects match “{{query}}”",
@@ -275,6 +276,8 @@ export default {
     agentsHint: "New chats use the default one; a chat keeps the agent it started with.",
     agentInstalled: "Installed",
     agentMissing: "Not installed",
+    agentSignedOut: "Not signed in: run this in a terminal",
+    agentNoKey: "No language model yet: sign in, or add a key in Providers",
     agentDefault: "Default",
     agentUse: "Make default",
     signedOut: "Not signed in",
@@ -314,6 +317,8 @@ export default {
         noKey: "{{found}} is here but has no language model yet, so chats can't start",
         all: "{{found}}",
         some: "{{found}} (not installed: {{missing}}; one is enough)",
+        signedOut: "{{signedOut}} isn't signed in, so chats can't start",
+        someSignedOut: "{{found}}; {{signedOut}} isn't signed in",
       },
       playtests: {
         none: "No Chromium-based browser, so playtests can't run",
@@ -353,6 +358,8 @@ export default {
     checkFix: {
       agents: {
         noKey: "Sign in to OhMyGame to use its models, or add a key in Settings → Providers.",
+        signedOut: "Sign in to it in a terminal with the command below, or sign in to OhMyGame to use its models.",
+        someSignedOut: "Sign in with the command below to use its own models.",
       },
       playtests: {
         missing: "Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
@@ -894,6 +901,8 @@ export default {
     loadFailed: "Couldn't load the chats",
     noAgent: "No coding agent yet",
     noAgentHint: "OhMyGame works through Claude Code or Codex. Install one in a terminal and sign in, then check again.",
+    signedOut: "{{agent}} isn't signed in",
+    signedOutHint: "Run this in a terminal, then send. Or choose another agent or one of OhMyGame's models.",
     installGuide: "Install guide",
     checkAgain: "Check again",
     startTitle: "What should we make?",

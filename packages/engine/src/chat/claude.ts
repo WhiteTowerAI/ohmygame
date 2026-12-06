@@ -12,7 +12,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -222,7 +222,7 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
     };
     let listed: Message | undefined;
     const timer = setTimeout(() => (listed ? finish(undefined, listed) : finish(new Error("Claude Code didn't list its models in time."))), MODELS_TIMEOUT_MS);
-    child.once("error", (cause) => finish(new Error(`Could not run Claude Code (${program}): ${cause.message}. Install it, or set OMG_CLAUDE to where it is.`)));
+    child.once("error", (cause) => finish(new Error(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"))));
     child.stdin!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1_000)));
     child.once("exit", (code) => finish(new Error(`Claude Code quit (${code}) before listing its models${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)}` : "."}`)));
@@ -265,8 +265,11 @@ export function withGateway(env: NodeJS.ProcessEnv, model: string | undefined): 
 export const CLAUDE_INSTALL: AgentInstall = {
   command: process.platform === "win32" ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash",
   url: "https://code.claude.com/docs/en/setup",
-  signIn: "claude",
+  signIn: "claude auth login",
 };
+
+/** A turn Claude Code ended because it isn't signed in, said as what to do here. */
+export const CLAUDE_SIGNED_OUT = "Claude Code isn't signed in. Run `claude auth login` in a terminal and send again, or choose another agent or one of OhMyGame's models.";
 
 export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
   return {
@@ -279,6 +282,16 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     version() {
       const [program, ...first] = options.command ?? [claudePath()];
       return programVersion(program!, [...first, "--version"]);
+    },
+    async signedIn() {
+      const [program, ...first] = options.command ?? [claudePath()];
+      const said = await programOutput(program!, [...first, "auth", "status"]);
+      try {
+        const status = JSON.parse(said?.text.slice(said.text.indexOf("{"), said.text.lastIndexOf("}") + 1) ?? "") as { loggedIn?: unknown };
+        return typeof status.loggedIn === "boolean" ? status.loggedIn : undefined;
+      } catch {
+        return undefined;
+      }
     },
     async models(start) {
       const [program, ...first] = options.command ?? [claudePath()];
@@ -354,6 +367,8 @@ class ClaudeSession {
   /** The session's cost so far (`costTotals`); undefined while it isn't known. */
   #costBefore: number | undefined;
   #stopping = false;
+  /** This turn's API error was that it isn't signed in. */
+  #signedOut = false;
   #closing = false;
   #requests = 0;
   #stderr = "";
@@ -384,7 +399,7 @@ class ClaudeSession {
     this.#exited = new Promise((resolve) => {
       child.once("error", (cause) => {
         failed = true;
-        sink.exited(`Could not run Claude Code (${program}): ${cause.message}. Install it, or set OMG_CLAUDE to where it is.`);
+        sink.exited(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"));
         resolve();
       });
       child.once("exit", (code, signal) => {
@@ -461,6 +476,11 @@ class ClaudeSession {
         return;
       }
       case "assistant": {
+        // An API error comes as a made-up reply and again as the turn's result: said once, there.
+        if (message.is_api_error_message) {
+          if (message.error === "authentication_failed") this.#signedOut = true;
+          return;
+        }
         // The turn's last reply is where a fork goes through to.
         if (typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
@@ -508,6 +528,11 @@ class ClaudeSession {
         if (stopped) return this.#sink.ended({ stopped: true, ...spent });
         if (message.subtype === "success" && !message.is_error) return this.#sink.ended(spent);
         const said = typeof message.result === "string" && message.result ? message.result : Array.isArray(message.errors) ? message.errors.join(" ") : "";
+        // Its own words are "Please run /login", a command of its terminal.
+        if (this.#signedOut) {
+          this.#signedOut = false;
+          return this.#sink.ended({ error: CLAUDE_SIGNED_OUT, signedOut: true, ...spent });
+        }
         return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.`, ...spent });
       }
     }

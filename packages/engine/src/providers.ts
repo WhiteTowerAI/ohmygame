@@ -8,7 +8,7 @@ import { EngineError } from "./errors.ts";
 import type { EngineModule } from "./module.ts";
 import { bundledPlugins } from "./plugins/bundled.ts";
 import { Secret } from "./secrets.ts";
-import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, OHMYGAME_PROVIDER, piProvider, readCustom, saveCustom } from "./custom-providers.ts";
+import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, OHMYGAME_PROVIDER, piProvider, readCustom, readPiModels, saveCustom } from "./custom-providers.ts";
 
 export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
@@ -120,7 +120,16 @@ export function providerKeys(home: string): ProviderKeys {
 /** Whether Pi has a key for some language model: one given here, one in the engine's own environment, a custom provider, or OhMyGame's models for the account signed in. */
 export function piHasKey(home: string): boolean {
   const keys = providerKeys(home).read();
-  return PROVIDERS.some((provider) => provider.pi && (keys[provider.id] || process.env[provider.pi.env])) || readCustom(home).some((provider) => !isImageApi(provider.api)) || Boolean(piProvider(home, OHMYGAME_PROVIDER));
+  return PROVIDERS.some((provider) => provider.pi && (keys[provider.id] || process.env[provider.pi.env])) || readCustom(home).some((provider) => !isImageApi(provider.api)) || Boolean(piProvider(home, OHMYGAME_PROVIDER)) || piHasOwnModels(home);
+}
+
+/** Whether Pi's models.json has a provider with models of its own (written there by hand): a model Pi can chat with. */
+function piHasOwnModels(home: string): boolean {
+  try {
+    return Object.values(readPiModels(home).providers ?? {}).some((provider) => Array.isArray((provider as { models?: unknown }).models) && ((provider as { models: unknown[] }).models.length > 0));
+  } catch {
+    return false;
+  }
 }
 
 /** A provider as `omg providers` lists it. */

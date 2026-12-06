@@ -34,6 +34,11 @@ if (args.includes("--version")) {
   console.log("codex-cli 0.130.0");
   process.exit(0);
 }
+// As `codex login status` says it, on stderr: signed in unless FAKE_CODEX_SIGNED_OUT is set.
+if (args[0] === "login" && args[1] === "status") {
+  console.error(process.env.FAKE_CODEX_SIGNED_OUT ? "Not logged in" : "Logged in using ChatGPT");
+  process.exit(process.env.FAKE_CODEX_SIGNED_OUT ? 1 : 0);
+}
 if (process.env.FAKE_CODEX_ARGS) writeFileSync(process.env.FAKE_CODEX_ARGS, JSON.stringify(args));
 // Each thread's messages, by the turn each started.
 const historyFile = process.env.FAKE_CODEX_ARGS ? `${process.env.FAKE_CODEX_ARGS}.history.json` : undefined;

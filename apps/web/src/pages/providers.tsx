@@ -129,6 +129,33 @@ export function Providers() {
     ...(added.length ? [{ value: "added" as const, label: `${t("settings.providerFilter.added")} ${added.length}` }] : []),
     ...KINDS.map((each) => ({ value: each, label: t(`settings.providerKinds.${each}`) })),
   ];
+  // Nothing connected yet: connecting one comes first, the defaults it fills after.
+  const started = Boolean(added.length || own?.models.length);
+  const defaults = hasModels ? (
+      <Group title={t("settings.models")} description={t("settings.modelsHint")}>
+        {MEDIA.map((media) => {
+          const list = models?.[media] ?? [];
+          const current = config.value(`gen.${media}`);
+          const automatic = list.find((model) => model.default);
+          const options = [
+            { value: "", label: t("settings.automatic") },
+            ...list.map((model) => ({ value: model.name, label: model.label ?? model.name })),
+            // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
+            ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
+          ];
+          return (
+            <Row
+              key={media}
+              compact
+              title={t(`settings.media.${media}`)}
+              description={current ? undefined : automatic ? t("settings.automaticIs", { model: automatic.label ?? automatic.name }) : list.length ? t("settings.appDefault") : t("settings.noModels")}
+            >
+              <Select size="sm" label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
+            </Row>
+          );
+        })}
+      </Group>
+  ) : null;
   return (
     <>
       {error ? <Alert tone="danger" title={error} /> : null}
@@ -151,31 +178,7 @@ export function Providers() {
           }}
         />
       ) : null}
-      {hasModels ? (
-        <Group title={t("settings.models")} description={t("settings.modelsHint")}>
-          {MEDIA.map((media) => {
-            const list = models?.[media] ?? [];
-            const current = config.value(`gen.${media}`);
-            const automatic = list.find((model) => model.default);
-            const options = [
-              { value: "", label: t("settings.automatic") },
-              ...list.map((model) => ({ value: model.name, label: model.label ?? model.name })),
-              // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
-              ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
-            ];
-            return (
-              <Row
-                key={media}
-                compact
-                title={t(`settings.media.${media}`)}
-                description={current ? undefined : automatic ? t("settings.automaticIs", { model: automatic.label ?? automatic.name }) : list.length ? t("settings.appDefault") : t("settings.noModels")}
-              >
-                <Select size="sm" label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
-              </Row>
-            );
-          })}
-        </Group>
-      ) : null}
+      {started ? defaults : null}
       {providers ? (
         <section className="settings-catalogue" aria-label={t("settings.providers")}>
           <header className="settings-catalogue-head">
@@ -208,6 +211,7 @@ export function Providers() {
           ) : null}
         </section>
       ) : null}
+      {started ? null : defaults}
     </>
   );
 }

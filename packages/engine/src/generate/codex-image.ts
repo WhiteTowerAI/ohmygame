@@ -9,7 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Type } from "typebox";
-import { codexPath } from "../chat/codex.ts";
+import { CODEX_INSTALL, codexPath } from "../chat/codex.ts";
+import { couldNotRun } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import { cropMiddle, decodePicture, encodePng } from "../image/cutout.ts";
@@ -90,7 +91,7 @@ class AppServer {
       } else if (typeof message.method === "string") this.onNotification(message.method, message.params ?? {});
     });
     this.exited = new Promise((resolve) => {
-      this.#child.once("error", (cause) => resolve(`Could not run Codex (${program}): ${cause.message}. Install it, or set OMG_CODEX to where it is.`));
+      this.#child.once("error", (cause) => resolve(couldNotRun("Codex", program ?? "codex", cause, CODEX_INSTALL, "OMG_CODEX")));
       this.#child.once("exit", (code, signal) => {
         const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
         resolve(`Codex quit (${code ?? signal})${said ? `: ${said}` : "."}`);

@@ -28,6 +28,12 @@ if (args.includes("--version")) {
   console.log("2.9.0 (Claude Code)");
   process.exit(0);
 }
+// Signed in unless FAKE_CLAUDE_SIGNED_OUT is set, as `claude auth status` says it.
+const signedOut = Boolean(process.env.FAKE_CLAUDE_SIGNED_OUT);
+if (args[0] === "auth" && args[1] === "status") {
+  console.log(JSON.stringify({ loggedIn: !signedOut, authMethod: signedOut ? "none" : "claude.ai", apiProvider: "firstParty" }, null, 2));
+  process.exit(signedOut ? 1 : 0);
+}
 // With how long the `omg` it runs waits, which the chat sets: the last argument, after the real ones.
 if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify([...args, `OMG_WAIT=${process.env.OMG_WAIT}`]));
 // And next to them, where its Anthropic API is and how it signs in there.
@@ -241,6 +247,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join("\n");
     // Pictures come as base64 blocks; say their type and size so tests see what arrived.
     const pictures = blocks.filter((block) => block.type === "image").map((block) => `${block.source.media_type} ${Buffer.from(block.source.data, "base64").length} B`);
-    void turn(text, pictures);
+    // Signed out, Claude Code makes up a reply saying so and ends the turn with the same words.
+    if (signedOut) {
+      const said = "Not logged in · Please run /login";
+      out({ type: "assistant", message: { id: "synthetic", model: "<synthetic>", role: "assistant", content: [{ type: "text", text: said }] }, error: "authentication_failed", is_api_error_message: true, session_id: session });
+      out({ type: "result", subtype: "success", is_error: true, result: said, session_id: session, total_cost_usd: 0 });
+    } else void turn(text, pictures);
   }
 });

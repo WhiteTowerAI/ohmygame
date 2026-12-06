@@ -741,7 +741,9 @@ interface AgentRow {
   installed: boolean;
   default: boolean;
   version?: string;
-  install?: { command: string; url: string };
+  install?: { command: string; url: string; signIn: string };
+  /** What it needs before its own models answer: its program signed in, or (Pi) a language model's key. */
+  needs?: "signIn" | "key";
 }
 
 /** The coding agents chats use (`omg agents`): which are here, their versions, and the one new chats start with. */
@@ -789,7 +791,8 @@ function Agents() {
           description={
             agent.installed ? (
               <>
-                {[t("settings.agentInstalled"), agent.version].filter(Boolean).join(" · ")}
+                {[t("settings.agentInstalled"), agent.version, agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ")}
+                {agent.needs === "signIn" && agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
                 {limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} /> : null}
               </>
             ) : agent.install ? (

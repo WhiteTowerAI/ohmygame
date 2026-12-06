@@ -14,7 +14,8 @@ import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, Chevr
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
-import { Button, DropdownMenu, Empty, IconButton, Input, Kbd, type MenuEntry } from "../ui/index.ts";
+import { openSignIn } from "./account.tsx";
+import { Alert, Button, DropdownMenu, Empty, IconButton, Input, Kbd, type MenuEntry } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { boardName } from "./canvas-boards.tsx";
 import { place } from "./panels.tsx";
@@ -35,6 +36,8 @@ interface Agent {
   steers?: boolean;
   /** It has a plan mode (`chat_send --plan`). */
   plans?: boolean;
+  /** What it needs before its own models answer: signing in to its program, or a language model's key (Pi). */
+  needs?: "signIn" | "key";
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -109,11 +112,13 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   // Without an agent, the person is likely installing one in a terminal: look again when they come back.
   const ready = useMemo(() => agents.filter((candidate) => candidate.installed), [agents]);
   const checkAgain = useCallback(() => void loadList().catch(fail), [loadList, fail]);
+  // Coming back from installing one, signing in in a terminal or adding a key: asked again.
+  const needed = !ready.length || agents.some((candidate) => candidate.needs);
   useEffect(() => {
-    if (!agents.length || ready.length) return;
+    if (!agents.length || !needed) return;
     addEventListener("focus", checkAgain);
     return () => removeEventListener("focus", checkAgain);
-  }, [agents.length, ready.length, checkAgain]);
+  }, [agents.length, needed, checkAgain]);
 
   // The chosen chat: what it holds now, then what changes.
   useEffect(() => {
@@ -168,6 +173,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
           const { status: next } = data as ChatStatusEvent;
           setChats((list) => list?.map((chat) => (chat.id === data.chat ? { ...chat, status: next } : chat)));
           if (data.chat === currentRef.current) setStatus(next);
+          // A turn that ended may have found the agent signed out: what it needs is asked again.
+          if (next === "idle") void loadList().catch(() => {});
           return;
         }
         if (event.type === "chat.item") {
@@ -408,7 +415,7 @@ export function ChatPane({ state, input, floating, start, onOpenFile }: { state:
           ) : (
             <Thread state={state} onOpenFile={onOpenFile} />
           )}
-          {failed && <Event icon={DangerCircle} error text={failed} />}
+          {failed && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
         <div
           className="dock-mount"
@@ -427,10 +434,14 @@ export function ChatInput({ state, placeholder, focus, picks, asks }: { state: C
   const busy = status === "working" || status === "waiting";
   const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
   const asking = items.find((item): item is ChatItem & { kind: "questions" } => item.kind === "questions" && !item.answers && !item.skipped);
+  // OhMyGame's models run without the agent's own sign-in.
+  const agent = state.agents.find((candidate) => candidate.name === state.agent);
+  const needs = agent?.needs === "key" || (agent?.needs === "signIn" && !state.model?.startsWith("ohmygame/")) ? agent.needs : undefined;
   return (
     <>
       {waiting ? <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} /> : asking ? <Questions key={asking.id} item={asking} onAnswer={state.answerQuestions} /> : null}
-      <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
+      {agent && needs ? <AgentSetup agent={agent} needs={needs} /> : null}
+      <Composer state={state} busy={busy} blocked={Boolean(needs)} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
     </>
   );
 }
@@ -626,7 +637,7 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
         ) : null}
       </section>
     ) : item.kind === "note" ? (
-      <Event key={item.id} icon={InfoCircle} text={item.text} />
+      <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
     ) : item.kind === "changes" ? (
       <TurnChanges key={item.id} item={item} busy={busy} onUndo={state.undo} onDiff={state.diff} />
     ) : item.kind === "skill" ? (
@@ -816,10 +827,10 @@ function chatTotal(items: ChatItem[]) {
   return total;
 }
 
-/** One line in the conversation: an answered question, a note from the engine, an error. */
-function Event({ icon: Icon, text, muted = false, error = false }: { icon: IconComponent; text: string; muted?: boolean; error?: boolean }) {
+/** One line in the conversation: an answered question, a note from the engine, an error; `wrap`: said whole, over lines. */
+function Event({ icon: Icon, text, muted = false, error = false, wrap = false }: { icon: IconComponent; text: string; muted?: boolean; error?: boolean; wrap?: boolean }) {
   return (
-    <div className={`timeline-event${muted ? " timeline-event-muted" : ""}${error ? " timeline-event-error" : ""}`} title={text}>
+    <div className={`timeline-event${muted ? " timeline-event-muted" : ""}${error ? " timeline-event-error" : ""}${wrap ? " timeline-event-wrap" : ""}`} title={wrap ? undefined : text}>
       <Icon size="sm" aria-hidden="true" />
       <span className="approval-outcome">{text}</span>
     </div>
@@ -1060,6 +1071,41 @@ function Steps({ steps }: { steps: Tool[] }) {
         })}
       </div>
     </details>
+  );
+}
+
+/**
+ * Above the composer while the chat's agent can't answer yet: Pi without a language model (sign in or add a key), or
+ * Claude Code or Codex signed out (their own command, run in a terminal). What was typed stays until it can go.
+ */
+function AgentSetup({ agent, needs }: { agent: Agent; needs: "signIn" | "key" }) {
+  if (needs === "key")
+    return (
+      <div className="chat-agent-setup">
+        <Alert
+          title={t("projects.keyMissing")}
+          action={
+            <>
+              <Button size="sm" variant="primary" onClick={openSignIn}>
+                {t("sidebar.signIn")}
+              </Button>
+              <Button size="sm" onClick={() => navigate("/settings/providers")}>
+                {t("projects.keyMissingAdd")}
+              </Button>
+            </>
+          }
+        >
+          {t("projects.keyMissingHint")}
+        </Alert>
+      </div>
+    );
+  return (
+    <div className="chat-agent-setup">
+      <Alert title={t("chat.signedOut", { agent: agent.title })}>
+        {agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
+        {t("chat.signedOutHint")}
+      </Alert>
+    </div>
   );
 }
 
@@ -1366,7 +1412,7 @@ export interface Picks {
   sent: (sent: PickedElement[]) => void;
 }
 
-function Composer({ state, busy, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
+function Composer({ state, busy, blocked, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; blocked?: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   // As OhMyGame's: the open board goes with each message until taken off; a new board or selection brings it back.
   const focusKey = focus ? `${focus.board}:${focus.nodes.join(",")}` : undefined;
   const [dismissed, setDismissed] = useState<string>();
@@ -1455,7 +1501,7 @@ function Composer({ state, busy, placeholder, focus, picks, asks }: { state: Cha
     // Asking for a Skill needs no words of its own; what's written adds to it.
     const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill ? SAVE_SKILL_TEXT : "");
     // While the agent works the message waits in the chat's queue, above the box.
-    if (!message || sending) return;
+    if (!message || sending || blocked) return;
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
     const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
     if (later) {
@@ -1722,7 +1768,7 @@ function Composer({ state, busy, placeholder, focus, picks, asks }: { state: Cha
                 <Stop size="sm" />
               </button>
             ) : (
-              <button className="icon-button send-button" type="submit" disabled={!text.trim() || sending} title={t("chat.send")} aria-label={t("chat.send")}>
+              <button className="icon-button send-button" type="submit" disabled={!text.trim() || sending || blocked} title={t("chat.send")} aria-label={t("chat.send")}>
                 {sending ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
               </button>
             )}
