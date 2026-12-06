@@ -61,9 +61,23 @@ const trace = (way: string, line: string) => {
   if (process.env.FAKE_CODEX_TRACE) appendFileSync(process.env.FAKE_CODEX_TRACE, `${new Date().toISOString()} ${process.pid} ${way} ${line.slice(0, 300)}\n`);
 };
 trace("start", args.join(" "));
+/** FAKE_CODEX_ONE_WRITE: what it says within 50 ms reaches the engine in one piece, as on a busy computer. */
+let pending: string[] | undefined;
 const out = (message: Message): void => {
   trace(">", JSON.stringify(message));
-  process.stdout.write(`${JSON.stringify(message)}\n`);
+  const line = `${JSON.stringify(message)}\n`;
+  if (!process.env.FAKE_CODEX_ONE_WRITE) {
+    process.stdout.write(line);
+    return;
+  }
+  if (!pending) {
+    pending = [];
+    setTimeout(() => {
+      process.stdout.write(pending!.join(""));
+      pending = undefined;
+    }, 50);
+  }
+  pending.push(line);
 };
 const notify = (method: string, params: Message) => out({ method, params });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

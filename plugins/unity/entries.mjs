@@ -114,7 +114,7 @@ function problem(output, version) {
 function compileErrors(output) {
   const errors = [];
   for (const match of output.matchAll(/^(.+?\.cs)\((\d+),(\d+)\): error (\w+): (.+)$/gm)) {
-    const error = `${match[1].trim()}:${match[2]}:${match[3]} ${match[4]} ${match[5].trim()}`;
+    const error = `${match[1].trim().replaceAll("\\", "/")}:${match[2]}:${match[3]} ${match[4]} ${match[5].trim()}`;
     if (!errors.includes(error)) errors.push(error);
   }
   return errors.slice(0, 40);

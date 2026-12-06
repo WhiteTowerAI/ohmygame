@@ -405,8 +405,11 @@ class CodexSession {
         const started = await this.#request("turn/start", { threadId, input, ...(message.model ? { model: relayModel(message.model) } : {}), ...(effort ? { effort } : {}), ...collaboration });
         this.#mode = mode;
         this.#effort = message.effort;
-        this.#turn = started.turn?.id;
-        if (this.#turn) this.#sink.mark?.(this.#turn);
+        // Its turn/started, and even turn/completed, can come in the same read as this answer and be handled first.
+        if (started.turn?.id && started.turn.id !== this.#ended && this.#turn !== started.turn.id) {
+          this.#turn = started.turn.id;
+          this.#sink.mark?.(this.#turn!);
+        }
         if (this.#stopWanted) this.stop();
       } catch (cause) {
         this.#sink.ended({ error: `Codex couldn't take the message: ${cause instanceof Error ? cause.message : String(cause)}` });
