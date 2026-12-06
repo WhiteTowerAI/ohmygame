@@ -79,7 +79,7 @@ async function projectVersion(host) {
 async function editors(host) {
   const found = [];
   for (const at of (await host.which("unity", { all: true })) ?? []) {
-    let version = at.split("/").map((part) => VERSION.exec(part)?.[1]).find(Boolean);
+    let version = at.split(/[\\/]/).map((part) => VERSION.exec(part)?.[1]).find(Boolean);
     if (!version) version = VERSION.exec((await host.run("unity", ["-version"], { at, timeoutMs: 60_000 }).catch(() => ({ output: "" }))).output)?.[1];
     found.push({ at, version });
   }
