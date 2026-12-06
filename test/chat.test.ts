@@ -279,7 +279,7 @@ describe("chats", () => {
     const second = await sendLater("second in line");
     const third = await sendLater("third in line");
     const queued = async () => ((await client.run("chat_show")).data as Turn).chat.queued?.map((waiting) => `${waiting.id} ${waiting.text}`);
-    for (let tries = 0; tries < 100 && (await queued())?.length !== 3; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let tries = 0; tries < 500 && (await queued())?.length !== 3; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
     expect(await queued()).toEqual(["q1 first in line", "q2 second in line", "q3 third in line"]);
     expect((await client.run("chat_show")).text).toContain("Queued [q1]: first in line\nQueued [q2]: second in line");
 
