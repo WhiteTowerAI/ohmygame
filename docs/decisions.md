@@ -639,3 +639,7 @@ M34 定的（[研究](research/gaps.zh-CN.md)）。主设计文档是 `canvas/in
 ## 2026-12-06 登录问 Agent 自己；出错在一处翻译；打断的回复在关的时候补；对话框不用 autoFocus
 
 M35 定的（[研究](research/first-run.zh-CN.md)）。Claude Code、Codex 登录了没有，照旧版问它们自己（`claude auth status`、`codex login status`），不读凭据文件；答「登录了」记一分钟，「没登录」记 5 秒，一轮里说没登录时马上记下。写不进文件（`EACCES`、`EPERM`、`EROFS`、`ENOSPC`）和设了代理时连不上，在 `errorBody` 一处说成人话，命令行和网页一样；对话的一轮出任何错都结束，不让对话一直算在忙。回复到一半引擎关了，在关的时候（取消 job 之前）给对话补说明并列出没发的消息，而不是下次启动时补：排队只在内存里；被强杀时不补。读没设过的设置是正常的回答，不是 404。对话框里的输入框不用 `autoFocus`，由对话框聚焦第一个，关的时候焦点才回得去。
+
+## 2026-12-06 桌面先用系统 WebView，游戏在壳的独立视图里；以后切 Tauri 3 的 CEF，不走 Electron
+
+M37 和维护者一起定的（[实验](../experiments/webview-vs-chromium/RESULT.md)）。WebKit 把没交互过的跨源 iframe 压到 30 帧，iframe 又和页面共用主线程（Chromium 的 iframe 也共用），所以桌面版的游戏是壳放在面板上的独立 WebView（`game_view.rs`），和旧版的 WebContentsView 一样；浏览器里照旧是 iframe。和 Electron 比，启动和内存差不多，Electron 多下载约 125 MB，好处是三个系统同一个 Chromium。维护者想把 OhMyGame 做成找游戏、玩游戏的平台，但 Linux 不急，Mac 上 WebKit 的毛病已经补上，Windows 的 WebView2 本来就是 Chromium，所以先不换。等 Tauri 3 的 CEF 运行时出正式版，或者「Chrome 里正常、Next 里不正常」反复出现又补不了，或者要做 Linux，Mac 和 Linux 换成 CEF，留着 Rust 壳和游戏视图的接口（放置、消息、截图）。不 fork 框架，遇到上游的问题用小补丁并报给上游。手机上的 OhMyGame 界面不再投入，手机扫码玩游戏留着；以后的手机端是玩游戏的原生应用，另做。替代 H8 里「壳里的游戏跑在 WebKit 上」的代价说明：现在它有自己的视图，不再在页面的 iframe 里。

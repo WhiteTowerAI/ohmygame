@@ -140,6 +140,10 @@ class Chat {
   handoff = false;
   /** A provider key changed during the turn: the agent starts again once it ends. */
   restart = false;
+  /** Messages being got ready to send (pictures saved, context read), and whether a stop came meanwhile: the turn they
+   * start stops at once. */
+  preparing = 0;
+  stopPrepared = false;
   /** The engine is closing: the chat has said so, and a stop isn't noted again. */
   closing = false;
   /** The main design document as the agent was last told of it (id, title and text's hash); "" for none. */
@@ -420,6 +424,20 @@ export class Chats {
 
   /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
   /** While the agent is busy, the message waits in the chat's queue and goes when the turns before it end. */
+  /** Gets a message ready (pictures saved, context read) and sends it; stopped meanwhile, the turn it starts stops at once. */
+  async prepareAndSend(chat: Chat, prepare: () => Promise<Outgoing>, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+    chat.preparing++;
+    let message: Outgoing;
+    try {
+      message = await prepare();
+    } catch (cause) {
+      if (--chat.preparing === 0) chat.stopPrepared = false;
+      throw cause;
+    }
+    chat.preparing--;
+    return this.send(chat, message, progress, signal);
+  }
+
   async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
     // A message to an archived chat brings it back.
     if (chat.meta.archived) await this.archive(chat, false);
@@ -475,7 +493,9 @@ export class Chats {
           resolve({ items: [...items.values()], ...(error ? { error } : {}) });
         },
         whole: new Promise((resolve) => (whole = resolve)),
+        ...(chat.stopPrepared ? { stopWanted: true } : {}),
       };
+      chat.stopPrepared = false;
     });
     try {
       const result = await this.#run(chat, message, signal, finished);
@@ -867,7 +887,11 @@ export class Chats {
 
   /** Stops the current turn; questions still open are answered no. */
   stop(chat: Chat): boolean {
-    if (!chat.turn || !chat.agent) return false;
+    if (!chat.turn || !chat.agent) {
+      if (!chat.preparing) return false;
+      chat.stopPrepared = true;
+      return true;
+    }
     chat.turn.stopWanted = true;
     chat.agent.session.stop();
     this.#closeQuestions(chat);
@@ -1817,15 +1841,18 @@ export function chatModule(options: ChatOptions): EngineModule {
               throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
           }
           const chat = found ?? chats.start(root, input.agent, "", input.model);
-          const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
-          const files = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : [];
-          const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
-          const picked = input.elements?.length ? elementContext(input.elements) : undefined;
-          if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
-          const sent = input.document ? await documentContext(root, input.document) : undefined;
-          const context = (await designContext(chat)) + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-          const outgoing: Outgoing = { text: input.text, images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
-          const turn = await chats.send(chat, outgoing, (message) => call.progress(message), call.signal);
+          const prepare = async (): Promise<Outgoing> => {
+            const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
+            const files = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : [];
+            const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
+            const picked = input.elements?.length ? elementContext(input.elements) : undefined;
+            if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
+            const sent = input.document ? await documentContext(root, input.document) : undefined;
+            const context = (await designContext(chat)) + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
+            const outgoing: Outgoing = { text: input.text, images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
+            return outgoing;
+          };
+          const turn = await chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;
