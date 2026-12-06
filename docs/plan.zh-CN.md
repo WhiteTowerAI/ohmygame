@@ -733,7 +733,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 目标：评估里的风险，我自己能减的减掉：换过来的人看得到旧对话；Windows 要做什么写清楚，维护者好定。旧版（只读）照旧先读再定写法。维护者的自用记录来了就插队。
 
-- [ ] **1. 旧版对话怎么存**：读旧版（`origin/dev`，只读）对话的存法：在哪、什么格式、三种 Agent（Pi、Claude Code、Codex）各记了什么、附件和图片在哪、版本差别。写进 `docs/research/chat-import.zh-CN.md`：哪些能搬成 Next 的对话条目（用户消息、回复、步骤、图片、用量），哪些搬不了，搬过来的对话接着聊时怎么交给 Agent（照 M30：记不到会话位置就把之前的对话交给它）。
+- [x] **1. 旧版对话怎么存**：读旧版（`origin/dev`，只读）对话的存法：在哪、什么格式、三种 Agent（Pi、Claude Code、Codex）各记了什么、附件和图片在哪、版本差别。写进 `docs/research/chat-import.zh-CN.md`：哪些能搬成 Next 的对话条目（用户消息、回复、步骤、图片、用量），哪些搬不了，搬过来的对话接着聊时怎么交给 Agent（照 M30：记不到会话位置就把之前的对话交给它）。 2026-12-06 完成：[研究](research/chat-import.zh-CN.md)。旧版所有对话（Pi、Claude Code、Codex、OpenCode）都是 Pi 的会话文件，在旧应用数据的 `projects/<id>/session/*.jsonl`（归档在 `archived/`），项目在自己文件夹里时也是；树形，当前那条是从最后一个条目顺着 `parentId` 走回去；人打的字、确认、提问、Agent 自己的会话 id、用量、快照都是 `ohmygame-*` 的自定义条目，图片是 base64。搬当前那条枝：用户消息（取人原本打的字）、图片（成文件）、回复、步骤、确认、提问、用量、压缩和出错成说明；思考、文件改动和撤销、别的枝不搬。Agent 照 `runtime` 对上，OpenCode 换成默认的。接着聊一律照 M30 把之前的对话交给新会话，不接旧版的会话。读旧格式的代码放 `legacy/import-chats.ts`，自己一行行读，不用 Pi 的 `SessionManager`。
 - [ ] **2. `omg import` 搬对话**：按任务 1，旧应用里每个项目的对话搬进 Next 的 `.ohmygame/chats/`，标着从旧版来；再跑只搬新的；旧数据只读（兼容代码照计划第 7 节只放在 `legacy/import-app.ts`）。网页的对话记录里看得到、能接着聊。测试：`cli.test.ts` 用旧版格式的样例一段，网页流程一步（深色、浅色、手机）；在真数据的副本上预览一次（只读，不写回）。
 - [ ] **3. Windows 要做什么**：不做 Windows 版，只查清楚：引擎、`omg`（Rust）、安装（`install.sh` 对应的 PowerShell）、钥匙串、路径和换行、试玩的浏览器、Claude Code 和 Codex 在 Windows 上的样子、桌面壳、签名；哪些现成能用、哪些要改、要多久。写进 `docs/research/windows.zh-CN.md`，评估的风险表跟着改。
 - [ ] **4. 验收**：`omg import` 在旧版格式的样例和真数据副本上搬对话，网页里能看、能接着聊（真 Claude Code 一次）；`web-flows.ts` 全过（深色、浅色、手机）。
