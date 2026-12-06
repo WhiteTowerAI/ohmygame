@@ -5,7 +5,7 @@
 // palette, OhMyGame's tiles; the chat's font), Agents (which chats use), Providers (the default model for each kind of
 // media, `gen.<media>`, and the providers' keys, as on their plugin page), Network (the proxy), Account (who is signed
 // in and the games they've shared: `omg shares`, `omg unshare --game`), This computer (`omg doctor`, the diagnostics
-// zip, and where the OhMyGame app is: `legacy.root`) and About (the version and a newer one, when the engine found
+// zip) and About (the version and a newer one, when the engine found
 // one). The rest of `omg config` (sign-in and cloud addresses) is for development and stays on the command line. On a
 // paired phone, keys and folders only show: neither belongs on the network; there the section list is a page of its
 // own, and a section opens from it.
@@ -928,11 +928,9 @@ function AgentInstructions() {
   );
 }
 
-/** This computer: `omg doctor`'s checks, one row each, its diagnostics zip, and where the OhMyGame app is (on this computer only). */
+/** This computer: `omg doctor`'s checks, one row each, and its diagnostics zip. */
 function Computer() {
   const local = isLocal();
-  const config = useConfig();
-  const app = config.value("legacy.root");
   const [checks, setChecks] = useState<Check[]>();
   const [checking, setChecking] = useState(false);
   const check = useCallback(async () => {
@@ -991,11 +989,6 @@ function Computer() {
             />
           );
         })}
-      </Group>
-      <Group title={t("settings.app")} description={t("settings.appHint")}>
-        <Row title={t("settings.appFolder")} description={app ?? t("settings.appNone")}>
-          {local ? <TextControl label={t("settings.appFolder")} placeholder="~/Git/ohmygame" value={app} onChange={(next) => config.change("legacy.root", next)} /> : null}
-        </Row>
       </Group>
     </>
   );

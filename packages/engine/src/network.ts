@@ -2,7 +2,7 @@
 // internet only through one. The engine's own requests out (generation plugins, the cloud, sign-in, updates,
 // example downloads, plugin downloads) go through `netFetch`; what it starts (agents, plugins' programs, a game's
 // build) gets HTTP(S)_PROXY in its environment, with NO_PROXY keeping this computer's addresses direct.
-// Requests to this computer never go through it: the web page, the legacy app, a game's preview.
+// Requests to this computer never go through it: the web page, a game's preview.
 // undici's ProxyAgent, given to Node's own fetch (undici 7 as well). Taken from its files rather than its index, which
 // captures its own path (a path of the build machine in the package's bundle), so its index's one piece of setup is
 // done here: dispatchers get `connect` (the CONNECT a tunnel to an https host starts with) and the rest of its API.

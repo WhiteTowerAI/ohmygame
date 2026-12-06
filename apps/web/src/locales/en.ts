@@ -386,9 +386,6 @@ export default {
         in: "Signed in",
         out: "Not signed in; only publishing needs it",
       },
-      app: {
-        bad: "{{path}} isn't an OhMyGame checkout",
-      },
       updates: {
         available: "omg {{version}} is available",
         none: "This is the newest (looked for daily)",
@@ -413,9 +410,6 @@ export default {
       lan: {
         none: "Join a Wi-Fi or wired network, then pair again.",
       },
-      app: {
-        bad: "Clear it below, or set it to the checkout.",
-      },
     },
     check: {
       engine: "Engine",
@@ -425,7 +419,6 @@ export default {
       plugin: "Plugin {{name}}",
       network: "Local network",
       account: "Account",
-      app: "OhMyGame app",
       updates: "Updates",
     },
     title: "Settings",
@@ -474,13 +467,9 @@ export default {
     pluginKeysHint: "Other keys installed plugins use.",
     change: "Change",
     set: "Set",
-    app: "OhMyGame app",
-    appHint: "While it is set, its models and projects work here too.",
     appearances: { system: "System", light: "Light", dark: "Dark" },
     proxy: "Network proxy",
     proxyNone: "None. Set one if this network reaches the internet only through a proxy.",
-    appFolder: "Its folder",
-    appNone: "Not set",
   },
   fileHistory: {
     title: "File history",

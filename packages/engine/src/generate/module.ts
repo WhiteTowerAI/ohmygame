@@ -1,6 +1,5 @@
 // `omg gen <media>` and `omg models`: one way to generate, whoever does it. A model is an entry that `provides` the
-// media (a plugin's, later the engine's own), named `<plugin>/<model>`; or, while it is set up, one of the old app's,
-// named `<provider>/<id>` and run through the legacy bridge. `gen` picks the entry, and does --save-as and
+// media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry, and does --save-as and
 // --transparent itself, so providers only make the file. See docs/plugins.zh-CN.md, 生成.
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -22,17 +21,11 @@ import type { Board, Json } from "../canvas/edit.ts";
 export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
 export type GenMedia = (typeof GEN_MEDIA)[number];
 
-/** The old app's tool for each kind; it goes with the bridge. */
-const LEGACY: Record<GenMedia, string> = { image: "legacy_generate_image", video: "legacy_generate_video", "3d": "legacy_generate_3d_asset", audio: "legacy_generate_audio" };
-const LEGACY_MODELS = "legacy_inspect_media_models";
-
 export interface Model {
   /** What --model takes. */
   name: string;
   label?: string;
   description?: string;
-  /** Who runs it: a plugin (or the engine) by its entry, or the old app. */
-  via: "entry" | "legacy";
   /** The entry that runs it. */
   entry: string;
   aspectRatios?: string[];
@@ -60,36 +53,8 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
       const ids = choices(properties.model) ?? [entry.command.slice(1).join("-")];
       const aspectRatios = choices(properties.aspectRatio);
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
-      return ids.map((id) => ({ name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), via: "entry" as const, entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), ...(aspectRatios ? { aspectRatios } : {}) }));
+      return ids.map((id) => ({ name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), ...(aspectRatios ? { aspectRatios } : {}) }));
     });
-}
-
-interface LegacyList {
-  effective?: { provider: string; id: string; name?: string } | null;
-  models?: { provider: string; id: string; name?: string; aspectRatios?: string[]; aspectRatiosByResolution?: Record<string, string[]> }[];
-}
-
-/** The old app's models for `media`, its default first; none when it isn't set up or can't say here. */
-async function legacyModels(catalog: EntryCatalog, media: GenMedia, context: CallContext): Promise<{ models: Model[]; problem?: string }> {
-  const entry = catalog.get(LEGACY_MODELS);
-  if (!entry || !catalog.get(LEGACY[media])) return { models: [] };
-  try {
-    const list = JSON.parse((await entry.run({ media, alternatives: true }, context)).text) as LegacyList;
-    const all = [...(list.effective ? [list.effective] : []), ...(list.models ?? [])];
-    const seen = new Set<string>();
-    const models: Model[] = [];
-    for (const model of all) {
-      const name = `${model.provider}/${model.id}`;
-      if (seen.has(name)) continue;
-      seen.add(name);
-      const detail = model as NonNullable<LegacyList["models"]>[number];
-      const ratios = detail.aspectRatios ?? [...new Set(Object.values(detail.aspectRatiosByResolution ?? {}).flat())];
-      models.push({ name, ...(model.name ? { label: model.name } : {}), via: "legacy", entry: LEGACY[media], ...(ratios.length ? { aspectRatios: ratios } : {}), ...(list.effective && model === list.effective ? { default: true } : {}) });
-    }
-    return { models };
-  } catch (cause) {
-    return { models: [], problem: cause instanceof Error ? cause.message : String(cause) };
-  }
 }
 
 /** The old app's names for models Next runs itself; canvas files keep the old app's, so both apps know them. */
@@ -101,14 +66,12 @@ export function nodeModel(name: string): { provider: string; id: string } {
   return { provider: old.slice(0, old.indexOf("/")), id: old.slice(old.indexOf("/") + 1) };
 }
 
-/** Without a setting or the old app: Codex Image when there is a Codex, else the first other (it can't run without). */
 /** The default when none is set: Codex Image while Codex is here (no extra cost), else the first of the others. */
 const preferred = (own: Model[], codex: boolean) => (codex ? (own.find((model) => model.name === CODEX_IMAGE) ?? own[0]) : own.find((model) => model.name !== CODEX_IMAGE));
 const CODEX_IMAGE = "codex/codex-image";
 
 interface Choice {
   model: string;
-  via: "entry" | "legacy";
   entry: Entry;
   /** The model id the entry's `model` input takes, when it has one. */
   id?: string;
@@ -119,24 +82,19 @@ function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: s
   const named = model ?? config.get(`gen.${media}` as ConfigKey).value;
   const asked = named && own(named);
   const ours = entryModels(catalog, media);
-  const legacy = catalog.get(LEGACY[media]);
   const pick = (found: Model): Choice => {
     const entry = catalog.get(found.entry)!;
     const id = choices(propertiesOf(entry.descriptor).model) ? found.name.slice(found.name.indexOf("/") + 1) : undefined;
-    return { model: found.name, via: "entry", entry, ...(id ? { id } : {}) };
+    return { model: found.name, entry, ...(id ? { id } : {}) };
   };
   if (asked) {
     // A model's own name without its plugin, when only one plugin has it: agents often leave the plugin out.
     const alone = asked.includes("/") ? [] : ours.filter((candidate) => candidate.name.endsWith(`/${asked}`));
     const found = ours.find((candidate) => candidate.name === asked) ?? (alone.length === 1 ? alone[0] : undefined);
     if (found) return pick(found);
-    // The old app's names are its provider and id; it says itself whether it knows them.
-    if (legacy && asked.includes("/")) return { model: asked, via: "legacy", entry: legacy };
     const names = ours.map((candidate) => candidate.name);
     throw new EngineError("not_found", `No ${media} model ${asked}${model ? "" : ` (set as gen.${media})`}.${names.length ? ` Models: ${names.join(", ")}.` : ""}`, { next: `omg models ${media}` });
   }
-  // The old app's default while it is set up: what people chose there.
-  if (legacy) return { model: "", via: "legacy", entry: legacy };
   const first = preferred(ours, codex);
   if (first) return pick(first);
   // Signed in to OhMyGame, there are pictures and 3D from the account.
@@ -171,24 +129,6 @@ type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resol
 interface Placing {
   /** The node's own settings stay as they are (`canvas gen` runs what is on the node). */
   keep?: boolean;
-}
-
-/** What the old app's tool takes, from `gen`'s input. */
-function legacyInput(media: GenMedia, model: string, value: GenInput): Record<string, unknown> {
-  const ref = model ? { provider: model.slice(0, model.indexOf("/")), id: model.slice(model.indexOf("/") + 1) } : undefined;
-  const images = value.images ?? [];
-  const common = { ...(value.prompt ? { prompt: value.prompt } : {}), ...(value.saveAs ? { saveAs: value.saveAs } : {}) };
-  const given = <T>(key: string, item: T | undefined) => (item === undefined ? {} : { [key]: item });
-  const shaped =
-    media === "image"
-      ? { ...given("imageModel", ref), ...given("aspectRatio", value.aspectRatio), ...given("resolution", value.resolution), ...(images.length ? { imagePaths: images } : {}), ...(value.transparent ? { transparent: true } : {}) }
-      : media === "video"
-        ? { ...given("model", ref), ...given("aspectRatio", value.aspectRatio), ...given("resolution", value.resolution), ...given("duration", value.seconds === undefined ? undefined : Math.round(value.seconds)), ...given("imagePath", images[0]) }
-        : media === "3d"
-          ? { ...given("model", ref), operation: images.length ? "image" : "text", ...(images.length === 1 ? { imagePath: images[0] } : images.length ? { imagePaths: images } : {}) }
-          : { ...given("model", ref), ...given("kind", value.kind), ...given("durationSeconds", value.seconds) };
-  const canvas = { ...given("boardId", value.board), ...given("nodeId", value.node), ...given("title", value.title) };
-  return { ...common, ...shaped, ...canvas, ...value.options };
 }
 
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
@@ -311,7 +251,6 @@ async function describePicture(file: string | undefined, cwd: string): Promise<s
 
 /** The kind of media each node type makes. */
 const NODE_MEDIA: Record<string, GenMedia> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
-const LEGACY_CANVAS = "legacy_generate_canvas_media";
 
 /** The nodes a node reads (its text, its pictures) and the ones drawn into it with a line, each once. */
 function upstream(board: Board, id: string): string[] {
@@ -382,7 +321,6 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
 
 /** The settings a model has no place for: a node keeps them all, a model reads what it takes. */
 function fitted(choice: Choice, value: GenInput): GenInput {
-  if (choice.via === "legacy") return value;
   const properties = propertiesOf(choice.entry.descriptor);
   const kept = { ...value } as Record<string, unknown>;
   for (const key of ["aspectRatio", "resolution", "seconds", "images"]) {
@@ -390,6 +328,11 @@ function fitted(choice: Choice, value: GenInput): GenInput {
     if (!(key in properties) || (allowed && typeof kept[key] === "string" && !allowed.includes(kept[key]))) delete kept[key];
   }
   return kept as GenInput;
+}
+
+/** A generation goes into a project (its media folder and canvas), never into whatever folder it was asked from. */
+async function inProject(cwd: string | undefined): Promise<void> {
+  if (!(await findProject(cwd ?? process.cwd()))) throw new EngineError("not_found", "This folder isn't an OhMyGame project, so there's nowhere to put what's made.", { next: "omg init" });
 }
 
 const MEDIA_WORD: Record<GenMedia, string> = { image: "an image", video: "a video", "3d": "a 3D model", audio: "a sound, music or speech" };
@@ -412,9 +355,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     };
     const prepare = (media: GenMedia, value: GenInput) => {
       const choice = choose(catalog, config, media, value.model, codex);
-      const call = choice.via === "legacy" ? legacyInput(media, choice.model, value) : entryInput(choice, value);
-      // An older daemon's tool may not place nodes.
-      if (choice.via === "legacy") for (const key of ["boardId", "nodeId", "title"]) if (!(key in propertiesOf(choice.entry.descriptor))) delete call[key];
+      const call = entryInput(choice, value);
       catalog.validate(choice.entry, call);
       return { choice, call };
     };
@@ -425,21 +366,21 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           name: `gen_${media}`,
           command: ["gen", media],
           summary: `Make ${MEDIA_WORD[media]} with a model, into the project`,
-          description: `Runs the model --model names (\`omg models ${media}\` lists them), or the default: the gen.${media} setting, else the one set in the OhMyGame app. The file goes in the project; --save-as also copies it where the game wants it.${media === "image" ? " --transparent removes a plain background on this computer, for sprites." : ""} Settings the model doesn't take are refused, not ignored; --options passes its own.`,
+          description: `Runs the model --model names (\`omg models ${media}\` lists them), or the default: the gen.${media} setting, else the first model there is. The file goes in the project; --save-as also copies it where the game wants it.${media === "image" ? " --transparent removes a plain background on this computer, for sprites." : ""} Settings the model doesn't take are refused, not ignored; --options passes its own.`,
           risk: "paid",
           scope: "project",
           positional: ["prompt"],
           input: input(media),
           async cost(value, context) {
+            await inProject(context.cwd);
             const { choice, call } = prepare(media, value as GenInput);
-            if (choice.via === "legacy") return choice.entry.cost?.(call, context);
             if (choice.entry.cost) return choice.entry.cost(call, context);
             const owner = choice.model.slice(0, choice.model.indexOf("/"));
             return { model: choice.model, free: false, note: `The ${owner} plugin runs it on your ${owner} account; OhMyGame doesn't know the price.` } satisfies Cost;
           },
           async run(value, context) {
+            await inProject(context.cwd);
             const { choice, call } = prepare(media, value as GenInput);
-            if (choice.via === "legacy") return choice.entry.run(call, context);
             return onCanvas(media, choice, call, value as GenInput, context);
           },
         }),
@@ -497,7 +438,6 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             if (!NODE_MEDIA[node.type]) throw new EngineError("invalid_input", `Node ${id} is a ${node.type} node, which makes nothing to run.`);
           }
           const waits = runOrder(board, value.nodes);
-          const legacy = catalog.get(LEGACY_CANVAS);
           let free = AT_ONCE;
           const queue: (() => void)[] = [];
           const slot = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -527,10 +467,6 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 const media = NODE_MEDIA[node.type]!;
                 const request = await nodeRequest(root, now, node, await readAssets(root));
                 const choice = choose(catalog, config, media, request.model, codex);
-                if (choice.via === "legacy") {
-                  if (!legacy) throw new EngineError("failed", "its model is one of the OhMyGame app's, which isn't set up here. Choose another model for it.");
-                  return (await legacy.run({ boardId, nodeIds: [id] }, { ...context, cwd: root })).text;
-                }
                 const asked = { ...fitted(choice, request), board: boardId, node: id };
                 const call = entryInput(choice, asked);
                 catalog.validate(choice.entry, call);
@@ -558,29 +494,18 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         input: Type.Object({
           media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "Only this kind; all when left out" })),
         }),
-        async run(value, context) {
+        async run(value) {
           const lists = [];
-          // The old app knows its models per project.
-          const inProject = !!context.cwd && !!(await findProject(context.cwd));
           for (const media of value.media ? [value.media] : GEN_MEDIA) {
-            const ours = entryModels(catalog, media);
-            const legacy = inProject ? await legacyModels(catalog, media, context) : { models: [] as Model[], ...(catalog.get(LEGACY[media]) ? { problem: "The OhMyGame app's models show in a project folder." } : {}) };
             const configured = config.get(`gen.${media}` as ConfigKey).value;
-            // One of the app's that Next runs itself shows once, as Next's, and stays the default if it was.
-            const theirs = legacy.models.filter((model) => !ours.some((item) => item.name === own(model.name)));
-            const defaultName = legacy.models.find((model) => model.default)?.name;
-            const models = [...ours, ...theirs].map((model) => ({ ...model, node: nodeModel(model.name), default: configured ? model.name === own(configured) : model.name === (defaultName && own(defaultName)) }));
-            const first = !configured && !models.some((model) => model.default) && !catalog.get(LEGACY[media]) ? preferred(models, codex) : undefined;
+            const models = entryModels(catalog, media).map((model) => ({ ...model, node: nodeModel(model.name), default: !!configured && model.name === own(configured) }));
+            const first = !configured ? preferred(models, codex) : undefined;
             if (first) first.default = true;
-            lists.push({ media, models, ...(legacy.problem ? { problem: legacy.problem } : {}) });
+            lists.push({ media, models });
           }
           const text = lists
-            .map(({ media, models, problem }) =>
-              [
-                `${media}:`,
-                ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.via === "legacy" ? "  (OhMyGame app)" : ""}${model.default ? "  (default)" : ""}`) : ["  none"]),
-                ...(problem ? [`  ${problem}`] : []),
-              ].join("\n"),
+            .map(({ media, models }) =>
+              [`${media}:`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? "  (default)" : ""}`) : ["  none"])].join("\n"),
             )
             .join("\n");
           return { text, data: { media: lists } };

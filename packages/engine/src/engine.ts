@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
@@ -39,7 +39,7 @@ export interface EngineOptions {
   testEntries?: boolean;
   /** More entries. */
   entries?: Entry[];
-  /** Parts that add entries and own processes, such as the legacy bridge. */
+  /** Parts that add entries and own processes, such as plugins. */
   modules?: EngineModule[];
   /** This computer's address on the local network; by default found from its network interfaces. */
   lanAddress?: () => string | undefined;
@@ -220,7 +220,6 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   checks.push(async () => {
     const address = (options.lanAddress ?? lanAddress)();
     const user = account.user();
-    const legacy = config.get("legacy.root").value;
     const update = updates.available();
     const found: Check[] = [
       address
@@ -229,9 +228,6 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       user
         ? { name: "Account", status: "ok", detail: `signed in${user.name ? ` as ${user.name}` : ""}`, ...(user.name ? { code: "account.named", values: { name: user.name } } : { code: "account.in" }) }
         : { name: "Account", status: "ok", detail: "not signed in; only sharing and publishing need it (omg login)", code: "account.out" },
-      ...(legacy && !existsSync(path.join(legacy, "package.json"))
-        ? [{ name: "Old app", status: "fail" as const, detail: `legacy.root is ${legacy}, which isn't an OhMyGame checkout`, fix: "Unset it, or set it to the checkout.", commands: [{ command: "omg config unset legacy.root" }], code: "app.bad", values: { path: legacy } }]
-        : []),
       update
         ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }], code: "updates.available", values: { version: update } }
         : root

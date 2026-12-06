@@ -667,39 +667,45 @@ describe("with the engine", () => {
   });
 
   test("the 3D, video and picture plugins: omg plugin add meshy tripo hyper3d minimax volcengine openrouter, their models in omg models, and gen asks for the key", () => {
+    // Generations go into a project.
+    const crate = path.join(home, "crate-game");
+    mkdirSync(crate);
+    const here = (...args: string[]) => run({ home, cwd: crate }, args);
+    expect(here("init").code).toBe(0);
     for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "add", name, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} 0.1.1`) });
     const models = omg("models", "3d");
     expect(models.stdout).toContain("meshy/latest");
     expect(models.stdout).toContain("meshy/meshy-t2.5");
     expect(models.stdout).toContain("tripo/P1-20260311");
     expect(models.stdout).toContain("hyper3d/Gen-2.5-Medium");
-    const gen = omg("gen", "3d", "a wooden crate", "--model", "tripo/P1-20260311", "--yes");
+    const gen = here("gen", "3d", "a wooden crate", "--model", "tripo/P1-20260311", "--yes");
     expect(gen.code).not.toBe(0);
     expect(gen.stderr).toContain("omg plugin config tripo apiKey <value>");
-    const rodin = omg("gen", "3d", "a wooden crate", "--model", "hyper3d/Sketch", "--options", '{"pose":true}', "--yes");
+    const rodin = here("gen", "3d", "a wooden crate", "--model", "hyper3d/Sketch", "--options", '{"pose":true}', "--yes");
     expect(rodin.stderr).toContain("omg plugin config hyper3d apiKey <value>");
     for (const name of ["meshy", "tripo", "hyper3d"]) expect(omg("plugin", "remove", name, "--yes").code).toBe(0);
     // MiniMax's videos, each model also on its China service, and its own inputs through --options.
     expect(omg("plugin", "add", "minimax", "--yes").code).toBe(0);
     expect(omg("models", "video").stdout).toContain("minimax/MiniMax-H3-Max-cn");
-    const video = omg("gen", "video", "waves", "--model", "minimax/MiniMax-H3", "--seconds", "6", "--options", '{"imagesAs":"reference"}', "--yes");
+    const video = here("gen", "video", "waves", "--model", "minimax/MiniMax-H3", "--seconds", "6", "--options", '{"imagesAs":"reference"}', "--yes");
     expect(video.stderr).toContain("omg plugin config minimax apiKey <value>");
     expect(omg("plugin", "remove", "minimax", "--yes").code).toBe(0);
     // Volcengine's Seedream pictures and Seedance videos.
     expect(omg("plugin", "add", "volcengine", "--yes").code).toBe(0);
     expect(omg("models", "image").stdout).toContain("volcengine/doubao-seedream-5-0-pro-260628");
     expect(omg("models", "video").stdout).toContain("volcengine/dreamina-seedance-2-5-260628");
-    expect(omg("gen", "image", "a castle", "--model", "volcengine/doubao-seedream-5-0-260128", "--resolution", "4K", "--yes").stderr).toContain("omg plugin config volcengine apiKey <value>");
+    expect(here("gen", "image", "a castle", "--model", "volcengine/doubao-seedream-5-0-260128", "--resolution", "4K", "--yes").stderr).toContain("omg plugin config volcengine apiKey <value>");
     // Its sound: Seed Audio in omg models audio and gen audio, on the speech key; voices listed without one.
     expect(omg("models", "audio").stdout).toContain("volcengine/seed-audio-1.0");
-    expect(omg("gen", "audio", "rain on a tin roof", "--model", "volcengine/seed-audio-1.0", "--seconds", "8", "--yes").stderr).toContain("omg plugin config volcengine speechKey <value>");
+    expect(here("gen", "audio", "rain on a tin roof", "--model", "volcengine/seed-audio-1.0", "--seconds", "8", "--yes").stderr).toContain("omg plugin config volcengine speechKey <value>");
     expect(omg("volcengine", "voices", "--language", "en", "--search", "tim").stdout).toContain("en_male_tim_uranus_bigtts");
     expect(omg("plugin", "remove", "volcengine", "--yes").code).toBe(0);
     // OpenRouter: its preferred models in omg models, any other by id through --options.
     expect(omg("plugin", "add", "openrouter", "--yes").code).toBe(0);
     expect(omg("models", "image").stdout).toContain("openrouter/google/gemini-3.1-flash-image");
-    expect(omg("gen", "image", "a castle", "--model", "openrouter/openai/gpt-image-2.5-flare", "--options", '{"other":"black-forest-labs/flux.2-pro"}', "--yes").stderr).toContain("omg plugin config openrouter apiKey <value>");
+    expect(here("gen", "image", "a castle", "--model", "openrouter/openai/gpt-image-2.5-flare", "--options", '{"other":"black-forest-labs/flux.2-pro"}', "--yes").stderr).toContain("omg plugin config openrouter apiKey <value>");
     expect(omg("plugin", "remove", "openrouter", "--yes").code).toBe(0);
+    rmSync(crate, { recursive: true });
   });
 
   test("a plugin that runs a program: Godot's template, headless runs, and omg play on its web export", () => {
@@ -1396,7 +1402,7 @@ describe("with the engine", () => {
       const log = readFileSync(path.join(unpacked, "engine.log"), "utf8");
       expect(log).toContain("started with [removed]\nfetch failed: Authorization: Bearer [removed]\nhttps://x.test/a?token=[removed]&page=2");
       expect(log).not.toContain(token);
-      expect(readFileSync(path.join(unpacked, "settings.txt"), "utf8")).toContain("legacy.root = (unset)");
+      expect(readFileSync(path.join(unpacked, "settings.txt"), "utf8")).toContain("projects.folder = (unset)");
       expect(there("doctor", "--bundle", "report.zip")).toMatchObject({ code: 2, stderr: expect.stringContaining("report.zip is already there; give another name.") });
       // The settings page downloads the same zip.
       const endpoint = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")) as { url: string; token: string };
@@ -1449,7 +1455,7 @@ describe("installed as `bun run package` lays it out", () => {
     mkdirSync(path.join(home, "link"));
     execFileSync("bun", ["build", path.join(root, "packages/engine/src/main.ts"), "--target=node", "--format=esm", "--external", "playwright-core", "--outfile", path.join(engine, "main.mjs")], { stdio: "ignore" });
     symlinkSync(realpathSync(path.join(root, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"));
-    writeFileSync(path.join(engine, "defaults.json"), JSON.stringify({ "cloud.url": "https://cloud.example.test", "legacy.root": "/ignored" }));
+    writeFileSync(path.join(engine, "defaults.json"), JSON.stringify({ "cloud.url": "https://cloud.example.test", "projects.folder": "/ignored" }));
     // The built-in templates with their libraries in them, and no node_modules to take Phaser from.
     cpSync(path.join(root, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });
     mkdirSync(path.join(engine, "templates/phaser/vendor"), { recursive: true });
@@ -1474,7 +1480,7 @@ describe("installed as `bun run package` lays it out", () => {
       const pid = JSON.parse(status.stdout).result.data.pid;
       expect(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })).toMatch(new RegExp(`^${path.join(installed, "lib/omg/node")} --disable-warning=ExperimentalWarning ${path.join(engine, "main.mjs")} serve`));
       expect(omgThere("config", "list").stdout).toContain("cloud.url = https://cloud.example.test  (default)\nauth.url = (unset)");
-      expect(omgThere("config", "list").stdout).toContain("legacy.root = (unset)");
+      expect(omgThere("config", "list").stdout).toContain("projects.folder = (unset)");
       expect(omgThere("config", "set", "cloud.url", "https://mine.example.test").stdout).toBe("cloud.url = https://mine.example.test");
       expect(omgThere("config", "get", "cloud.url").stdout).toBe("https://mine.example.test");
       expect(omgThere("config", "unset", "cloud.url").stdout).toBe("cloud.url back to its default, https://cloud.example.test");
@@ -1490,41 +1496,32 @@ describe("installed as `bun run package` lays it out", () => {
   }, 60_000);
 });
 
-describe("with the legacy bridge", () => {
-  const fake = path.join(root, "test/fixtures/fake-legacy.ts");
-  let legacyHome: string;
+describe("generating", () => {
+  let genHome: string;
   let game: string;
-  const legacy = (...args: string[]) =>
-    run({ home: legacyHome, cwd: game, env: { OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, fake]) } }, args);
+  // Codex Image through a stand-in for the Codex CLI.
+  const withCodex = (...args: string[]) => run({ home: genHome, cwd: game, env: { OMG_CODEX: path.join(genHome, "codex") } }, args);
 
   beforeAll(() => {
-    legacyHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-legacy-")));
-    game = path.join(legacyHome, "game");
+    genHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-gen-")));
+    game = path.join(genHome, "game");
     mkdirSync(game);
+    writeFileSync(path.join(genHome, "codex"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
   });
 
   afterAll(() => {
-    legacy("stop", "--no-start");
-    rmSync(legacyHome, { recursive: true, force: true });
+    withCodex("stop", "--no-start");
+    rmSync(genHome, { recursive: true, force: true });
   });
 
-  test("the very first command can be a bridged one", () => {
-    const outside = legacy("gen", "image", "a cat");
+  test("models lists Next's own; --model picks one; the canvas runs its nodes", () => {
+    const outside = withCodex("gen", "image", "a cat");
     expect(outside.code).toBe(1);
     expect(outside.stderr).toContain("next: omg init");
-    expect(legacy("init")).toMatchObject({ code: 0, stdout: "Made game a project." });
-    expect(legacy("gen", "image", "a cat", "--aspect-ratio", "16:9")).toMatchObject({ code: 0, stdout: "Generated image saved to assets/image.png in game" });
-    expect(legacy("gen", "image", "--help").stdout).toContain("Risk: paid");
-  });
-
-  test("models lists the app's models and Next's own; --model picks one", () => {
-    // Codex Image through a stand-in for the Codex CLI.
-    const codex = path.join(legacyHome, "codex");
-    writeFileSync(codex, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
-    const withCodex = (...args: string[]) => run({ home: legacyHome, cwd: game, env: { OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, fake]), OMG_CODEX: codex } }, args);
-    withCodex("stop");
+    expect(withCodex("init")).toMatchObject({ code: 0, stdout: "Made game a project." });
+    expect(withCodex("gen", "image", "--help").stdout).toContain("Risk: paid");
     const models = withCodex("models", "image");
-    expect(models.stdout).toContain("codex/codex-image  Codex Image  (default)\n");
+    expect(models.stdout).toMatch(/^  codex\/codex-image  Codex Image  \(default\)$/m);
     expect(models.stdout).not.toContain("codex-cli/");
     expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").stdout).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png: 1 × 1 PNG, transparent background\.$/);
 
@@ -1543,14 +1540,6 @@ describe("with the legacy bridge", () => {
     const read = withCodex("canvas", "read").stdout;
     expect(read).toContain("ship");
     expect(read).toContain("brief");
-    withCodex("stop");
-  });
-
-  test("a slow generation returns a job that finishes later", () => {
-    const started = legacy("gen", "image", "slow1500", "--wait", "0.2", "--json");
-    expect(started.code).toBe(5);
-    const { job } = JSON.parse(started.stdout);
-    expect(legacy("job", "wait", job.id)).toMatchObject({ code: 0, stdout: "Saved assets/slow.png in game" });
   });
 });
 

@@ -48,7 +48,7 @@
 | MCP 服务器 | `mcp_clients`（`omg mcp-clients`）：连外部 Agent 的命令（Claude Code、Codex 的 `mcp add`，别的客户端的命令、参数、环境变量）和 Skill 位置；最近连过的客户端（`omg mcp` 在每次调用上带 `x-omg-mcp-client`，名字取自 `initialize` 的 `clientInfo`，记在 `<home>/mcp-clients.json`，对话里的 Agent 不算）；`mcp.server` off 时引擎拒绝外部的调用 | 有 |
 | 素材 | `project_assets`（`omg project assets`：游戏里的图片、音频、视频、模型，再加 `.ohmygame/media/` 里生成的，标出 `inGame`）；`project_reveal`（`omg project reveal <file>`：在访达里显示） | 有 |
 | 生成中 | `GET /v1/jobs` 加事件流；任务带 `cwd`（项目条目）和 `subject`（第一个参数，比如提示词），界面据此只显示这个项目的 | 有 |
-| 生成 | `gen image` 等（桥接） | 有 |
+| 生成 | `gen image` 等 | 有 |
 
 ## 两个协议层面的决定
 

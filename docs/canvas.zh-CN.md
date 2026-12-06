@@ -62,7 +62,7 @@
 | `omg canvas document` | `canvas_document` | write | Next（M34 任务 4） | 改一份文档的标题、Markdown，设为主设计文档 |
 | 事件 `canvas.changed` | | | **Next（任务 8）** | 画布文件变了 |
 
-`canvas check`、`canvas init` 在旧版的 PR 7b 里会并进 `read`、`edit`。旧 daemon 删掉它们时，桥接会自己跟着少两个条目，Next 不用改。
+
 
 **`canvas_board`**（`omg canvas board [--board <id>]`）直接读文件，不需要旧 daemon：
 

@@ -63,7 +63,5 @@ and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
   also leaves `~/.claude/projects/<temp folder's name>`: delete it. Programs
   that keep data in `~/Library` (WebKit, so the desktop shell) get a profile
   in the temp folder.
-- When the legacy bridge or `test/fixtures/fake-legacy.ts` changes, run
-  `OMG_LEGACY_ROOT=<OhMyGame checkout> node experiments/legacy-smoke.ts`.
 - On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
   compare paths use `realpathSync` on them.

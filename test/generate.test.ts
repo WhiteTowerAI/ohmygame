@@ -1,15 +1,12 @@
-// `omg gen` and `omg models`: plugins' models (entries that `provides` the media) and, while it is set up, the old
-// app's (test/fixtures/fake-legacy.ts), behind one command.
+// `omg gen` and `omg models`: plugins' models (entries that `provides` the media) and Codex Image, behind one command.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { canvasModule, generateModule, legacyModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { canvasModule, generateModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeModel } from "./fakes.ts";
 
-const fake = path.resolve(import.meta.dirname, "fixtures/fake-legacy.ts");
 const codex = { command: [process.execPath, path.resolve(import.meta.dirname, "fixtures/fake-codex.ts")] };
 let home: string;
 let game: string;
@@ -85,8 +82,8 @@ describe("with plugins", () => {
 
     // The setting picks the default.
     // A folder setting takes ~ as a shell would, for the web page's settings.
-    expect((await client().run("config_set", { key: "legacy.root", value: "~/apps/ohmygame" })).data).toEqual({ key: "legacy.root", value: path.join(os.homedir(), "apps/ohmygame") });
-    await client().run("config_unset", { key: "legacy.root" });
+    expect((await client().run("config_set", { key: "projects.folder", value: "~/apps/games" })).data).toEqual({ key: "projects.folder", value: path.join(os.homedir(), "apps/games") });
+    await client().run("config_unset", { key: "projects.folder" });
     await client().run("config_set", { key: "gen.image", value: "pics/paint" });
     expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/paint" });
     expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint  (default)");
@@ -290,37 +287,4 @@ describe("Codex Image", () => {
       delete process.env.OMG_CODEX;
     }
   });
-});
-
-describe("with the OhMyGame app", () => {
-  const calls = () => readFileSync(path.join(home, "legacy/calls.log"), "utf8").trim().split("\n");
-  const settled = async () => {
-    for (let attempt = 0; attempt < 100 && !engine!.catalog.get("legacy_generate_image"); attempt++) await delay(100);
-  };
-
-  test("the app's default stays the default, its models are listed, and --model reaches it", async () => {
-    await start(legacyModule({ command: { command: [process.execPath, fake], cwd: home } }));
-    await settled();
-    const models = (await client().run("models", { media: "image" })).text;
-    expect(models).toContain("codex/codex-image  Codex Image  (default)");
-    expect(models).not.toContain("codex-cli/");
-    expect(models).toContain("fake/fake-image  Fake Image  (OhMyGame app)");
-    expect(models).toContain("pics/sketch");
-    expect((await client(home).run("models", { media: "image" })).text).toContain("The OhMyGame app's models show in a project folder.");
-
-    expect((await client().run("gen_image", { prompt: "a cat", aspectRatio: "16:9" })).text).toBe("Generated image saved to assets/image.png in game");
-    await client().run("gen_image", { prompt: "a dog", model: "fake/fake-image" });
-    expect((await client().run("gen_image", { prompt: "a ship", model: "pics/paint" })).data).toMatchObject({ model: "pics/paint" });
-    const generated = calls().filter((line) => line.startsWith("generate_image "));
-    expect(generated.map((line) => JSON.parse(line.slice("generate_image ".length)))).toEqual([
-      { prompt: "a cat", aspectRatio: "16:9" },
-      { prompt: "a dog", imageModel: { provider: "fake", id: "fake-image" } },
-    ]);
-    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a cat" }, context())).toMatchObject({ model: "Codex Image", free: true });
-
-    // A canvas node set to one of the app's models runs in the app.
-    await client().run("canvas_edit", { edits: [{ op: "add", type: "image", id: "cat", data: { prompt: "a cat", model: { provider: "fake", id: "fake-image" } } }] });
-    await client().run("canvas_gen", { nodes: ["cat"] });
-    expect(calls().find((line) => line.startsWith("generate_canvas_media "))).toMatch(/"nodeIds":\["cat"\]/);
-  }, 20_000);
 });

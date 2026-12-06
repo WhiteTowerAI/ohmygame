@@ -18,7 +18,7 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(45);
 const PROTOCOL: &str = "2025-06-18";
 /// Entries that make no sense for an agent to call.
-const HIDDEN: [&str; 2] = ["engine_stop", "legacy_stop"];
+const HIDDEN: [&str; 1] = ["engine_stop"];
 
 fn instructions(wait: Duration) -> String {
     format!(

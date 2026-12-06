@@ -387,9 +387,6 @@ const zhCN: typeof en = {
         in: "已登录",
         out: "没登录；只有发布要登录",
       },
-      app: {
-        bad: "{{path}} 不是 OhMyGame 的仓库",
-      },
       updates: {
         available: "有新版本 omg {{version}}",
         none: "已是最新（每天看一次）",
@@ -414,9 +411,6 @@ const zhCN: typeof en = {
       lan: {
         none: "连上 Wi-Fi 或有线网络，再配对一次。",
       },
-      app: {
-        bad: "在下面清掉，或者设成仓库的文件夹。",
-      },
     },
     check: {
       engine: "引擎",
@@ -426,7 +420,6 @@ const zhCN: typeof en = {
       plugin: "插件 {{name}}",
       network: "局域网",
       account: "账号",
-      app: "OhMyGame 应用",
       updates: "更新",
     },
     title: "设置",
@@ -475,13 +468,9 @@ const zhCN: typeof en = {
     pluginKeysHint: "已装插件用到的其他密钥。",
     change: "更换",
     set: "设置",
-    app: "OhMyGame 应用",
-    appHint: "设置后，它的模型和项目在这里也能用。",
     appearances: { system: "跟随系统", light: "浅色", dark: "深色" },
     proxy: "网络代理",
     proxyNone: "未设置。网络要经代理才能上外网时再填。",
-    appFolder: "所在文件夹",
-    appNone: "未设置",
   },
   fileHistory: {
     title: "文件历史",

@@ -62,7 +62,7 @@ export class EntryCatalog {
   }
 
   /**
-   * Replaces the entries a source owns, such as the legacy bridge's. Entries
+   * Replaces the entries a source owns, such as a plugin's. Entries
    * that can't be registered are left out and their problems returned.
    */
   replaceGroup(group: string, entries: Entry[]): string[] {

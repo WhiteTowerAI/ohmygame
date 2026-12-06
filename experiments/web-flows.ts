@@ -54,7 +54,6 @@ const env: Record<string, string | undefined> = {
   // Fake sessions stay out of this person's keychain.
   OMG_KEYCHAIN: "file",
   // The fake old daemon, whose models the canvas also runs, and a fake Codex for Codex Image.
-  OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, path.join(root, "test/fixtures/fake-legacy.ts")]),
   OMG_CODEX: path.join(work, "codex"),
   // And a fake Claude Code: the pages ask every installed agent for its subscription windows.
   OMG_CLAUDE: path.join(work, "claude"),
@@ -998,7 +997,7 @@ try {
   if (omg(["chat", "show"], path.join(work, "second")).includes("Later [")) throw new Error("A removed scheduled message is still set");
   step("Chat: /later sets a message to go later, listed above the box (light, dark, phone); a time it can't read is said; Edit puts the command back, Remove takes it out");
 
-  // The canvas: Next writes it; a node with the old app's model runs there (test/fixtures/fake-legacy-canvas.ts).
+  // The canvas: Next writes it and runs its nodes (Codex Image through test/fixtures/fake-codex.ts).
   const second = path.join(work, "second");
   const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
   await page.click("[role=tab]:has-text('Canvas')");
@@ -1017,18 +1016,12 @@ try {
   if (boardOf().board?.nodes[0]?.data.prompt !== "a red slime, slow1500") throw new Error("The prompt wasn't saved to the node");
   step("Canvas: a selected node's prompt is saved and runs; it shows generating, then its picture");
 
-  await image.locator("button[aria-label^='Model:']").click();
-  await page.click("[role=menuitemradio]:has-text('Fake Image Pro')");
-  for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.model as { id: string }).id !== "fake-image-pro"; tries++) await page.waitForTimeout(100);
   await image.locator("button[aria-label^='Shape:']").click();
   await page.click("[role=menuitemradio]:has-text('3:2')");
   for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2"; tries++) await page.waitForTimeout(100);
   if ((boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2") throw new Error("The shape wasn't saved");
-  step("Canvas: a node's model and shape are picked from the models the old app has");
+  step("Canvas: a node's shape is picked from the ones its model draws");
 
-  await image.locator("button[aria-label^='Model:']").click();
-  await page.click("[role=menuitemradio]:has-text('Codex Image')");
-  for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.model as { id: string }).id !== "codex-image"; tries++) await page.waitForTimeout(100);
   const firstVersion = boardOf().board!.nodes[0]!.data.assetId;
   await page.fill("textarea[aria-label='Describe what to make']", "a blue slime, slow1500");
   await page.click("button[aria-label=Run]");

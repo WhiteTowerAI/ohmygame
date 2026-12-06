@@ -50,7 +50,6 @@ const env: Record<string, string | undefined> = {
   OMG_GEMINI: missing,
   OMG_OPENCODE: missing,
   OMG_ANTIGRAVITY: missing,
-  OMG_LEGACY_COMMAND: JSON.stringify([process.execPath, path.join(root, "test/fixtures/fake-legacy.ts")]),
   OMG_CLOUD_URL: "http://cloud.invalid",
   OMG_AUTH_URL: "http://auth.invalid",
   OMG_PLUGINS_URL: "http://plugins.invalid",

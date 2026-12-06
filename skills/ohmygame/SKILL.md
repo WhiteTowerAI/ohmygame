@@ -25,12 +25,10 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
 
 ## Make assets
 
-- See what will be used: `omg models image` (also `audio`, `video`, `3d`,
-  `animation`). Pick a different model only when the person asks or the
+- See what will be used: `omg models image` (also `audio`, `video`, `3d`). Pick a different model only when the person asks or the
   default can't do the job.
 - Generate: `omg gen image "pixel-art spaceship, side view, transparent background" --aspect-ratio 1:1`.
-  Also `omg gen audio`, `omg gen video`, `omg gen 3d`, `omg gen animate`,
-  `omg image remove-bg <file>`.
+  Also `omg gen audio`, `omg gen video`, `omg gen 3d`.
 - Sprites need transparency: add `--transparent` (the model draws on plain
   magenta, which is then removed on this computer for free). For a picture
   you already have on a flat color, `omg image cutout <file> --trim`.
@@ -112,5 +110,3 @@ Both print how to use them; the SDK's guide is `ohmygame/AGENT_GUIDE.md`.
 - Anything public (publishing, sharing) only previews without `--yes`. Show
   the person the preview and get their go-ahead before adding `--yes`.
 - Never print or ask for API keys; the person sets providers up in OhMyGame.
-- `omg dev import-settings` copies the person's OhMyGame app settings; run
-  it only when they ask or when `omg models` shows no usable model.

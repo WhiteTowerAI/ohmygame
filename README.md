@@ -23,12 +23,11 @@ bun run check                 # typecheck, lint, Rust and TS tests
 bun run bench                 # H3 speed targets
 ```
 
-To borrow the old app's generation, models and projects until Next has its
-own, point it at an OhMyGame checkout (its dependencies installed):
+Projects, generating and moving games around:
 
 ```sh
-bun run omg config set legacy.root ~/Git/ohmygame
 cd some/game && bun run omg init && bun run omg gen image "a pixel spaceship"
+bun run omg import            # the OhMyGame app's projects and chats; shows what it would do first
 bun run omg export game.zip   # in a project: the files that move with it, without node_modules, .git or .env
 bun run omg new copy --from game.zip   # or a game's folder; the new-project dialog takes a drop
 bun run omg project rename space-game   # in a project: renames its folder; chats and canvas go with it
