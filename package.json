@@ -21,6 +21,7 @@
     "bench": "node experiments/H3/bench.ts",
     "bench:web": "bun run build:web && node experiments/H3/web.ts",
     "soak": "bun run build:web && node experiments/soak.ts",
+    "bench:big": "bun run build:web && node experiments/big-project.ts",
     "build:web": "bun run --cwd apps/web build",
     "package": "node scripts/package.ts",
     "release": "node scripts/release.ts",

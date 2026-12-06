@@ -1,13 +1,14 @@
 // What a chat turn changed in the project, so it can be taken back (`omg chat undo`) and put again (`omg chat redo`).
 // Before each turn the engine notes every project file's content (as `omg project files` lists them: not .git,
 // node_modules, dist, .vite or .ohmygame), and again after it; contents are kept once each, by their SHA-256, in
-// .ohmygame/checkpoints/objects/, and a turn's two lists in .ohmygame/checkpoints/<id>.json. Undoing puts back what
-// the turn changed, but only files still as the turn left them: one edited since is a conflict, and the person
-// chooses to keep it or overwrite it. OhMyGame keeps a git-like store of about 4,000 lines for this; this
-// is the part people use.
+// .ohmygame/checkpoints/objects/ (large ones as clones, where the disk can make them), and a turn's two lists in
+// .ohmygame/checkpoints/<id>.json. Undoing puts back what the turn changed, but only files still as the turn left
+// them: one edited since is a conflict, and the person chooses to keep it or overwrite it. OhMyGame keeps a git-like
+// store of about 4,000 lines for this; this is the part people use.
 import { createHash, randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../errors.ts";
 import { countLines, type DiffHunk, lineDiff } from "../line-diff.ts";
@@ -72,18 +73,48 @@ async function writeAtomic(file: string, body: Uint8Array): Promise<void> {
   }
 }
 
+/** From this size a file's content is kept as a clone where the disk can make one (APFS, Btrfs, XFS), which takes no
+ * room until either copy changes: a project's pictures and sounds aren't kept twice. Node's copyFile can't clone on
+ * macOS, so `cp` does it, one process a file (a few at once), which is why small files are plainly copied. */
+const CLONE_FROM_BYTES = 256 * 1024;
+/** Contents kept at once. */
+const KEEPING_AT_ONCE = 8;
+const CLONE_ARGS: Partial<Record<NodeJS.Platform, string[]>> = { darwin: ["-c"], linux: ["--reflink=auto"] };
+
+function clone(source: string, target: string): Promise<boolean> {
+  const args = CLONE_ARGS[process.platform];
+  if (!args) return Promise.resolve(false);
+  return new Promise((resolve) => execFile("cp", [...args, source, target], (error) => resolve(!error)));
+}
+
+async function keep(file: string, source: string, size: number): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    if (!(size >= CLONE_FROM_BYTES && (await clone(source, temporary)))) await copyFile(source, temporary);
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
 /** Notes the project's files and keeps any content not kept yet. */
 export async function snapshot(root: string): Promise<Snapshot> {
   const { files } = await projectFiles(root);
   const result: Snapshot = {};
+  const missing = new Map<string, { source: string; size: number }>();
   for (const file of files) {
     if (file.size > MAX_FILE_BYTES) continue;
     const sha = await currentHash(root, file.path).catch(() => undefined);
     if (!sha) continue;
-    const kept = objectFile(root, sha);
-    if (!(await lstat(kept).catch(() => undefined))) await writeAtomic(kept, await readFile(path.join(root, file.path)));
+    if (!missing.has(sha) && !(await lstat(objectFile(root, sha)).catch(() => undefined))) missing.set(sha, { source: path.join(root, file.path), size: file.size });
     result[file.path] = sha;
   }
+  const queue = [...missing];
+  const worker = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) await keep(objectFile(root, next[0]), next[1].source, next[1].size);
+  };
+  await Promise.all(Array.from({ length: KEEPING_AT_ONCE }, worker));
   return result;
 }
 

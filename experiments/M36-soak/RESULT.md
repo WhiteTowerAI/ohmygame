@@ -38,3 +38,38 @@ Apple M4，Node 24，`--rounds 600 --projects 4 --every 75`，6019 轮，140 秒
 ### 没覆盖的
 
 定时发只测了排上和取消（最短 30 分钟），没等它真发出去；Agent 都是进程内的假 Agent，真 CLI 子进程的增减没测（M38 的 ACP 测试里关了就退）。
+
+## 2. 大项目（2026-12-06）
+
+`bun run bench:big`（`experiments/big-project.ts`）：在系统临时目录里造一个项目（3000 个代码文件、200 张图和 179 段声音共 306 MB、一块 300 个节点的画布、300 轮的对话），HOME 也在临时目录里。量的是人要等的：列文件和素材、读画布和对话、第一轮和之后改文件的一轮（文件历史的快照）、撤销和重做、导出和分享打包、`omg import` 从旧版搬过来；浏览器里打开项目页、切到画布、打开文件树、筛选、拖动和缩放画布，并数页面的长任务（主线程一次忙 50 ms 以上）。超过目标就失败。
+
+Apple M4，Node 24：
+
+| What | ms | Target | |
+| --- | ---: | ---: | --- |
+| add 150 canvas nodes in one edit | 53 | < 2000 | 300 in all |
+| the project's first turn that writes a file (the first snapshot) | 1266 | < 5000 |  |
+| project files (3200+ files) | 63 | < 500 |  |
+| project assets | 47 | < 500 |  |
+| canvas read | 8 | < 500 |  |
+| chat show (long chat) | 25 | < 300 |  |
+| a turn that writes a file (with its snapshot) | 193 | < 1500 |  |
+| undo that turn | 12 | < 1500 |  |
+| redo it | 11 | < 1500 |  |
+| export (306 MB project) | 2924 | < 30000 | 301 MB zip |
+| export --web (what share uploads) | 2894 | < 30000 | 301 MB zip |
+| omg import (the same project from the old app) | 894 | < 60000 |  |
+| open the project page (until the chat shows) | 111 | < 2000 | 0 long tasks, longest 0 ms |
+| show the canvas | 846 | < 2000 | 2 long tasks, longest 70 ms, 300 nodes drawn |
+| open the file tree | 134 | < 2000 | 0 long tasks, longest 0 ms |
+| filter the file tree (about a hundred matches) | 51 | < 1000 | 0 long tasks, longest 0 ms, 122 rows |
+| filter the file tree (every code file matches) | 191 | < 1000 | 1 long tasks, longest 98 ms, 3181 rows |
+| pan and zoom the canvas (10 wheel steps and a drag) | 1180 | < 3000 | 0 long tasks, longest 0 ms, 300 nodes drawn |
+
+### 找到并修掉的
+
+- **文件历史的第一个快照把整个项目复制一份。** 一个项目第一次有改文件的一轮时，引擎记下每个文件的内容；306 MB 的项目，磁盘就少了 325 MB。图片、声音这些大文件现在用克隆保存（macOS 的 APFS 用 `cp -c`，Linux 用 `cp --reflink=auto`；Node 的 `copyFile` 在 macOS 上克隆不了），原文件改动前不占空间；256 KB 以下的小文件照旧复制，8 个一起做。现在第一个快照只占 15 MB，第一轮也从 1.5 秒快到 1.3 秒。设置里文件历史显示的大小还是按内容算的，是上限：克隆过的文件被改了以后才真的占地方。
+
+### 不用改的
+
+列文件、素材、画布、对话都在 70 ms 内；之后每轮快照约 0.2 秒（3200 个文件按大小和时间认出没变的，不重读）；撤销、重做十几 ms；导出 300 MB 不到 3 秒；页面打开和筛选都在 200 ms 内，最长的长任务 98 ms（筛出全部 3181 个文件那一下）。切到画布要 0.8 秒，和节点数无关（60 个节点也一样）。
