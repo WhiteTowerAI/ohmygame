@@ -685,6 +685,68 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   step("Chat: the history renames a chat, archives it, brings it back from Archived conversations and deletes one for good after asking; This conversation's instructions shows what the agent is told (light, dark, phone)");
 
+  {
+    // Eight chats or more: the history has a search, by title. Made here from the terminal and gone again after.
+    const project = path.join(work, "second");
+    const titles = ["Level 1 layout", "Level 2 layout", "Level 3 layout", "Boss fight", "Title screen", "Sound pass", "Save slots", "Pause menu"];
+    const made = titles.map((title) => {
+      const id = JSON.parse(omg(["chat", "start", "--json"], project)).result.data.id as string;
+      omg(["chat", "rename", title, "--chat", id], project);
+      return id;
+    });
+    await page.reload();
+    await page.click("button[aria-label='Conversation history']");
+    const history = page.locator("#chat-history-popover");
+    const search = history.locator("input[aria-label='Search conversations']");
+    await search.fill("level");
+    await history.locator(".conversation-row:has-text('Level 3 layout')").waitFor();
+    const found = (await history.locator(".conversation-option-title").allTextContents()).sort().join(",");
+    if (found !== "Level 1 layout,Level 2 layout,Level 3 layout") throw new Error(`Searching "level" found ${found}`);
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-history-search.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(out, "chat-history-search-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await search.fill("dragons");
+    await history.locator("text=No matching conversations").waitFor();
+    await page.keyboard.press("Escape");
+
+    // A touch screen has no hover: every row shows its rename and archive buttons, tapped as they are.
+    const touch = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    touch.on("pageerror", (error) => console.error(`page error: ${error.message}`));
+    await touch.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
+    await touch.waitForURL((url) => !url.pathname.startsWith("/login"));
+    for (const scheme of ["light", "dark"] as const) {
+      await touch.emulateMedia({ colorScheme: scheme });
+      await touch.goto(new URL(new URL(page.url()).pathname, touch.url()).href);
+      if (!(await touch.evaluate('matchMedia("(hover: none)").matches'))) throw new Error("The touch page has hover");
+      await touch.locator('text="Chat" >> visible=true').tap();
+      await touch.locator("button[aria-label='Conversation history'] >> visible=true").tap();
+      await touch.locator("#chat-history-popover .conversation-row:has-text('Pause menu')").waitFor();
+      const shown = (await touch.evaluate('[...document.querySelectorAll("#chat-history-popover .conversation-row-actions")].map((actions) => getComputedStyle(actions).opacity)')) as string[];
+      if (shown.some((opacity) => opacity !== "1")) throw new Error(`On touch, a row's buttons are hidden: ${shown.join(",")}`);
+      await touch.waitForTimeout(300);
+      await touch.screenshot({ path: path.join(out, `chat-history-touch${scheme === "dark" ? "-dark" : ""}.png`) });
+    }
+    const onTouch = touch.locator("#chat-history-popover");
+    await onTouch.locator("button[aria-label='Rename Pause menu']").tap();
+    await onTouch.locator("input[aria-label='Conversation title']").fill("Pause and options");
+    await onTouch.locator("button[aria-label='Save']").tap();
+    const renamed = onTouch.locator(".conversation-row:has-text('Pause and options')");
+    await renamed.waitFor();
+    await renamed.locator("button[aria-label='Archive Pause and options']").tap();
+    await renamed.waitFor({ state: "detached" });
+    if (!omg(["chats", "--archived"], project).includes("Pause and options")) throw new Error("Archiving by touch didn't archive the chat");
+    await touch.close();
+    for (const id of made) {
+      if (!omg(["chats", "--archived"], project).includes(id)) omg(["chat", "archive", "--chat", id], project);
+      omg(["chat", "delete", "--chat", id, "--yes"], project);
+    }
+    await page.reload();
+    step("Chat: eight chats or more have a search in the history; on a touch screen every row shows rename and archive, which work by tap (light, dark, phone)");
+  }
+
   // The file history: every turn kept; an old one (made 40 days old here) cleared after seeing what it takes.
   const checkpoints = path.join(work, "second", ".ohmygame", "checkpoints");
   const turnFiles = readdirSync(checkpoints).filter((name) => name.endsWith(".json")).sort();
@@ -1982,348 +2044,362 @@ try {
     step("Settings → MCP Server: an outside client that called is listed; commands connect Claude Code, Codex and other clients; off refuses their calls (light, dark, phone)");
   }
 
-  // Web search, as OhMyGame's: who answers, falling back, optional keys; a custom MCP server by its address and token.
-  await page.click(".settings-nav-item:has-text('Web search')");
-  await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
-  await page.locator(".settings-row:has-text('Exa API key'):has-text('Optional')").waitFor();
-  await page.locator(".settings-row:has-text('Parallel API key')").waitFor();
-  await page.screenshot({ path: path.join(out, "search.png") });
-  await page.click("label:has-text('Custom MCP')");
-  const endpointRow = page.locator(".settings-row:has-text('Endpoint')");
-  await endpointRow.locator("button:has-text('Set')").click();
-  await endpointRow.locator("input").fill("https://search.example.com/mcp");
-  await endpointRow.locator("button:has-text('Save')").click();
-  await endpointRow.locator("text=https://search.example.com/mcp").waitFor();
-  const tokenRow = page.locator(".settings-row:has-text('Bearer token')");
-  await tokenRow.locator("button:has-text('Set')").click();
-  if ((await tokenRow.locator("input").getAttribute("type")) !== "password") throw new Error("The search token is typed in the clear");
-  await tokenRow.locator("input").fill("team-token-7");
-  await tokenRow.locator("button:has-text('Save')").click();
-  await tokenRow.locator("text=Saved").waitFor();
-  if (omg(["config", "get", "search.provider"]) !== "custom" || omg(["config", "get", "search.customUrl"]) !== "https://search.example.com/mcp") throw new Error("The custom search server wasn't saved");
-  if (!omg(["search-key"]).includes("custom  set") || (await page.content()).includes("team-token-7")) throw new Error("The search token wasn't kept as a secret");
-  if (await page.locator(".settings-row:has-text('Use fallback provider')").count()) throw new Error("Fallback shows for a custom server");
-  await page.screenshot({ path: path.join(out, "search-custom.png") });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: path.join(out, "search-custom-dark.png") });
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "search-phone.png") });
-  await page.setViewportSize(settingsSize);
-  await page.click("label:has-text('Auto')");
-  await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
-  await page.click("[role=switch][aria-label='Web search']");
-  await page.locator(".settings-row:has-text('Use fallback provider')").waitFor({ state: "detached" });
-  if (omg(["config", "get", "search.enabled"]) !== "off") throw new Error("Turning web search off didn't set search.enabled");
-  await page.click("[role=switch][aria-label='Web search']");
-  await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
-  omg(["search-key", "custom", "", "--yes"]);
-  omg(["config", "unset", "search.customUrl", "--yes"]);
-  step("Settings → Web search: Auto with fallback and optional keys; a custom MCP server's address and token (kept secret); off hides the rest (light, dark, phone)");
-  await page.click(".settings-nav-item:has-text('General')");
-
-  // General, as OhMyGame's: where the app opens and the send key stay in this browser; where new projects go and
-  // keeping a Mac awake are the engine's (`projects.folder`, `power.keepAwake`).
-  await page.click("[role=combobox][aria-label='Open to']");
-  await page.click("[role=option]:has-text('Last project')");
-  await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('+ Enter')");
-  await page.waitForSelector(".settings-row:has-text('Enter starts a new line')");
-  const made = path.join(work, "made");
-  await page.click(".settings-row:has-text('Project location') button:has-text('Set')");
-  await page.fill("input[aria-label='Project location']", made);
-  await page.click(".settings-row:has-text('Project location') button:has-text('Save')");
-  await page.waitForSelector(`.settings-row:has-text('${made}')`);
-  if (omg(["config", "get", "projects.folder"]) !== made) throw new Error("Project location isn't projects.folder");
-  if (process.platform === "darwin") {
-    await page.click("button[role=switch][aria-label='Keep the computer awake']");
-    for (let wait = 0; omg(["config", "list"]).match(/^power\.keepAwake = (\S+)/m)?.[1] !== "off" && wait < 50; wait++) await page.waitForTimeout(100);
-    if (omg(["config", "get", "power.keepAwake"]) !== "off") throw new Error("Keep the computer awake didn't turn off");
-    await page.click("button[role=switch][aria-label='Keep the computer awake']");
-  }
-  // Clearing old file history by itself asks when it starts or gets shorter; turning it off doesn't.
-  await page.click("[role=combobox][aria-label='Clear old file history automatically']");
-  await page.click("[role=option]:has-text('30 days')");
-  await page.locator(".ui-dialog:has-text('Clear file history older than 30 days automatically?')").waitFor();
-  await page.screenshot({ path: path.join(out, "history-auto-confirm.png") });
-  await page.click(".ui-dialog button:has-text('Turn on')");
-  for (let wait = 0; omg(["config", "list"]).match(/^files\.historyDays = (\S+)/m)?.[1] !== "30" && wait < 50; wait++) await page.waitForTimeout(100);
-  if (omg(["config", "get", "files.historyDays"]) !== "30") throw new Error("Clearing file history automatically didn't set files.historyDays");
-  await page.click("[role=combobox][aria-label='Clear old file history automatically']");
-  await page.click("[role=option]:has-text('Off')");
-  for (let wait = 0; /^files\.historyDays = 30/m.test(omg(["config", "list"])) && wait < 50; wait++) await page.waitForTimeout(100);
-  if (await page.locator(".ui-dialog").count()) throw new Error("Turning automatic clearing off asked");
-  for (const scheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
+  {
+    // Web search, as OhMyGame's: who answers, falling back, optional keys; a custom MCP server by its address and token.
+    await page.click(".settings-nav-item:has-text('Web search')");
+    await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
+    await page.locator(".settings-row:has-text('Exa API key'):has-text('Optional')").waitFor();
+    await page.locator(".settings-row:has-text('Parallel API key')").waitFor();
+    await page.screenshot({ path: path.join(out, "search.png") });
+    await page.click("label:has-text('Custom MCP')");
+    const endpointRow = page.locator(".settings-row:has-text('Endpoint')");
+    await endpointRow.locator("button:has-text('Set')").click();
+    await endpointRow.locator("input").fill("https://search.example.com/mcp");
+    await endpointRow.locator("button:has-text('Save')").click();
+    await endpointRow.locator("text=https://search.example.com/mcp").waitFor();
+    const tokenRow = page.locator(".settings-row:has-text('Bearer token')");
+    await tokenRow.locator("button:has-text('Set')").click();
+    if ((await tokenRow.locator("input").getAttribute("type")) !== "password") throw new Error("The search token is typed in the clear");
+    await tokenRow.locator("input").fill("team-token-7");
+    await tokenRow.locator("button:has-text('Save')").click();
+    await tokenRow.locator("text=Saved").waitFor();
+    if (omg(["config", "get", "search.provider"]) !== "custom" || omg(["config", "get", "search.customUrl"]) !== "https://search.example.com/mcp") throw new Error("The custom search server wasn't saved");
+    if (!omg(["search-key"]).includes("custom  set") || (await page.content()).includes("team-token-7")) throw new Error("The search token wasn't kept as a secret");
+    if (await page.locator(".settings-row:has-text('Use fallback provider')").count()) throw new Error("Fallback shows for a custom server");
+    await page.screenshot({ path: path.join(out, "search-custom.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(out, "search-custom-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `general-${scheme}.png`) });
+    await page.screenshot({ path: path.join(out, "search-phone.png") });
+    await page.setViewportSize(settingsSize);
+    await page.click("label:has-text('Auto')");
+    await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
+    await page.click("[role=switch][aria-label='Web search']");
+    await page.locator(".settings-row:has-text('Use fallback provider')").waitFor({ state: "detached" });
+    if (omg(["config", "get", "search.enabled"]) !== "off") throw new Error("Turning web search off didn't set search.enabled");
+    await page.click("[role=switch][aria-label='Web search']");
+    await page.locator(".settings-row:has-text('Use fallback provider')").waitFor();
+    omg(["search-key", "custom", "", "--yes"]);
+    omg(["config", "unset", "search.customUrl", "--yes"]);
+    step("Settings → Web search: Auto with fallback and optional keys; a custom MCP server's address and token (kept secret); off hides the rest (light, dark, phone)");
   }
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "general-phone.png"), fullPage: true });
-  await page.setViewportSize(settingsSize);
-  // Opened at Home, the app goes to the last project; there Enter breaks the line and ⌘/Ctrl+Enter sends.
-  await page.goto(new URL("/", page.url()).href);
-  await page.waitForURL(/\/p\/[^/]+$/);
-  const composerBox = page.locator(".composer textarea >> visible=true").first();
-  await composerBox.fill("one line");
-  await composerBox.press("Enter");
-  if ((await composerBox.inputValue()) !== "one line\n") throw new Error(`Enter sent the message or did nothing: ${JSON.stringify(await composerBox.inputValue())}`);
-  await composerBox.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
-  await page.waitForSelector(".user-message:has-text('one line') >> visible=true");
-  // A new project is offered the folder Settings names.
-  await page.goto(new URL("/projects", page.url()).href);
-  await page.click("button:has-text('New project')");
-  await page.click("[role=menuitem]:has-text('ZIP or folder')");
-  const offered = await page.getByRole("textbox", { name: "Folder" }).inputValue();
-  if (path.dirname(offered) !== made) throw new Error(`New project offers ${offered}, not a folder in ${made}`);
-  await page.keyboard.press("Escape");
-  await page.goto(new URL("/settings/general", page.url()).href);
-  await page.click("[role=combobox][aria-label='Open to']");
-  await page.click("[role=option]:has-text('Home')");
-  await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('Enter') >> nth=0");
-  await page.click(".settings-row:has-text('Project location') button:has-text('Clear')");
-  await page.waitForSelector(".settings-row:has-text('Beside the newest project')");
-  step("Settings → General: Open to the last project and ⌘/Ctrl+Enter to send, kept in the browser; Project location is projects.folder, where a new project is offered; Keep the computer awake turns off and on; automatic file history clearing asks before it starts (light, dark, phone)");
+  {
+    await page.click(".settings-nav-item:has-text('General')");
 
-  // A run's end notifies (and sounds) when the person isn't in that project, as OhMyGame's; the browser's
-  // notifications are recorded here instead of shown.
-  await page.context().grantPermissions(["notifications"]);
-  await page.evaluate(`(() => {
-    const made = [];
-    window.__notes = made;
-    window.Notification = class {
-      static permission = "granted";
-      static requestPermission = async () => "granted";
-      constructor(title, options) { made.push({ title, body: options && options.body }); }
-      close() {}
+    // General, as OhMyGame's: where the app opens and the send key stay in this browser; where new projects go and
+    // keeping a Mac awake are the engine's (`projects.folder`, `power.keepAwake`).
+    await page.click("[role=combobox][aria-label='Open to']");
+    await page.click("[role=option]:has-text('Last project')");
+    await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('+ Enter')");
+    await page.waitForSelector(".settings-row:has-text('Enter starts a new line')");
+    const made = path.join(work, "made");
+    await page.click(".settings-row:has-text('Project location') button:has-text('Set')");
+    await page.fill("input[aria-label='Project location']", made);
+    await page.click(".settings-row:has-text('Project location') button:has-text('Save')");
+    await page.waitForSelector(`.settings-row:has-text('${made}')`);
+    if (omg(["config", "get", "projects.folder"]) !== made) throw new Error("Project location isn't projects.folder");
+    if (process.platform === "darwin") {
+      await page.click("button[role=switch][aria-label='Keep the computer awake']");
+      for (let wait = 0; omg(["config", "list"]).match(/^power\.keepAwake = (\S+)/m)?.[1] !== "off" && wait < 50; wait++) await page.waitForTimeout(100);
+      if (omg(["config", "get", "power.keepAwake"]) !== "off") throw new Error("Keep the computer awake didn't turn off");
+      await page.click("button[role=switch][aria-label='Keep the computer awake']");
+    }
+    // Clearing old file history by itself asks when it starts or gets shorter; turning it off doesn't.
+    await page.click("[role=combobox][aria-label='Clear old file history automatically']");
+    await page.click("[role=option]:has-text('30 days')");
+    await page.locator(".ui-dialog:has-text('Clear file history older than 30 days automatically?')").waitFor();
+    await page.screenshot({ path: path.join(out, "history-auto-confirm.png") });
+    await page.click(".ui-dialog button:has-text('Turn on')");
+    for (let wait = 0; omg(["config", "list"]).match(/^files\.historyDays = (\S+)/m)?.[1] !== "30" && wait < 50; wait++) await page.waitForTimeout(100);
+    if (omg(["config", "get", "files.historyDays"]) !== "30") throw new Error("Clearing file history automatically didn't set files.historyDays");
+    await page.click("[role=combobox][aria-label='Clear old file history automatically']");
+    await page.click("[role=option]:has-text('Off')");
+    for (let wait = 0; /^files\.historyDays = 30/m.test(omg(["config", "list"])) && wait < 50; wait++) await page.waitForTimeout(100);
+    if (await page.locator(".ui-dialog").count()) throw new Error("Turning automatic clearing off asked");
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `general-${scheme}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "general-phone.png"), fullPage: true });
+    await page.setViewportSize(settingsSize);
+    // Opened at Home, the app goes to the last project; there Enter breaks the line and ⌘/Ctrl+Enter sends.
+    await page.goto(new URL("/", page.url()).href);
+    await page.waitForURL(/\/p\/[^/]+$/);
+    const composerBox = page.locator(".composer textarea >> visible=true").first();
+    await composerBox.fill("one line");
+    await composerBox.press("Enter");
+    if ((await composerBox.inputValue()) !== "one line\n") throw new Error(`Enter sent the message or did nothing: ${JSON.stringify(await composerBox.inputValue())}`);
+    await composerBox.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+    await page.waitForSelector(".user-message:has-text('one line') >> visible=true");
+    // A new project is offered the folder Settings names.
+    await page.goto(new URL("/projects", page.url()).href);
+    await page.click("button:has-text('New project')");
+    await page.click("[role=menuitem]:has-text('ZIP or folder')");
+    const offered = await page.getByRole("textbox", { name: "Folder" }).inputValue();
+    if (path.dirname(offered) !== made) throw new Error(`New project offers ${offered}, not a folder in ${made}`);
+    await page.keyboard.press("Escape");
+    await page.goto(new URL("/settings/general", page.url()).href);
+    await page.click("[role=combobox][aria-label='Open to']");
+    await page.click("[role=option]:has-text('Home')");
+    await page.click("[role=radiogroup][aria-label='Send messages with'] [role=radio]:has-text('Enter') >> nth=0");
+    await page.click(".settings-row:has-text('Project location') button:has-text('Clear')");
+    await page.waitForSelector(".settings-row:has-text('Beside the newest project')");
+    step("Settings → General: Open to the last project and ⌘/Ctrl+Enter to send, kept in the browser; Project location is projects.folder, where a new project is offered; Keep the computer awake turns off and on; automatic file history clearing asks before it starts (light, dark, phone)");
+  }
+
+  {
+    // A run's end notifies (and sounds) when the person isn't in that project, as OhMyGame's; the browser's
+    // notifications are recorded here instead of shown.
+    await page.context().grantPermissions(["notifications"]);
+    await page.evaluate(`(() => {
+      const made = [];
+      window.__notes = made;
+      window.Notification = class {
+        static permission = "granted";
+        static requestPermission = async () => "granted";
+        constructor(title, options) { made.push({ title, body: options && options.body }); }
+        close() {}
+      };
+    })()`);
+    // The section reads the permission as it opens.
+    await page.click(".settings-nav-item:has-text('Appearance')");
+    await page.click(".settings-nav-item:has-text('General')");
+    const notifySwitch = page.locator("button[role=switch][aria-label='Notify when a run ends']");
+    if ((await notifySwitch.getAttribute("aria-checked")) !== "true") await notifySwitch.click();
+    await page.click("button[role=switch][aria-label='Sound']");
+    omg(["chat", "send", "a run while you're away"], path.join(work, "second"));
+    await page.waitForFunction("window.__notes.length > 0", undefined, { timeout: 10_000 });
+    const alerts = (await page.evaluate("window.__notes")) as { title: string; body: string }[];
+    if (alerts[0]!.title !== "second" || alerts[0]!.body !== "Finished") throw new Error(`The run's notification says ${JSON.stringify(alerts)}`);
+    await page.click("button[role=switch][aria-label='Sound']");
+    // The chat's font, as OhMyGame's: default or serif.
+    await page.click(".settings-nav-item:has-text('Appearance')");
+    await page.click("[role=radiogroup][aria-label='Chat font'] [role=radio]:has-text('Serif')");
+    await page.waitForSelector("html[data-chat-font=serif] .font-sample.is-serif");
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `chat-font-${scheme}.png`), fullPage: true });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.click("[role=radiogroup][aria-label='Chat font'] [role=radio]:has-text('Default')");
+    await page.waitForSelector("html:not([data-chat-font])");
+    await page.click(".settings-nav-item:has-text('General')");
+    step("Settings: a run that ends in another project notifies with its name, the sound on and off again; Appearance sets the chat in a serif and back (light, dark)");
+  }
+
+  {
+    // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.
+    await page.click("[role=combobox][aria-label=Language]");
+    await page.click("[role=option]:has-text('简体中文')");
+    await page.waitForSelector("html[lang=zh-CN] .settings-nav-back:has-text('返回应用')");
+    await page.waitForSelector(".settings-nav-item:has-text('服务商')");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `zh-settings-${scheme}.png`) });
+    }
+    await page.goto(new URL("/p/second", page.url()).href);
+    await page.waitForSelector("[role=tab]:has-text('画布')");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `zh-project-${scheme}.png`) });
+    }
+    await page.click(".project-rail .sidebar-brand");
+    await page.waitForSelector("text=新建项目");
+    await page.screenshot({ path: path.join(out, "zh-projects.png") });
+    const opened = new URL(page.url()).pathname;
+    await page.click(".sidebar-account");
+    await page.waitForSelector("[role=menuitem]:has-text('设置')");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "zh-account-menu.png") });
+    await page.click("[role=menuitem]:has-text('设置')");
+    await page.click("[role=combobox][aria-label=语言]");
+    await page.click("[role=option]:has-text('跟随系统')");
+    // Back to app: the page Settings was opened from.
+    await page.click(".settings-nav-back");
+    await page.waitForURL((url) => !url.pathname.startsWith("/settings"));
+    if (new URL(page.url()).pathname !== opened) throw new Error(`Back to app went to ${page.url()}, not ${opened}`);
+    await page.waitForSelector("html[lang=en] .sidebar-account:has-text('Sign in')");
+    const chinese = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN", isMobile: true, hasTouch: true });
+    await chinese.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
+    await chinese.waitForSelector("html[lang=zh-CN]");
+    await chinese.screenshot({ path: path.join(out, "zh-phone.png") });
+    await chinese.close();
+    step("Chinese: Settings switch the language and back to the system's; a browser in Chinese starts in it (dark, light, phone)");
+  }
+
+  {
+    // A project's menu: rename it, duplicate it, take the copy off the list (its folder stays).
+    omg(["new", path.join(work, "third")]);
+    await page.goto(new URL("/", page.url()).href);
+    const menuOf = async (name: string) => {
+      await page.hover(`.project-card:has([aria-label='Project actions for ${name}'])`);
+      await page.click(`[aria-label='Project actions for ${name}']`);
     };
-  })()`);
-  // The section reads the permission as it opens.
-  await page.click(".settings-nav-item:has-text('Appearance')");
-  await page.click(".settings-nav-item:has-text('General')");
-  const notifySwitch = page.locator("button[role=switch][aria-label='Notify when a run ends']");
-  if ((await notifySwitch.getAttribute("aria-checked")) !== "true") await notifySwitch.click();
-  await page.click("button[role=switch][aria-label='Sound']");
-  omg(["chat", "send", "a run while you're away"], path.join(work, "second"));
-  await page.waitForFunction("window.__notes.length > 0", undefined, { timeout: 10_000 });
-  const alerts = (await page.evaluate("window.__notes")) as { title: string; body: string }[];
-  if (alerts[0]!.title !== "second" || alerts[0]!.body !== "Finished") throw new Error(`The run's notification says ${JSON.stringify(alerts)}`);
-  await page.click("button[role=switch][aria-label='Sound']");
-  // The chat's font, as OhMyGame's: default or serif.
-  await page.click(".settings-nav-item:has-text('Appearance')");
-  await page.click("[role=radiogroup][aria-label='Chat font'] [role=radio]:has-text('Serif')");
-  await page.waitForSelector("html[data-chat-font=serif] .font-sample.is-serif");
-  for (const scheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `chat-font-${scheme}.png`), fullPage: true });
+    await menuOf("third");
+    await page.click("[role=menuitem]:has-text('Rename')");
+    await page.fill(".ui-dialog input", "renamed");
+    await page.click(".ui-dialog button:has-text('Save')");
+    await page.waitForSelector(".project-card-name:text-is('renamed')");
+    if (existsSync(path.join(work, "third")) || !existsSync(path.join(work, "renamed", "ohmygame.json"))) throw new Error("Rename didn't move the folder");
+    // Open folder opens the project's folder itself, on the computer running the engine.
+    rmSync(path.join(work, "revealed.txt"), { force: true });
+    await menuOf("renamed");
+    await page.click("[role=menuitem]:has-text('Open folder')");
+    for (let wait = 0; !existsSync(path.join(work, "revealed.txt")) && wait < 50; wait++) await page.waitForTimeout(100);
+    if (readFileSync(path.join(work, "revealed.txt"), "utf8").trim().split(/\s+/).at(-1) !== realpathSync(path.join(work, "renamed"))) throw new Error(`Open folder opened ${readFileSync(path.join(work, "revealed.txt"), "utf8")}`);
+    await menuOf("renamed");
+    await page.click("[role=menuitem]:has-text('Duplicate')");
+    await page.waitForURL(/\/p\/renamed%20copy$/);
+    if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Duplicate made no copy");
+    await page.goto(new URL("/", page.url()).href);
+    await menuOf("renamed copy");
+    await page.click("[role=menuitem]:has-text('Remove from OhMyGame')");
+    await page.click(".ui-dialog button:has-text('Remove')");
+    await page.waitForSelector(".project-card-name:text-is('renamed copy')", { state: "detached" });
+    if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Removing from the list touched the folder");
+    step("Projects: rename, open the folder, duplicate and remove from OhMyGame from a card's menu");
   }
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.click("[role=radiogroup][aria-label='Chat font'] [role=radio]:has-text('Default')");
-  await page.waitForSelector("html:not([data-chat-font])");
-  await page.click(".settings-nav-item:has-text('General')");
-  step("Settings: a run that ends in another project notifies with its name, the sound on and off again; Appearance sets the chat in a serif and back (light, dark)");
 
-  // Chinese: picked in Settings, kept for the next visit; a browser in Chinese starts in it.
-  await page.click("[role=combobox][aria-label=Language]");
-  await page.click("[role=option]:has-text('简体中文')");
-  await page.waitForSelector("html[lang=zh-CN] .settings-nav-back:has-text('返回应用')");
-  await page.waitForSelector(".settings-nav-item:has-text('服务商')");
-  for (const scheme of ["dark", "light"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `zh-settings-${scheme}.png`) });
+  {
+    // Publish asks to sign in first, right there.
+    mkdirSync(path.join(work, "second", "assets"), { recursive: true });
+    await writePicture(path.join(work, "second", "assets", "title.png"), { width: 64, height: 36, data: new Uint8Array(64 * 36 * 4).map((_, index) => [213, 120, 79, 255][index % 4]!) });
+    await page.goto(new URL("/p/second", page.url()).href);
+    await page.click("header button:has-text('Publish')");
+    await page.waitForSelector("text=Sign in to publish games.");
+    await page.fill("input[type=email]", "pat@example.com");
+    await page.click("button:has-text('Send code')");
+    await page.fill(".sign-in-email input", "123456");
+    await page.click("form button:has-text('Sign in')");
+    await page.waitForSelector("text=It goes to OhMyGame's community, where anyone can find and play it.");
+    // The playtest's last screenshot is the cover until one is chosen.
+    await page.waitForFunction('document.querySelector(".publish-cover-preview img")?.naturalWidth > 0');
+    if (!(await page.isChecked(".publish-cover-automatic [role=switch]"))) throw new Error("The playtest's cover isn't automatic");
+    await page.fill(".publish-dialog textarea", "Race the clock around one bend.");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      // Colours ease into the new scheme (ui/tokens.css): shoot after.
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `share-preview-${scheme}.png`) });
+    }
+    // Replace picks one of the project's pictures; Automatic goes back off.
+    await page.click(".publish-cover-preview");
+    await page.click(".ui-dialog:has-text('Choose cover') button:has-text('title.png')");
+    await page.waitForFunction('document.querySelector(".publish-cover-preview img")?.src.includes("title.png")');
+    if (await page.isChecked(".publish-cover-automatic [role=switch]")) throw new Error("A chosen cover still says automatic");
+    await page.click(".publish-dialog .ui-dialog-footer button:has-text('Publish')");
+    await page.waitForSelector("[aria-label='QR code of the link']");
+    await page.waitForSelector("text=Published successfully");
+    if ((await page.inputValue(".publication-link-field input")) !== "ohmygame.example/g/game-1") throw new Error("The link isn't shown");
+    if (!cloud.games.get("game-1")?.deployments[0]?.includes("__ohmygame/cover.webp")) throw new Error("The upload has no cover");
+    // As OhMyGame's Publish: the first upload is in the community, with its description.
+    if (!cloud.games.get("game-1")?.listed) throw new Error("Publishing didn't list the game");
+    if (cloud.games.get("game-1")?.description !== "Race the clock around one bend.") throw new Error("The description didn't go up");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      // Colours ease into the new scheme (ui/tokens.css): shoot after.
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `share-done-${scheme}.png`) });
+    }
+    // The page's name: checked as it is typed, then saved.
+    await page.click("button[aria-label='Change page name']");
+    await page.fill(".publication-link-field input", "admin");
+    await page.waitForSelector("text=This name is reserved.");
+    await page.fill(".publication-link-field input", "second-run");
+    await page.waitForSelector(".publication-copy-status:text-is('Available')");
+    await page.screenshot({ path: path.join(out, "share-name.png") });
+    await page.click("button[aria-label='Save name']");
+    await page.waitForFunction('document.querySelector(".publication-link-field input")?.value === "ohmygame.example/g/second-run"');
+    if (cloud.games.get("game-1")?.name !== "second-run") throw new Error("The page's name didn't change");
+    // Publish update goes back to the form, the details kept.
+    await page.click(".publication-secondary-actions button:has-text('Publish update')");
+    if ((await page.inputValue(".publish-dialog textarea")) !== "Race the clock around one bend.") throw new Error("The description wasn't kept");
+    await page.click(".publish-dialog .ui-dialog-footer button:has-text('Publish update')");
+    await page.waitForSelector("text=Published successfully");
+    const versions = cloud.games.get("game-1")?.deployments.length;
+    if (versions !== 2) throw new Error(`Sharing again made ${versions} versions, not 2`);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".publish-dialog", { state: "detached" });
+    step("Publish signs in where it is, takes a description and a chosen cover, lists the game with a link, QR code and cover, renames its page and publishes an update (dark and light)");
   }
-  await page.goto(new URL("/p/second", page.url()).href);
-  await page.waitForSelector("[role=tab]:has-text('画布')");
-  for (const scheme of ["dark", "light"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `zh-project-${scheme}.png`) });
-  }
-  await page.click(".project-rail .sidebar-brand");
-  await page.waitForSelector("text=新建项目");
-  await page.screenshot({ path: path.join(out, "zh-projects.png") });
-  const opened = new URL(page.url()).pathname;
-  await page.click(".sidebar-account");
-  await page.waitForSelector("[role=menuitem]:has-text('设置')");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "zh-account-menu.png") });
-  await page.click("[role=menuitem]:has-text('设置')");
-  await page.click("[role=combobox][aria-label=语言]");
-  await page.click("[role=option]:has-text('跟随系统')");
-  // Back to app: the page Settings was opened from.
-  await page.click(".settings-nav-back");
-  await page.waitForURL((url) => !url.pathname.startsWith("/settings"));
-  if (new URL(page.url()).pathname !== opened) throw new Error(`Back to app went to ${page.url()}, not ${opened}`);
-  await page.waitForSelector("html[lang=en] .sidebar-account:has-text('Sign in')");
-  const chinese = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN", isMobile: true, hasTouch: true });
-  await chinese.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
-  await chinese.waitForSelector("html[lang=zh-CN]");
-  await chinese.screenshot({ path: path.join(out, "zh-phone.png") });
-  await chinese.close();
-  step("Chinese: Settings switch the language and back to the system's; a browser in Chinese starts in it (dark, light, phone)");
 
-  // A project's menu: rename it, duplicate it, take the copy off the list (its folder stays).
-  omg(["new", path.join(work, "third")]);
-  await page.goto(new URL("/", page.url()).href);
-  const menuOf = async (name: string) => {
-    await page.hover(`.project-card:has([aria-label='Project actions for ${name}'])`);
-    await page.click(`[aria-label='Project actions for ${name}']`);
-  };
-  await menuOf("third");
-  await page.click("[role=menuitem]:has-text('Rename')");
-  await page.fill(".ui-dialog input", "renamed");
-  await page.click(".ui-dialog button:has-text('Save')");
-  await page.waitForSelector(".project-card-name:text-is('renamed')");
-  if (existsSync(path.join(work, "third")) || !existsSync(path.join(work, "renamed", "ohmygame.json"))) throw new Error("Rename didn't move the folder");
-  // Open folder opens the project's folder itself, on the computer running the engine.
-  rmSync(path.join(work, "revealed.txt"), { force: true });
-  await menuOf("renamed");
-  await page.click("[role=menuitem]:has-text('Open folder')");
-  for (let wait = 0; !existsSync(path.join(work, "revealed.txt")) && wait < 50; wait++) await page.waitForTimeout(100);
-  if (readFileSync(path.join(work, "revealed.txt"), "utf8").trim().split(/\s+/).at(-1) !== realpathSync(path.join(work, "renamed"))) throw new Error(`Open folder opened ${readFileSync(path.join(work, "revealed.txt"), "utf8")}`);
-  await menuOf("renamed");
-  await page.click("[role=menuitem]:has-text('Duplicate')");
-  await page.waitForURL(/\/p\/renamed%20copy$/);
-  if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Duplicate made no copy");
-  await page.goto(new URL("/", page.url()).href);
-  await menuOf("renamed copy");
-  await page.click("[role=menuitem]:has-text('Remove from OhMyGame')");
-  await page.click(".ui-dialog button:has-text('Remove')");
-  await page.waitForSelector(".project-card-name:text-is('renamed copy')", { state: "detached" });
-  if (!existsSync(path.join(work, "renamed copy", "index.html"))) throw new Error("Removing from the list touched the folder");
-  step("Projects: rename, open the folder, duplicate and remove from OhMyGame from a card's menu");
-
-  // Publish asks to sign in first, right there.
-  mkdirSync(path.join(work, "second", "assets"), { recursive: true });
-  await writePicture(path.join(work, "second", "assets", "title.png"), { width: 64, height: 36, data: new Uint8Array(64 * 36 * 4).map((_, index) => [213, 120, 79, 255][index % 4]!) });
-  await page.goto(new URL("/p/second", page.url()).href);
-  await page.click("header button:has-text('Publish')");
-  await page.waitForSelector("text=Sign in to publish games.");
-  await page.fill("input[type=email]", "pat@example.com");
-  await page.click("button:has-text('Send code')");
-  await page.fill(".sign-in-email input", "123456");
-  await page.click("form button:has-text('Sign in')");
-  await page.waitForSelector("text=It goes to OhMyGame's community, where anyone can find and play it.");
-  // The playtest's last screenshot is the cover until one is chosen.
-  await page.waitForFunction('document.querySelector(".publish-cover-preview img")?.naturalWidth > 0');
-  if (!(await page.isChecked(".publish-cover-automatic [role=switch]"))) throw new Error("The playtest's cover isn't automatic");
-  await page.fill(".publish-dialog textarea", "Race the clock around one bend.");
-  for (const scheme of ["dark", "light"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    // Colours ease into the new scheme (ui/tokens.css): shoot after.
+  {
+    // The media picker: the icon from another project (copied in), the canvas's From assets, and pictures for the chat.
+    mkdirSync(path.join(work, "first", "art"), { recursive: true });
+    await writePicture(path.join(work, "first", "art", "hero.png"), { width: 32, height: 32, data: new Uint8Array(32 * 32 * 4).map((_, index) => [79, 160, 120, 255][index % 4]!) });
+    await page.click(".project-title-name button.project-name");
+    await page.click("[role=menuitem]:has-text('Change icon')");
+    await page.getByRole("button", { name: "Choose a picture" }).click();
+    const picker = page.locator(".ui-dialog:has-text('Choose an icon')");
+    await picker.locator("button:has-text('title.png')").waitFor();
+    await picker.locator("[role=combobox][aria-label=Project]").click();
+    await page.getByRole("option", { name: "first", exact: true }).click();
+    await picker.locator("button:has-text('hero.png')").waitFor();
+    if (await picker.locator("button:has-text('title.png')").count()) throw new Error("Another project's picker still lists this one's pictures");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `media-picker-${scheme}.png`) });
+    }
+    await picker.locator("button:has-text('hero.png')").click();
+    await picker.waitFor({ state: "detached" });
+    const iconOf = () => (JSON.parse(omg(["project", "icon", "--json"], second)).result.data as { icon?: string }).icon;
+    for (let tries = 0; iconOf() !== ".ohmygame/media/imported/hero.png"; tries++) {
+      if (tries > 20) throw new Error(`The icon is ${iconOf()}, not the copied hero.png`);
+      await page.waitForTimeout(100);
+    }
+    if (!existsSync(path.join(work, "first", "art", "hero.png"))) throw new Error("Copying moved the other project's picture");
+    await page.keyboard.press("Escape");
+    await page.locator(".ui-dialog:has-text('Change icon')").waitFor({ state: "detached" });
+    // Canvas → + → From assets: several at once, this project's files placed where they are.
+    await page.click("[role=tab]:has-text('Canvas')");
+    const pickedBefore = boardOf().board?.nodes.length ?? 0;
+    await page.click(".canvas-toolbar button[aria-label=Add]");
+    await page.click("[role=menuitem]:has-text('From assets')");
+    const fromAssets = page.locator(".ui-dialog:has-text('From assets')");
+    await fromAssets.locator("button:has-text('title.png')").click();
+    await fromAssets.locator("button:has-text('hero.png')").click();
+    await fromAssets.locator(".media-picker-count:has-text('2 of 20 picked')").waitFor();
+    await page.screenshot({ path: path.join(out, "media-picker-multiple.png") });
+    await fromAssets.locator("button:has-text('Add 2')").click();
+    await fromAssets.waitFor({ state: "detached" });
+    for (let tries = 0; (boardOf().board?.nodes.length ?? 0) !== pickedBefore + 2; tries++) {
+      if (tries > 30) throw new Error("From assets didn't put two pictures on the canvas");
+      await page.waitForTimeout(100);
+    }
+    const placed = boardOf().board!.nodes.slice(-2).map((node) => node.title).sort();
+    if (placed.join() !== "hero,title") throw new Error(`From assets placed ${placed.join(", ")}`);
+    if (existsSync(path.join(second, ".ohmygame", "media", "imported", "title.png"))) throw new Error("A picture already in the project was copied");
+    // The chat's + → From assets: a project picture goes with the message as one from this computer would.
+    await page.click(".composer-attach-button");
+    await page.click("[role=menuitem]:has-text('From assets')");
+    const attach = page.locator(".ui-dialog:has-text('Add pictures')");
+    await attach.locator("button:has-text('title.png')").click();
+    await attach.locator("button:has-text('Add 1')").click();
+    await page.waitForSelector(".composer-image img");
+    await page.locator(".composer-image button").first().click();
+    await page.waitForSelector(".composer-image", { state: "detached" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click(".dock-tab-button:has-text('Chat')");
+    await page.click(".composer-attach-button");
+    await page.click("[role=menuitem]:has-text('From assets')");
+    await page.locator(".ui-dialog:has-text('Add pictures') button:has-text('title.png')").waitFor();
     await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `share-preview-${scheme}.png`) });
+    await page.screenshot({ path: path.join(out, "media-picker-phone.png") });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    step("Media picker: the icon from another project is copied in; the canvas's From assets places several; the chat attaches a project picture (dark, light, phone)");
   }
-  // Replace picks one of the project's pictures; Automatic goes back off.
-  await page.click(".publish-cover-preview");
-  await page.click(".ui-dialog:has-text('Choose cover') button:has-text('title.png')");
-  await page.waitForFunction('document.querySelector(".publish-cover-preview img")?.src.includes("title.png")');
-  if (await page.isChecked(".publish-cover-automatic [role=switch]")) throw new Error("A chosen cover still says automatic");
-  await page.click(".publish-dialog .ui-dialog-footer button:has-text('Publish')");
-  await page.waitForSelector("[aria-label='QR code of the link']");
-  await page.waitForSelector("text=Published successfully");
-  if ((await page.inputValue(".publication-link-field input")) !== "ohmygame.example/g/game-1") throw new Error("The link isn't shown");
-  if (!cloud.games.get("game-1")?.deployments[0]?.includes("__ohmygame/cover.webp")) throw new Error("The upload has no cover");
-  // As OhMyGame's Publish: the first upload is in the community, with its description.
-  if (!cloud.games.get("game-1")?.listed) throw new Error("Publishing didn't list the game");
-  if (cloud.games.get("game-1")?.description !== "Race the clock around one bend.") throw new Error("The description didn't go up");
-  for (const scheme of ["dark", "light"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    // Colours ease into the new scheme (ui/tokens.css): shoot after.
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `share-done-${scheme}.png`) });
-  }
-  // The page's name: checked as it is typed, then saved.
-  await page.click("button[aria-label='Change page name']");
-  await page.fill(".publication-link-field input", "admin");
-  await page.waitForSelector("text=This name is reserved.");
-  await page.fill(".publication-link-field input", "second-run");
-  await page.waitForSelector(".publication-copy-status:text-is('Available')");
-  await page.screenshot({ path: path.join(out, "share-name.png") });
-  await page.click("button[aria-label='Save name']");
-  await page.waitForFunction('document.querySelector(".publication-link-field input")?.value === "ohmygame.example/g/second-run"');
-  if (cloud.games.get("game-1")?.name !== "second-run") throw new Error("The page's name didn't change");
-  // Publish update goes back to the form, the details kept.
-  await page.click(".publication-secondary-actions button:has-text('Publish update')");
-  if ((await page.inputValue(".publish-dialog textarea")) !== "Race the clock around one bend.") throw new Error("The description wasn't kept");
-  await page.click(".publish-dialog .ui-dialog-footer button:has-text('Publish update')");
-  await page.waitForSelector("text=Published successfully");
-  const versions = cloud.games.get("game-1")?.deployments.length;
-  if (versions !== 2) throw new Error(`Sharing again made ${versions} versions, not 2`);
-  await page.keyboard.press("Escape");
-  await page.waitForSelector(".publish-dialog", { state: "detached" });
-  step("Publish signs in where it is, takes a description and a chosen cover, lists the game with a link, QR code and cover, renames its page and publishes an update (dark and light)");
-
-  // The media picker: the icon from another project (copied in), the canvas's From assets, and pictures for the chat.
-  mkdirSync(path.join(work, "first", "art"), { recursive: true });
-  await writePicture(path.join(work, "first", "art", "hero.png"), { width: 32, height: 32, data: new Uint8Array(32 * 32 * 4).map((_, index) => [79, 160, 120, 255][index % 4]!) });
-  await page.click(".project-title-name button.project-name");
-  await page.click("[role=menuitem]:has-text('Change icon')");
-  await page.getByRole("button", { name: "Choose a picture" }).click();
-  const picker = page.locator(".ui-dialog:has-text('Choose an icon')");
-  await picker.locator("button:has-text('title.png')").waitFor();
-  await picker.locator("[role=combobox][aria-label=Project]").click();
-  await page.getByRole("option", { name: "first", exact: true }).click();
-  await picker.locator("button:has-text('hero.png')").waitFor();
-  if (await picker.locator("button:has-text('title.png')").count()) throw new Error("Another project's picker still lists this one's pictures");
-  for (const scheme of ["dark", "light"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `media-picker-${scheme}.png`) });
-  }
-  await picker.locator("button:has-text('hero.png')").click();
-  await picker.waitFor({ state: "detached" });
-  const iconOf = () => (JSON.parse(omg(["project", "icon", "--json"], second)).result.data as { icon?: string }).icon;
-  for (let tries = 0; iconOf() !== ".ohmygame/media/imported/hero.png"; tries++) {
-    if (tries > 20) throw new Error(`The icon is ${iconOf()}, not the copied hero.png`);
-    await page.waitForTimeout(100);
-  }
-  if (!existsSync(path.join(work, "first", "art", "hero.png"))) throw new Error("Copying moved the other project's picture");
-  await page.keyboard.press("Escape");
-  await page.locator(".ui-dialog:has-text('Change icon')").waitFor({ state: "detached" });
-  // Canvas → + → From assets: several at once, this project's files placed where they are.
-  await page.click("[role=tab]:has-text('Canvas')");
-  const pickedBefore = boardOf().board?.nodes.length ?? 0;
-  await page.click(".canvas-toolbar button[aria-label=Add]");
-  await page.click("[role=menuitem]:has-text('From assets')");
-  const fromAssets = page.locator(".ui-dialog:has-text('From assets')");
-  await fromAssets.locator("button:has-text('title.png')").click();
-  await fromAssets.locator("button:has-text('hero.png')").click();
-  await fromAssets.locator(".media-picker-count:has-text('2 of 20 picked')").waitFor();
-  await page.screenshot({ path: path.join(out, "media-picker-multiple.png") });
-  await fromAssets.locator("button:has-text('Add 2')").click();
-  await fromAssets.waitFor({ state: "detached" });
-  for (let tries = 0; (boardOf().board?.nodes.length ?? 0) !== pickedBefore + 2; tries++) {
-    if (tries > 30) throw new Error("From assets didn't put two pictures on the canvas");
-    await page.waitForTimeout(100);
-  }
-  const placed = boardOf().board!.nodes.slice(-2).map((node) => node.title).sort();
-  if (placed.join() !== "hero,title") throw new Error(`From assets placed ${placed.join(", ")}`);
-  if (existsSync(path.join(second, ".ohmygame", "media", "imported", "title.png"))) throw new Error("A picture already in the project was copied");
-  // The chat's + → From assets: a project picture goes with the message as one from this computer would.
-  await page.click(".composer-attach-button");
-  await page.click("[role=menuitem]:has-text('From assets')");
-  const attach = page.locator(".ui-dialog:has-text('Add pictures')");
-  await attach.locator("button:has-text('title.png')").click();
-  await attach.locator("button:has-text('Add 1')").click();
-  await page.waitForSelector(".composer-image img");
-  await page.locator(".composer-image button").first().click();
-  await page.waitForSelector(".composer-image", { state: "detached" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.click(".dock-tab-button:has-text('Chat')");
-  await page.click(".composer-attach-button");
-  await page.click("[role=menuitem]:has-text('From assets')");
-  await page.locator(".ui-dialog:has-text('Add pictures') button:has-text('title.png')").waitFor();
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "media-picker-phone.png") });
-  await page.keyboard.press("Escape");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  step("Media picker: the icon from another project is copied in; the canvas's From assets places several; the chat attaches a project picture (dark, light, phone)");
 
   {
     // Change icon: one of the default icons on a background takes the picture's place, in the sidebar and on the card.
@@ -2396,42 +2472,44 @@ try {
   if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
   step("Settings: the account, its credits and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
 
-  // Token usage: a turn now, and an older chat's turns over the year, added up in the browser's time zone.
-  omg(["chat", "send", "count please"], path.join(work, "first"));
-  const usageChat = path.join(work, "lantern", ".ohmygame", "chats");
-  mkdirSync(usageChat, { recursive: true });
-  const daysAgo = (days: number, minutes = 0) => new Date(Date.now() - days * 86_400_000 + minutes * 60_000).toISOString();
-  const usageLines: unknown[] = [{ meta: { version: 1, id: "usagedemo", agent: "fake", title: "Earlier", createdAt: daysAgo(200), model: "fake-large" } }];
-  for (const [index, days] of [1, 2, 3, 12, 40, 41, 90, 200].entries()) {
-    usageLines.push({ item: { id: `u${index}`, at: daysAgo(days), kind: "user", text: "more" } });
-    usageLines.push({ item: { id: `t${index}`, at: daysAgo(days, 6), kind: "usage", usage: { input: 2000 * (index + 1), output: 900, cacheRead: 40_000, cacheWrite: 1000 } } });
-  }
-  writeFileSync(path.join(usageChat, "usagedemo.jsonl"), usageLines.map((line) => JSON.stringify(line)).join("\n") + "\n");
-  await page.reload();
-  const usage = page.locator("section[aria-label='Token usage']");
-  await usage.locator(".ui-stat:has-text('Total tokens'):has-text('5 turns')").waitFor();
-  if ((await usage.locator(".usage-heatmap .usage-heatmap-cell").count()) !== 53 * 7) throw new Error("The heatmap isn't a year of days");
-  if ((await usage.locator(".usage-heatmap .usage-heatmap-cell:not(.is-level-0)").count()) !== 9) throw new Error("The heatmap doesn't mark the nine days with usage");
-  await usage.locator("text=Current streak 4 days").waitFor();
-  await page.waitForSelector("section[aria-label='By model'] .usage-row:has-text('fake-large'):has-text('Fake agent')");
-  await page.waitForSelector("section[aria-label='By project'] .usage-row:has-text('lantern')");
-  await page.waitForSelector("section[aria-label='By project'] .usage-row:has-text('first')");
-  await usage.getByRole("radio", { name: "All time" }).click();
-  await usage.locator(".ui-stat:has-text('Total tokens'):has-text('9 turns')").waitFor();
-  await page.locator("section[aria-label='By project']").scrollIntoViewIfNeeded();
-  for (const scheme of ["dark", "light"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
+  {
+    // Token usage: a turn now, and an older chat's turns over the year, added up in the browser's time zone.
+    omg(["chat", "send", "count please"], path.join(work, "first"));
+    const usageChat = path.join(work, "lantern", ".ohmygame", "chats");
+    mkdirSync(usageChat, { recursive: true });
+    const daysAgo = (days: number, minutes = 0) => new Date(Date.now() - days * 86_400_000 + minutes * 60_000).toISOString();
+    const usageLines: unknown[] = [{ meta: { version: 1, id: "usagedemo", agent: "fake", title: "Earlier", createdAt: daysAgo(200), model: "fake-large" } }];
+    for (const [index, days] of [1, 2, 3, 12, 40, 41, 90, 200].entries()) {
+      usageLines.push({ item: { id: `u${index}`, at: daysAgo(days), kind: "user", text: "more" } });
+      usageLines.push({ item: { id: `t${index}`, at: daysAgo(days, 6), kind: "usage", usage: { input: 2000 * (index + 1), output: 900, cacheRead: 40_000, cacheWrite: 1000 } } });
+    }
+    writeFileSync(path.join(usageChat, "usagedemo.jsonl"), usageLines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+    await page.reload();
+    const usage = page.locator("section[aria-label='Token usage']");
+    await usage.locator(".ui-stat:has-text('Total tokens'):has-text('5 turns')").waitFor();
+    if ((await usage.locator(".usage-heatmap .usage-heatmap-cell").count()) !== 53 * 7) throw new Error("The heatmap isn't a year of days");
+    if ((await usage.locator(".usage-heatmap .usage-heatmap-cell:not(.is-level-0)").count()) !== 9) throw new Error("The heatmap doesn't mark the nine days with usage");
+    await usage.locator("text=Current streak 4 days").waitFor();
+    await page.waitForSelector("section[aria-label='By model'] .usage-row:has-text('fake-large'):has-text('Fake agent')");
+    await page.waitForSelector("section[aria-label='By project'] .usage-row:has-text('lantern')");
+    await page.waitForSelector("section[aria-label='By project'] .usage-row:has-text('first')");
+    await usage.getByRole("radio", { name: "All time" }).click();
+    await usage.locator(".ui-stat:has-text('Total tokens'):has-text('9 turns')").waitFor();
+    await page.locator("section[aria-label='By project']").scrollIntoViewIfNeeded();
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `settings-usage-${scheme}.png`) });
+    }
+    // On a phone the heatmap scrolls, starting at today; the rows keep the name and the figures.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("section[aria-label='By model']").scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `settings-usage-${scheme}.png`) });
+    if (!(await page.evaluate('(() => { const map = document.querySelector(".usage-heatmap"); return map.scrollWidth > map.clientWidth && map.scrollLeft + map.clientWidth >= map.scrollWidth - 1; })()'))) throw new Error("On a phone the heatmap doesn't start at today");
+    await page.screenshot({ path: path.join(out, "settings-usage-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    step("Settings → Account: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
   }
-  // On a phone the heatmap scrolls, starting at today; the rows keep the name and the figures.
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator("section[aria-label='By model']").scrollIntoViewIfNeeded();
-  await page.waitForTimeout(300);
-  if (!(await page.evaluate('(() => { const map = document.querySelector(".usage-heatmap"); return map.scrollWidth > map.clientWidth && map.scrollLeft + map.clientWidth >= map.scrollWidth - 1; })()'))) throw new Error("On a phone the heatmap doesn't start at today");
-  await page.screenshot({ path: path.join(out, "settings-usage-phone.png") });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  step("Settings → Account: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
   // Signed in, OhMyGame's models are there for Pi with no key: the relay's chat ones, through the engine's gateway.
   await page.click(".settings-nav-item:has-text('Providers')");
   await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('2 models, paid from your account · $4.50 left'):has-text('Connected')");
@@ -2443,83 +2521,87 @@ try {
   if (!omg(["providers"]).startsWith("OhMyGame's models from your account: gpt-5.1, claude-sonnet-4-5")) throw new Error(`omg providers: ${omg(["providers"]).split("\n")[0]}`);
   step("Settings → Providers: signed in, OhMyGame's models are connected with no key (dark, light)");
 
-  // Community: the listed games from the cloud, each opening its page in a new tab.
-  const coverOf = async (name: string, colour: number[]) => {
-    const file = path.join(work, `${name}.png`);
-    await writePicture(file, { width: 160, height: 90, data: new Uint8Array(160 * 90 * 4).map((_, index) => [...colour, 255][index % 4]!) });
-    return readFileSync(file);
-  };
-  cloud.others.push(
-    { id: "game-41", title: "Slime Hop", author: "Sam Rivera", views: 12_400, likes: 312, cover: await coverOf("slime", [96, 186, 120]) },
-    { id: "game-42", title: "Meteor Run", author: "Ada", views: 980, likes: 41, cover: await coverOf("meteor", [64, 72, 160]) },
-    { id: "game-43", title: "Tiny Dungeon", author: "Kim", views: 15, likes: 0 },
-  );
-  await page.click(".settings-nav-back");
-  await page.click(".sidebar a:has-text('Community')");
-  await page.waitForURL(/\/community$/);
-  const slimeCard = page.locator(".community-card:has-text('Slime Hop')");
-  await slimeCard.locator("text=12.4K").waitFor();
-  if ((await slimeCard.locator("a.community-card-open").getAttribute("href")) !== "https://ohmygame.example/g/game-41" || (await slimeCard.locator("a.community-card-open").getAttribute("target")) !== "_blank") throw new Error("A card doesn't open the game's page in a new tab");
-  await page.waitForFunction("[...document.querySelectorAll('.community-card img.community-card-cover')].filter((image) => image.complete && image.naturalWidth > 0).length === 2");
-  await page.locator(".community-card:has-text('Tiny Dungeon') .community-card-cover.is-empty").waitFor();
-  // OhMyGame's filters: a sort, the time, and a search over games and makers.
-  await page.click(".community-filters button:has-text('Most viewed')");
-  const titles = () => page.locator(".community-card-title").allTextContents();
-  if ((await titles()).slice(0, 3).join() !== "Slime Hop,Meteor Run,Tiny Dungeon") throw new Error(`Most viewed isn't by views: ${await titles()}`);
-  await page.fill(".community-filters input[type=search]", "kim");
-  await page.waitForFunction("document.querySelectorAll('.community-card').length === 1");
-  await page.fill(".community-filters input[type=search]", "nothing like it");
-  await page.click(".community-state button:has-text('Clear filters')");
-  await page.locator(".community-card:has-text('Slime Hop')").waitFor();
-  await page.click(".community-filters button:has-text('Latest listed')");
-  for (const scheme of ["dark", "light"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
+  {
+    // Community: the listed games from the cloud, each opening its page in a new tab.
+    const coverOf = async (name: string, colour: number[]) => {
+      const file = path.join(work, `${name}.png`);
+      await writePicture(file, { width: 160, height: 90, data: new Uint8Array(160 * 90 * 4).map((_, index) => [...colour, 255][index % 4]!) });
+      return readFileSync(file);
+    };
+    cloud.others.push(
+      { id: "game-41", title: "Slime Hop", author: "Sam Rivera", views: 12_400, likes: 312, cover: await coverOf("slime", [96, 186, 120]) },
+      { id: "game-42", title: "Meteor Run", author: "Ada", views: 980, likes: 41, cover: await coverOf("meteor", [64, 72, 160]) },
+      { id: "game-43", title: "Tiny Dungeon", author: "Kim", views: 15, likes: 0 },
+    );
+    await page.click(".settings-nav-back");
+    await page.click(".sidebar a:has-text('Community')");
+    await page.waitForURL(/\/community$/);
+    const slimeCard = page.locator(".community-card:has-text('Slime Hop')");
+    await slimeCard.locator("text=12.4K").waitFor();
+    if ((await slimeCard.locator("a.community-card-open").getAttribute("href")) !== "https://ohmygame.example/g/game-41" || (await slimeCard.locator("a.community-card-open").getAttribute("target")) !== "_blank") throw new Error("A card doesn't open the game's page in a new tab");
+    await page.waitForFunction("[...document.querySelectorAll('.community-card img.community-card-cover')].filter((image) => image.complete && image.naturalWidth > 0).length === 2");
+    await page.locator(".community-card:has-text('Tiny Dungeon') .community-card-cover.is-empty").waitFor();
+    // OhMyGame's filters: a sort, the time, and a search over games and makers.
+    await page.click(".community-filters button:has-text('Most viewed')");
+    const titles = () => page.locator(".community-card-title").allTextContents();
+    if ((await titles()).slice(0, 3).join() !== "Slime Hop,Meteor Run,Tiny Dungeon") throw new Error(`Most viewed isn't by views: ${await titles()}`);
+    await page.fill(".community-filters input[type=search]", "kim");
+    await page.waitForFunction("document.querySelectorAll('.community-card').length === 1");
+    await page.fill(".community-filters input[type=search]", "nothing like it");
+    await page.click(".community-state button:has-text('Clear filters')");
+    await page.locator(".community-card:has-text('Slime Hop')").waitFor();
+    await page.click(".community-filters button:has-text('Latest listed')");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `community-${scheme}.png`) });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `community-${scheme}.png`) });
+    await page.screenshot({ path: path.join(out, "community-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(new URL("/settings/agents", page.url()).href);
+    step("Community: the community's games with covers, makers, views and likes, sorted and searched as OhMyGame's; a card opens the game's page (dark, light, phone)");
   }
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "community-phone.png") });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(new URL("/settings/agents", page.url()).href);
-  step("Community: the community's games with covers, makers, views and likes, sorted and searched as OhMyGame's; a card opens the game's page (dark, light, phone)");
 
-  // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
-  const codexRow = page.locator(".settings-body .settings-row:has-text('Codex')");
-  await codexRow.locator("text=codex-cli 0.130.0").waitFor();
-  // With its subscription's windows, read from it (account/rateLimits/read).
-  await codexRow.locator(".agent-usage-inline small:has-text('31% used')").waitFor();
-  await page.screenshot({ path: path.join(out, "settings-agents-usage.png") });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "settings-agents-usage-dark.png") });
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "settings-agents-usage-phone.png") });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await codexRow.locator("button:has-text('Make default')").click();
-  await codexRow.locator("text=Default").waitFor();
-  if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
-  omg(["config", "unset", "chat.agent", "--yes"]);
-  // My instructions: saved as chat.instructions, which every agent gets.
-  const mine = page.locator(".settings-group[aria-label='My instructions']");
-  await mine.locator("textarea").fill("Reply in haiku.");
-  await mine.locator("text=15 / 4000 characters").waitFor();
-  await mine.locator("button:has-text('Save')").click();
-  await mine.locator("text=Saved").waitFor();
-  if (omg(["config", "get", "chat.instructions"]) !== "Reply in haiku.") throw new Error("My instructions weren't saved as chat.instructions");
-  await page.screenshot({ path: path.join(out, "settings-instructions.png") });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: path.join(out, "settings-instructions-dark.png") });
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(300);
-  await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  omg(["config", "unset", "chat.instructions", "--yes"]);
-  step("Settings: Agents shows each agent's version and its subscription's windows; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
+  {
+    // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
+    const codexRow = page.locator(".settings-body .settings-row:has-text('Codex')");
+    await codexRow.locator("text=codex-cli 0.130.0").waitFor();
+    // With its subscription's windows, read from it (account/rateLimits/read).
+    await codexRow.locator(".agent-usage-inline small:has-text('31% used')").waitFor();
+    await page.screenshot({ path: path.join(out, "settings-agents-usage.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "settings-agents-usage-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "settings-agents-usage-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await codexRow.locator("button:has-text('Make default')").click();
+    await codexRow.locator("text=Default").waitFor();
+    if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
+    omg(["config", "unset", "chat.agent", "--yes"]);
+    // My instructions: saved as chat.instructions, which every agent gets.
+    const mine = page.locator(".settings-group[aria-label='My instructions']");
+    await mine.locator("textarea").fill("Reply in haiku.");
+    await mine.locator("text=15 / 4000 characters").waitFor();
+    await mine.locator("button:has-text('Save')").click();
+    await mine.locator("text=Saved").waitFor();
+    if (omg(["config", "get", "chat.instructions"]) !== "Reply in haiku.") throw new Error("My instructions weren't saved as chat.instructions");
+    await page.screenshot({ path: path.join(out, "settings-instructions.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(out, "settings-instructions-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    omg(["config", "unset", "chat.instructions", "--yes"]);
+    step("Settings: Agents shows each agent's version and its subscription's windows; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
+  }
 
   if (flags.includes("--lan")) {
     // The phone signs in itself when the computer isn't.

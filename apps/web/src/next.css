@@ -1790,6 +1790,7 @@ a.project-row-open {
 @media (hover: none) {
   .conversation-row-actions {
     opacity: 1;
+    background: none;
   }
   .conversation-row .conversation-option-meta,
   .conversation-row .conversation-option-mark {
