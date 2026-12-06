@@ -38,7 +38,7 @@ try {
       for (const [name, route, text] of [
         ["home", "/", "first-game"],
         ["game", "/p/first-game", "first-game"],
-      ]) {
+      ] as const) {
         await page.goto(new URL(route, page.url()).href);
         await page.getByText(text).first().waitFor({ timeout: 30_000 });
         // The engine's event stream keeps the network busy; a moment for pictures and fonts.

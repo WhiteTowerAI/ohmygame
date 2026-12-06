@@ -4,6 +4,10 @@
 const PROVIDER = /^(ANTHROPIC|OPENAI|CODEX|GEMINI|GOOGLE|GROQ|MISTRAL|MOONSHOT|DEEPSEEK|XAI|OPENROUTER|MINIMAX|AZURE_OPENAI|AWS_BEARER_TOKEN)_|^(CLAUDECODE|CLAUDE_CODE_.+)$/;
 for (const name of Object.keys(process.env)) if (PROVIDER.test(name)) delete process.env[name];
 
+// The local game service prefers the app's port when it is free; engines of test files running at once would all find
+// it free and one would fail to take it.
+process.env.OMG_GAME_SERVICE_PORT = "0";
+
 // Windows may name the temp folder by its short 8.3 name (C:\Users\RUNNER~1\…), which programs then report by its
 // long one: the tests, and what they start, use the long name.
 if (process.platform === "win32") {
