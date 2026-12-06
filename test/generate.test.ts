@@ -23,7 +23,7 @@ export default [
     run: async (input, host) => {
       if (input.prompt.includes("slow")) await new Promise((resolve, reject) => host.signal.addEventListener("abort", () => reject(new Error("stopped"))));
       const file = await host.save("drawing.png", sprite);
-      return { text: "Drew " + file.split(/[\\/]/).pop(), data: { prompt: input.prompt, model: input.model, aspectRatio: input.aspectRatio ?? null } };
+      return { text: "Drew " + file.split(/[\\\\/]/).pop(), data: { prompt: input.prompt, model: input.model, aspectRatio: input.aspectRatio ?? null } };
     } },
   { name: "beep", summary: "Make a beep", risk: "paid", scope: "project", provides: "audio",
     input: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] },

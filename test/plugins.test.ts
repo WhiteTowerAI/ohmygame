@@ -1419,7 +1419,8 @@ describe("the Tiled plugin", () => {
   });
 });
 
-describe("the Blender plugin", () => {
+// The fake Blender is a .cmd, which Windows won't pass the plugin's multi-line scripts to; the real one is an .exe.
+describe.skipIf(process.platform === "win32")("the Blender plugin", () => {
   const PATH = process.env.PATH;
   let log: string;
   let bin: string;

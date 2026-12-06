@@ -65,7 +65,10 @@ try {
   Fetch "$name.tar.gz" $archive
   Fetch "$name.tar.gz.sha256" "$archive.sha256"
   $expected = ((Get-Content "$archive.sha256" -Raw) -split "\s+")[0]
-  if ((Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower() -ne $expected) { Fail "The download is damaged (its SHA-256 doesn't match). Nothing was changed." }
+  # .NET's own SHA-256: Get-FileHash's module may not load (Windows PowerShell started from PowerShell 7).
+  $stream = [IO.File]::OpenRead($archive)
+  try { $actual = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) } finally { $stream.Dispose() }
+  if ($actual -ne $expected) { Fail "The download is damaged (its SHA-256 doesn't match). Nothing was changed." }
   & (Join-Path $env:SystemRoot "System32\tar.exe") -xzf $archive -C $work
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work "$name\bin\omg.exe"))) { Fail "The download has no bin\omg.exe. Nothing was changed." }
 

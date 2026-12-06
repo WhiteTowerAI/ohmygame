@@ -181,7 +181,8 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     say(threadId, turnId, `Answers: ${JSON.stringify(answer.answers)}`);
     return done();
   }
-  if (text.includes("run")) {
+  // The word, not a path's (C:\Users\runneradmin\… on CI).
+  if (/\brun\b/.test(text)) {
     const item = { type: "commandExecution", id: `exec_${++items}`, command: "/bin/zsh -lc 'rm -rf build'", cwd, commandActions: [] };
     notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress" } });
     const answer = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId: item.id, reason: "Remove the build folder", command: item.command, cwd, availableDecisions: ["accept", "acceptForSession", "decline", "cancel"] });

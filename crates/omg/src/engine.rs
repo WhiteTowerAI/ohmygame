@@ -84,6 +84,17 @@ pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     Ok(real)
 }
 
+/// The program file `path` names: itself, or on Windows also `path` with .exe, .cmd, .bat or .com (as PATHEXT finds it).
+pub fn program_file(path: &Path) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path.to_path_buf());
+    }
+    if !cfg!(windows) || path.extension().is_some() {
+        return None;
+    }
+    ["exe", "cmd", "bat", "com"].iter().map(|extension| path.with_extension(extension)).find(|file| file.is_file())
+}
+
 /// A file of the installed package (`bin/omg` and `lib/omg/...`), found from this binary's real location (`bin/omg` may be a symlink).
 fn installed(relative: &str) -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;

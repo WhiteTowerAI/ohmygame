@@ -90,8 +90,13 @@ const EDITORS = [
 ] as const;
 type Way = "default" | "reveal" | "text" | (typeof EDITORS)[number]["id"];
 
-function onPath(command: string): boolean {
-  return (process.env.PATH ?? "").split(path.delimiter).some((folder) => folder && programIn(folder, command));
+/** Where `command` is on the PATH, if it is. */
+function onPath(command: string): string | undefined {
+  for (const folder of (process.env.PATH ?? "").split(path.delimiter)) {
+    const found = folder ? programIn(folder, command) : undefined;
+    if (found) return found;
+  }
+  return undefined;
 }
 
 /** The editors on this computer: macOS asks Launch Services, elsewhere their commands on the PATH. */
@@ -116,7 +121,8 @@ function opener(way: Way, file: string, folder: boolean): string[] {
 
 function launch([command, ...args]: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawnProgram(command!, args, { stdio: "ignore", detached: true });
+    // The PATH's own on Windows too, where a program in Windows' folder (explorer, notepad) would come first.
+    const child = spawnProgram(onPath(command!) ?? command!, args, { stdio: "ignore", detached: true });
     child.once("error", () => reject(new EngineError("unavailable", `${command} couldn't be started.`)));
     child.once("spawn", () => {
       child.unref();

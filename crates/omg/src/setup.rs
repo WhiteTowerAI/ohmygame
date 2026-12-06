@@ -66,7 +66,7 @@ pub fn run(out: &Output, args: &[String]) -> Result<Exit, CliError> {
 fn agent_installed(agent: &str, home: &Path) -> bool {
     let name = if agent == "claude" { "claude" } else { "codex" };
     if let Some(chosen) = std::env::var_os(if agent == "claude" { "OMG_CLAUDE" } else { "OMG_CODEX" }) {
-        return Path::new(&chosen).is_file();
+        return crate::engine::program_file(Path::new(&chosen)).is_some();
     }
     let mut folders: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
     folders.push(home.join(".local/bin"));

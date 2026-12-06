@@ -553,7 +553,7 @@ describe("with the engine", () => {
     expect(inGame("project", "rename", "taken")).toMatchObject({ code: 1, stderr: expect.stringContaining("taken is already there") });
     expect(inGame("project", "rename", "a/b")).toMatchObject({ code: 2, stderr: expect.stringContaining("without slashes") });
     const renamed = inGame("project", "rename", "second-name", "--json");
-    expect(renamed.code).toBe(0);
+    expect(renamed).toMatchObject({ code: 0, stderr: "" });
     const after = path.join(home, "second-name");
     expect(JSON.parse(renamed.stdout).result.data).toEqual({ root: after, from: before });
     expect(JSON.parse(renamed.stdout).result.text).toContain(`This shell is still in the old folder: cd "${after}"`);
@@ -1480,25 +1480,31 @@ describe("installed as `bun run package` lays it out", () => {
     cpSync(path.join(root, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });
     mkdirSync(path.join(engine, "templates/phaser/vendor"), { recursive: true });
     copyFileSync(path.join(root, "packages/engine/node_modules/phaser/dist/phaser.esm.min.js"), path.join(engine, "templates/phaser/vendor/phaser.js"));
-    copyFileSync(binary, path.join(installed, "bin/omg"));
-    symlinkSync(process.execPath, path.join(installed, "lib/omg/node"));
-    symlinkSync(path.join(installed, "bin/omg"), path.join(home, "link/omg"));
+    // As install.sh lays it out, bin/omg linked from elsewhere; install.ps1 puts bin itself on the PATH.
+    const windows = process.platform === "win32";
+    const exe = windows ? ".exe" : "";
+    copyFileSync(binary, path.join(installed, `bin/omg${exe}`));
+    if (windows) copyFileSync(process.execPath, path.join(installed, "lib/omg/node.exe"));
+    else symlinkSync(process.execPath, path.join(installed, "lib/omg/node"));
+    const omgFile = windows ? path.join(installed, "bin/omg.exe") : path.join(home, "link/omg");
+    if (!windows) symlinkSync(path.join(installed, "bin/omg"), omgFile);
     writeFileSync(path.join(installed, "lib/omg/VERSION"), "0.1.0\n");
     // Where `omg update` looks: a folder here, with a newer version than the installed one.
     const release = path.join(home, "release");
     mkdirSync(release);
     writeFileSync(path.join(release, `omg-${process.platform}-${process.arch}.version`), "9.9.9\n");
 
-    const own = { home: path.join(home, "package-home"), env: { OMG_NODE: "", OMG_ENGINE: "", OMG_CLOUD_URL: "", OMG_DOWNLOAD_URL: release, PATH: "/usr/bin:/bin" } };
+    const own = { home: path.join(home, "package-home"), env: { OMG_NODE: "", OMG_ENGINE: "", OMG_CLOUD_URL: "", OMG_DOWNLOAD_URL: release, PATH: windows ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32") : "/usr/bin:/bin" } };
     const omgThere = (...args: string[]) => {
-      const result = spawnSync(path.join(home, "link/omg"), args, { cwd: home, encoding: "utf8", env: { ...process.env, OMG_HOME: own.home, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...own.env }, timeout: 30_000 });
+      const result = spawnSync(omgFile, args, { cwd: home, encoding: "utf8", env: { ...process.env, OMG_HOME: own.home, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...own.env }, timeout: 30_000 });
       return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
     };
     try {
       const status = omgThere("status", "--json");
       expect(status).toMatchObject({ code: 0 });
       const pid = JSON.parse(status.stdout).result.data.pid;
-      expect(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })).toMatch(new RegExp(`^${path.join(installed, "lib/omg/node")} --disable-warning=ExperimentalWarning ${path.join(engine, "main.mjs")} serve`));
+      if (windows) expect(execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).Path`], { encoding: "utf8" }).trim().toLowerCase()).toBe(path.join(installed, "lib/omg/node.exe").toLowerCase());
+      else expect(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })).toMatch(new RegExp(`^${path.join(installed, "lib/omg/node")} --disable-warning=ExperimentalWarning ${path.join(engine, "main.mjs")} serve`));
       expect(omgThere("config", "list").stdout).toContain("cloud.url = https://cloud.example.test  (default)\nauth.url = (unset)");
       expect(omgThere("config", "list").stdout).toContain("projects.folder = (unset)");
       expect(omgThere("config", "set", "cloud.url", "https://mine.example.test").stdout).toBe("cloud.url = https://mine.example.test");
@@ -1543,7 +1549,7 @@ describe("generating", () => {
     const models = withCodex("models", "image");
     expect(models.stdout).toMatch(/^  codex\/codex-image  Codex Image  \(default\)$/m);
     expect(models.stdout).not.toContain("codex-cli/");
-    expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image").stdout).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png: 1 × 1 PNG, transparent background\.$/);
+    expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image")).toMatchObject({ stderr: "", stdout: expect.stringMatching(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png: 1 × 1 PNG, transparent background\.$/) });
 
     // The canvas: Next writes it and runs its nodes.
     const edits = [
