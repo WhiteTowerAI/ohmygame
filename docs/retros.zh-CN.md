@@ -2,6 +2,22 @@
 
 每个里程碑做完时按 [evolution](evolution.zh-CN.md) 第 2 节回顾一次，最新的在上面。
 
+## M38（2026-12-06）
+
+- **做成的**：插件清单能声明 Agent，一个通用 ACP 驱动（`chat/acp.ts`）接上 Gemini CLI、OpenCode、agy，三个插件随包；Claude Code、Codex、Pi 照旧原生。对话里能换 Agent：每个 Agent 留着自己的会话，第一次去带整段对话，换回来接原会话、只补离开后说的和改过的文件，时间线记一条「换成 …」。`/` 菜单加了 Claude Code 在 `-p` 里能用的内置命令（`/init`、`/code-review`、`/simplify`、`/verify`、`/goal`）和 Codex 的 `/review`、`/compact`、`/init`（走 App Server）。设置 › Agent 分本机和更多 Agent，给装法和安装命令。网页流程 99 步。
+- **自己的失误**：
+  - 本机真装着 Gemini、OpenCode、agy，CLI 测试和网页流程把它们当成随包 Agent 列出来，结果因机器而异，列模型时还会在真 CLI 的历史里开会话。加了 `OMG_<ID>` 指程序和测试里的 `NO_PLUGIN_AGENTS`；以后接本机程序的功能，测试先把本机的那份挡掉。
+  - 假 Agent 在整条消息里找关键词，交接文字里的词（「run」「edit」）让它走错分支，测出的不是要测的。假 Agent 改成只看第一行；替身按「用户的话」做判断，不看客户端加的东西。
+  - 交接里的说话人一开始标错：标名字时「换成 …」那条还没写进去。改成按换之前的 Agent 标（`speakers(items, from)`）。
+  - 试 Claude Code 的 `/insights` 时它读了所有项目的会话并在真家目录写了 `~/.claude/usage-data`，花了约 6.5 分钟的 API；已删。试别人的命令前先看它读写哪里，会碰真家目录的只在临时 `CLAUDE_CONFIG_DIR` 里试或不试。
+- **好的发现**：
+  - 官方的 Claude Code、Codex ACP 转接程序底下就是我们已经在用的接口，多一层进程，少了额度、按轮分叉、每轮费用，原生的决定没变（[调研](research/agents.zh-CN.md)）。
+  - ACP 的回答里有本轮 token，`usage_update` 只有累计费用，每轮费用要自己做差。
+  - Codex 的 `thread/compact/start` 只回 `{}`，压缩那一轮的 id 从 `turn/started` 来；`review/start` 不是 Git 项目时要给自定义说明。
+- **没验证的**：真 Claude Code → Codex → Claude Code 来回换（要维护者的登录，会进他们的会话历史）；真 Codex 的三个命令（在真 CLI 上跑被权限拦下）；Gemini、agy 登录后的一轮。都交给维护者。
+- **决定**：已记进 [decisions](decisions.md)（主流原生、长尾 ACP；换 Agent 每个留一个会话）。
+- **下一步**：不另排里程碑。维护者做上面三项真机验收、照旧自用；有记录时插队，M36 照旧暂缓。
+
 ## M37（2026-12-06）
 
 - **做成的**：维护者装上桌面版用出来的 13 条，加上和旧版截图对比的补充，都照旧版做了：桌面壳的跳转、选字、滚动条、打包默认值；左栏拖宽、新建弹窗、模型选择；「发布」菜单和导出网页包；画布双击新建和连接点；设置的 Agents 和服务商；字号、空白和对话里的 token；应用菜单（⌘R、开发者工具、缩放）；改动的增删行数。游戏在桌面版里卡，查到是 WebKit：没交互过的跨源 iframe 压到 30 帧，iframe 和页面共用主线程，按键藏指针；游戏改成壳放在面板上的独立 WebView，量到界面忙时游戏仍 60 帧。和 Electron 对比（[实验](../experiments/webview-vs-chromium/RESULT.md)）后和维护者定了先留在 WebKit。
