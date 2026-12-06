@@ -260,6 +260,11 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     }
     // `--wait 0` asks to start the work and go on: a job still running is what was asked for.
     let exit = answer(out, reply, &entry.risk)?;
+    // `omg stop` returns once the engine is gone, so what comes next (deleting its home, replacing the install) finds
+    // nothing of it still open.
+    if entry.name == "engine_stop" && exit == Exit::Ok {
+        engine::wait_stopped(home);
+    }
     Ok(if exit == Exit::Running && globals.wait.is_zero() { Exit::Ok } else { exit })
 }
 

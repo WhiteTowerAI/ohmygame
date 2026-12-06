@@ -6,6 +6,8 @@ use serde_json::{Map, Value};
 
 pub const PROTOCOL_VERSION: u64 = 1;
 pub const ENDPOINT_FILE: &str = "run/endpoint.json";
+/// Held by the running engine; it goes last, once the engine has let go of everything else.
+pub const LOCK_FILE: &str = "run/engine.lock";
 pub const CATALOG_FILE: &str = "catalog.json";
 pub const CWD_HEADER: &str = "x-omg-cwd";
 /// Names the engine chat an agent runs in (from `OMG_CHAT`): its paid and public calls wait for the person there.

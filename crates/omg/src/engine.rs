@@ -1,7 +1,7 @@
 //! Finding the engine, and starting it when it is not running.
 
 use crate::output::{CliError, Exit};
-use crate::protocol::{Endpoint, PROTOCOL_VERSION, ENDPOINT_FILE};
+use crate::protocol::{Endpoint, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -10,6 +10,14 @@ use std::{env, fs};
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// An engine the CLI started stops itself after this many idle minutes.
 const AUTOSTART_IDLE_MINUTES: &str = "30";
+
+/// Waits (a while at most) for the engine that was asked to stop to let go of its lock, its last step.
+pub fn wait_stopped(home: &Path) {
+    let deadline = Instant::now() + START_TIMEOUT;
+    while home.join(LOCK_FILE).exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
 
 /// `OMG_HOME`, or `~/.ohmygame-next`.
 pub fn home() -> PathBuf {
@@ -123,6 +131,14 @@ fn spawn(home: &Path) -> Result<(), CliError> {
         // Its own process group, so Ctrl-C in this terminal leaves the engine running.
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        // No console and its own process group, so closing this terminal or Ctrl-C leaves the engine running.
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
     command.spawn().map_err(|cause| {
         CliError::new(Exit::Unavailable, format!("Could not start the engine with {}: {cause}", node())).next("Install Node.js 22 or later, or set OMG_NODE")
