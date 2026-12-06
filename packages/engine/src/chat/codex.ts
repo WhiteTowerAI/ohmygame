@@ -3,9 +3,10 @@
 // command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
+import { spawnProgram } from "../process.ts";
 import type { McpForAgent } from "../mcp-servers.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -128,7 +129,7 @@ const short = (text: unknown) => {
 
 /** Runs `ask` against a short-lived app-server, which only answers requests: no model request is made. */
 async function asking<T>(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, what: string, ask: (request: (method: string, params: Message) => Promise<Message>) => Promise<T>): Promise<T> {
-  const child = spawn(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawnProgram(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
   const failed = new Promise<never>((_resolve, reject) => {
     child.once("error", (cause) => reject(new Error(couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"))));
     child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its ${what}.`)));
@@ -244,7 +245,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [codexPath()];
       const gateway = gatewaySettings(start);
       const mcp = codexMcp(start.mcp ?? []);
-      const child = spawn(program!, [...first, "app-server", ...mcpSettings(start), ...mcp.args, ...gateway.args], { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program!, [...first, "app-server", ...mcpSettings(start), ...mcp.args, ...gateway.args], { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env }, stdio: ["pipe", "pipe", "pipe"] });
       return new CodexSession(child, program!, start, sink);
     },
   };

@@ -1,0 +1,86 @@
+# Installs OhMyGame Next's `omg` for you alone, no admin rights, on Windows (10 1803 or later, for its tar):
+#
+#   irm <where this file is>/install.ps1 | iex
+#   & ([scriptblock]::Create((irm <where this file is>/install.ps1))) -Uninstall
+#
+# As install.sh does on macOS and Linux: the package (from `bun run package`) goes to %LOCALAPPDATA%\omg, and its
+# bin folder, with `omg` and `ohmygame`, onto your PATH. Uninstalling removes those and leaves your games and
+# ~\.ohmygame-next alone.
+#
+# OMG_DOWNLOAD_URL  where omg-win32-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer
+# OMG_INSTALL_DIR   instead of %LOCALAPPDATA%\omg
+param([switch]$Uninstall)
+$ErrorActionPreference = "Stop"
+
+$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } else { "https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download" }
+$Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
+$Bin = Join-Path $Data "bin"
+
+function Fail($message) {
+  Write-Error "omg install: $message" -ErrorAction Continue
+  exit 1
+}
+
+function Fetch($name, $target) {
+  if ($Download -match "^https?://") {
+    try { Invoke-WebRequest -UseBasicParsing -Uri "$Download/$name" -OutFile $target } catch { Fail "Could not download $Download/$name." }
+  } elseif (Test-Path (Join-Path $Download $name)) {
+    Copy-Item (Join-Path $Download $name) $target
+  } else {
+    Fail "No $name in $Download."
+  }
+}
+
+# An engine started from the copy being replaced or removed keeps its files open.
+function Stop-Engine {
+  $omg = Join-Path $Bin "omg.exe"
+  if (Test-Path $omg) { & $omg stop --no-start *> $null }
+}
+
+# The user's own PATH (not the machine's), as stored, without expanding what it holds.
+function Get-UserPath { [Environment]::GetEnvironmentVariable("Path", "User") }
+function Set-UserPath($value) { [Environment]::SetEnvironmentVariable("Path", $value, "User") }
+function Test-OnPath($path) { (Get-UserPath) -split ";" -contains $path }
+
+if ($Uninstall) {
+  if (-not (Test-Path $Data)) { Write-Output "omg is not installed in $Data."; exit 0 }
+  Stop-Engine
+  if (Test-OnPath $Bin) { Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_ -ne $Bin }) -join ";") }
+  Remove-Item -Recurse -Force $Data
+  Write-Output "Removed omg. Your games, and its settings and sign-in in ~\.ohmygame-next, are still there."
+  exit 0
+}
+
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+$name = "omg-win32-$arch"
+$work = Join-Path ([IO.Path]::GetTempPath()) ("omg-install." + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory $work | Out-Null
+try {
+  Write-Output "Downloading $name..."
+  $archive = Join-Path $work "$name.tar.gz"
+  Fetch "$name.tar.gz" $archive
+  Fetch "$name.tar.gz.sha256" "$archive.sha256"
+  $expected = ((Get-Content "$archive.sha256" -Raw) -split "\s+")[0]
+  if ((Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower() -ne $expected) { Fail "The download is damaged (its SHA-256 doesn't match). Nothing was changed." }
+  & (Join-Path $env:SystemRoot "System32\tar.exe") -xzf $archive -C $work
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work "$name\bin\omg.exe"))) { Fail "The download has no bin\omg.exe. Nothing was changed." }
+
+  Stop-Engine
+  New-Item -ItemType Directory -Force (Split-Path $Data) | Out-Null
+  if (Test-Path "$Data.old") { Remove-Item -Recurse -Force "$Data.old" }
+  if (Test-Path $Data) { Rename-Item $Data "$Data.old" }
+  Move-Item (Join-Path $work $name) $Data
+  if (Test-Path "$Data.old") { Remove-Item -Recurse -Force "$Data.old" -ErrorAction SilentlyContinue }
+  # `ohmygame` is `omg` by its other name.
+  Set-Content -Encoding ascii (Join-Path $Bin "ohmygame.cmd") "@`"%~dp0omg.exe`" %*"
+
+  if (-not (Test-OnPath $Bin)) {
+    $current = Get-UserPath
+    Set-UserPath ((@($current -split ";" | Where-Object { $_ }) + $Bin) -join ";")
+    Write-Output "Added $Bin to your PATH; open a new terminal to use it."
+  }
+  Write-Output "Installed $(& (Join-Path $Bin 'omg.exe') --version) in $Data."
+  Write-Output "Next: omg open"
+} finally {
+  Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+}

@@ -9,6 +9,8 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine, type AccountAccess, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeAuth, type FakeAuth } from "./fakes.ts";
 
+const windows = process.platform === "win32";
+
 const KEY = "sb_publishable_fake";
 let home: string;
 let engine: RunningEngine;
@@ -72,7 +74,7 @@ describe("account", () => {
     expect(signedIn.data).toEqual({ signedIn: true, user: { id: "user-1", email: "pat@example.com", name: "Pat Example" } });
 
     const file = path.join(home, "account.json");
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ accessToken: "access-1", refreshToken: "refresh-1" });
     const shown = await everythingShown();
     expect(shown).toContain("Pat Example");
@@ -189,7 +191,8 @@ describe("account", () => {
     }
   });
 
-  test("with no keychain that works, the session falls back to the private file", async () => {
+  // Windows keeps the session in the file for now (M40 task 3), and its files have no Unix modes.
+  test.skipIf(windows)("with no keychain that works, the session falls back to the private file", async () => {
     process.env.OMG_KEYCHAIN = process.platform === "darwin" ? path.join(home, "missing", "none.keychain-db") : "secret-tool";
     // A secret-tool that can't reach a keyring, as without a desktop session.
     const bin = path.join(home, "bin");
@@ -201,12 +204,12 @@ describe("account", () => {
     engine = await start();
     await client().run("account_login", { with: "pat@example.com", code: "123456" });
     expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, keptIn: "a file only you can read" });
-    expect(statSync(path.join(home, "account.json")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(path.join(home, "account.json")).mode & 0o777).toBe(0o600);
     // `security` sent to a missing keychain used to write to the login keychain instead.
     if (process.platform === "darwin") expect(spawnSync("security", ["find-generic-password", "-s", "OhMyGame Next", "-a", home]).status).toBe(44);
   });
 
-  test("on Linux the session goes to the Secret Service through secret-tool, by stdin", async () => {
+  test.skipIf(windows)("on Linux the session goes to the Secret Service through secret-tool, by stdin", async () => {
     // A stand-in secret-tool that keeps one value in a file and writes down its arguments.
     const bin = path.join(home, "bin");
     mkdirSync(bin);

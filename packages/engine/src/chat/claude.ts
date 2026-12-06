@@ -3,9 +3,10 @@
 // chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
+import { spawnProgram } from "../process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -213,7 +214,7 @@ async function listCommands(program: string, first: string[], start: Omit<StartO
  */
 function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, usage = false): Promise<Message> {
   return new Promise((resolve, reject) => {
-    const child = spawn(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     const finish = (error?: Error, answer?: Message) => {
       clearTimeout(timer);
@@ -337,7 +338,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         ...skillsPlugin(start),
         ...mcpConfig(mcp.servers),
       ];
-      const child = spawn(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env, ...mcp.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env, ...mcp.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new ClaudeSession(child, program!, start, sink);
     },
   };

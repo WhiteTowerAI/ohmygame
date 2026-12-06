@@ -57,7 +57,8 @@ beforeEach(() => {
 
 afterEach(() => rmSync(temp, { recursive: true, force: true }));
 
-describe.each(shells)("install.sh in %s", (which) => {
+// Windows has install.ps1.
+describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (which) => {
   beforeEach(() => {
     shell = which;
   });
@@ -140,16 +141,16 @@ describe.each(shells)("install.sh in %s", (which) => {
   });
 });
 
-describe("scripts/release.ts collect, what the Release workflow puts on a Release", () => {
+describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what the Release workflow puts on a Release", () => {
   const release = (...args: string[]) => spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../scripts/release.ts"), "collect", downloads, ...args], { encoding: "utf8" });
   const tag = `v${ENGINE_VERSION}`;
   const platform = name.replace(/^omg-/, "");
 
-  test("checks each package, adds install.sh and SHA256SUMS, and install.sh installs from the result", () => {
+  test("checks each package, adds the install scripts and SHA256SUMS, and install.sh installs from the result", () => {
     makePackage(ENGINE_VERSION);
-    expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 0, stdout: `${downloads}: 1 package of ${ENGINE_VERSION}, install.sh and SHA256SUMS\n` });
+    expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 0, stdout: `${downloads}: 1 package of ${ENGINE_VERSION}, install.sh, install.ps1 and SHA256SUMS\n` });
     const sums = readFileSync(path.join(downloads, "SHA256SUMS"), "utf8").trim().split("\n");
-    expect(sums.map((line) => line.split("  ")[1])).toEqual([`${name}.tar.gz`, "install.sh"]);
+    expect(sums.map((line) => line.split("  ")[1])).toEqual([`${name}.tar.gz`, "install.sh", "install.ps1"]);
     expect(sums[0]).toBe(readFileSync(path.join(downloads, `${name}.tar.gz.sha256`), "utf8").trim());
     shell = "sh";
     expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed omg ${ENGINE_VERSION} (protocol 1)`) });

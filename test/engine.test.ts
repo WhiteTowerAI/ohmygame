@@ -43,7 +43,7 @@ describe("endpoint and catalog files", () => {
   test("announces the endpoint and catalog, readable only by the user", () => {
     const endpoint = JSON.parse(readFileSync(path.join(home, "run/endpoint.json"), "utf8")) as Endpoint;
     expect(endpoint).toMatchObject({ protocolVersion: 1, url: engine.url, token: engine.token, pid: process.pid });
-    expect(statSync(path.join(home, "run/endpoint.json")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(path.join(home, "run/endpoint.json")).mode & 0o777).toBe(0o600);
     const catalog = JSON.parse(readFileSync(path.join(home, "catalog.json"), "utf8")) as Catalog;
     expect(catalog.entries.map((entry) => entry.name)).toContain("status");
   });

@@ -1,7 +1,7 @@
 // `omg update`: comparing versions, checking and swapping in a downloaded package, and the entry on an installed engine.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -9,17 +9,19 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
-import { applyUpdate, newer, packageName } from "../packages/engine/src/update.ts";
+import { applyUpdate, newer, packageName, TAR } from "../packages/engine/src/update.ts";
 
 let temp: string;
 let root: string;
 let release: string;
 
-/** A package folder as `bun run package` lays it out, with a bin/omg that says which it is. */
+const omg = `omg${process.platform === "win32" ? ".exe" : ""}`;
+
+/** A package folder as `bun run package` lays it out, with a bin/omg that says which it is (on Windows, holds it). */
 function layout(folder: string, version: string) {
   mkdirSync(path.join(folder, "bin"), { recursive: true });
   mkdirSync(path.join(folder, "lib", "omg"), { recursive: true });
-  writeFileSync(path.join(folder, "bin", "omg"), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  writeFileSync(path.join(folder, "bin", omg), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
   writeFileSync(path.join(folder, "lib", "omg", "VERSION"), `${version}\n`);
 }
 
@@ -29,7 +31,7 @@ function publish(version: string, damage = false) {
   rmSync(staging, { recursive: true, force: true });
   layout(path.join(staging, packageName()), version);
   const archive = path.join(release, `${packageName()}.tar.gz`);
-  execFileSync("tar", ["-czf", archive, "-C", staging, packageName()], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  execFileSync(TAR, ["-czf", archive, "-C", staging, packageName()], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
   const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
   writeFileSync(`${archive}.sha256`, `${damage ? "0".repeat(64) : sha}  ${packageName()}.tar.gz\n`);
   writeFileSync(path.join(release, `${packageName()}.version`), `${version}\n`);
@@ -59,7 +61,29 @@ describe("applying an update", () => {
     publish("0.2.0");
     expect(await applyUpdate(root, release)).toBe("0.2.0");
     expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
-    expect(execFileSync(path.join(root, "bin", "omg"), { encoding: "utf8" })).toBe("0.2.0\n");
+    if (process.platform === "win32") expect(readFileSync(path.join(root, "bin", omg), "utf8")).toContain("0.2.0");
+    else expect(execFileSync(path.join(root, "bin", omg), { encoding: "utf8" })).toBe("0.2.0\n");
+    expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
+  });
+
+  test("a program running from the install doesn't stop it, and what it kept goes with the next update", async () => {
+    // The engine's own Node, running from the install as it does (Windows won't rename its folder meanwhile).
+    const node = path.join(root, "lib", "omg", path.basename(process.execPath));
+    copyFileSync(process.execPath, node);
+    const running = spawn(node, ["-e", "setInterval(() => {}, 1000)"], { cwd: temp, stdio: "ignore" });
+    await new Promise((resolve) => running.once("spawn", resolve));
+    const exited = new Promise((resolve) => running.once("exit", resolve));
+    try {
+      publish("0.2.0");
+      expect(await applyUpdate(root, release)).toBe("0.2.0");
+      expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
+      expect(existsSync(node)).toBe(false);
+    } finally {
+      running.kill();
+      await exited;
+    }
+    publish("0.3.0");
+    expect(await applyUpdate(root, release)).toBe("0.3.0");
     expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
   });
 

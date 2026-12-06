@@ -4,8 +4,9 @@
 // It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call by itself:
 // OhMyGame's extension (`confirmExtension`) asks for the calls Codex would ask about, and they become questions in
 // the chat.
+import { spawnProgram } from "../process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -275,7 +276,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const resume = from ? sessionFile(sessions, from, start.cwd) : undefined;
       const mcp = piMcp(env.PI_CODING_AGENT_DIR!, start.mcp ?? []);
       const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start.instructions)];
-      const child = spawn(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
     },
   };
@@ -303,7 +304,7 @@ export function piMcp(folder: string, servers: McpForAgent[]): Record<string, st
 /** Runs `ask` against a short-lived Pi that keeps no session: no model request is made. */
 async function asking<T>([program, ...first]: string[], start: Omit<StartOptions, "resume" | "model">, ask: (request: (command: Message) => Promise<Message>) => Promise<T>): Promise<T> {
   // Only listing: the person's MCP servers aren't started for it.
-  const child = spawn(program!, [...first, "--mode", "rpc", "--no-session", "--no-mcp", ...skillArgs(start)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawnProgram(program!, [...first, "--mode", "rpc", "--no-session", "--no-mcp", ...skillArgs(start)], { cwd: start.cwd, env: { ...process.env, ...piEnv(start.env) }, stdio: ["pipe", "pipe", "pipe"] });
   const session = new PiSession(child, program!, start, QUIET);
   try {
     return await ask((record) => session.request(record));

@@ -3,7 +3,8 @@
 // server's tools may hold state, and starting one can take seconds), and stops it when idle, when the plugin goes
 // and when the engine stops. Only tools are passed through: `tools/list` and `tools/call`. What the server prints
 // on stderr never leaves the engine: servers print tokens there.
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawnProgram } from "../process.ts";
+import type { ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { EngineError } from "../errors.ts";
@@ -43,7 +44,7 @@ class McpConnection {
 
   constructor(name: string, executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
     this.#root = cwd;
-    this.#child = spawn(executable, args, { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
+    this.#child = spawnProgram(executable, args, { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
     this.#child.once("error", (cause) => this.#end(new EngineError("failed", `${name}'s MCP server didn't start: ${cause.message}`)));
     this.#child.once("exit", () => this.#end(new EngineError("failed", `${name}'s MCP server stopped.`)));
     this.#child.stdin!.on("error", () => {});

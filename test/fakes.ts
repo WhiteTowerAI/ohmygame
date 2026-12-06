@@ -10,6 +10,29 @@ import { writeZip } from "../packages/engine/src/share/pack.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
+/** Waits `ms` milliseconds, blocking (for the tests that poll synchronously). */
+export const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * A program at `file`, as a person's installed one would be found, that runs `script` with Node, `args` and the
+ * program's arguments: a fixture (its absolute path) or Node code (kept beside it). On Windows it is `file.cmd`, which PATHEXT
+ * finds by `file`'s name. Returns the file written.
+ */
+export function writeProgram(file: string, script: string, args: string[] = []): string {
+  mkdirSync(path.dirname(file), { recursive: true });
+  let target = script;
+  if (!(path.isAbsolute(script) && /\.m?[jt]s$/.test(script))) {
+    target = path.join(path.dirname(file), `.${path.basename(file)}.mjs`);
+    writeFileSync(target, script);
+  }
+  if (process.platform === "win32") {
+    writeFileSync(`${file}.cmd`, `@"${process.execPath}" "${target}" ${args.map((arg) => `"${arg}" `).join("")}%*\r\n`);
+    return `${file}.cmd`;
+  }
+  writeFileSync(file, `#!/bin/sh\nexec ${[process.execPath, target, ...args].map((word) => JSON.stringify(word)).join(" ")} "$@"\n`, { mode: 0o755 });
+  return file;
+}
+
 const listen = (server: Server) =>
   new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
 const closing = (server: Server) => () => new Promise<void>((resolve) => server.close(() => resolve()));

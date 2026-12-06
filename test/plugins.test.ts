@@ -1,7 +1,7 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -10,8 +10,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
-import { fakePluginIndex, type FakePluginIndex } from "./fakes.ts";
+import { fakePluginIndex, type FakePluginIndex, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
+import { TAR } from "../packages/engine/src/update.ts";
 import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -282,7 +283,7 @@ describe("installing", () => {
   });
 
   test("installs from a GitHub release, loads again after a restart, and removes with its keys", async () => {
-    execFileSync("tar", ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
     process.env.OMG_GITHUB_API = origin;
     await start();
     await expect(client().run("plugin_add", { source: "maker/demo@v2" }, { yes: true })).rejects.toMatchObject({ body: { code: "not_found" } });
@@ -349,7 +350,7 @@ describe("updating", () => {
 
   test("a GitHub plugin updates to its latest release when named; a folder's is added again", async () => {
     writePlugin(source, { ...manifest, version: "0.1.0" });
-    execFileSync("tar", ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
     process.env.OMG_GITHUB_API = origin;
     process.env.OMG_PLUGINS_DIR = path.join(home, "none");
     await start();
@@ -358,7 +359,7 @@ describe("updating", () => {
     expect((await client().run("plugin_update", {})).text).toBe("None of the installed plugins comes with Next; name one to update it from GitHub (omg plugin update <name>).");
     expect((await client().run("plugin_update", { name: "demo" })).text).toBe("demo 0.1.0 is the newest release of maker/demo.");
     writePlugin(source, { ...manifest, version: "0.3.0" });
-    execFileSync("tar", ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
     expect((await client().run("plugin_update", { name: "demo" }, { yes: true })).text).toContain("Updated demo 0.1.0 → 0.3.0");
     expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.demo).toMatchObject({ source: "maker/demo", version: "0.3.0" });
 
@@ -450,7 +451,7 @@ describe("running", () => {
     // Editors side by side by version, as Unity Hub and the Epic launcher install them.
     for (const version of ["2022.3.9f1", "6000.0.23f1", "2022.3.10f1"]) {
       mkdirSync(path.join(home, "Hub", "Editor", version, "bin"), { recursive: true });
-      writeFileSync(path.join(home, "Hub", "Editor", version, "bin", "editor"), `#!/bin/sh\necho "editor ${version} $1"\n`, { mode: 0o755 });
+      writeProgram(path.join(home, "Hub", "Editor", version, "bin", "editor"), `console.log("editor ${version} " + (process.argv[2] ?? ""));`);
     }
     mkdirSync(path.join(home, "Hub", "Editor", "broken"));
     const tools = path.join(home, "tools");
@@ -485,7 +486,7 @@ describe("running", () => {
         { name: "split", summary: "Prints on both", risk: "read", input: { type: "object", properties: {} },
           run: async (_, host) => { const ran = await host.run("self", ["-e", "process.stdout.write('out'); process.stderr.write('err')"], { progress: false }); return { text: ran.stdout + "|" + ran.stderr, data: ran.output }; } },
         { name: "fetch", summary: "Puts its tool in place and runs it", risk: "write", input: { type: "object", properties: {} },
-          run: async (_, host) => { mkdirSync(host.data + "/bin", { recursive: true }); writeFileSync(host.data + "/bin/tool", "#!/bin/sh\\necho tool ran\\n", { mode: 0o755 }); return (await host.run("tool")).stdout.trim(); } },
+          run: async (_, host) => { mkdirSync(host.data + "/bin", { recursive: true }); const windows = process.platform === "win32"; writeFileSync(host.data + (windows ? "/bin/tool.cmd" : "/bin/tool"), windows ? "@echo tool ran\\r\\n" : "#!/bin/sh\\necho tool ran\\n", { mode: 0o755 }); return (await host.run("tool")).stdout.trim(); } },
         { name: "away", summary: "Looks outside", risk: "read", input: { type: "object", properties: {} }, run: async (_, host) => String(await host.which("away")) },
       ];`,
     );
@@ -1060,7 +1061,7 @@ describe("the Godot plugin", () => {
     // A fake godot first on the PATH, where the plugin looks for it.
     const bin = path.join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "godot"), path.resolve("test/fixtures/fake-godot.ts"));
     log = path.join(home, "godot.log");
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     process.env.FAKE_GODOT_LOG = log;
@@ -1157,10 +1158,10 @@ describe("the Unity plugin", () => {
     // Two Editors side by side, as Unity Hub installs them, and the plugin looking there instead of /Applications.
     for (const version of ["2022.3.10f1", "6000.0.23f1"]) {
       mkdirSync(path.join(home, "Hub", "Editor", version), { recursive: true });
-      writeFileSync(path.join(home, "Hub", "Editor", version, "Unity"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-unity.ts"))} "$@"\n`, { mode: 0o755 });
+      writeProgram(path.join(home, "Hub", "Editor", version, "Unity"), path.resolve("test/fixtures/fake-unity.ts"));
     }
     const plugin = path.join(home, "unity-plugin");
-    execFileSync("cp", ["-R", path.resolve("plugins/unity"), plugin]);
+    cpSync(path.resolve("plugins/unity"), plugin, { recursive: true });
     const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
     manifest.programs.unity.find = [`${home}/Hub/Editor/*/Unity`];
     writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
@@ -1245,11 +1246,11 @@ describe("the Unreal plugin", () => {
     for (const version of ["5.4", "5.6"]) {
       for (const [mode, file] of [["editor", "Engine/Binaries/Mac/UnrealEditor"], ["build", "Engine/Build/BatchFiles/Mac/Build.sh"]] as const) {
         mkdirSync(path.dirname(path.join(engineFolder(version), file)), { recursive: true });
-        writeFileSync(path.join(engineFolder(version), file), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-unreal.ts"))} ${mode} "$@"\n`, { mode: 0o755 });
+        writeProgram(path.join(engineFolder(version), file), path.resolve("test/fixtures/fake-unreal.ts"), [mode]);
       }
     }
     const plugin = path.join(home, "unreal-plugin");
-    execFileSync("cp", ["-R", path.resolve("plugins/unreal"), plugin]);
+    cpSync(path.resolve("plugins/unreal"), plugin, { recursive: true });
     const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
     manifest.programs.editor.find = [`${home}/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor`];
     manifest.programs.build.find = [`${home}/Epic Games/UE_*/Engine/Build/BatchFiles/Mac/Build.sh`];
@@ -1326,7 +1327,7 @@ describe("the Aseprite plugin", () => {
     // A fake aseprite first on the PATH, where the plugin looks for it.
     const bin = path.join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "aseprite"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-aseprite.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "aseprite"), path.resolve("test/fixtures/fake-aseprite.ts"));
     log = path.join(home, "aseprite.log");
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     process.env.FAKE_ASEPRITE_LOG = log;
@@ -1377,7 +1378,7 @@ describe("the Tiled plugin", () => {
     // A fake tiled first on the PATH, where the plugin looks for it.
     bin = path.join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "tiled"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-tiled.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "tiled"), path.resolve("test/fixtures/fake-tiled.ts"));
     log = path.join(home, "tiled.log");
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     process.env.FAKE_TILED_LOG = log;
@@ -1423,7 +1424,7 @@ describe("the Blender plugin", () => {
     // A fake blender first on the PATH, where the plugin looks for it.
     bin = path.join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "blender"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-blender.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "blender"), path.resolve("test/fixtures/fake-blender.ts"));
     log = path.join(home, "blender.log");
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     process.env.FAKE_BLENDER_LOG = log;

@@ -242,7 +242,8 @@ describe("chats", () => {
     expect(await failure(client.run("chat_show", { chat: chat.id }))).toMatchObject({ code: "not_found" });
   });
 
-  test("while an agent works the computer is kept awake, unless power.keepAwake is off", async () => {
+  // On Windows nothing keeps it awake yet (keep-awake.ts), and a killed program can't say it stopped.
+  test.skipIf(process.platform === "win32")("while an agent works the computer is kept awake, unless power.keepAwake is off", async () => {
     const log = path.join(temp, "awake.log");
     const fake = path.join(temp, "caffeinate");
     writeFileSync(fake, `#!/bin/sh\ntrap 'echo stopped >> "${log}"; exit 0' TERM\necho "$@" >> "${log}"\nwhile :; do sleep 0.05; done\n`, { mode: 0o755 });

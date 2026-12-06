@@ -1,12 +1,14 @@
 // `omg update`: replaces the installed package with the newest from where install.sh downloads it (a URL or a
 // folder), as install.sh does: omg-<os>-<arch>.tar.gz, its .sha256, and its .version (which `bun run package`
 // writes). The download is checked, unpacked beside the install and swapped in by renaming, so a failure leaves the
-// install as it was; then the engine stops, and the next command starts the new one. Running from the source
-// repository there is nothing to replace. Signing the package is the maintainer's (it needs their certificate).
+// install as it was; then the engine stops, and the next command starts the new one. Windows won't rename a folder
+// while a program in it runs (this engine's node.exe, the omg.exe waiting for the answer) but will rename the running
+// file itself, so there a folder that won't move goes a file at a time, and what is still running stays in the old
+// copy until the next update clears it. Running from the source repository there is nothing to replace. Signing the package is the maintainer's (it needs their certificate).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import type { Config } from "./config.ts";
@@ -16,13 +18,17 @@ import { ENGINE_VERSION } from "./version.ts";
 import { netFetch } from "./network.ts";
 
 export const DEFAULT_DOWNLOAD = "https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download";
+const EXE = process.platform === "win32" ? ".exe" : "";
+/** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
+export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+const UPDATE_PREFIX = ".omg-update-";
 /** How often a running engine looks for a newer version. */
 const CHECK_EVERY_MS = 24 * 60 * 60_000;
 
-/** The package's folder (with bin/omg and lib/omg/), when the engine runs from an installed package. */
+/** The package's folder (with bin/omg, or bin/omg.exe, and lib/omg/), when the engine runs from an installed package. */
 export function installRoot(engineFolder = import.meta.dirname): string | undefined {
   const root = path.resolve(engineFolder, "../../..");
-  return path.basename(engineFolder) === "engine" && existsSync(path.join(root, "bin", "omg")) && existsSync(path.join(root, "lib", "omg")) ? root : undefined;
+  return path.basename(engineFolder) === "engine" && existsSync(path.join(root, "bin", `omg${EXE}`)) && existsSync(path.join(root, "lib", "omg")) ? root : undefined;
 }
 
 /** The installed package's version (lib/omg/VERSION), else the engine's own. */
@@ -105,7 +111,7 @@ function sha256(file: string): Promise<string> {
 
 function untar(archive: string, folder: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn("tar", ["-xzf", archive, "-C", folder], { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(TAR, ["-xzf", archive, "-C", folder], { stdio: ["ignore", "ignore", "pipe"] });
     let errors = "";
     child.stderr.on("data", (chunk: Buffer) => (errors += String(chunk)));
     child.once("error", reject);
@@ -124,8 +130,10 @@ export function latestVersion(source: string, signal?: AbortSignal): Promise<str
  */
 export async function applyUpdate(root: string, source: string, signal?: AbortSignal): Promise<string> {
   const name = packageName();
+  // What an earlier update on Windows couldn't remove while it ran.
+  for (const entry of await readdir(path.dirname(root))) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(path.dirname(root), entry), { recursive: true, force: true }).catch(() => {});
   // Beside the install, so the swap is a rename on the same disk.
-  const work = await mkdtemp(path.join(path.dirname(root), ".omg-update-"));
+  const work = await mkdtemp(path.join(path.dirname(root), UPDATE_PREFIX));
   try {
     const version = await readText(source, `${name}.version`, signal);
     const archive = path.join(work, `${name}.tar.gz`);
@@ -136,20 +144,37 @@ export async function applyUpdate(root: string, source: string, signal?: AbortSi
     await mkdir(unpacked);
     await untar(archive, unpacked);
     const fresh = path.join(unpacked, name);
-    if (!existsSync(path.join(fresh, "bin", "omg"))) throw new EngineError("failed", "The download has no bin/omg. Nothing was changed.");
+    if (!existsSync(path.join(fresh, "bin", `omg${EXE}`))) throw new EngineError("failed", `The download has no bin/omg${EXE}. Nothing was changed.`);
     signal?.throwIfAborted();
     const old = path.join(work, "old");
-    await rename(root, old);
+    await move(root, old);
     try {
-      await rename(fresh, root);
+      await move(fresh, root);
     } catch (cause) {
-      await rename(old, root);
+      await rm(root, { recursive: true, force: true }).catch(() => {});
+      await move(old, root);
       throw cause;
     }
     return version;
   } finally {
-    await rm(work, { recursive: true, force: true });
+    // On Windows the programs still running from the old copy keep it; the next update removes it.
+    await rm(work, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/** Renames `from` to `to`; on Windows, a folder a running program keeps from moving goes one entry at a time. */
+async function move(from: string, to: string): Promise<void> {
+  try {
+    await rename(from, to);
+    return;
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code ?? "";
+    if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || !(await stat(from)).isDirectory()) throw cause;
+  }
+  await mkdir(to, { recursive: true });
+  for (const entry of await readdir(from)) await move(path.join(from, entry), path.join(to, entry));
+  // Some program's working folder can't go; empty, it is in nobody's way.
+  await rmdir(from).catch(() => {});
 }
 
 /** `omg update`, and a look for a newer version once a day while an installed engine runs. */

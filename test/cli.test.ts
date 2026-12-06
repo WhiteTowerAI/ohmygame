@@ -8,8 +8,8 @@ import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/zip.ts";
-import { packageName } from "../packages/engine/src/update.ts";
-import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy } from "./fakes.ts";
+import { packageName, TAR } from "../packages/engine/src/update.ts";
+import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, pause, writeProgram } from "./fakes.ts";
 import { writeAppSettings, writeClaudeChat } from "./old-app.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -139,7 +139,7 @@ describe("before the engine runs", () => {
     try {
       const out = path.join(other, "agent.json");
       const fake = path.join(other, "fake-agent");
-      writeFileSync(fake, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-terminal-agent.ts"))} "$@"\n`, { mode: 0o755 });
+      writeProgram(fake, path.join(root, "test/fixtures/fake-terminal-agent.ts"));
       const env = { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key", OMG_CLAUDE: fake, OMG_CODEX: fake, FAKE_AGENT_OUT: out, ANTHROPIC_API_KEY: "sk-ant-mine" };
       // Signed out: it says so, and runs nothing.
       const signedOut = await runAsync({ home: other, env }, ["claude"]);
@@ -195,7 +195,7 @@ describe("before the engine runs", () => {
       expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 3, stderr: expect.stringContaining("Claude Code isn't installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash`") });
       // The person installs it; the engine that is already running finds it.
       mkdirSync(path.dirname(claude), { recursive: true });
-      writeFileSync(claude, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
+      writeProgram(claude, path.join(root, "test/fixtures/fake-claude.ts"));
       expect(run({ home: other, env }, ["setup", "claude"]).stderr).not.toContain("isn't on this computer");
       expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: hi") });
     } finally {
@@ -209,7 +209,7 @@ describe("before the engine runs", () => {
     try {
       const claude = path.join(other, "bin", "claude");
       mkdirSync(path.dirname(claude), { recursive: true });
-      writeFileSync(claude, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
+      writeProgram(claude, path.join(root, "test/fixtures/fake-claude.ts"));
       const env = { HOME: path.join(other, "user"), OMG_CLAUDE: claude, OMG_TEST_ENTRIES: "" };
       // The app's folder: one project it kept itself, with a Claude Code chat.
       const id = "11111111-1111-4111-8111-111111111111";
@@ -731,7 +731,7 @@ describe("with the engine", () => {
     const godotHome = path.join(home, "godot-home");
     const bin = path.join(godotHome, "bin");
     mkdirSync(bin, { recursive: true });
-    writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "godot"), path.join(root, "test/fixtures/fake-godot.ts"));
     const godot = (...args: string[]) => run({ home: godotHome, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
     try {
       expect(godot("plugin", "add", path.join(root, "plugins/godot"), "--yes").code).toBe(0);
@@ -839,7 +839,7 @@ describe("with the engine", () => {
       mkdirSync(path.join(work, "package/bin"), { recursive: true });
       writeFileSync(path.join(work, "package/package.json"), '{"version":"0.0.39"}');
       writeFileSync(path.join(work, "package/bin/taptap-maker"), "// the CLI");
-      execFileSync("tar", ["-czf", path.join(work, "maker.tgz"), "-C", work, "package"]);
+      execFileSync(TAR, ["-czf", path.join(work, "maker.tgz"), "-C", work, "package"]);
       const tgz = readFileSync(path.join(work, "maker.tgz"));
       const integrity = `sha512-${(await import("node:crypto")).createHash("sha512").update(tgz).digest("base64")}`;
       await unpack(tgz, integrity, path.join(work, "out"));
@@ -871,7 +871,7 @@ describe("with the engine", () => {
     const asepriteHome = path.join(home, "aseprite-home");
     const bin = path.join(asepriteHome, "bin");
     mkdirSync(bin, { recursive: true });
-    writeFileSync(path.join(bin, "aseprite"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-aseprite.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "aseprite"), path.join(root, "test/fixtures/fake-aseprite.ts"));
     const there = (cwd: string, ...args: string[]) => run({ home: asepriteHome, cwd, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
     try {
       expect(there(asepriteHome, "plugin", "add", path.join(root, "plugins/aseprite"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed aseprite 0.1.0: 4 entries") });
@@ -886,22 +886,22 @@ describe("with the engine", () => {
   }, 60_000);
 
   test("omg project reveal shows a project file in the file manager, opens the folder for ., and nothing outside the project", () => {
-    // Its own engine, whose PATH has a fake open (macOS) and xdg-open (elsewhere) that write down what they were given.
+    // Its own engine, whose PATH has a fake open (macOS), explorer (Windows) and xdg-open (elsewhere) that write down what they were given.
     const revealHome = path.join(home, "reveal-home");
     const bin = path.join(revealHome, "bin");
     mkdirSync(bin, { recursive: true });
     const told = path.join(revealHome, "told.txt");
-    for (const name of ["open", "xdg-open"]) writeFileSync(path.join(bin, name), `#!/bin/sh\necho "$@" > ${JSON.stringify(told)}\n`, { mode: 0o755 });
+    for (const name of ["open", "xdg-open", "explorer"]) writeProgram(path.join(bin, name), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(told)}, process.argv.slice(2).join(" ") + "\\n");`);
     const there = (cwd: string, ...args: string[]) => run({ home: revealHome, cwd, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
     try {
       expect(there(revealHome, "new", "shown").code).toBe(0);
       const game = path.join(revealHome, "shown");
       expect(there(game, "project", "reveal", "game.js")).toMatchObject({ code: 0, stdout: "Showed game.js." });
-      for (let wait = 0; !existsSync(told) && wait < 50; wait++) execFileSync("sleep", ["0.1"]);
-      expect(readFileSync(told, "utf8").trim()).toBe(process.platform === "darwin" ? `-R ${path.join(game, "game.js")}` : game);
+      for (let wait = 0; !existsSync(told) && wait < 50; wait++) pause(100);
+      expect(readFileSync(told, "utf8").trim()).toBe(process.platform === "darwin" ? `-R ${path.join(game, "game.js")}` : process.platform === "win32" ? `/select,${path.join(game, "game.js")}` : game);
       rmSync(told);
       expect(there(game, "project", "reveal", ".")).toMatchObject({ code: 0, stdout: "Opened the project's folder." });
-      for (let wait = 0; !existsSync(told) && wait < 50; wait++) execFileSync("sleep", ["0.1"]);
+      for (let wait = 0; !existsSync(told) && wait < 50; wait++) pause(100);
       expect(readFileSync(told, "utf8").trim()).toBe(game);
       expect(there(game, "project", "reveal", "../told.txt")).toMatchObject({ code: 2, stderr: expect.stringContaining("../told.txt isn't in the project.") });
       expect(there(game, "project", "reveal", "missing.png")).toMatchObject({ code: 1, stderr: expect.stringContaining("There is no missing.png in the project.") });
@@ -911,12 +911,12 @@ describe("with the engine", () => {
   }, 60_000);
 
   test("omg file makes, renames, deletes and brings back files inside the project only, and opens them in an editor", () => {
-    // Its own engine, whose PATH has fake open, xdg-open, code and zed that write down what they were given.
+    // Its own engine, whose PATH has fake open, xdg-open, explorer, code and zed that write down what they were given.
     const filesHome = path.join(home, "files-home");
     const bin = path.join(filesHome, "bin");
     mkdirSync(bin, { recursive: true });
     const told = path.join(filesHome, "told.txt");
-    for (const name of ["open", "xdg-open", "code", "zed"]) writeFileSync(path.join(bin, name), `#!/bin/sh\necho "$(basename "$0") $@" >> ${JSON.stringify(told)}\n`, { mode: 0o755 });
+    for (const name of ["open", "xdg-open", "explorer", "code", "zed"]) writeProgram(path.join(bin, name), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(told)}, [${JSON.stringify(name)}, ...process.argv.slice(2)].join(" ") + "\\n");`);
     const there = (cwd: string, ...args: string[]) => run({ home: filesHome, cwd, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
     try {
       expect(there(filesHome, "new", "edits").code).toBe(0);
@@ -965,7 +965,7 @@ describe("with the engine", () => {
       expect(there(game, "file", "open", "src/boss.js", "--with", "code")).toMatchObject({ code: 0, stdout: "Opened src/boss.js in VS Code." });
       const opened = path.join(game, "src/boss.js");
       const last = () => (existsSync(told) ? readFileSync(told, "utf8").trim().split("\n").at(-1) : undefined);
-      for (let wait = 0; !last()?.includes(opened) && wait < 50; wait++) execFileSync("sleep", ["0.1"]);
+      for (let wait = 0; !last()?.includes(opened) && wait < 50; wait++) pause(100);
       expect(last()).toBe(process.platform === "darwin" ? `open -a Visual Studio Code ${opened}` : `code ${opened}`);
       expect(there(game, "file", "open", "away")).toMatchObject({ code: 2, stderr: expect.stringContaining("away leads outside the project.") });
     } finally {
@@ -1074,7 +1074,7 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "answer", "7", "yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no question 7") });
     // The agent's questions with choices wait in the chat; --answers gives each question's picks or own words.
     const choosing = runAsync({ home, cwd: game }, ["chat", "send", "choose for me"]);
-    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(waiting)"); tries++) execFileSync("sleep", ["0.05"]);
+    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(waiting)"); tries++) pause(50);
     const shown = run({ home, cwd: game }, ["chat", "show"]).stdout;
     expect(shown).toMatch(/\? \[\d+ 0\] Which art style\? \(Pixel art \/ Hand-drawn \/ your own\): waiting\n {2}\? \[\d+ 1\] Which levels first\? \(Forest \/ Cave \/ Sky; several\): waiting/);
     const questions = /\? \[(\d+) 0\]/.exec(shown)![1]!;
@@ -1129,9 +1129,9 @@ describe("with the engine", () => {
     expect(run({ home }, ["usage", "--time-zone", "Mars/Olympus"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Mars/Olympus isn't a time zone.") });
     // While the agent works, a message waits in the queue; send-now stops the turn for it.
     const slow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
-    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) execFileSync("sleep", ["0.05"]);
+    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) pause(50);
     const waiting = runAsync({ home, cwd: game }, ["chat", "send", "after that"]);
-    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("Queued [q1]: after that"); tries++) execFileSync("sleep", ["0.05"]);
+    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("Queued [q1]: after that"); tries++) pause(50);
     expect(run({ home, cwd: game }, ["chat", "unqueue", "q7"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no queued message q7") });
     expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
     expect((await slow).stdout).toMatch(/— Stopped\.$/);
@@ -1262,7 +1262,7 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send", "a space game, call it Star Dodge"]).stdout).toContain("You said:");
     // Renamed once the turn has ended: the folder, index.html's title, and the project's place on the list.
     const named = path.join(home, "Star Dodge");
-    for (let tries = 0; tries < 100 && !existsSync(named); tries++) execFileSync("sleep", ["0.05"]);
+    for (let tries = 0; tries < 100 && !existsSync(named); tries++) pause(50);
     expect(existsSync(game)).toBe(false);
     expect(readFileSync(path.join(named, "index.html"), "utf8")).toContain("<title>Star Dodge</title>");
     expect(existsSync(path.join(named, ".ohmygame/unnamed"))).toBe(false);
@@ -1273,7 +1273,7 @@ describe("with the engine", () => {
     const kept = path.join(home, "name-kept");
     expect(run({ home, cwd: kept }, ["chat", "send", "hello"]).code).toBe(0);
     expect(run({ home, cwd: kept }, ["chat", "send", "now call it Other"]).code).toBe(0);
-    execFileSync("sleep", ["0.3"]);
+    pause(300);
     expect(existsSync(kept)).toBe(true);
     expect(existsSync(path.join(kept, ".ohmygame/unnamed"))).toBe(false);
   });
@@ -1297,7 +1297,7 @@ describe("with the engine", () => {
     const toolsHome = path.join(home, "tools-home");
     for (const version of ["5.3", "5.4"]) {
       mkdirSync(path.join(toolsHome, "Epic", `UE_${version}`), { recursive: true });
-      writeFileSync(path.join(toolsHome, "Epic", `UE_${version}`, "editor"), `#!/bin/sh\necho "UE ${version}: $*"\n`, { mode: 0o755 });
+      writeProgram(path.join(toolsHome, "Epic", `UE_${version}`, "editor"), `console.log("UE ${version}: " + process.argv.slice(2).join(" "));`);
     }
     const plugin = path.join(toolsHome, "editors");
     mkdirSync(plugin);
@@ -1434,7 +1434,7 @@ describe("with the engine", () => {
       // Claude Code there but signed out, as `claude auth status` says: doctor and omg agents give what to run.
       there("stop", "--no-start");
       const claude = path.join(doctorHome, "claude");
-      writeFileSync(claude, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
+      writeProgram(claude, path.join(root, "test/fixtures/fake-claude.ts"));
       const signedOut = (...args: string[]) => run({ home: doctorHome, env: { ...env, OMG_CLAUDE: claude, FAKE_CLAUDE_SIGNED_OUT: "1" } }, args);
       expect(signedOut("doctor").stdout.split("\n").slice(1, 5)).toEqual([
         "✗ Agents: Claude Code isn't signed in, so chats can't start",
@@ -1524,7 +1524,7 @@ describe("generating", () => {
     genHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-gen-")));
     game = path.join(genHome, "game");
     mkdirSync(game);
-    writeFileSync(path.join(genHome, "codex"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(genHome, "codex"), path.join(root, "test/fixtures/fake-codex.ts"));
   });
 
   afterAll(() => {

@@ -2,7 +2,8 @@
 // `codex app-server` per picture, in an empty folder, with a thread that can use nothing but Codex's built-in
 // image generation: no shell, no MCP servers, no project instructions, no approvals. As the old app does it
 // (src/daemon/agent-runtimes/codex-image-provider.ts), so the same Codex versions work.
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawnProgram } from "../process.ts";
+import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -70,7 +71,7 @@ class AppServer {
 
   constructor(command: string[], cwd: string) {
     const [program, ...first] = command;
-    this.#child = spawn(program!, [...first, "app-server"], { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+    this.#child = spawnProgram(program!, [...first, "app-server"], { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
     this.#child.stdin!.on("error", () => {});
     this.#child.stderr!.on("data", (chunk: Buffer) => (this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000)));
     createInterface({ input: this.#child.stdout! }).on("line", (line) => {

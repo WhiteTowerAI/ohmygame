@@ -13,6 +13,7 @@ permissions:
 jobs:
   check:
     runs-on: windows-latest
+    timeout-minutes: 50
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -30,4 +31,16 @@ jobs:
       - name: Browser for omg play
         working-directory: packages/engine
         run: bunx playwright-core install chromium-headless-shell
-      - run: bun run check
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run test:cli
+      # Each test's result and error in junit.xml, kept even when the run fails or times out.
+      - name: Tests
+        timeout-minutes: 30
+        run: bunx vitest run --reporter=default --reporter=junit --outputFile.junit=junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit
+          path: junit.xml
+          if-no-files-found: ignore

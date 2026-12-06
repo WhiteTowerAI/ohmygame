@@ -1,7 +1,8 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
 // `agents`, driver "acp"): Gemini CLI, Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn). docs/research/agents.zh-CN.md.
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawnProgram } from "../process.ts";
+import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -52,7 +53,7 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
       return (await listed(program(), args, title, start)).commands;
     },
     start(start, sink) {
-      const child = spawn(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new AcpSession(child, spec, start, sink);
     },
   };
@@ -60,7 +61,7 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
 
 /** What the agent offers in a session made only to ask, then closed (deleted when it can be): no model request. */
 async function listed(program: string, args: string[], title: string, start: Omit<StartOptions, "resume" | "fork" | "model">): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
-  const child = spawn(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
   const session = new AcpSession(child, { id: "list", title, driver: "acp" }, { ...start, mcp: [] }, QUIET, true);
   try {
     await session.ready;
