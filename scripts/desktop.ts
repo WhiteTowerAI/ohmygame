@@ -1,20 +1,22 @@
-// `bun run check:desktop [--no-build]`: lints and builds the desktop shell (apps/desktop), then tries it in a temp
-// home: it must start the engine through `omg` and load the web UI, and show its own page when `omg` is missing.
-// Separate from `bun run check`: Tauri's first build takes minutes.
+// `bun run check:desktop [--no-build] [--shot <file.png>]`: lints and builds the desktop shell (apps/desktop), then
+// tries it in a temp home: it must start the engine through `omg` and load the web UI, and show its own page when
+// `omg` is missing. Separate from `bun run check`: Tauri's first build takes minutes. --shot (Windows; CI uses it)
+// saves the screen with the shell's window on it, a few seconds after it loaded.
 //
-// WebKit keeps an unbundled program's data in ~/Library/{Caches,WebKit}/ohmygame-desktop; folders this run made
-// there are deleted afterwards.
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+// WebKit keeps an unbundled program's data in ~/Library/{Caches,WebKit}/ohmygame-desktop, WebView2 in
+// %LOCALAPPDATA%\ai.ohmygame.next; folders this run made there are deleted afterwards.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-const { values } = parseArgs({ options: { "no-build": { type: "boolean" } } });
+const { values } = parseArgs({ options: { "no-build": { type: "boolean" }, shot: { type: "string" } } });
+const exe = process.platform === "win32" ? ".exe" : "";
 const repo = path.resolve(import.meta.dirname, "..");
 const crate = path.join(repo, "apps/desktop");
-const shell = path.join(crate, "target/release/ohmygame-desktop");
-const omgBinary = path.join(repo, "crates/omg/target/debug/omg");
+const shell = path.join(crate, `target/release/ohmygame-desktop${exe}`);
+const omgBinary = path.join(repo, `crates/omg/target/debug/omg${exe}`);
 const step = (message: string) => process.stderr.write(`${message}\n`);
 
 if (!values["no-build"]) {
@@ -24,7 +26,12 @@ if (!values["no-build"]) {
   execFileSync("cargo", ["build", "-q", "--manifest-path", path.join(repo, "crates/omg/Cargo.toml")], { stdio: "inherit" });
 }
 
-const webkitData = process.platform === "darwin" ? ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ohmygame-desktop")) : [];
+const webkitData =
+  process.platform === "darwin"
+    ? ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ohmygame-desktop"))
+    : process.platform === "win32" && process.env.LOCALAPPDATA
+      ? [path.join(process.env.LOCALAPPDATA, "ai.ohmygame.next")]
+      : [];
 const existed = new Set(webkitData.filter((folder) => existsSync(folder)));
 const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-desktop-")));
 const env = {
@@ -59,8 +66,30 @@ try {
   const missing = firstPage({ OMG_BIN: path.join(temp, "no-omg") }).page;
   if (!missing.includes("index.html?error=Could+not+run")) throw new Error(`Expected the shell's own error page, got ${missing}`);
   step("  without omg: its own page says so");
+  if (values.shot) await shot(values.shot);
 } finally {
   spawnSync(omgBinary, ["stop", "--no-start"], { env });
   rmSync(temp, { recursive: true, force: true });
-  for (const folder of webkitData) if (!existed.has(folder)) rmSync(folder, { recursive: true, force: true });
+  for (const folder of webkitData) if (!existed.has(folder)) rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+}
+
+/** The screen, a few seconds after the shell's window loaded the web UI. */
+async function shot(file: string): Promise<void> {
+  if (process.platform !== "win32") throw new Error("--shot is for Windows");
+  const child = spawn(shell, [], { env: { ...env, OMG_BIN: omgBinary, OMG_DESKTOP_SMOKE_HOLD: "15000" }, stdio: ["ignore", "pipe", "inherit"] });
+  let said = "";
+  await new Promise<void>((resolve, reject) => {
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
+      said += chunk;
+      if (said.includes("loaded ")) resolve();
+    });
+    child.once("exit", (code) => reject(new Error(`The shell quit (${code}) before it loaded:\n${said}`)));
+  });
+  // Signed in, the page goes on to Home and draws it.
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+  const target = path.resolve(file).replaceAll("'", "''");
+  execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $p = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($p).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $p.Save('${target}')`]);
+  step(`  screenshot: ${file}`);
+  await new Promise((resolve) => child.once("exit", resolve));
 }

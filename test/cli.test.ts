@@ -755,7 +755,7 @@ describe("with the engine", () => {
     mkdirSync(path.join(game, "Assets"));
     writeFileSync(path.join(game, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.9.99f1\nm_EditorVersionWithRevision: 6000.9.99f1 (abc123def456)\n");
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    expect(omg("plugin", "add", "unity", "--yes").stdout).toContain("Installed unity 0.1.0: 5 entries");
+    expect(omg("plugin", "add", "unity", "--yes").stdout).toContain("Installed unity 0.1.1: 5 entries");
     const inGame = (...args: string[]) => run({ home, cwd: game }, args);
     expect(inGame("unity", "status").stdout).toContain("The project needs Unity 6000.9.99f1, which isn't here. Install it with Unity Hub: unityhub://6000.9.99f1/abc123def456");
     const check = inGame("unity", "check");
@@ -859,7 +859,7 @@ describe("with the engine", () => {
     mkdirSync(game);
     writeFileSync(path.join(game, "Tanks.uproject"), JSON.stringify({ EngineAssociation: "5.99", Modules: [{ Name: "Tanks" }] }));
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    expect(omg("plugin", "add", "unreal", "--yes").stdout).toContain("Installed unreal 0.1.1: 5 entries");
+    expect(omg("plugin", "add", "unreal", "--yes").stdout).toContain("Installed unreal 0.1.2: 5 entries");
     const inGame = (...args: string[]) => run({ home, cwd: game }, args);
     expect(inGame("unreal", "status").stdout).toContain("The project needs Unreal Engine 5.99, which isn't here. Install it with the Epic Games Launcher. It has C++: omg unreal build compiles it.");
     expect(inGame("unreal", "build").stderr).toContain("This project needs Unreal Engine 5.99");

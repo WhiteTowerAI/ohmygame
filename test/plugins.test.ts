@@ -1153,7 +1153,7 @@ describe("the Godot plugin", () => {
 });
 
 // Laid out as on macOS; their Windows places come with M40 task 3.
-describe.skipIf(process.platform === "win32")("the Unity plugin", () => {
+describe("the Unity plugin", () => {
   let log: string;
   let project: string;
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
@@ -1188,7 +1188,7 @@ describe.skipIf(process.platform === "win32")("the Unity plugin", () => {
 
   test("uses the Editor of the project's version: checks scripts, runs tests, opens it, and says what's missing", async () => {
     await install();
-    const unity = (version: string) => path.join(home, "Hub", "Editor", version, "Unity");
+    const unity = (version: string) => programFile(path.join(home, "Hub", "Editor", version, "Unity"));
     expect((await client(project).run("unity_status", {})).text).toBe(`The project needs Unity 6000.0.23f1: found.\nUnity 6000.0.23f1: ${unity("6000.0.23f1")}\nUnity 2022.3.10f1: ${unity("2022.3.10f1")}`);
     expect((await client(project).run("unity_check", {})).text).toBe("Compiled with Unity 6000.0.23f1: no errors.");
     expect(calls()[0]).toBe(`-batchmode -nographics -projectPath ${project} -logFile - -quit`);
@@ -1239,15 +1239,20 @@ describe.skipIf(process.platform === "win32")("the Unity plugin", () => {
   });
 });
 
-describe.skipIf(process.platform === "win32")("the Unreal plugin", () => {
+describe("the Unreal plugin", () => {
   let log: string;
   let project: string;
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
   const engineFolder = (version: string) => path.join(home, "Epic Games", `UE_${version}`);
+  // Where the launcher puts them; on Windows the Editor that prints to the terminal is a program of its own.
+  const windows = process.platform === "win32";
+  const EDITOR = windows ? "Engine/Binaries/Win64/UnrealEditor" : "Engine/Binaries/Mac/UnrealEditor";
+  const COMMANDLET = windows ? "Engine/Binaries/Win64/UnrealEditor-Cmd" : EDITOR;
+  const BUILD = windows ? "Engine/Build/BatchFiles/Build" : "Engine/Build/BatchFiles/Mac/Build.sh";
   beforeEach(async () => {
     // Two engines side by side, as the Epic Games Launcher installs them, and the plugin looking there.
     for (const version of ["5.4", "5.6"]) {
-      for (const [mode, file] of [["editor", "Engine/Binaries/Mac/UnrealEditor"], ["build", "Engine/Build/BatchFiles/Mac/Build.sh"]] as const) {
+      for (const [mode, file] of [["editor", EDITOR], ["editor", COMMANDLET], ["build", BUILD]] as const) {
         mkdirSync(path.dirname(path.join(engineFolder(version), file)), { recursive: true });
         writeProgram(path.join(engineFolder(version), file), path.resolve("test/fixtures/fake-unreal.ts"), [mode]);
       }
@@ -1255,8 +1260,9 @@ describe.skipIf(process.platform === "win32")("the Unreal plugin", () => {
     const plugin = path.join(home, "unreal-plugin");
     cpSync(path.resolve("plugins/unreal"), plugin, { recursive: true });
     const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
-    manifest.programs.editor.find = [`${home}/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor`];
-    manifest.programs.build.find = [`${home}/Epic Games/UE_*/Engine/Build/BatchFiles/Mac/Build.sh`];
+    manifest.programs.editor.find = [`${home}/Epic Games/UE_*/${EDITOR}`];
+    manifest.programs.commandlet.find = [`${home}/Epic Games/UE_*/${COMMANDLET}`];
+    manifest.programs.build.find = [`${home}/Epic Games/UE_*/${BUILD}`];
     writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
     project = path.join(home, "Tanks");
     for (const folder of ["Content", "Source/Tanks", "Config"]) mkdirSync(path.join(project, folder), { recursive: true });
@@ -1274,12 +1280,12 @@ describe.skipIf(process.platform === "win32")("the Unreal plugin", () => {
   });
 
   test("uses the project's engine version: builds its C++, compiles its Blueprints, opens it, and says what's missing", async () => {
-    const editor = (version: string) => path.join(engineFolder(version), "Engine/Binaries/Mac/UnrealEditor");
+    const editor = (version: string) => programFile(path.join(engineFolder(version), EDITOR));
     expect((await client(project).run("unreal_status", {})).text).toBe(`The project needs Unreal Engine 5.4: found. It has C++: omg unreal build compiles it.\nUnreal Engine 5.6: ${editor("5.6")}\nUnreal Engine 5.4: ${editor("5.4")}`);
 
     writeFileSync(path.join(project, "Source/Tanks/Tank.cpp"), "BUG\n");
     expect((await client(project).run("unreal_build", {})).text).toBe("1 C++ error (exit 6):\nSource/Tanks/Tank.cpp:12:5 use of undeclared identifier 'BUG'");
-    expect(calls()[0]).toBe(`build TanksEditor ${process.platform === "darwin" ? "Mac" : "Linux"} Development -Project=${project}/Tanks.uproject -WaitMutex`);
+    expect(calls()[0]).toBe(`build TanksEditor ${{ darwin: "Mac", win32: "Win64" }[process.platform as string] ?? "Linux"} Development -Project=${project}/Tanks.uproject -WaitMutex`);
     writeFileSync(path.join(project, "Source/Tanks/Tank.cpp"), '#include "Tank.h"\n');
     expect((await client(project).run("unreal_build", {})).text).toBe("Built TanksEditor with Unreal Engine 5.4.");
 

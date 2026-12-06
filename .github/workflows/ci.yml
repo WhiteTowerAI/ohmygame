@@ -84,3 +84,38 @@ jobs:
           name: installed-windows
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
+
+  # The desktop shell on WebView2: built, started on the engine, and the screen saved in light and dark.
+  desktop-windows:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/omg
+            apps/desktop
+      - run: bun install --frozen-lockfile
+      - run: bun run build:web
+      - name: Light
+        run: bun run check:desktop --shot "$env:RUNNER_TEMP\desktop\light.png"
+      # Windows' own appearance, which WebView2 gives the page; the runner is thrown away after.
+      - name: Dark
+        run: |
+          New-Item -Force HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize | Out-Null
+          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize -Name AppsUseLightTheme -Value 0 -Type DWord
+          bun run check:desktop --no-build --shot "$env:RUNNER_TEMP\desktop\dark.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-windows
+          path: ${{ runner.temp }}/desktop
+          if-no-files-found: ignore

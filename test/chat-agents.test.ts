@@ -513,6 +513,15 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(read.text).toMatch(new RegExp(`^${agent.title}  5-hour \\d+% used \\(resets in \\d+h \\d+m\\) · weekly \\d+% used \\(resets in \\dd \\d+h\\)$`));
   });
 
+  test.runIf(agent.name === "codex")("every turn ends when its answer, start and end come in one piece", async () => {
+    process.env.FAKE_CODEX_ONE_WRITE = "1";
+    try {
+      for (const text of ["one", "two", "three"]) expect(texts((await send(text)).items).at(-1)).toBe(`agent:You said: ${text}`);
+    } finally {
+      delete process.env.FAKE_CODEX_ONE_WRITE;
+    }
+  });
+
   test("an effort level is kept for later messages; another model starts at its own, and default goes back to it", async () => {
     const { models } = (await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] };
     expect(models.map((model) => model.efforts)).toEqual(agent.models.map(() => agent.efforts));
@@ -527,7 +536,7 @@ describe.each(AGENTS)("$title", (agent) => {
     await client.run("chat_send", { text: "what effort", effort: "medium" });
     const back = (await client.run("chat_send", { text: "what effort", effort: "default" })).data as Turn;
     expect([texts(back.items).at(-1), back.chat.effort]).toEqual([`agent:Effort: ${agent.ownEffort}`, undefined]);
-  }, 60_000);
+  });
 
   test("its questions with choices become a card; the answers or a skip go back to it", async () => {
     const asked = await sendAndAsk("choose a style", "questions");

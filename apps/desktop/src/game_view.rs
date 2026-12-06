@@ -119,7 +119,7 @@ fn builder(label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
 #[tauri::command]
 pub fn game_remove(webview: Webview) -> Result<(), String> {
     let label = label_for(&webview)?;
-    remove(&webview.app_handle(), &label);
+    remove(webview.app_handle(), &label);
     Ok(())
 }
 

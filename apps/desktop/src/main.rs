@@ -2,8 +2,8 @@
 //! keeps an icon in the menu bar. Everything else belongs to the engine; the shell holds only what the OS gives.
 //!
 //! `omg` is found from `OMG_BIN`, the package this app sits in, `~/.local/bin` (where install.sh links it; apps
-//! started from Finder don't get the shell's PATH), or the PATH. With `OMG_DESKTOP_SMOKE=1` the shell prints the
-//! first page it finishes loading and quits: `bun run check:desktop` uses it. `OMG_DESKTOP_DEV_URL` opens the web UI's
+//! started from Finder don't get the shell's PATH) or `%LOCALAPPDATA%\omg\bin` (install.ps1's), or the PATH. With `OMG_DESKTOP_SMOKE=1` the shell prints the
+//! first page it finishes loading and quits (`OMG_DESKTOP_SMOKE_HOLD` milliseconds later): `bun run check:desktop` uses it. `OMG_DESKTOP_DEV_URL` opens the web UI's
 //! dev server instead of the engine's page (see `sign_in_address`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -19,7 +19,7 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, RunEvent, Theme, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, Theme, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
@@ -34,14 +34,32 @@ fn omg() -> PathBuf {
         return PathBuf::from(path);
     }
     let folder = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok()).and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let name = format!("omg{}", std::env::consts::EXE_SUFFIX);
     // Inside a package: <package>/OhMyGame Next.app/Contents/MacOS/<this>, or <package>/bin/<this>.
-    let beside = folder.iter().flat_map(|folder| [folder.join("../../../bin/omg"), folder.join("omg")]);
-    let linked = std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/omg"));
-    beside.chain(linked).find(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("omg"))
+    let beside = folder.iter().flat_map(|folder| [folder.join("../../../bin/omg"), folder.join(&name)]);
+    let installed = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join(&name))
+    } else {
+        std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/omg"))
+    };
+    beside.chain(installed).find(|path| path.is_file()).unwrap_or_else(|| PathBuf::from("omg"))
+}
+
+/// A command-line program, run without a console window flashing up on Windows.
+fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
-    let output = Command::new(omg())
+    let output = quiet(omg())
         .args(args)
         .arg("--json")
         .output()
@@ -74,7 +92,13 @@ fn sign_in_address() -> Result<Url, String> {
 }
 
 fn open_in_browser(url: &str) {
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
     let _ = Command::new(opener).arg(url).spawn();
 }
 
@@ -91,9 +115,16 @@ fn free_path(folder: &Path, name: &str) -> PathBuf {
 }
 
 fn reveal(path: &Path) {
-    if cfg!(target_os = "macos") {
-        let _ = Command::new("open").arg("-R").arg(path).spawn();
-    } else if let Some(folder) = path.parent() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads the path from the same argument, quoted inside it.
+        let _ = Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    if let Some(folder) = path.parent() {
         let _ = Command::new("xdg-open").arg(folder).spawn();
     }
 }
@@ -198,7 +229,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
             match event {
                 tauri::webview::DownloadEvent::Requested { url, destination } => {
                     let name = destination.file_name().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "download".to_owned());
-                    let Some(folder) = std::env::var_os("HOME").map(|home| Path::new(&home).join("Downloads")) else {
+                    let Some(folder) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| Path::new(&home).join("Downloads")) else {
                         return false;
                     };
                     *destination = free_path(&folder, &name);
@@ -247,7 +278,9 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 println!("loaded {}", payload.url());
                 let app = window.app_handle().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(500));
+                    // OMG_DESKTOP_SMOKE_HOLD: milliseconds more on screen, for a screenshot.
+                    let hold = std::env::var("OMG_DESKTOP_SMOKE_HOLD").ok().and_then(|ms| ms.parse().ok()).unwrap_or(500);
+                    std::thread::sleep(Duration::from_millis(hold));
                     app.exit(0);
                 });
             }
@@ -300,8 +333,14 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let browser = MenuItem::with_id(app, "browser", "Open in Browser", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit OhMyGame", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &browser, &PredefinedMenuItem::separator(app)?, &quit])?;
-    TrayIconBuilder::with_id("ohmygame")
-        .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+    // macOS draws the template icon in the menu bar's colours; elsewhere the app's own icon.
+    let builder = TrayIconBuilder::with_id("ohmygame");
+    let builder = if cfg!(target_os = "macos") {
+        builder.icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+    } else {
+        builder.icon(Image::from_bytes(include_bytes!("../icons/icon.png"))?)
+    };
+    builder
         .tooltip("OhMyGame")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -326,7 +365,19 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
 static ZOOM: AtomicU32 = AtomicU32::new(100);
 const ZOOMS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 
-/// Chinese when the Mac's first language is: the menu is the system's, so it follows the system, as OhMyGame's did.
+/// Chinese when the system's first language is: the menu is the system's, so it follows the system, as OhMyGame's did.
+#[cfg(windows)]
+fn chinese() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    const LANG_CHINESE: u16 = 0x04;
+    // SAFETY: takes nothing and only reads the user's setting.
+    (unsafe { GetUserDefaultUILanguage() } & 0x3ff) == LANG_CHINESE
+}
+
+#[cfg(not(windows))]
 fn chinese() -> bool {
     Command::new("defaults")
         .args(["read", "-g", "AppleLanguages"])
@@ -335,12 +386,31 @@ fn chinese() -> bool {
 }
 
 /// OhMyGame's application menu: the usual App, File, Edit and Window, and View with Reload (⌘R), the developer
-/// tools, zoom and full screen.
+/// tools, zoom and full screen. On Windows, in the window: File with Quit, and View; the page edits text as it is.
 fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let zh = chinese();
     let say = |en: &'static str, cn: &'static str| if zh { cn } else { en };
     let item = |id: &str, en: &'static str, cn: &'static str, keys: &str| MenuItem::with_id(app, id, say(en, cn), true, Some(keys));
     let separator = || PredefinedMenuItem::separator(app);
+    if !cfg!(target_os = "macos") {
+        let file = Submenu::with_items(app, say("&File", "文件(&F)"), true, &[&item("quit", "Quit OhMyGame", "退出 OhMyGame", "Ctrl+Q")?])?;
+        let view = Submenu::with_items(
+            app,
+            say("&View", "显示(&V)"),
+            true,
+            &[
+                &item("reload", "Reload", "重新加载", "Ctrl+R")?,
+                &item("devtools", "Toggle Developer Tools", "切换开发者工具", "Ctrl+Shift+I")?,
+                &separator()?,
+                &item("zoom-reset", "Actual Size", "实际大小", "Ctrl+0")?,
+                &item("zoom-in", "Zoom In", "放大", "Ctrl+=")?,
+                &item("zoom-out", "Zoom Out", "缩小", "Ctrl+-")?,
+                &separator()?,
+                &item("fullscreen", "Toggle Full Screen", "切换全屏幕", "F11")?,
+            ],
+        )?;
+        return Menu::with_items(app, &[&file, &view]);
+    }
     let application = Submenu::with_items(
         app,
         "OhMyGame Next",
@@ -425,6 +495,10 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
                 window.open_devtools();
             }
         }
+        "quit" => app.exit(0),
+        "fullscreen" => {
+            let _ = window.set_fullscreen(!window.is_fullscreen().unwrap_or(false));
+        }
         "zoom-reset" => zoom(100),
         "zoom-in" => zoom(ZOOMS.into_iter().find(|step| *step > now).unwrap_or(now)),
         "zoom-out" => zoom(ZOOMS.into_iter().rev().find(|step| *step < now).unwrap_or(now)),
@@ -448,7 +522,7 @@ fn main() {
     app.run(|_app, _event| {
         // Clicking the Dock icon brings the window back.
         #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen { .. } = _event {
+        if let tauri::RunEvent::Reopen { .. } = _event {
             show(_app);
         }
     });

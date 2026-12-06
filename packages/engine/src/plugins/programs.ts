@@ -32,7 +32,8 @@ const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric
 /** The folders and files a path with `*` in some of its parts names, newest first in each such part. */
 function expand(pattern: string): string[] {
   const [first, ...parts] = pattern.split(process.platform === "win32" ? /[\\/]/ : "/");
-  let found = [first === "" ? "/" : first!];
+  // `C:` alone names that drive's current folder; a pattern means its root.
+  let found = [first === "" ? "/" : process.platform === "win32" && /^[a-z]:$/i.test(first!) ? `${first}\\` : first!];
   for (const part of parts) {
     if (!part.includes("*")) {
       found = found.map((place) => path.join(place, part));

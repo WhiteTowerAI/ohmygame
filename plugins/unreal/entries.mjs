@@ -28,7 +28,7 @@ async function uproject(host) {
 
 /** Every copy of a program found, with the engine version its UE_<version> folder says. */
 async function found(host, program) {
-  return ((await host.which(program, { all: true })) ?? []).map((at) => ({ at, version: at.split("/").map((part) => ENGINE_FOLDER.exec(part)?.[1]).find(Boolean) }));
+  return ((await host.which(program, { all: true })) ?? []).map((at) => ({ at, version: at.split(/[\\/]/).map((part) => ENGINE_FOLDER.exec(part)?.[1]).find(Boolean) }));
 }
 
 /** The program of the project's engine version; another version would convert the project, so it's never used. */
@@ -49,7 +49,7 @@ async function forProject(host, program, project) {
   );
 }
 
-const relative = (host, file) => (file.startsWith(`${host.project}/`) ? file.slice(host.project.length + 1) : file);
+const relative = (host, file) => (file.startsWith(host.project) && /[\\/]/.test(file[host.project.length] ?? "") ? file.slice(host.project.length + 1).replaceAll("\\", "/") : file);
 const tail = (output, lines = 20) => output.trim().split("\n").slice(-lines).join("\n");
 const once = (list) => [...new Set(list)].slice(0, 40);
 
@@ -86,9 +86,9 @@ export default [
     scope: "project",
     async run(_input, host) {
       const project = await uproject(host);
-      const editor = await forProject(host, "editor", project);
+      const editor = await forProject(host, "commandlet", project);
       host.progress(`Compiling Blueprints with Unreal Engine ${project.version}`);
-      const { exitCode, output } = await host.run("editor", [project.path, "-run=CompileAllBlueprints", "-unattended", "-nullrhi", "-nosplash", "-nopause", "-stdout", "-FullStdOutLogOutput"], { at: editor.at, timeoutMs: 1_800_000 });
+      const { exitCode, output } = await host.run("commandlet", [project.path, "-run=CompileAllBlueprints", "-unattended", "-nullrhi", "-nosplash", "-nopause", "-stdout", "-FullStdOutLogOutput"], { at: editor.at, timeoutMs: 1_800_000 });
       if (/modules are missing or built with a different engine version|could not be compiled\. Try rebuilding from source manually/i.test(output))
         throw new Error(`The project's C++ isn't built for Unreal Engine ${project.version}. Run omg unreal build first.`);
       const errors = once([...output.matchAll(/^.*LogBlueprint: Error: (.+)$/gm)].map((match) => match[1].trim()));
@@ -115,7 +115,7 @@ export default [
       const project = await uproject(host);
       if (!project.cpp) return { text: `${project.file} has no C++ modules: nothing to build.`, data: { built: false } };
       const script = await forProject(host, "build", project);
-      const platform = process.platform === "darwin" ? "Mac" : "Linux";
+      const platform = { darwin: "Mac", win32: "Win64" }[process.platform] ?? "Linux";
       host.progress(`Building ${project.name}Editor with Unreal Engine ${project.version}`);
       const { exitCode, output } = await host.run("build", [`${project.name}Editor`, platform, "Development", `-Project=${project.path}`, "-WaitMutex"], { at: script.at, timeoutMs: 1_800_000 });
       const errors = cppErrors(host, output);

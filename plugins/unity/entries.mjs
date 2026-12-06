@@ -79,7 +79,7 @@ async function projectVersion(host) {
 async function editors(host) {
   const found = [];
   for (const at of (await host.which("unity", { all: true })) ?? []) {
-    let version = at.split("/").map((part) => VERSION.exec(part)?.[1]).find(Boolean);
+    let version = at.split(/[\\/]/).map((part) => VERSION.exec(part)?.[1]).find(Boolean);
     if (!version) version = VERSION.exec((await host.run("unity", ["-version"], { at, timeoutMs: 60_000 }).catch(() => ({ output: "" }))).output)?.[1];
     found.push({ at, version });
   }
@@ -114,7 +114,7 @@ function problem(output, version) {
 function compileErrors(output) {
   const errors = [];
   for (const match of output.matchAll(/^(.+?\.cs)\((\d+),(\d+)\): error (\w+): (.+)$/gm)) {
-    const error = `${match[1].trim()}:${match[2]}:${match[3]} ${match[4]} ${match[5].trim()}`;
+    const error = `${match[1].trim().replaceAll("\\", "/")}:${match[2]}:${match[3]} ${match[4]} ${match[5].trim()}`;
     if (!errors.includes(error)) errors.push(error);
   }
   return errors.slice(0, 40);
