@@ -52,6 +52,10 @@ function apply(): void {
   tellShell(choice);
 }
 
+/** In the desktop shell on macOS the window has no title bar of its own: the page's top row is it, as OhMyGame's
+ * (apps/desktop marks the page desktop-macos before it draws; the rules are OhMyGame's, copied). */
+export const macWindow = (): boolean => document.documentElement.classList.contains("desktop-macos");
+
 /** The desktop shell marks the page (data-shell) and hears the choice as a navigation it cancels. */
 function tellShell(choice: AppearanceChoice): void {
   if (document.documentElement.dataset.shell !== "desktop") return;

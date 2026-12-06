@@ -118,7 +118,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let navigation_engine = engine.clone();
     let retry = app.clone();
     let opener = app.clone();
-    WebviewWindowBuilder::new(app, label, url)
+    let builder = WebviewWindowBuilder::new(app, label, url)
         .on_navigation(move |url| {
             // The page's appearance (Settings), so the title bar matches it: omg-appearance:system|light|dark.
             if url.scheme() == "omg-appearance" {
@@ -177,7 +177,27 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                     app.exit(0);
                 });
             }
-        })
+        });
+    title_bar(builder)
+}
+
+/// On macOS, as OhMyGame's window: no title bar of its own; the page's top row is it, with the window's controls at
+/// 13, 13 over its left end. The page knows before it draws (desktop-macos), and marks where it drags the window
+/// (data-tauri-drag-region, which capabilities/main.json lets the engine's page ask for).
+#[cfg(target_os = "macos")]
+fn title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+    builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(13.0, 13.0))
+        .initialization_script(
+            "(function mark() { if (document.documentElement) document.documentElement.classList.add('desktop-macos'); else document.addEventListener('readystatechange', mark, { once: true }); })();",
+        )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+    builder
 }
 
 fn tray(app: &AppHandle) -> tauri::Result<()> {

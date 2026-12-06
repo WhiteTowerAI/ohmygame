@@ -13,7 +13,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ago, engine, isLocal } from "../engine.ts";
-import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice, type Palette, paletteChoice, setAppearance, setChatFont, setPalette } from "../appearance.ts";
+import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice, macWindow, type Palette, paletteChoice, setAppearance, setChatFont, setPalette } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
@@ -140,6 +140,8 @@ export function Settings({ section }: { section?: SettingsSection | PluginSectio
         </aside>
         {shown ? (
           <main className="settings-scroll">
+            {/* On macOS, the page's top edge drags the window, as OhMyGame's. */}
+            {macWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
             <div className="settings-body">
               <header className="settings-head">
                 {narrow ? (

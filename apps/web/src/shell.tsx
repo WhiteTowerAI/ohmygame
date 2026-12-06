@@ -1,6 +1,7 @@
 // The frame of every page outside a project, as OhMyGame's (app-sidebar.tsx, page-frame.tsx, sidebar-page.tsx):
 // the sidebar with the brand, the sections, the projects and the account, then one sheet holding the page.
 // Narrow windows (a phone) always get the collapsed column, as there.
+import { macWindow } from "./appearance.ts";
 import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
@@ -127,9 +128,21 @@ export function follow(event: React.MouseEvent, to: string): void {
 export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
   const { collapsed, narrow } = useSidebarLayout();
   const list = useProjects();
+  const mac = macWindow();
   return (
     <div className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": "232px" } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
+        {/* On macOS the top row is the title bar, as OhMyGame's: the window's controls, then the sidebar toggle at its
+            right end; collapsed, it spans the window. It drags the window, except at the toggle. */}
+        {mac ? (
+          <div className="sidebar-titlebar" data-tauri-drag-region="deep">
+            {narrow ? null : (
+              <IconButton size="sm" label={collapsed ? t("sidebar.expand") : t("sidebar.collapse")} onClick={() => setCollapsed(!collapsed)}>
+                <PanelToggle size="md" />
+              </IconButton>
+            )}
+          </div>
+        ) : null}
         <div className="sidebar-head">
           <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} onClick={(event) => follow(event, "/")}>
             {/* Collapsed, the logo stands alone above the project icons, at their size. */}
@@ -142,15 +155,17 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
               <IconButton size="sm" label={t("sidebar.search")} title={`${t("sidebar.search")} ${shortcut("k")}`} onClick={openCommandMenu}>
                 <Search size="md" />
               </IconButton>
-              <IconButton size="sm" label={t("sidebar.collapse")} onClick={() => setCollapsed(true)}>
-                <PanelToggle size="md" />
-              </IconButton>
+              {mac ? null : (
+                <IconButton size="sm" label={t("sidebar.collapse")} onClick={() => setCollapsed(true)}>
+                  <PanelToggle size="md" />
+                </IconButton>
+              )}
             </>
           )}
         </div>
         {collapsed ? (
           <div className="sidebar-group">
-            {narrow ? null : <SidebarItem icon={<PanelToggle size="md" />} label={t("sidebar.expand")} onClick={() => setCollapsed(false)} />}
+            {narrow || mac ? null : <SidebarItem icon={<PanelToggle size="md" />} label={t("sidebar.expand")} onClick={() => setCollapsed(false)} />}
             <SidebarItem icon={<Search size="md" />} label={t("sidebar.search")} onClick={openCommandMenu} />
           </div>
         ) : null}
@@ -186,6 +201,8 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         </div>
       </nav>
       <div className="page-sheet">
+        {/* On macOS, the page's top edge drags the window. */}
+        {mac ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
         {bare ? (
           children
         ) : (

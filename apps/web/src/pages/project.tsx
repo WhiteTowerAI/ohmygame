@@ -40,6 +40,7 @@ import {
   Spinner,
   type IconComponent,
 } from "../icons.ts";
+import { macWindow } from "../appearance.ts";
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { type FileTarget, useFileActions } from "./code-actions.tsx";
@@ -527,7 +528,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   return (
     <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
       <Rail current={project} projects={projects} />
-      <header className="project-top">
+      {/* On macOS the title bar: it drags the window, except where it can be pressed. */}
+      <header className="project-top" {...(macWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
         <div className="project-top-start">
           <div className="project-title-start">
             <div className="project-title-toggle">
@@ -611,6 +613,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectInfo[] }) {
   return (
     <nav className="sidebar project-rail" aria-label={t("sidebar.projectNavigation")}>
+      {/* The rail's corner of the title bar, under the macOS window controls; elsewhere the logo below takes it. */}
+      {macWindow() ? <div className="sidebar-titlebar" data-tauri-drag-region="deep" /> : null}
       <div className="sidebar-head">
         <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} onClick={(event) => follow(event, "/")}>
           <BrandLogo size={32} />
