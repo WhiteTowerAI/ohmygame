@@ -635,3 +635,7 @@ M33 定的（[研究](research/chat-import.zh-CN.md)）。`omg import` 把旧版
 ## 2026-12-06 主设计文档用旧版的字段，只在变了时说路径；录屏在预览的桥里；`try` 只放进输入框
 
 M34 定的（[研究](research/gaps.zh-CN.md)）。主设计文档是 `canvas/index.json` 的 `mainDocumentId`，和旧版读写同一个字段；没有或指向没了的文档时第一份算主的。Agent 只在主设计文档新给这个对话、换了或改了（标题和内容的哈希）时，在下一条消息里收到路径和 `omg canvas documents --main`，不带全文；要带全文的是人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 自己看图定，引擎不分析图片。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio 的声音，`MediaRecorder`，先 MP4 后 WebM），canvas 上面的 HTML 不录，要带的用 `omg play --record`。插件清单的 `try` 最多 3 句，「试一试」把一句放进所选项目新对话的输入框，不替人发。新项目沿用最近的布局，但不沿用插件项目的。
+
+## 2026-12-06 登录问 Agent 自己；出错在一处翻译；打断的回复在关的时候补；对话框不用 autoFocus
+
+M35 定的（[研究](research/first-run.zh-CN.md)）。Claude Code、Codex 登录了没有，照旧版问它们自己（`claude auth status`、`codex login status`），不读凭据文件；答「登录了」记一分钟，「没登录」记 5 秒，一轮里说没登录时马上记下。写不进文件（`EACCES`、`EPERM`、`EROFS`、`ENOSPC`）和设了代理时连不上，在 `errorBody` 一处说成人话，命令行和网页一样；对话的一轮出任何错都结束，不让对话一直算在忙。回复到一半引擎关了，在关的时候（取消 job 之前）给对话补说明并列出没发的消息，而不是下次启动时补：排队只在内存里；被强杀时不补。读没设过的设置是正常的回答，不是 404。对话框里的输入框不用 `autoFocus`，由对话框聚焦第一个，关的时候焦点才回得去。
