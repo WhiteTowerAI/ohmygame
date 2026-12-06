@@ -32,7 +32,9 @@ try {
     for (const scheme of ["light", "dark"] as const) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: scheme });
       page.on("pageerror", (error) => errors.push(`${scheme}: ${error.message}`));
-      page.on("console", (message) => message.type() === "error" && errors.push(`${scheme}: ${message.text()}`));
+      // A failed load's console line doesn't say what it was; the response does.
+      page.on("console", (message) => message.type() === "error" && !message.text().startsWith("Failed to load resource") && errors.push(`${scheme}: ${message.text()}`));
+      page.on("response", (response) => response.status() >= 400 && errors.push(`${scheme}: ${response.status()} ${response.request().method()} ${response.url()}`));
       await page.goto((JSON.parse(omg(["open", "--no-browser", "--json"])) as { result: { data: { url: string } } }).result.data.url);
       await page.waitForURL((url) => url.pathname !== "/login");
       for (const [name, route, text] of [

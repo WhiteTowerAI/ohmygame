@@ -13,6 +13,7 @@ import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
+import { within } from "../paths.ts";
 import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
@@ -394,7 +395,7 @@ export function Plugins({ selected }: { selected?: string }) {
   };
   const mine = () => {
     const made = (projects ?? []).filter((project) => project.plugin && !project.missing);
-    const linkedTo = (project: Project) => plugins?.find((plugin) => plugin.dev && plugin.source.startsWith(`${project.root}/`));
+    const linkedTo = (project: Project) => plugins?.find((plugin) => plugin.dev && within(project.root, plugin.source) !== undefined);
     const rows = [
       ...made.map((project) => {
         const plugin = linkedTo(project);
