@@ -249,8 +249,8 @@ docs/              本计划、decisions.md（记决定和原因）
 | M36 | 完成（2026-12-06）：用久了会坏的五处修了（完成的任务、长对话首屏、文件历史的第一个快照、页面开着时引擎退出、引擎重启后页面连不回）；`bun run soak`、`bun run bench:big` 留下 |
 | M37 | 完成（2026-12-06）：维护者用出来的 13 条和补充都照旧版做了；桌面版的游戏有了自己的视图（不再 30 帧、不和页面抢线程）；和 Electron 量过，先留在系统 WebView |
 | M38 | 完成（2026-12-06）：插件声明 Agent，通用 ACP 驱动接 Gemini CLI、OpenCode、agy（随包）；对话里换 Agent 再换回来，各自接自己的会话、补上离开后的；Claude Code、Codex 的内置 `/` 命令；设置 › Agent 给装法 |
-| M39 | 进行中 |
-| M40 | 未开始（2026-12-06 仓库已公开、Actions 已开） |
+| M39 | 完成（2026-12-06）：兼容规则和 `stored.ts`，读不懂的不覆盖；删了旧版桥接；`omg import` 真搬 key、自定义服务商和代理，首页和设置里能搬，旧画布读时迁移；随包文字对照实验（说明留下，沙箱里的错改成检查）；插件换仓库的对照；仓库公开、开 CI |
+| M40 | 进行中（2026-12-06 仓库已公开、Actions 已开） |
 
 每次开工先看这里：做完一项就勾上，并在同一个提交里更新。下一项永远是第一个没勾的；写明「交给维护者」的跳过。
 
@@ -853,7 +853,8 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
   - 做了：`legacy/bridge.ts`、`daemon.ts`、`mcp.ts`、`import-settings.ts`、假旧版和它的画布、`legacy.test.ts`、`legacy-smoke.ts`、`legacy.root` 设置和它的检查、设置 › 这台电脑里「OhMyGame 应用」一栏都删了；`gen`、`models`、`canvas gen` 只走插件和 Codex Image。`omg import` 拆成自己的 `legacy/import.ts`。随之没了的：去背景（定了不留）、3D 动画（Meshy、Tripo 插件都不做，记进对照表）、用旧版的模型生成、`project guide`、`web fetch`、`plugin fork`（旧插件的）。原来 `omg import` 搬的「设置」只是拷给旧版守护进程用，Next 自己一样都没读到：服务商的 key 其实没搬过来，放进任务 4。命令行测试里旧版那组改成 Codex Image 加画布的一组；网页流程画布那几步改用 Codex Image。
 - [x] **6. 插件换到 `ohmygame-plugins` 的准备**：列出旧仓库里的插件和 Next 随包的对照（哪些 Next 已有、哪些要写、哪些不要了）；索引照旧版 v2 的形状，替换时用旧的地址、topic 和公钥。在 `ohmygame-plugins` 起分支或改仓库之前先问维护者。
   - 做了：只读对照了旧仓库 `origin/main` 的 36 个插件和 Next 自带的 22 个，写进 [插件 › 换掉旧版的插件仓库](plugins.zh-CN.md#换掉旧版的插件仓库)：16 个两边都有、2 个改了名、13 个要写、5 个不要了，以及换的四步。Next 现在就认旧市场的签名公钥 `ohmygame-market-1`（索引默认还关着，不影响什么）；topic 和索引地址到换的时候再改，现在改会让旧版的索引任务扫到 Next 的插件仓库。`ohmygame-plugins` 没动。
-- [ ] **7. 验收和回顾**：检查和网页流程全过；回顾，下一个是 M40。
+- [x] **7. 验收和回顾**：检查和网页流程全过；回顾，下一个是 M40。
+  - 做了：`bun run check` 全过，网页流程 101 步全过，CI（Ubuntu、macOS）见下一次推送；[回顾](retros.zh-CN.md#m392026-12-06)。
 
 ### M40 任务
 
