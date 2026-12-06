@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, windows]
   pull_request:
 
 permissions:
@@ -41,3 +41,46 @@ jobs:
         env:
           RUNS: "20"
           BENCH_SLACK: "2"
+
+  # What a person on Windows does: the package from this commit, installed with install.ps1 in Windows PowerShell (what
+  # `irm … | iex` runs in), then `omg doctor`, a game and the web UI (scripts/installed-shots.ts), then uninstalled.
+  install-windows:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/omg
+      - run: bun install --frozen-lockfile
+      - name: Browser for omg play
+        working-directory: packages/engine
+        run: bunx playwright-core install chromium-headless-shell
+      - name: Package
+        shell: bash
+        run: bun run package --out "$RUNNER_TEMP/package"
+      - name: Install, use, uninstall
+        shell: powershell
+        env:
+          OMG_KEEP_PATH: "1"
+        run: |
+          $env:OMG_DOWNLOAD_URL = "$env:RUNNER_TEMP\package"
+          $env:OMG_INSTALL_DIR = "$env:RUNNER_TEMP\omg"
+          $env:OMG_HOME = "$env:RUNNER_TEMP\omg-home"
+          & ([scriptblock]::Create((Get-Content -Raw .\install.ps1)))
+          if (-not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg.exe")) { throw "install.ps1 installed nothing" }
+          node scripts/installed-shots.ts "$env:OMG_INSTALL_DIR\bin\omg.exe" "$env:RUNNER_TEMP\shots"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) -Uninstall
+          if (Test-Path $env:OMG_INSTALL_DIR) { throw "install.ps1 -Uninstall left $env:OMG_INSTALL_DIR" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-windows
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
