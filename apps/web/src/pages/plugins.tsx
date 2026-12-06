@@ -19,7 +19,7 @@ import type { Project } from "../engine.ts";
 import { wordsIn } from "./asset-sources.tsx";
 import { startProject } from "./new-game.tsx";
 import { createPortal } from "react-dom";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, Tabs, useConfirm, useModal } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 
 interface Entry {
   name: string;
@@ -504,17 +504,34 @@ export function Plugins({ selected }: { selected?: string }) {
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
 function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { title: string }[]; ui?: boolean }) {
+  const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
       ? [
           [
             t("plugins.addsCommand"),
-            entries.map((entry) => (
-              <div key={entry.name}>
-                <code className="plugins-mono">omg {entry.command.join(" ")}</code> {entry.summary}
-                {entry.risk === "paid" ? <span className="plugin-mark-quiet"> · {t("plugins.paid")}</span> : null}
-              </div>
-            )),
+            // Each a chip with its own name; the whole command and what it does are its tip. Paid once if all are.
+            <span key="commands" className="plugin-capability-items">
+              {entries.map((entry) => (
+                <Tooltip
+                  key={entry.name}
+                  content={
+                    <>
+                      <code>omg {entry.command.join(" ")}</code>
+                      <br />
+                      {entry.summary}
+                      {entry.risk === "paid" ? ` · ${t("plugins.paid")}` : ""}
+                    </>
+                  }
+                >
+                  <code tabIndex={0}>
+                    {entry.command.slice(1).join(" ") || entry.command.join(" ")}
+                    {entry.risk === "paid" && !allPaid ? ` · ${t("plugins.paid")}` : ""}
+                  </code>
+                </Tooltip>
+              ))}
+              {allPaid ? <span className="plugin-mark-quiet">{t("plugins.allPaid")}</span> : null}
+            </span>,
           ] as [string, ReactNode],
         ]
       : []),

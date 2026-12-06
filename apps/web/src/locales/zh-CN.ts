@@ -741,6 +741,7 @@ const zhCN: typeof en = {
     clearKey: "清除",
     commands: "命令",
     paid: "付费",
+    allPaid: "都要付费",
     version: "版本",
     source: "来源",
     runs: "运行",

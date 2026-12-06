@@ -603,6 +603,14 @@ textarea.prompt-editor {
   height: 240px;
 }
 
+/* A plugin's commands are chips (their tips say what each does), with "All paid" after them when it is. */
+.plugin-store-adds .plugin-capability-items {
+  align-items: center;
+}
+.plugin-store-adds .plugin-capability-items > .plugin-mark-quiet {
+  margin-left: var(--space-1);
+}
+
 /* Home's new-project cards stay one row of three while each keeps room for its name (the cards' own rules shorten the
    hint as they narrow); in a narrow window they are short rows, one under another, so the projects stay on the first
    screen. OhMyGame's auto-fit wrapped them two and one, then made each a card as tall as half the window. */

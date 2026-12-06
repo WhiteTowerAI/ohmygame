@@ -3,7 +3,7 @@
 //
 //   bun run build:web && node experiments/web-shots.ts <out-folder> [path[>text] ...]
 //
-// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c; "@Add panel" clicks what has that aria-label, "!meteor.png" right-clicks the text, "+Background" adds it to the selection, "=/" types into the focused field). Sample projects come from `omg new`, and get a
+// Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c; "@Add panel" clicks what has that aria-label, "!meteor.png" right-clicks the text, "+Background" adds it to the selection, "=/" types into the focused field, "~.css-selector" hovers the first match). Sample projects come from `omg new`, and get a
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
@@ -131,6 +131,11 @@ try {
       await page.waitForSelector("header:visible, .gate-page:visible, .settings-nav:visible");
       await page.waitForTimeout(1500);
       for (const click of clicks) {
+        if (click.startsWith("~")) {
+          await page.locator(click.slice(1)).first().hover();
+          await page.waitForTimeout(300);
+          continue;
+        }
         // "=text" types into the field that has focus.
         if (click.startsWith("=")) {
           await page.keyboard.type(click.slice(1));

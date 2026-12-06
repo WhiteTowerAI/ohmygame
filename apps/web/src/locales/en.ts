@@ -740,6 +740,7 @@ export default {
     clearKey: "Clear",
     commands: "Commands",
     paid: "paid",
+    allPaid: "All paid",
     version: "Version",
     source: "Source",
     runs: "Runs",
