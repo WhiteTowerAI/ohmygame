@@ -5,8 +5,14 @@ UI, desktop shell, MCP adapter and third-party clients are equal frontends of
 one public command catalog. Read [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
 before changing anything.
 
-- No compatibility promises: change formats, commands and the protocol freely.
-  Do not write migrations or keep old names.
+- Compatibility follows [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md).
+  Until the release that replaces the old app, change formats, commands and
+  the protocol freely; internal code never keeps a wrapper or an old name.
+  Importing the old app's data is compatibility code already: mark it with
+  `// compat:` and when it goes.
+- No redundant code: before adding a helper, look for one that does it
+  (`git grep`); change every caller instead of adding a variant; delete what
+  a change leaves unused in the same commit.
 - Never touch real data: use `~/.ohmygame-next/` (or a test directory), never
   the OhMyGame app's data directory except to read it in `dev import-settings`.
   Never share test games to the real cloud: sharing lists them in the
@@ -30,6 +36,18 @@ before changing anything.
   app's detours instead of copying them. Check dark, light and phone.
 - Read third-party Skills and guides online to learn from them; never
   download or install them here.
+
+## Tests and documentation
+
+- Extend an existing test or guide before adding one. Merge tests only when
+  they share setup and inputs at the same boundary, and keep every assertion.
+- Test a behavior once, at the layer that proves it best: an end-to-end case
+  in `test/cli.test.ts` doesn't need a unit test saying the same.
+- Before removing a test, name the remaining test that guards its behavior or
+  say the behavior is gone. A passing suite is not proof. Diagnose slow and
+  flaky tests instead of deleting them or adding retries.
+- Keep each rule in one document and link to it from the others. Counts and
+  logs of one run go in `experiments/`, not in guides.
 
 ## Checks
 

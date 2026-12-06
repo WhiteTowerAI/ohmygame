@@ -655,3 +655,7 @@ M37 和维护者一起定的（[实验](../experiments/webview-vs-chromium/RESUL
 
 M38 前和维护者定的（[调研](research/agents.zh-CN.md)）。Claude Code、Codex、Pi 保持原生驱动：官方的 ACP 转接程序底下也是 Agent SDK、App Server，换过去只少东西（订阅额度、按轮分叉、每轮费用）、多一层进程、多带一份 CLI，跟着第三方转接程序和还在 Preview 的 ACP v2 走。Gemini CLI、Antigravity（agy）、OpenCode 和更多的 Agent 走引擎里一个通用的 ACP 驱动：Gemini CLI、agy 的 ACP 就是它们最完整的接口，OpenCode 少的（撤回）不关键；以后哪家用的人多、ACP 缺的东西碰得到、原生接口又稳，再给它加原生驱动。解耦在引擎内部的 Agent 接口上，不在「全部讲 ACP」上：插件清单的 `agents` 声明一个 Agent 用哪种驱动（`claude`、`codex`、`pi` 或带命令的 `acp`），设置、模型菜单、启动引导只看清单；换 Agent、交接这类跨 Agent 的事对接口写一遍。推荐列表按用的人定，不按驱动定：Claude Code、Codex、Gemini CLI、OpenCode、agy 加上自带的 Pi；六个的清单都预装，本机装了 CLI 就能用，没装的在启动引导和「添加 Agent」里给装法，Pi 照旧随包带。对话中能换到别的 Agent：同一个对话里每个 Agent 一个会话，第一次换过去带上交接，换回来接着它自己的会话，补上离开后说的和改了的文件；回到某条消息、分支跨过换 Agent 的地方时，走新会话加交接。替代「Agent 写死在引擎里、一个对话只有一个 Agent」。
 
+
+## 2026-12-06 换过来：先放 `next` 分支；插件直接换掉旧的；导入到期删；去背景不留；Windows 要做
+
+和维护者定的。仓库先推到公开的 `WhiteTowerAI/ohmygame` 的 `next` 分支，`main`、`dev` 不动，替换的方案定了再说；名字还是 OhMyGame。插件少，替换时 Next 的直接换掉 `ohmygame-plugins` 里旧的，不留旧格式的兼容。从旧版搬数据本来就是兼容代码，照旧版的规则写成 [兼容](compatibility.zh-CN.md)：替换的那一版起往后两个系列、并且 90 天后删（比旧版的 30 天长，因为旧版最后一次更新带人过来，很久不开的人也要能搬）。旧版的「去除背景」是服务商的付费抠图，Next 只是桥接，旧版一停就没了；本机的 `cutout` 和生成时 `--transparent` 够做游戏素材，不再单独做。Windows 版要做，在这台 Mac 上的 Windows 11 ARM 虚拟机里经 ssh 测（CI 不开）。见计划的 M39、M40。
