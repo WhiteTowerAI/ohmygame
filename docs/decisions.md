@@ -631,3 +631,7 @@ M32 任务 4 定的（[研究](research/replacement.zh-CN.md)）。提问卡、�
 ## 2026-12-06 旧版的对话照当前那条枝搬，交给新会话；Windows 等；Claude Code 的费用按每轮多出来的算
 
 M33 定的（[研究](research/chat-import.zh-CN.md)）。`omg import` 把旧版每个项目的对话搬成 Next 的对话，只搬旧版显示的那条枝；思考、文件改动和撤销、别的枝不搬，模型不带（旧版的名字 Next 未必认），OpenCode 的换成 Pi。不接旧版的 Claude Code 会话和 Codex 线程：它们是旧应用的进程、旧版的系统提示建的；照 M30 把之前的对话交给新会话，三个 Agent 一样走。搬过的不再搬，旧版里后来又聊的留在旧版。Windows 等有 Windows 用户要换、有一台能长期用的 Windows 电脑再排（[研究](research/windows.zh-CN.md)：约两个里程碑，大多只能真机验）。Claude Code 的 `total_cost_usd` 是会话的累计（`--resume` 也接着算），一轮的费用是累计长了多少；不知道之前是多少时（引擎重启后接回的会话的第一轮）不写，不乱写。
+
+## 2026-12-06 主设计文档用旧版的字段，只在变了时说路径；录屏在预览的桥里；`try` 只放进输入框
+
+M34 定的（[研究](research/gaps.zh-CN.md)）。主设计文档是 `canvas/index.json` 的 `mainDocumentId`，和旧版读写同一个字段；没有或指向没了的文档时第一份算主的。Agent 只在主设计文档新给这个对话、换了或改了（标题和内容的哈希）时，在下一条消息里收到路径和 `omg canvas documents --main`，不带全文；要带全文的是人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 自己看图定，引擎不分析图片。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio 的声音，`MediaRecorder`，先 MP4 后 WebM），canvas 上面的 HTML 不录，要带的用 `omg play --record`。插件清单的 `try` 最多 3 句，「试一试」把一句放进所选项目新对话的输入框，不替人发。新项目沿用最近的布局，但不沿用插件项目的。
