@@ -623,3 +623,7 @@ M30 定的（[研究](research/chat-code.zh-CN.md)）。改已发的消息、从
 ## 2026-12-06 设置和素材：小设置记在浏览器，文件历史一直留，素材来源由插件声明，选来的文件复制进项目
 
 M31 定的（[研究](research/settings-assets.zh-CN.md)）。照旧版，打开时去哪、发送键、通知和提示音、对话字体记在这台浏览器；要引擎做的才进引擎设置（`projects.folder`、`power.keepAwake`、`files.historyDays`、`search.*`、`chat.instructions`）。文件历史就是每轮的快照，不再只留 30 轮，照旧版一直留，人看了大小自己清，或设成自动清；清的时候不删别的轮次还用着的内容。联网搜索照旧版走 Exa、Parallel 的公开 MCP 端点，不带 key 也能用，key 放机密；只交给 Pi（写在它的说明里），Claude Code、Codex 用自己的搜索。素材来源全由插件的 `sources` 声明，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg；剪好的是旁边的新文件，原文件不动。媒体选择器里从别的项目或电脑来的，复制进 `.ohmygame/media/imported/`，重名加序号，本项目的原地用。用量不另存：从对话记录里每轮的用量算，按浏览器的时区分天；用量那一条从此记下当时选的模型。
+
+## 2026-12-06 对话的细节：照各 Agent 自己的机制，只在变了时说
+
+M32 任务 4 定的（[研究](research/replacement.zh-CN.md)）。提问卡、计划模式、思考强度、额度都不在引擎里模拟，用每个 Agent 自己的：Claude Code 的 `AskUserQuestion` 和 `ExitPlanMode` 经 `can_use_tool` 回答或拒掉，`set_permission_mode`、`apply_flag_settings`、`get_usage` 是控制请求；Codex 的 `requestUserInput`、`collaborationMode`、`turn/start.effort`、`account/rateLimits/read`；Pi 没有提问和计划，用 RPC 的 `set_thinking_level`。模式和档位记在对话上，驱动只在变了时发给 Agent，回到默认就交还 Agent 自己的设置。附件进对话自己的文件夹 `.ohmygame/chats/<id>/files/`，告诉 Agent 路径，不塞进消息；那里的文件引擎只当图片给网页看，别的类型不在引擎的地址上打开（会执行）。额度引擎一分钟最多问一次，此外用 Agent 自己报的；用 API key 的没有额度，不显示。
