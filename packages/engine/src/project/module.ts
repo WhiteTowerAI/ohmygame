@@ -427,7 +427,7 @@ export function projectModule(): EngineModule {
           await registry.move(root, moved);
           const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
           publish("project.renamed", { from: root, to: moved } satisfies ProjectRenamedEvent);
-          return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
+          return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${process.platform === "win32" ? `"${moved}"` : JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
         },
       }),
       defineEntry({

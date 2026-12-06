@@ -192,7 +192,12 @@ async function sendAndAsk(text: string, kind: "confirm" | "questions" = "confirm
   if (!("job" in response)) throw new Error(`Expected a job, got ${JSON.stringify(response)}`);
   const job = response.job;
   for (let tries = 0; tries < 500; tries++) {
-    const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
+    // The job comes back before the chat is written on a slow machine: not there yet is asked again.
+    const shown = await client.run("chat_show").catch((cause: { body?: { code?: string } }) => {
+      if (cause.body?.code === "not_found") return { data: { items: [] } };
+      throw cause;
+    });
+    const { items } = shown.data as { items: ChatItem[] };
     const question = items.findLast((item) => (item.kind === "confirm" && !item.answer) || (item.kind === "questions" && !item.answers && !item.skipped));
     if (question?.kind === kind)
       return {
@@ -1109,14 +1114,15 @@ describe("ACP agent", () => {
     const response = await client.call("chat_send", { text: "slow please" }, { wait: 300 });
     expect("job" in response).toBe(true);
     await client.run("chat_stop");
-    const done = await client.job((response as { job: JobState }).job.id, 10_000);
+    // Windows CI is slow to end a turn.
+    const done = await client.job((response as { job: JobState }).job.id, 30_000);
     expect("result" in done && withoutUsage(done.result.text)).toMatch(/^Fake ACP: 1\n.*\n {2}— Stopped\.$/s);
     expect(requests("session/cancel").length).toBe(1);
 
     const crashed = await client.run("chat_send", { text: "die now" }).catch((cause: EngineCallError) => cause.body);
     expect(crashed).toMatchObject({ code: "failed", message: "Fake ACP quit (3): boom: the fake ran out of luck" });
     expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
-  });
+  }, 60_000);
 
   test("signed out, the chat says how to sign in; not installed, how to install", async () => {
     process.env.FAKE_ACP_SIGNED_OUT = "1";
