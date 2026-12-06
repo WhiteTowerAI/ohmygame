@@ -10,6 +10,7 @@ import { writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/zip.ts";
 import { packageName } from "../packages/engine/src/update.ts";
 import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy } from "./fakes.ts";
+import { writeClaudeChat } from "./old-app.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, "crates/omg/target/debug/omg");
@@ -199,6 +200,46 @@ describe("before the engine runs", () => {
       rmSync(other, { recursive: true, force: true });
     }
   });
+
+  test("omg import brings the app's chats, and the agent carries one on with what was said", () => {
+    const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-import-")));
+    try {
+      const claude = path.join(other, "bin", "claude");
+      mkdirSync(path.dirname(claude), { recursive: true });
+      writeFileSync(claude, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
+      const env = { HOME: path.join(other, "user"), OMG_CLAUDE: claude, OMG_TEST_ENTRIES: "" };
+      // The app's folder: one project it kept itself, with a Claude Code chat.
+      const id = "11111111-1111-4111-8111-111111111111";
+      const storage = path.join(other, "app", "data", "projects", id);
+      mkdirSync(path.join(storage, "workspace"), { recursive: true });
+      writeFileSync(path.join(storage, "project.json"), JSON.stringify({ version: 2, id, type: "web-game", updatedAt: "2026-12-01T00:00:00Z" }));
+      writeFileSync(path.join(storage, "workspace", "index.html"), "<title>Doors</title>");
+      writeClaudeChat(storage, "claude-door", "fix the door", false);
+      const preview = run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games")]);
+      expect(preview.stdout).toContain("Untitled project → Untitled project (1 chat)");
+      expect(run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games"), "--yes"]).stdout).toContain("Brought over 1 project: Untitled project, and 1 chat.");
+      const game = path.join(other, "Games", "Untitled project");
+      const chats = run({ home: other, cwd: game, env }, ["chats"]).stdout;
+      expect(chats).toMatch(/^\w+ {2}claude {2}/m);
+      expect(chats).toContain("fix the door");
+      const chat = chats.split(" ")[0]!;
+      const shown = run({ home: other, cwd: game, env }, ["chat", "show", "--chat", chat]).stdout;
+      expect(shown).toContain("Brought over from the OhMyGame app.");
+      expect(shown).toContain("fix the door");
+      expect(shown).toContain("Fixed the red door.");
+      // Its first message tells a new Claude Code session what was said in the app.
+      const reply = run({ home: other, cwd: game, env }, ["chat", "send", "and the window", "--chat", chat]);
+      expect(reply).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: and the window") });
+      expect(reply.stdout).toContain("This chat was brought over from the OhMyGame app");
+      expect(reply.stdout).toContain("Person: fix the door");
+      expect(reply.stdout).toContain("You: Fixed the red door.");
+      // Once only: the next message goes in the session that has it.
+      expect(run({ home: other, cwd: game, env }, ["chat", "send", "thanks", "--chat", chat]).stdout).not.toContain("brought over");
+    } finally {
+      run({ home: other }, ["stop", "--no-start"]);
+      rmSync(other, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test("--no-start fails as unavailable", () => {
     const result = omg("status", "--no-start");

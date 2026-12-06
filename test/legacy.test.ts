@@ -6,7 +6,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { legacyModule, projectModule, readPicture, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
-import type { Catalog } from "../packages/protocol/src/index.ts";
+import type { Catalog, ChatItem } from "../packages/protocol/src/index.ts";
+import { listChats } from "../packages/engine/src/chat/store.ts";
+import { PICTURE_PNG, writeClaudeChat, writePiChats } from "./old-app.ts";
 
 const fake = path.resolve(import.meta.dirname, "fixtures/fake-legacy.ts");
 let home: string;
@@ -224,7 +226,7 @@ describe("importing the app's settings", () => {
     expect(result.text).toContain("Left out: .ohmygame-owner-v1.sqlite, external-mcp, library, projects");
   });
 
-  test("omg import copies the app's own projects out, lists the others where they are, and only takes what is new", async () => {
+  test("omg import copies the app's own projects out, lists the others where they are, brings their chats, and only takes what is new", async () => {
     const app = path.join(home, "app");
     const mine = path.join(home, "my-games", "Dungeon");
     const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
@@ -246,6 +248,9 @@ describe("importing the app's settings", () => {
     }
     mkdirSync(mine, { recursive: true });
     writeFileSync(path.join(mine, "index.html"), "x");
+    // Their chats, as the app keeps them: in its own folder, for the project in your folder too.
+    writePiChats(path.join(app, "data/projects", ids[0]!));
+    writeClaudeChat(path.join(app, "data/projects", ids[1]!));
     const into = path.join(home, "Games");
     const before = snapshot(app);
 
@@ -255,15 +260,16 @@ describe("importing the app's settings", () => {
     expect(preview).toBeInstanceOf(ConfirmRequired);
     const text = (preview as ConfirmRequired).confirm.text;
     expect(text).toContain(`Copy 1 project the app kept in its own folder into ${into}`);
-    expect(text).toContain("Space: Rocks → Space Rocks");
-    expect(text).toContain(`Dungeon  ${mine} (adds ohmygame.json, as the app would)`);
+    expect(text).toContain("Space: Rocks → Space Rocks (2 chats)");
+    expect(text).toContain(`Dungeon  ${mine} (adds ohmygame.json, as the app would), 1 chat`);
+    expect(text).toContain("The app's chats come as chats in each project");
     expect(text).toContain(`gone: its folder is gone (${path.join(home, "gone")})`);
     expect(text).toContain("draft: a plugin draft, not a game");
     expect(text).toContain("Nothing yet: it has no files yet");
     expect(existsSync(into)).toBe(false);
 
     const done = await client().run("app_import", { from: app, into }, { yes: true });
-    expect(done.text).toContain("Brought over 2 projects: Space Rocks, Dungeon.");
+    expect(done.text).toContain("Brought over 2 projects: Space Rocks, Dungeon, and 3 chats.");
     expect(snapshot(app)).toEqual(before);
     const copy = path.join(into, "Space Rocks");
     expect(readFileSync(path.join(copy, "index.html"), "utf8")).toBe("<title>Space</title>");
@@ -274,9 +280,59 @@ describe("importing the app's settings", () => {
     expect(listed.projects.map((project) => project.root).sort()).toEqual([copy, mine].sort());
     expect(existsSync(path.join(home, "legacy", "plugin-configuration.json"))).toBe(true);
 
+    // The chats: the branch the app showed, what the person typed, pictures as files, steps, answers and usage.
+    const body = (items: ChatItem[]) => items.map(({ id: _id, at: _at, ...item }) => item);
+    const [rocks, hello] = listChats(copy);
+    expect(listChats(copy)).toHaveLength(2);
+    expect(rocks!.meta).toMatchObject({ agent: "pi", title: "Rocks and stars", createdAt: "2026-11-01T10:00:00.000Z" });
+    expect(rocks!.meta.archived).toBeUndefined();
+    const picture = path.join(".ohmygame/chats", rocks!.meta.id, "files", "picture-1.png");
+    expect(readFileSync(path.join(copy, picture)).toString("base64")).toBe(PICTURE_PNG);
+    expect(body(rocks!.items)).toEqual([
+      { kind: "note", text: "Brought over from the OhMyGame app." },
+      { kind: "user", text: "make rocks", images: [picture] },
+      { kind: "agent", text: "Making rocks." },
+      { kind: "tool", title: "bash", detail: "npm test", status: "failed", step: { action: "command", target: "npm test" } },
+      { kind: "agent", text: "Rocks are in." },
+      { kind: "usage", usage: { input: 150, output: 30, cacheRead: 30, cacheWrite: 0 } },
+      { kind: "user", text: "add stars" },
+      { kind: "agent", text: "Stars added." },
+      { kind: "usage", usage: { input: 5, output: 2, cacheRead: 0, cacheWrite: 0 } },
+    ]);
+    expect(rocks!.meta.handoff).toContain("This chat was brought over from the OhMyGame app");
+    expect(rocks!.meta.handoff).toContain("Person: make rocks\n\nYou: Making rocks.\n\nYou: Rocks are in.\n\nPerson: add stars\n\nYou: Stars added.");
+    expect(rocks!.meta.session).toBeUndefined();
+    // OpenCode, which Next doesn't run, carries on with Pi; a version 1 file has no ids and is read in order.
+    expect(hello!.meta).toMatchObject({ agent: "pi", title: "hello there" });
+    expect(body(hello!.items)).toEqual([
+      { kind: "note", text: "Brought over from the OhMyGame app, where it was with opencode; Pi carries on." },
+      { kind: "user", text: "hello there" },
+      { kind: "agent", text: "Hi from OpenCode." },
+    ]);
+    const [door] = listChats(mine);
+    expect(door!.meta).toMatchObject({ agent: "claude", title: "fix the door" });
+    expect(door!.meta.archived).toBeTruthy();
+    expect(body(door!.items).slice(1)).toEqual([
+      { kind: "user", text: "fix the door" },
+      { kind: "confirm", title: "Run npm test", detail: "npm test", always: false, answer: "yes" },
+      { kind: "questions", questions: [{ id: "q1", question: "Which door?", options: [{ label: "Red" }, { label: "Blue" }], other: false }], answers: { q1: ["Red"] } },
+      { kind: "agent", text: "Fixed the red door." },
+      { kind: "usage", usage: { input: 50, output: 5, cacheRead: 10, cacheWrite: 0 } },
+    ]);
+
     const again = await client().run("app_import", { from: app, into }, { yes: true });
     expect(again.text).toContain("Brought over 0 projects.");
     expect(again.text).toContain(`Space: Rocks (imported before, as ${copy})`);
+    expect(listChats(copy)).toHaveLength(2);
+
+    // A chat started in the app since comes into the project imported before; the others don't come twice.
+    writeClaudeChat(path.join(app, "data/projects", ids[1]!), "claude-window", "fix the window");
+    const withNewer = snapshot(app);
+    const newer = await client().run("app_import", { from: app, into }).catch((cause: unknown) => cause as ConfirmRequired);
+    expect((newer as ConfirmRequired).confirm.text).toContain(`Bring newer chats into 1 project imported before:\n  Dungeon  ${mine}, 1 chat`);
+    expect((await client().run("app_import", { from: app, into }, { yes: true })).text).toContain("Brought over 0 projects, and 1 chat.");
+    expect(listChats(mine).map((chat) => chat.meta.title).sort()).toEqual(["fix the door", "fix the window"]);
+    expect(snapshot(app)).toEqual(withNewer);
   });
 
   test("a missing app folder says how to point at it", async () => {

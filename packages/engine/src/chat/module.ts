@@ -30,7 +30,7 @@ import { readBoard, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, usageRows } from "./usage.ts";
-import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, deleteChat, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
 
 export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
 
@@ -725,7 +725,7 @@ export class Chats {
     await this.#closeAgent(chat);
     const earlier = visible.filter((each) => Number(each.id) < Number(id));
     // A message not noted as starting a turn (sent into one, or before turns were noted) has no point to fork at.
-    const from = chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier) } : {};
+    const from = chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN) } : {};
     chat.meta.session = null;
     chat.meta.fork = from.fork ?? null;
     chat.meta.handoff = from.handoff ?? null;
@@ -796,7 +796,7 @@ export class Chats {
       if (point?.session && point.mark && (next === undefined || chat.turns.has(next))) return { fork: { session: point.session, through: point.mark } };
       if (next === undefined && chat.meta.session) return { fork: { session: chat.meta.session } };
     }
-    return { handoff: handoffOf(earlier) };
+    return { handoff: handoffOf(earlier, WENT_BACK, AS_THEN) };
   }
 
   /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
@@ -1103,17 +1103,9 @@ export function foldedItems(items: Iterable<ChatItem>): Set<string> {
   return folded;
 }
 
-/** How much of the conversation a new session is told when it can't carry on in the agent's own. */
-const HANDOFF_CHARS = 30_000;
-
-/** What a session that starts without the conversation is told of it, after the person's message. */
-function handoffOf(items: ChatItem[]): string {
-  let said = items
-    .flatMap((item) => (item.kind === "user" ? [`Person: ${item.text}`] : item.kind === "agent" && item.text.trim() ? [`You: ${item.text}`] : []))
-    .join("\n\n");
-  if (said.length > HANDOFF_CHARS) said = `…${said.slice(-HANDOFF_CHARS)}`;
-  return `\n\n(This chat went back to an earlier point, and you start it again without its conversation. What was said before this message, oldest first:\n\n${said}\n\nThe project's files are as they were at that point.)`;
-}
+/** How a session that starts again from an earlier point is told the conversation before it. */
+const WENT_BACK = "This chat went back to an earlier point, and you start it again without its conversation";
+const AS_THEN = "The project's files are as they were at that point.";
 
 /** The folder of the omg that started the engine (`OMG_CLI`) first on the agent's PATH, so its `omg` reaches this engine. */
 function agentPath(): { PATH?: string } {

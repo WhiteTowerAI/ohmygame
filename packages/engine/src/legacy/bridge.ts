@@ -428,7 +428,7 @@ function coreEntries(options: CoreOptions): Entry[] {
       command: ["import"],
       summary: "Bring the OhMyGame app's projects and settings over",
       description:
-        "Copies the projects the app kept in its own folder into ordinary folders, lists the ones in your own folders where they are, and copies the model, provider and plugin settings. Shows what it would do without --yes. The app's folder is only read; importing again only brings what is new. The sign-in and the app's chats stay behind.",
+        "Copies the projects the app kept in its own folder into ordinary folders, lists the ones in your own folders where they are, and copies the model, provider and plugin settings. Shows what it would do without --yes. Each project's chats in the app come as chats (what was said, steps and pictures; not the file history), and the agent gets a chat's conversation with the next message. The app's folder is only read; importing again only brings what is new. The sign-in stays behind.",
       risk: "write",
       scope: "global",
       input: Type.Object({
@@ -448,14 +448,15 @@ function coreEntries(options: CoreOptions): Entry[] {
         options.client.reset();
         const settings = await importSettings(from, options.dataDirectory);
         const registry = ProjectRegistry.for(options.home);
-        const roots = await runImport(plan, options.home, (root) => registry.record(root, { force: true }));
+        const { roots, chats, failed } = await runImport(plan, options.home, (root) => registry.record(root, { force: true }));
         const lines = [
-          `Brought over ${roots.length} project${roots.length === 1 ? "" : "s"}${roots.length ? `: ${roots.map((root) => path.basename(root)).join(", ")}` : ""}.`,
+          `Brought over ${roots.length} project${roots.length === 1 ? "" : "s"}${roots.length ? `: ${roots.map((root) => path.basename(root)).join(", ")}` : ""}${chats ? `, and ${chats} chat${chats === 1 ? "" : "s"}` : ""}.`,
+          ...(failed.length ? [`Couldn't read ${failed.length} chat${failed.length === 1 ? "" : "s"}: ${failed.join("; ")}.`] : []),
           ...(plan.skipped.length ? [`Left out ${plan.skipped.length}: ${plan.skipped.map((skipped) => `${skipped.name} (${skipped.why})`).join("; ")}.`] : []),
           `Copied ${settings.copied.length} settings items; the old app's daemon uses them from its next start.`,
           "Sign in again with omg login.",
         ];
-        return { text: lines.join("\n"), data: { projects: roots, skipped: plan.skipped, settings } };
+        return { text: lines.join("\n"), data: { projects: roots, chats, failed, skipped: plan.skipped, settings } };
       },
     }),
     defineEntry({

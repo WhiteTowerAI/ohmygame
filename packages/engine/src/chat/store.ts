@@ -120,3 +120,18 @@ export function listChats(project: string): StoredChat[] {
     .filter((chat): chat is StoredChat => chat !== undefined)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
+
+/** How much of the conversation a new session is told when it can't carry on in the agent's own. */
+const HANDOFF_CHARS = 30_000;
+
+/**
+ * What a session that starts without the conversation is told of it, after the person's message: `why` it starts
+ * without it, what was said, then `files` (how the project's files stand).
+ */
+export function handoffOf(items: ChatItem[], why: string, files: string): string {
+  let said = items
+    .flatMap((item) => (item.kind === "user" ? [`Person: ${item.text}`] : item.kind === "agent" && item.text.trim() ? [`You: ${item.text}`] : []))
+    .join("\n\n");
+  if (said.length > HANDOFF_CHARS) said = `…${said.slice(-HANDOFF_CHARS)}`;
+  return `\n\n(${why}. What was said before this message, oldest first:\n\n${said}\n\n${files})`;
+}

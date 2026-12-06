@@ -19,6 +19,7 @@ import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket } from "../test/fakes.ts";
+import { writeClaudeChat, writePiChats } from "../test/old-app.ts";
 
 const [out, ...flags] = process.argv.slice(2);
 if (!out) {
@@ -2601,6 +2602,46 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["config", "unset", "chat.instructions", "--yes"]);
     step("Settings: Agents shows each agent's version and its subscription's windows; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
+  }
+
+  {
+    // omg import: the app's chats come with its project; the history lists them, and one reads as it did there.
+    const app = path.join(work, "old-app");
+    const id = "11111111-1111-4111-8111-111111111111";
+    const storage = path.join(app, "data", "projects", id);
+    mkdirSync(path.join(storage, "workspace", ".ohmygame"), { recursive: true });
+    writeFileSync(path.join(storage, "project.json"), JSON.stringify({ version: 2, id, type: "web-game", updatedAt: "2026-12-01T00:00:00Z" }));
+    writeFileSync(path.join(storage, "workspace", ".ohmygame", "settings.json"), JSON.stringify({ version: 1, name: "Rocks" }));
+    writeFileSync(path.join(storage, "workspace", "index.html"), "<title>Rocks</title>");
+    writePiChats(storage);
+    writeClaudeChat(storage, "claude-door", "fix the door", false);
+    const said = omg(["import", "--from", app, "--into", path.join(work, "imported"), "--yes"]);
+    if (!said.includes("Brought over 1 project: Rocks, and 3 chats.")) throw new Error(`omg import said:\n${said}`);
+    const back = page.url();
+    await page.goto(new URL("/p/Rocks", page.url()).href);
+    await page.click("button[aria-label='Conversation history']");
+    const history = page.locator("#chat-history-popover");
+    for (const title of ["Rocks and stars", "fix the door", "hello there"]) await history.locator(`.conversation-option:has-text('${title}')`).waitFor();
+    await history.locator(".conversation-option:has-text('Rocks and stars')").click();
+    await page.locator("text=Brought over from the OhMyGame app.").waitFor();
+    await page.locator(".user-message:has-text('add stars')").waitFor();
+    await page.locator(".assistant-message:has-text('Stars added.')").waitFor();
+    if (await page.locator("text=an old idea").count()) throw new Error("The branch the app had left shows");
+    await page.waitForFunction('[...document.querySelectorAll(".user-input img")].some((image) => image.complete && image.naturalWidth > 0)');
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(out, "chat-imported.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(out, "chat-imported-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('text="Chat" >> visible=true');
+    await page.locator(".assistant-message:has-text('Stars added.') >> visible=true").waitFor();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-imported-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(back);
+    step("omg import: the app's chats come with its project, the branch it showed with pictures, steps and usage; the history lists them (light, dark, phone)");
   }
 
   if (flags.includes("--lan")) {

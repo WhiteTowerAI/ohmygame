@@ -50,10 +50,10 @@ Next 的对话是项目里的 `.ohmygame/chats/<id>.jsonl`：一行 `meta`，之
 
 `meta`：
 
-- **Agent**：最后一个 `ohmygame-native-session` 的 `runtime`，或最后一条回复的 `provider`：`claude-code-cli` 是 Claude Code，`codex-cli` 是 Codex，Pi 的就是 Pi；OpenCode（Next 不驱动它）和插件的 Agent 换成 Next 默认的 Agent，在对话里留一条 `note` 说明。
-- **模型**：Claude Code、Codex 的模型名原样留着，Next 认识就用；Pi 的模型名（`<服务商>/<模型>`）在 Next 的 Pi 里也有才留，否则用默认的。
+- **Agent**：最后一个 `ohmygame-native-session` 的 `runtime`，或最后一条回复的 `provider`：`claude-code-cli` 是 Claude Code，`codex-cli` 是 Codex，Pi 的就是 Pi；OpenCode（Next 不驱动它）和插件的 Agent 换成 Pi（随安装包都有），在对话里留一条 `note` 说明。
+- **模型**：不带过来，用 Agent 自己的默认。旧版的模型名（Pi 的 `<服务商>/<模型>`、Claude Code 和 Codex 当时的名字）搬的时候没法确定 Next 这边认不认，带错了第一条消息就被拒；换模型在菜单里一下。
 - **标题**、**建的时间**、**最后更新的时间**、**归档**（在 `archived/` 里的）照旧版。
-- **从哪来**：`imported: {from: "ohmygame", session: <旧会话 id>}`，界面的对话记录里标出来。
+- **从哪来**：对话最前面一条 `note`「从 OhMyGame 应用搬来，下一条消息时 Agent 会收到这段对话」；`imported.json` 记着旧会话 id 对应哪个对话。
 
 ## 接着聊
 

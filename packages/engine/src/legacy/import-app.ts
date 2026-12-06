@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { cp, lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_FILE } from "../project/paths.ts";
+import { findChats, importChat, type OldChat } from "./import-chats.ts";
 
 const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** What a project nobody has worked on holds. */
@@ -29,6 +30,8 @@ export interface OldProject {
   bytes: number;
   /** It has an ohmygame.json already; else importing writes one, as the app would. */
   named: boolean;
+  /** Its conversations not brought over yet (import-chats.ts). */
+  chats: OldChat[];
 }
 
 export interface ImportPlan {
@@ -36,6 +39,8 @@ export interface ImportPlan {
   into: string;
   copy: (OldProject & { to: string })[];
   add: OldProject[];
+  /** Projects imported before whose conversations in the app are newer than that: only those come. */
+  more: (OldProject & { to: string })[];
   skipped: { name: string; why: string }[];
 }
 
@@ -43,6 +48,8 @@ interface Imported {
   version: 1;
   /** The app's project id → the folder Next knows it by. */
   projects: Record<string, string>;
+  /** The app's conversation (Pi's session id) → the chat it became. */
+  chats?: Record<string, string>;
 }
 
 const importedFile = (home: string) => path.join(home, "imported.json");
@@ -97,7 +104,8 @@ function freeFolder(parent: string, name: string, taken: Set<string>): string {
 export async function planImport(appFolder: string, into: string, home: string): Promise<ImportPlan> {
   const projectsFolder = path.join(appFolder, "data", "projects");
   const done = await readImported(home);
-  const plan: ImportPlan = { from: appFolder, into, copy: [], add: [], skipped: [] };
+  const plan: ImportPlan = { from: appFolder, into, copy: [], add: [], more: [], skipped: [] };
+  const chatsDone = new Set(Object.keys(done.chats ?? {}));
   const taken = new Set<string>();
   const ids = (await readdir(projectsFolder).catch(() => [] as string[])).filter((id) => PROJECT_ID.test(id)).sort();
   for (const id of ids) {
@@ -125,17 +133,21 @@ export async function planImport(appFolder: string, into: string, home: string):
       plan.skipped.push({ name, why: "it has no files yet" });
       continue;
     }
+    const chats = await findChats(path.join(projectsFolder, id), chatsDone);
     const earlier = done.projects[id];
     if (earlier && existsSync(path.join(earlier, PROJECT_FILE))) {
-      plan.skipped.push({ name, why: `imported before, as ${earlier}` });
+      if (chats.length) plan.more.push({ id, name, folder, inApp: !external, fileType: "", bytes: 0, named: true, chats, to: earlier });
+      else plan.skipped.push({ name, why: `imported before, as ${earlier}` });
       continue;
     }
-    const project: OldProject = { id, name, folder, inApp: !external, fileType: typeof pluginType === "string" ? pluginType : "general", bytes: external ? 0 : await folderBytes(folder), named: existsSync(path.join(folder, PROJECT_FILE)) };
+    const project: OldProject = { id, name, folder, inApp: !external, fileType: typeof pluginType === "string" ? pluginType : "general", bytes: external ? 0 : await folderBytes(folder), named: existsSync(path.join(folder, PROJECT_FILE)), chats };
     if (external) plan.add.push(project);
     else plan.copy.push({ ...project, to: freeFolder(into, name, taken) });
   }
   return plan;
 }
+
+const chatCount = (chats: readonly unknown[]) => (chats.length ? `, ${chats.length} chat${chats.length === 1 ? "" : "s"}` : "");
 
 const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
@@ -143,26 +155,34 @@ export function describePlan(plan: ImportPlan): string {
   const lines = [`From ${plan.from}:`];
   if (plan.copy.length) {
     lines.push(`Copy ${plan.copy.length} project${plan.copy.length === 1 ? "" : "s"} the app kept in its own folder into ${plan.into} (${size(plan.copy.reduce((sum, project) => sum + project.bytes, 0))}, without node_modules):`);
-    for (const project of plan.copy) lines.push(`  ${project.name} → ${path.basename(project.to)}`);
+    for (const project of plan.copy) lines.push(`  ${project.name} → ${path.basename(project.to)}${project.chats.length ? ` (${chatCount(project.chats).slice(2)})` : ""}`);
   }
   if (plan.add.length) {
     lines.push(`List ${plan.add.length} project${plan.add.length === 1 ? "" : "s"} where ${plan.add.length === 1 ? "it is" : "they are"}:`);
-    for (const project of plan.add) lines.push(`  ${project.name}  ${project.folder}${project.named ? "" : ` (adds ${PROJECT_FILE}, as the app would)`}`);
+    for (const project of plan.add) lines.push(`  ${project.name}  ${project.folder}${project.named ? "" : ` (adds ${PROJECT_FILE}, as the app would)`}${chatCount(project.chats)}`);
   }
-  if (!plan.copy.length && !plan.add.length) lines.push("No projects to bring over.");
+  if (plan.more.length) {
+    lines.push(`Bring newer chats into ${plan.more.length} project${plan.more.length === 1 ? "" : "s"} imported before:`);
+    for (const project of plan.more) lines.push(`  ${project.name}  ${project.to}${chatCount(project.chats)}`);
+  }
+  if (!plan.copy.length && !plan.add.length && !plan.more.length) lines.push("No projects to bring over.");
   if (plan.skipped.length) {
     lines.push(`Leave out ${plan.skipped.length}:`);
     for (const skipped of plan.skipped) lines.push(`  ${skipped.name}: ${skipped.why}`);
   }
   lines.push("Also copy the app's model, provider and plugin settings, as omg dev import-settings does.");
-  lines.push("Not brought over: the sign-in (omg login again) and the app's chats. The app's folder is only read.");
+  if ([...plan.copy, ...plan.add, ...plan.more].some((project) => project.chats.length))
+    lines.push("The app's chats come as chats in each project: what was said, steps and pictures, not the file history; the agent gets each one's conversation with your next message.");
+  lines.push("Not brought over: the sign-in (omg login again). The app's folder is only read.");
   return lines.join("\n");
 }
 
-/** Copies and lists what the plan says; returns the project folders Next now knows. */
-export async function runImport(plan: ImportPlan, home: string, remember: (root: string) => Promise<void>): Promise<string[]> {
+/** Copies and lists what the plan says, and brings their chats; returns the project folders Next now knows and the chats made. */
+export async function runImport(plan: ImportPlan, home: string, remember: (root: string) => Promise<void>): Promise<{ roots: string[]; chats: number; failed: string[] }> {
   const done = await readImported(home);
   const roots: string[] = [];
+  const failed: string[] = [];
+  let chats = 0;
   const save = async () => {
     const file = importedFile(home);
     await mkdir(home, { recursive: true });
@@ -185,5 +205,17 @@ export async function runImport(plan: ImportPlan, home: string, remember: (root:
     await save();
     roots.push(root);
   }
-  return roots;
+  for (const { project, root } of [...work, ...plan.more.map((project) => ({ project, root: project.to }))]) {
+    for (const chat of project.chats) {
+      try {
+        (done.chats ??= {})[chat.session] = await importChat(chat, root);
+        chats++;
+      } catch (cause) {
+        failed.push(`${project.name}: ${path.basename(chat.file)} (${cause instanceof Error ? cause.message : String(cause)})`);
+        continue;
+      }
+      await save();
+    }
+  }
+  return { roots, chats, failed };
 }
