@@ -90,7 +90,8 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
 fn program(agent: &str) -> PathBuf {
     let setting = if agent == "claude" { "OMG_CLAUDE" } else { "OMG_CODEX" };
     if let Some(path) = env::var_os(setting).filter(|value| !value.is_empty()) {
-        return PathBuf::from(path);
+        let path = PathBuf::from(path);
+        return crate::engine::program_file(&path).unwrap_or(path);
     }
     let local = home_dir().join(".claude/local/claude");
     if agent == "claude" && !on_path("claude") && fs::metadata(&local).is_ok() {
@@ -104,5 +105,5 @@ fn home_dir() -> PathBuf {
 }
 
 fn on_path(name: &str) -> bool {
-    env::var_os("PATH").map(|paths| env::split_paths(&paths).any(|dir| Path::new(&dir).join(name).is_file())).unwrap_or(false)
+    env::var_os("PATH").map(|paths| env::split_paths(&paths).any(|dir| crate::engine::program_file(&Path::new(&dir).join(name)).is_some())).unwrap_or(false)
 }

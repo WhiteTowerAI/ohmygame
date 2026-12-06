@@ -1,7 +1,7 @@
 // The programs a plugin may start (`programs` in omg-plugin.json), found and run by the engine for it: a plugin's
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
-import { spawn } from "node:child_process";
+import { killProgram, programIn, spawnProgram } from "../process.ts";
 import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,7 +18,8 @@ const MAX_TIMEOUT_MS = 30 * 60_000;
 
 const runnable = (file: string) => {
   try {
-    accessSync(file, constants.X_OK);
+    // Windows has no execute bit: a file is a program by its extension (programIn).
+    if (process.platform !== "win32") accessSync(file, constants.X_OK);
     return statSync(file).isFile();
   } catch {
     return false;
@@ -30,7 +31,7 @@ const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric
 
 /** The folders and files a path with `*` in some of its parts names, newest first in each such part. */
 function expand(pattern: string): string[] {
-  const [first, ...parts] = pattern.split("/");
+  const [first, ...parts] = pattern.split(process.platform === "win32" ? /[\\/]/ : "/");
   let found = [first === "" ? "/" : first!];
   for (const part of parts) {
     if (!part.includes("*")) {
@@ -58,6 +59,8 @@ function expand(pattern: string): string[] {
  */
 export function findPrograms(program: Program, data?: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const folders = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  // On Windows `…/bin/editor` names editor.exe or editor.cmd.
+  const named = (file: string) => programIn(path.dirname(file), path.basename(file), env) ?? file;
   const found: string[] = [];
   for (const place of program.find) {
     if (place === NODE) {
@@ -65,17 +68,17 @@ export function findPrograms(program: Program, data?: string, env: NodeJS.Proces
       continue;
     }
     if (place.startsWith(DATA)) {
-      const file = data && path.join(data, place.slice(DATA.length));
+      const file = data && named(path.join(data, place.slice(DATA.length)));
       if (file?.startsWith(`${data}${path.sep}`) && runnable(file)) found.push(file);
       continue;
     }
     if (!place.includes("/")) {
-      const first = folders.map((folder) => path.join(folder, place)).find(runnable);
+      const first = folders.map((folder) => programIn(folder, place, env)).find((file) => file !== undefined && runnable(file));
       if (first) found.push(first);
       continue;
     }
     const file = place.startsWith("~/") ? path.join(os.homedir(), place.slice(2)) : place;
-    if (path.isAbsolute(file)) found.push(...(file.includes("*") ? expand(file) : [file]).filter(runnable));
+    if (path.isAbsolute(file)) found.push(...(file.includes("*") ? expand(file) : [file]).map(named).filter(runnable));
   }
   return [...new Set(found)];
 }
@@ -97,7 +100,7 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
   const env = environment(request.options.env);
   if (request.options.background) {
     // Its own process group, so it outlives the call (an editor the person closes).
-    const child = spawn(executable, request.args, { cwd, env, stdio: "ignore", detached: true });
+    const child = spawnProgram(executable, request.args, { cwd, env, stdio: "ignore", detached: true });
     return new Promise((resolve, reject) => {
       child.once("error", (cause) => reject(new EngineError("failed", `Couldn't start ${path.basename(executable)}: ${cause.message}`)));
       child.once("spawn", () => {
@@ -109,7 +112,7 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
   const timeout = Math.min(Math.max(Number(request.options.timeoutMs) || DEFAULT_TIMEOUT_MS, 1000), MAX_TIMEOUT_MS);
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const child = spawn(executable, request.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnProgram(executable, request.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     const streams = { stdout: "", stderr: "" };
     let timedOut = false;
@@ -120,9 +123,9 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
       const line = text.trim().split("\n").pop()?.trim();
       if (line && request.options.progress !== false) progress(line.slice(0, 300));
     };
-    child.stdout.on("data", take("stdout"));
-    child.stderr.on("data", take("stderr"));
-    const stop = () => child.kill();
+    child.stdout!.on("data", take("stdout"));
+    child.stderr!.on("data", take("stderr"));
+    const stop = () => void killProgram(child);
     const timer = setTimeout(() => {
       timedOut = true;
       stop();

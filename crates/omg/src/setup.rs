@@ -35,7 +35,7 @@ pub fn run(out: &Output, args: &[String]) -> Result<Exit, CliError> {
     write(&skill, SKILL)?;
     out.data(&format!("Installed the ohmygame Skill: {}", skill.display()));
 
-    let exe = std::env::current_exe().and_then(fs::canonicalize).map_err(|cause| CliError::new(Exit::Failed, format!("Could not find this program: {cause}")))?;
+    let exe = std::env::current_exe().and_then(|exe| crate::engine::real_path(&exe)).map_err(|cause| CliError::new(Exit::Failed, format!("Could not find this program: {cause}")))?;
     if agent == "codex" {
         let codex = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
         let config = codex.join("config.toml");
@@ -66,7 +66,7 @@ pub fn run(out: &Output, args: &[String]) -> Result<Exit, CliError> {
 fn agent_installed(agent: &str, home: &Path) -> bool {
     let name = if agent == "claude" { "claude" } else { "codex" };
     if let Some(chosen) = std::env::var_os(if agent == "claude" { "OMG_CLAUDE" } else { "OMG_CODEX" }) {
-        return Path::new(&chosen).is_file();
+        return crate::engine::program_file(Path::new(&chosen)).is_some();
     }
     let mut folders: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
     folders.push(home.join(".local/bin"));
@@ -126,9 +126,9 @@ fn with_server(config: &str, exe: &Path) -> String {
 fn on_path(exe: &Path) -> bool {
     let Some(path) = std::env::var_os("PATH") else { return false };
     std::env::split_paths(&path)
-        .map(|dir| dir.join("omg"))
+        .map(|dir| dir.join(format!("omg{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
-        .and_then(|found| fs::canonicalize(found).ok())
+        .and_then(|found| crate::engine::real_path(&found).ok())
         .is_some_and(|found| found == exe)
 }
 

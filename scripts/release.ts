@@ -18,7 +18,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
 
-const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"];
+const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
 const repo = path.resolve(import.meta.dirname, "..");
 
 function fail(message: string): never {
@@ -49,10 +49,12 @@ function collect(folder: string, version: string, platforms: string[]) {
     if (built !== version) fail(`${archive} is version ${built}, not ${version}.`);
     sums.push(`${hash}  ${archive}`);
   }
-  copyFileSync(path.join(repo, "install.sh"), path.join(folder, "install.sh"));
-  sums.push(`${sha256(path.join(folder, "install.sh"))}  install.sh`);
+  for (const installer of ["install.sh", "install.ps1"]) {
+    copyFileSync(path.join(repo, installer), path.join(folder, installer));
+    sums.push(`${sha256(path.join(folder, installer))}  ${installer}`);
+  }
   writeFileSync(path.join(folder, "SHA256SUMS"), `${sums.join("\n")}\n`);
-  process.stdout.write(`${folder}: ${platforms.length} package${platforms.length === 1 ? "" : "s"} of ${version}, install.sh and SHA256SUMS\n`);
+  process.stdout.write(`${folder}: ${platforms.length} package${platforms.length === 1 ? "" : "s"} of ${version}, install.sh, install.ps1 and SHA256SUMS\n`);
 }
 
 {

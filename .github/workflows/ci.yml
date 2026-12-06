@@ -13,9 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      # Windows' Git would turn the files' line ends into CRLF, and the tests compare them byte for byte.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
@@ -30,9 +32,11 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Browser for omg play
         working-directory: packages/engine
-        run: bunx playwright-core install --with-deps chromium-headless-shell
+        run: bunx playwright-core install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium-headless-shell
       - run: bun run check
+      # The targets are for macOS and Linux, where people use omg so far; Windows gets them once it has its own.
       - name: H3 speed targets
+        if: runner.os != 'Windows'
         run: bun run bench
         env:
           RUNS: "20"

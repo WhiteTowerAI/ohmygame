@@ -24,7 +24,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
   if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
   else process.env.OMG_WEB_DIR = previousWebDir;
 });
@@ -103,7 +103,8 @@ describe("web UI", () => {
     // Only the cookie's hash is kept, readable by its owner only.
     const kept = readFileSync(path.join(home, "web.json"), "utf8");
     expect(kept).not.toContain(cookie.split("=")[1]);
-    expect(statSync(path.join(home, "web.json")).mode & 0o777).toBe(0o600);
+    // Windows files have no Unix modes; only this user can read their profile anyway.
+    if (process.platform !== "win32") expect(statSync(path.join(home, "web.json")).mode & 0o777).toBe(0o600);
   });
 
   test("the cookie reads freely, changes only with the web header, and never from another origin", async () => {

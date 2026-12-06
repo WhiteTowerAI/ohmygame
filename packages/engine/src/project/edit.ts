@@ -2,7 +2,8 @@
 // only inside the project, never through a symlink out of it. Deleting moves the file into the project's
 // `.ohmygame/trash/`, where it can be brought back for 7 days: the engine has no Electron to put it in the system's
 // trash, and a phone can undo it too. Opening in an editor is for the computer running the engine.
-import { spawn, spawnSync } from "node:child_process";
+import { onPath, openProgram } from "../process.ts";
+import { spawnSync } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -89,12 +90,6 @@ const EDITORS = [
 ] as const;
 type Way = "default" | "reveal" | "text" | (typeof EDITORS)[number]["id"];
 
-function onPath(command: string): boolean {
-  const folders = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  const names = process.platform === "win32" ? [`${command}.cmd`, `${command}.exe`] : [command];
-  return folders.some((folder) => names.some((name) => existsSync(path.join(folder, name))));
-}
-
 /** The editors on this computer: macOS asks Launch Services, elsewhere their commands on the PATH. */
 export function installedEditors(): { id: string; name: string }[] {
   return EDITORS.filter((editor) => (process.platform === "darwin" ? spawnSync("open", ["-Ra", editor.mac], { stdio: "ignore", timeout: 5000 }).status === 0 : onPath(editor.command))).map(({ id, name }) => ({ id, name }));
@@ -116,13 +111,8 @@ function opener(way: Way, file: string, folder: boolean): string[] {
 }
 
 function launch([command, ...args]: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command!, args, { stdio: "ignore", detached: true, shell: process.platform === "win32" && command === "code" });
-    child.once("error", () => reject(new EngineError("unavailable", `${command} couldn't be started.`)));
-    child.once("spawn", () => {
-      child.unref();
-      resolve();
-    });
+  return openProgram(command!, args).catch(() => {
+    throw new EngineError("unavailable", `${command} couldn't be started.`);
   });
 }
 

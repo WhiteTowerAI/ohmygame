@@ -28,7 +28,7 @@ beforeEach(() => {
 afterEach(async () => {
   await engine?.close();
   engine = undefined;
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
 });
 
 describe("what shares", () => {

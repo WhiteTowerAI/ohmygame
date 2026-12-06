@@ -31,6 +31,7 @@ import { pluginFiles, scaffold } from "./scaffold.ts";
 import { publishPlugin } from "./publish.ts";
 import { sourceEntries } from "./sources.ts";
 import { GitHubAccount } from "../github/account.ts";
+import { relativePath } from "../relative.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
@@ -704,7 +705,7 @@ export function pluginsModule(): EngineModule {
           }
         } finally {
           runner.stop();
-          await rm(data, { recursive: true, force: true });
+          await rm(data, { recursive: true, force: true, maxRetries: 10 });
         }
       }
       return { manifest, problems, examples, entries: entries.map((entry) => entry.descriptor.name), files, bytes };
@@ -732,7 +733,7 @@ export function pluginsModule(): EngineModule {
       const target = path.join(folder, manifest.name);
       const sha256 = await hashFolder(staged.root);
       unload(manifest.name);
-      await rm(target, { recursive: true, force: true });
+      await rm(target, { recursive: true, force: true, maxRetries: 10 });
       await cp(staged.root, target, { recursive: true });
       const state = await readState();
       state.plugins[manifest.name] = { source: staged.source, version: manifest.version, sha256, installedAt: new Date().toISOString() };
@@ -938,7 +939,7 @@ export function pluginsModule(): EngineModule {
           const root = await projectRoot(context.cwd!);
           const found = await chosenPlugin(root);
           if (!found) return { text: 'This project doesn\'t make a plugin: its ohmygame.json names no "plugin" folder.', data: { plugin: null } };
-          const relative = path.relative(root, found);
+          const relative = relativePath(root, found);
           let manifest: Manifest;
           try {
             manifest = await readManifest(found);
@@ -1005,7 +1006,7 @@ export function pluginsModule(): EngineModule {
             await mkdir(folder, { recursive: true });
             const target = path.join(folder, manifest.name);
             unload(manifest.name);
-            await rm(target, { recursive: true, force: true });
+            await rm(target, { recursive: true, force: true, maxRetries: 10 });
             await symlink(root, target, process.platform === "win32" ? "junction" : "dir");
             const state = await readState();
             state.plugins[manifest.name] = { source: root, version: manifest.version, sha256: "", installedAt: new Date().toISOString(), dev: true };
@@ -1187,8 +1188,9 @@ export function pluginsModule(): EngineModule {
           delete state.plugins[input.name];
           await writeState(state);
           unload(input.name);
-          await rm(path.join(folder, input.name), { recursive: true, force: true });
-          await rm(dataOf(input.name), { recursive: true, force: true });
+          // Retried: on Windows a stopped plugin's process lets go of its files a moment later.
+          await rm(path.join(folder, input.name), { recursive: true, force: true, maxRetries: 10 });
+          await rm(dataOf(input.name), { recursive: true, force: true, maxRetries: 10 });
           const all = ownKeys();
           if (all[input.name]) {
             delete all[input.name];

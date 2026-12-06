@@ -18,7 +18,7 @@ let home: string;
 beforeEach(() => {
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-stored-")));
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
+afterEach(() => rmSync(home, { recursive: true, force: true, maxRetries: 20 }));
 
 const LEFT = /from another version of OhMyGame or damaged, so it was left as it is/;
 const hooks = { due() {}, changed() {}, activity() {}, log() {} };

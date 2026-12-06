@@ -3,9 +3,10 @@
 // chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
+import { killProgram, spawnProgram } from "../process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +14,7 @@ import { createInterface } from "node:readline";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { relativePath } from "../relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -35,7 +37,7 @@ export const claudePath = (env: NodeJS.ProcessEnv = process.env) => findProgram(
 
 /** One line a person reads for a tool call, e.g. "Ran omg play" or "Edited game.js". */
 export function describeTool(name: string, input: Message, cwd: string): string {
-  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? path.relative(cwd, value) || "." : value) : "a file");
+  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? relativePath(cwd, value) || "." : value) : "a file");
   const line = (value: unknown, length = 80) => {
     const text = String(value ?? "").split("\n")[0]!.trim();
     return text.length > length ? `${text.slice(0, length - 1)}…` : text;
@@ -78,7 +80,7 @@ function mcpName(name: string): { server: string; name: string } | undefined {
 
 /** What the call does, for a page to word (`ChatStep`). */
 export function toolStep(name: string, input: Message, cwd: string): ChatStep {
-  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? path.relative(cwd, value) || "." : value) : undefined);
+  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? relativePath(cwd, value) || "." : value) : undefined);
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.replace(/\\\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) : undefined);
   const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
   switch (name) {
@@ -213,11 +215,11 @@ async function listCommands(program: string, first: string[], start: Omit<StartO
  */
 function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, usage = false): Promise<Message> {
   return new Promise((resolve, reject) => {
-    const child = spawn(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     const finish = (error?: Error, answer?: Message) => {
       clearTimeout(timer);
-      child.kill();
+      void killProgram(child);
       if (error) reject(error);
       else resolve(answer!);
     };
@@ -337,7 +339,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         ...skillsPlugin(start),
         ...mcpConfig(mcp.servers),
       ];
-      const child = spawn(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env, ...mcp.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env, ...mcp.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new ClaudeSession(child, program!, start, sink);
     },
   };
@@ -448,8 +450,8 @@ class ClaudeSession {
   async close(): Promise<void> {
     this.#closing = true;
     this.#child.stdin!.end();
-    const timer = setTimeout(() => this.#child.kill("SIGKILL"), STOP_GRACE_MS);
-    this.#child.kill("SIGTERM");
+    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
+    void killProgram(this.#child);
     await this.#exited;
     clearTimeout(timer);
   }

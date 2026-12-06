@@ -1,7 +1,7 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -10,8 +10,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
-import { fakePluginIndex, type FakePluginIndex } from "./fakes.ts";
+import { fakePluginIndex, type FakePluginIndex, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
+import { TAR } from "../packages/engine/src/update.ts";
 import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -114,7 +115,7 @@ afterEach(async () => {
   engine = undefined;
   server.close();
   delete process.env.OMG_GITHUB_API;
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
 });
 
 const start = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] }));
@@ -282,7 +283,7 @@ describe("installing", () => {
   });
 
   test("installs from a GitHub release, loads again after a restart, and removes with its keys", async () => {
-    execFileSync("tar", ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
     process.env.OMG_GITHUB_API = origin;
     await start();
     await expect(client().run("plugin_add", { source: "maker/demo@v2" }, { yes: true })).rejects.toMatchObject({ body: { code: "not_found" } });
@@ -349,7 +350,7 @@ describe("updating", () => {
 
   test("a GitHub plugin updates to its latest release when named; a folder's is added again", async () => {
     writePlugin(source, { ...manifest, version: "0.1.0" });
-    execFileSync("tar", ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
     process.env.OMG_GITHUB_API = origin;
     process.env.OMG_PLUGINS_DIR = path.join(home, "none");
     await start();
@@ -358,7 +359,7 @@ describe("updating", () => {
     expect((await client().run("plugin_update", {})).text).toBe("None of the installed plugins comes with Next; name one to update it from GitHub (omg plugin update <name>).");
     expect((await client().run("plugin_update", { name: "demo" })).text).toBe("demo 0.1.0 is the newest release of maker/demo.");
     writePlugin(source, { ...manifest, version: "0.3.0" });
-    execFileSync("tar", ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
     expect((await client().run("plugin_update", { name: "demo" }, { yes: true })).text).toContain("Updated demo 0.1.0 → 0.3.0");
     expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.demo).toMatchObject({ source: "maker/demo", version: "0.3.0" });
 
@@ -412,7 +413,9 @@ describe("running", () => {
   test("entries run in a process without the engine's environment or other files", async () => {
     expect((await client().run("demo_echo", { text: "ha", times: 2 })).text).toBe("echo haha");
     const echo = await client().run("demo_echo", { text: "hello" });
-    expect(echo).toMatchObject({ text: "echo hello", data: { env: [] } });
+    expect(echo).toMatchObject({ text: "echo hello" });
+    // Windows gives every process a PATH of its own.
+    expect((echo.data as { env: string[] }).env.filter((key) => process.platform !== "win32" || key !== "PATH")).toEqual([]);
     writeFileSync(path.join(home, "private.txt"), "private");
     await expect(client().run("demo_peek", { file: path.join(home, "private.txt") })).rejects.toMatchObject({ body: { message: expect.stringContaining("Access to this API has been restricted") } });
   });
@@ -450,7 +453,7 @@ describe("running", () => {
     // Editors side by side by version, as Unity Hub and the Epic launcher install them.
     for (const version of ["2022.3.9f1", "6000.0.23f1", "2022.3.10f1"]) {
       mkdirSync(path.join(home, "Hub", "Editor", version, "bin"), { recursive: true });
-      writeFileSync(path.join(home, "Hub", "Editor", version, "bin", "editor"), `#!/bin/sh\necho "editor ${version} $1"\n`, { mode: 0o755 });
+      writeProgram(path.join(home, "Hub", "Editor", version, "bin", "editor"), `console.log("editor ${version} " + (process.argv[2] ?? ""));`);
     }
     mkdirSync(path.join(home, "Hub", "Editor", "broken"));
     const tools = path.join(home, "tools");
@@ -465,7 +468,7 @@ describe("running", () => {
       ];`,
     );
     await client().run("plugin_add", { source: tools }, { yes: true });
-    const editor = (version: string) => path.join(home, "Hub", "Editor", version, "bin", "editor");
+    const editor = (version: string) => programFile(path.join(home, "Hub", "Editor", version, "bin", "editor"));
     const versions = await client().run("tools_versions", {});
     expect(versions.data).toEqual([editor("6000.0.23f1"), editor("2022.3.10f1"), editor("2022.3.9f1")]);
     expect(versions.text).toBe(editor("6000.0.23f1"));
@@ -485,7 +488,7 @@ describe("running", () => {
         { name: "split", summary: "Prints on both", risk: "read", input: { type: "object", properties: {} },
           run: async (_, host) => { const ran = await host.run("self", ["-e", "process.stdout.write('out'); process.stderr.write('err')"], { progress: false }); return { text: ran.stdout + "|" + ran.stderr, data: ran.output }; } },
         { name: "fetch", summary: "Puts its tool in place and runs it", risk: "write", input: { type: "object", properties: {} },
-          run: async (_, host) => { mkdirSync(host.data + "/bin", { recursive: true }); writeFileSync(host.data + "/bin/tool", "#!/bin/sh\\necho tool ran\\n", { mode: 0o755 }); return (await host.run("tool")).stdout.trim(); } },
+          run: async (_, host) => { mkdirSync(host.data + "/bin", { recursive: true }); const windows = process.platform === "win32"; writeFileSync(host.data + (windows ? "/bin/tool.cmd" : "/bin/tool"), windows ? "@echo tool ran\\r\\n" : "#!/bin/sh\\necho tool ran\\n", { mode: 0o755 }); return (await host.run("tool")).stdout.trim(); } },
         { name: "away", summary: "Looks outside", risk: "read", input: { type: "object", properties: {} }, run: async (_, host) => String(await host.which("away")) },
       ];`,
     );
@@ -1060,7 +1063,7 @@ describe("the Godot plugin", () => {
     // A fake godot first on the PATH, where the plugin looks for it.
     const bin = path.join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "godot"), path.resolve("test/fixtures/fake-godot.ts"));
     log = path.join(home, "godot.log");
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     process.env.FAKE_GODOT_LOG = log;
@@ -1087,7 +1090,7 @@ describe("the Godot plugin", () => {
     expect(["project.godot", "main.gd", "main.tscn", "export_presets.cfg", "AGENTS.md", "ohmygame.json"].every((file) => existsSync(path.join(folder, file)))).toBe(true);
     expect(existsSync(path.join(folder, "template.json"))).toBe(false);
 
-    expect((await client(folder).run("godot_status", {})).text).toBe(`Godot 4.6.1.stable: ${path.join(home, "bin", "godot")}\nWeb templates: Godot's own if it has them; the export downloads them otherwise.`);
+    expect((await client(folder).run("godot_status", {})).text).toBe(`Godot 4.6.1.stable: ${programFile(path.join(home, "bin", "godot"))}\nWeb templates: Godot's own if it has them; the export downloads them otherwise.`);
     const ran = await client(folder).run("godot_run", { args: ["--level", "2"] });
     expect(ran.text).toBe("Ran 60 frames with no errors (exit 0).\nOutput:\nGame started\nargs: --level 2\nframes: 60, OMG_ variables: 0");
     writeFileSync(path.join(folder, "main.gd"), "extends Node2D\n\nBUG\n");
@@ -1149,7 +1152,8 @@ describe("the Godot plugin", () => {
   });
 });
 
-describe("the Unity plugin", () => {
+// Laid out as on macOS; their Windows places come with M40 task 3.
+describe.skipIf(process.platform === "win32")("the Unity plugin", () => {
   let log: string;
   let project: string;
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
@@ -1157,10 +1161,10 @@ describe("the Unity plugin", () => {
     // Two Editors side by side, as Unity Hub installs them, and the plugin looking there instead of /Applications.
     for (const version of ["2022.3.10f1", "6000.0.23f1"]) {
       mkdirSync(path.join(home, "Hub", "Editor", version), { recursive: true });
-      writeFileSync(path.join(home, "Hub", "Editor", version, "Unity"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-unity.ts"))} "$@"\n`, { mode: 0o755 });
+      writeProgram(path.join(home, "Hub", "Editor", version, "Unity"), path.resolve("test/fixtures/fake-unity.ts"));
     }
     const plugin = path.join(home, "unity-plugin");
-    execFileSync("cp", ["-R", path.resolve("plugins/unity"), plugin]);
+    cpSync(path.resolve("plugins/unity"), plugin, { recursive: true });
     const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
     manifest.programs.unity.find = [`${home}/Hub/Editor/*/Unity`];
     writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
@@ -1235,7 +1239,7 @@ describe("the Unity plugin", () => {
   });
 });
 
-describe("the Unreal plugin", () => {
+describe.skipIf(process.platform === "win32")("the Unreal plugin", () => {
   let log: string;
   let project: string;
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
@@ -1245,11 +1249,11 @@ describe("the Unreal plugin", () => {
     for (const version of ["5.4", "5.6"]) {
       for (const [mode, file] of [["editor", "Engine/Binaries/Mac/UnrealEditor"], ["build", "Engine/Build/BatchFiles/Mac/Build.sh"]] as const) {
         mkdirSync(path.dirname(path.join(engineFolder(version), file)), { recursive: true });
-        writeFileSync(path.join(engineFolder(version), file), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-unreal.ts"))} ${mode} "$@"\n`, { mode: 0o755 });
+        writeProgram(path.join(engineFolder(version), file), path.resolve("test/fixtures/fake-unreal.ts"), [mode]);
       }
     }
     const plugin = path.join(home, "unreal-plugin");
-    execFileSync("cp", ["-R", path.resolve("plugins/unreal"), plugin]);
+    cpSync(path.resolve("plugins/unreal"), plugin, { recursive: true });
     const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
     manifest.programs.editor.find = [`${home}/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor`];
     manifest.programs.build.find = [`${home}/Epic Games/UE_*/Engine/Build/BatchFiles/Mac/Build.sh`];
@@ -1326,7 +1330,7 @@ describe("the Aseprite plugin", () => {
     // A fake aseprite first on the PATH, where the plugin looks for it.
     const bin = path.join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "aseprite"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-aseprite.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "aseprite"), path.resolve("test/fixtures/fake-aseprite.ts"));
     log = path.join(home, "aseprite.log");
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     process.env.FAKE_ASEPRITE_LOG = log;
@@ -1348,7 +1352,7 @@ describe("the Aseprite plugin", () => {
     mkdirSync(path.join(folder, "art"));
     writeFileSync(path.join(folder, "art/hero.aseprite"), "ASE");
 
-    expect((await client(folder).run("aseprite_status", {})).text).toBe(`Aseprite 1.3.9.2-fake: ${path.join(home, "bin", "aseprite")}`);
+    expect((await client(folder).run("aseprite_status", {})).text).toBe(`Aseprite 1.3.9.2-fake: ${programFile(path.join(home, "bin", "aseprite"))}`);
     const exported = await client(path.join(folder, "art")).run("aseprite_export", { file: "art/hero.aseprite" });
     expect(exported.text).toBe("Exported art/hero.aseprite: assets/hero.png (32×32, 4 frames of 16×16) and assets/hero.json.\nTags: idle (0–1, forward), run (2–3, pingpong).\nSlices: hitbox.");
     expect(exported.files).toEqual([path.join(folder, "assets/hero.png"), path.join(folder, "assets/hero.json")]);
@@ -1377,7 +1381,7 @@ describe("the Tiled plugin", () => {
     // A fake tiled first on the PATH, where the plugin looks for it.
     bin = path.join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "tiled"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-tiled.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "tiled"), path.resolve("test/fixtures/fake-tiled.ts"));
     log = path.join(home, "tiled.log");
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     process.env.FAKE_TILED_LOG = log;
@@ -1408,14 +1412,15 @@ describe("the Tiled plugin", () => {
 
     // Without Tiled: .tmj maps still check; .tmx ones say where to get it.
     writeFileSync(path.join(folder, "maps/tiles.png"), "png");
-    rmSync(path.join(bin, "tiled"));
+    rmSync(programFile(path.join(bin, "tiled")));
     expect((await client(folder).run("tiled_status", {})).text).toContain("Tiled isn't on this computer. Get it from mapeditor.org");
     await expect(client(folder).run("tiled_export", { file: "maps/cave.tmx" })).rejects.toMatchObject({ body: { message: expect.stringContaining("a .tmx map needs it to become JSON") } });
     expect((await client(folder).run("tiled_export", { file: "maps/level.tmj" })).text).toContain("is ready for Phaser");
   });
 });
 
-describe("the Blender plugin", () => {
+// The fake Blender is a .cmd, which Windows won't pass the plugin's multi-line scripts to; the real one is an .exe.
+describe.skipIf(process.platform === "win32")("the Blender plugin", () => {
   const PATH = process.env.PATH;
   let log: string;
   let bin: string;
@@ -1423,7 +1428,7 @@ describe("the Blender plugin", () => {
     // A fake blender first on the PATH, where the plugin looks for it.
     bin = path.join(home, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "blender"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.resolve("test/fixtures/fake-blender.ts"))} "$@"\n`, { mode: 0o755 });
+    writeProgram(path.join(bin, "blender"), path.resolve("test/fixtures/fake-blender.ts"));
     log = path.join(home, "blender.log");
     process.env.PATH = `${bin}${path.delimiter}${PATH}`;
     process.env.FAKE_BLENDER_LOG = log;
@@ -1440,7 +1445,7 @@ describe("the Blender plugin", () => {
     await client(home).run("project_new", { folder, template: "blender/three" });
     expect(["index.html", "game.js", "AGENTS.md", "models/hero.blend", "models/hero.glb", "vendor/three.module.js", "vendor/addons/loaders/GLTFLoader.js", "vendor/addons/utils/SkeletonUtils.js"].every((file) => existsSync(path.join(folder, file)))).toBe(true);
     expect(existsSync(path.join(folder, "make-hero.py"))).toBe(false);
-    expect((await client(folder).run("blender_status", {})).text).toBe(`Blender 5.0.1 (hash a3db93c5b259 built 2025-12-16 01:51:40): ${path.join(bin, "blender")}`);
+    expect((await client(folder).run("blender_status", {})).text).toBe(`Blender 5.0.1 (hash a3db93c5b259 built 2025-12-16 01:51:40): ${programFile(path.join(bin, "blender"))}`);
 
     const exported = await client(folder).run("blender_export", { file: "models/hero.blend" });
     expect(exported.text).toBe("Exported models/hero.blend to models/hero.glb (1 KB): 3 meshes, 1,240 triangles, 2 materials.\nAnimations: Idle, Walk.");

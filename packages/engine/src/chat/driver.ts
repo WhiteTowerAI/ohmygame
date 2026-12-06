@@ -2,13 +2,14 @@
 // translates its protocol (Claude Code's stream-json, Codex's app-server) into these calls; it runs no model
 // and no tool loop of its own (H9).
 import type { McpForAgent } from "../mcp-servers.ts";
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { execProgram, programIn } from "../process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
+import { relativePath } from "../relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -186,36 +187,27 @@ export async function runOnce(
   await mkdir(options.cwd, { recursive: true });
   const out = path.join(options.cwd, `answer-${randomBytes(6).toString("hex")}.txt`);
   try {
-    const stdout = await new Promise<string>((resolve, reject) => {
-      execFile(program, args(out), { cwd: options.cwd, env: { ...process.env, ...options.env }, signal: options.signal, maxBuffer: 1024 * 1024, encoding: "utf8" }, (error, text, err) => {
-        if (error) reject(new Error(`${options.title} couldn't answer: ${(err.trim().split("\n").at(-1) ?? "") || error.message}`));
-        else resolve(text);
-      }).stdin?.end();
+    const ran = await execProgram(program, args(out), { cwd: options.cwd, env: { ...process.env, ...options.env }, signal: options.signal }).catch((cause: Error) => {
+      throw new Error(`${options.title} couldn't answer: ${cause.message}`);
     });
-    return await read(stdout, out);
+    if (ran.code !== 0) throw new Error(`${options.title} couldn't answer: ${(ran.stderr.trim().split("\n").at(-1) ?? "") || `it exited with ${ran.code ?? "a signal"}`}`);
+    return await read(ran.stdout, out);
   } finally {
     await rm(out, { force: true });
   }
 }
 
 /** The first line `program ...args` prints, for a version; undefined if it fails or takes over 5 seconds. */
-export function programVersion(program: string, args: string[]): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    execFile(program, args, { timeout: 5000, encoding: "utf8" }, (error, stdout) => {
-      const line = error ? undefined : stdout.split("\n").find((each) => each.trim())?.trim();
-      resolve(line ? line.slice(0, 80) : undefined);
-    });
-  });
+export async function programVersion(program: string, args: string[]): Promise<string | undefined> {
+  const ran = await execProgram(program, args, { timeout: 5000 }).catch(() => undefined);
+  const line = ran?.code === 0 ? ran.stdout.split("\n").find((each) => each.trim())?.trim() : undefined;
+  return line ? line.slice(0, 80) : undefined;
 }
 
 /** What `program args` prints, stdout then stderr, and whether it exited 0; undefined when it couldn't run in 10 s. */
-export function programOutput(program: string, args: string[]): Promise<{ text: string; ok: boolean } | undefined> {
-  return new Promise((resolve) => {
-    execFile(program, args, { timeout: 10_000, encoding: "utf8" }, (error, stdout, stderr) => {
-      const code = (error as { code?: unknown } | null)?.code;
-      resolve(error && typeof code !== "number" ? undefined : { text: `${stdout}\n${stderr}`, ok: !error });
-    });
-  });
+export async function programOutput(program: string, args: string[]): Promise<{ text: string; ok: boolean } | undefined> {
+  const ran = await execProgram(program, args, { timeout: 10_000 }).catch(() => undefined);
+  return ran && ran.code !== null ? { text: `${ran.stdout}\n${ran.stderr}`, ok: ran.code === 0 } : undefined;
 }
 
 /**
@@ -242,9 +234,13 @@ export const isFound = (program: string): boolean => path.isAbsolute(program) &&
  * an engine started from the desktop app doesn't get the shell's PATH. The bare name when none is there.
  */
 export function findProgram(name: string, override: string | undefined, more: string[] = [], env: NodeJS.ProcessEnv = process.env): string {
-  if (override) return override;
+  // On Windows `OMG_CLAUDE=C:\…\claude` names claude.cmd or claude.exe as well.
+  if (override) return programIn(path.dirname(override), path.basename(override), env) ?? override;
   const folders = [...(env.PATH ?? "").split(path.delimiter), path.join(os.homedir(), ".local/bin"), ...more, "/opt/homebrew/bin", "/usr/local/bin"];
-  for (const folder of folders) if (folder && existsSync(path.join(folder, name))) return path.join(folder, name);
+  for (const folder of folders) {
+    const found = folder ? programIn(folder, name, env) : undefined;
+    if (found) return found;
+  }
   return name;
 }
 
@@ -254,7 +250,7 @@ export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file
 
 /** Said after the person's text, so the agent knows where the pictures are kept and can use them as files. */
 export function attachedNote(message: Pick<UserMessage, "images" | "files">, cwd: string): string {
-  const where = (files: string[]) => files.map((file) => path.relative(cwd, file)).join(", ");
+  const where = (files: string[]) => files.map((file) => relativePath(cwd, file)).join(", ");
   const files = message.files ?? [];
   return (
     (message.images.length ? `\n\n(${message.images.length === 1 ? "A picture is" : `${message.images.length} pictures are`} attached, saved in the project at ${where(message.images)}.)` : "") +

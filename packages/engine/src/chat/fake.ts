@@ -21,6 +21,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type AgentDriver, withInstructions } from "./driver.ts";
+import { relativePath } from "../relative.ts";
 
 let sessions = 0;
 /** Each session's messages, with the mark of the turn each started. */
@@ -148,7 +149,7 @@ export const fakeDriver: AgentDriver = {
       sink.text(id, "You said: ");
       sink.text(id, text);
       if (images.length) sink.text(id, ` (with ${images.length === 1 ? "a picture" : `${images.length} pictures`})`);
-      if (files.length) sink.text(id, ` (files: ${files.map((file) => path.relative(options.cwd, file)).join(", ")})`);
+      if (files.length) sink.text(id, ` (files: ${files.map((file) => relativePath(options.cwd, file)).join(", ")})`);
       sink.ended(text.includes("count") ? { usage: { input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340 } } : {});
     }
 

@@ -23,7 +23,7 @@ export default function setup(): () => void {
   const npmCache = mkdtempSync(path.join(os.tmpdir(), "omg-npm-cache-"));
   process.env.npm_config_cache = npmCache;
   return () => {
-    rmSync(npmCache, { recursive: true, force: true });
+    rmSync(npmCache, { recursive: true, force: true, maxRetries: 20 });
     const problems: string[] = [];
     const left = [...ours()].filter((name) => !before.has(name));
     if (left.length) problems.push(`Tests left ${left.length} folder(s) in ${os.tmpdir()}: ${left.slice(0, 5).join(", ")}. Delete them in afterEach/afterAll.`);

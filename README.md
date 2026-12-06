@@ -69,11 +69,14 @@ checks the download's SHA-256; `--uninstall` removes it and keeps
 `OMG_DOWNLOAD_URL=dist sh install.sh`. `omg update` later fetches a newer package from
 the same place (the `update.url` setting), checks it and swaps it in; an
 installed engine looks once a day and `omg status` says when there is one.
+On Windows, `install.ps1` does the same in PowerShell: the package goes to
+`%LOCALAPPDATA%\omg` and its `bin` onto your PATH (`-Uninstall` removes it);
+try a local build with `$env:OMG_DOWNLOAD_URL = "dist"; .\install.ps1`.
 
 Releasing: set the version in `packages/engine/src/version.ts` and
 `crates/omg/Cargo.toml`, commit, and push a tag `v<version>`. The Release
-workflow packages macOS (arm64, x64, with the app) and Linux (arm64, x64) and
-puts them, `install.sh` and `SHA256SUMS` on a draft Release; publish it, and
+workflow packages macOS (arm64, x64, with the app), Linux (arm64, x64) and
+Windows (x64) and puts them, `install.sh`, `install.ps1` and `SHA256SUMS` on a draft Release; publish it, and
 install.sh and `omg update` read it. The macOS packages are signed with the
 team's Developer ID and notarized when the repository has the secrets listed
 at the top of `.github/workflows/release.yml` (`scripts/sign.ts` does it, from

@@ -1,7 +1,6 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { spawn } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -27,6 +26,7 @@ import { ProjectRegistry } from "./registry.ts";
 import { ensureWebBuild } from "./web.ts";
 import { buildGame, gameContents, writeZip } from "../share/pack.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
+import { openProgram } from "../process.ts";
 
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 
@@ -68,6 +68,22 @@ async function writeNotes(root: string, notes: string | undefined): Promise<void
   if (!notes) return;
   await writeFile(path.join(root, "AGENTS.md"), `# This project\n\n${notes}\n`);
   await writeFile(path.join(root, "CLAUDE.md"), "@AGENTS.md\n");
+}
+
+/**
+ * Renames a project's folder. On Windows a program that just stopped (its agent, its preview's watcher) lets go of the
+ * folder a moment later, and until then the rename is refused: it is tried again for a few seconds.
+ */
+async function renameFolder(from: string, to: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await rename(from, to);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || tries >= 30) throw cause;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }
 
 export function projectModule(): EngineModule {
@@ -406,12 +422,12 @@ export function projectModule(): EngineModule {
           // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
           if (existsSync(target) && (await realpath(target)) !== (await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
           await releaseProject(root);
-          await rename(root, target);
+          await renameFolder(root, target);
           const moved = await realpath(target);
           await registry.move(root, moved);
           const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
           publish("project.renamed", { from: root, to: moved } satisfies ProjectRenamedEvent);
-          return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
+          return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${process.platform === "win32" ? `"${moved}"` : JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
         },
       }),
       defineEntry({
@@ -576,13 +592,8 @@ export function projectModule(): EngineModule {
             file === root
               ? [process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", root]
               : process.platform === "darwin" ? ["open", "-R", file] : process.platform === "win32" ? ["explorer", `/select,${file}`] : ["xdg-open", path.dirname(file)];
-          await new Promise<void>((resolve, reject) => {
-            const child = spawn(command!, args, { stdio: "ignore", detached: true });
-            child.once("error", () => reject(new EngineError("unavailable", `${command} couldn't be started to show the file.`)));
-            child.once("spawn", () => {
-              child.unref();
-              resolve();
-            });
+          await openProgram(command!, args).catch(() => {
+            throw new EngineError("unavailable", `${command} couldn't be started to show the file.`);
           });
           const relative = path.relative(root, file).split(path.sep).join("/");
           if (!relative) return { text: "Opened the project's folder.", data: { root, file: "." } };

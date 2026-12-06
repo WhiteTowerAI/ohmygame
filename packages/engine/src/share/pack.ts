@@ -2,7 +2,7 @@
 // folder; a game with package.json shares what its build script puts in
 // dist/, build/ or out/. Never tools, history or OhMyGame's own files. Packed
 // as a zip, as the cloud's deployments take it.
-import { spawn } from "node:child_process";
+import { spawnProgram } from "../process.ts";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
@@ -128,11 +128,11 @@ export async function buildGame(root: string, signal: AbortSignal, options: { in
 
 async function runIn(root: string, command: string, args: string[], signal: AbortSignal): Promise<void> {
   const shown = [command, ...args].join(" ");
-  const child = spawn(command, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], signal, shell: process.platform === "win32" });
+  const child = spawnProgram(command, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], signal });
   let output = "";
   const keep = (chunk: Buffer) => (output = `${output}${String(chunk)}`.slice(-4000));
-  child.stdout.on("data", keep);
-  child.stderr.on("data", keep);
+  child.stdout!.on("data", keep);
+  child.stderr!.on("data", keep);
   const code = await new Promise<number | null>((resolve, reject) => {
     child.once("error", (cause: NodeJS.ErrnoException) =>
       reject(

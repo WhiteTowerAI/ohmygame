@@ -13,6 +13,7 @@ import { netFetch } from "../network.ts";
 import { unzip } from "../zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, withLinks } from "./market.ts";
+import { relativePath } from "../relative.ts";
 
 const MAX_FILES = 5_000;
 
@@ -61,7 +62,7 @@ function checkFolder(folder: string, name: string): boolean {
     for (const entry of readdirSync(dir)) {
       const full = path.join(dir, entry);
       const info = lstatSync(full);
-      if (info.isSymbolicLink()) throw new EngineError("invalid_input", `${name} has a link (${path.relative(folder, full)}); Skills can't have links`);
+      if (info.isSymbolicLink()) throw new EngineError("invalid_input", `${name} has a link (${relativePath(folder, full)}); Skills can't have links`);
       if (info.isDirectory()) walk(full);
       else {
         files++;

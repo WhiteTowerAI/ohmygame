@@ -1,7 +1,8 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
 // `agents`, driver "acp"): Gemini CLI, Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn). docs/research/agents.zh-CN.md.
-import { type ChildProcess, spawn } from "node:child_process";
+import { killProgram, spawnProgram } from "../process.ts";
+import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -10,6 +11,7 @@ import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@o
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, withInstructions } from "./driver.ts";
+import { relativePath } from "../relative.ts";
 
 type Message = Record<string, any>;
 
@@ -52,7 +54,7 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
       return (await listed(program(), args, title, start)).commands;
     },
     start(start, sink) {
-      const child = spawn(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new AcpSession(child, spec, start, sink);
     },
   };
@@ -60,7 +62,7 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
 
 /** What the agent offers in a session made only to ask, then closed (deleted when it can be): no model request. */
 async function listed(program: string, args: string[], title: string, start: Omit<StartOptions, "resume" | "fork" | "model">): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
-  const child = spawn(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
   const session = new AcpSession(child, { id: "list", title, driver: "acp" }, { ...start, mcp: [] }, QUIET, true);
   try {
     await session.ready;
@@ -355,8 +357,8 @@ class AcpSession {
   async close(): Promise<void> {
     this.#closing = true;
     this.#child.stdin!.end();
-    const timer = setTimeout(() => this.#child.kill("SIGKILL"), STOP_GRACE_MS);
-    this.#child.kill("SIGTERM");
+    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
+    void killProgram(this.#child);
     await this.#exited;
     clearTimeout(timer);
   }
@@ -480,7 +482,7 @@ class AcpSession {
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
 function describe(call: Message, cwd: string): { title: string; step: ChatStep } {
   const title = typeof call.title === "string" && call.title.trim() ? call.title.trim().slice(0, 200) : "Used a tool";
-  const where = Array.isArray(call.locations) && typeof call.locations[0]?.path === "string" ? path.relative(cwd, call.locations[0].path) || "." : undefined;
+  const where = Array.isArray(call.locations) && typeof call.locations[0]?.path === "string" ? relativePath(cwd, call.locations[0].path) || "." : undefined;
   const mcp = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title) || (typeof call.name === "string" && /ohmygame/.test(call.name));
   if (mcp) return { title, step: { action: "mcp", server: "ohmygame", name: title.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
   const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";

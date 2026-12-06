@@ -122,15 +122,17 @@ if (process.platform === "darwin") for (const line of signMac(root, existsSync(a
 
 step("Packing");
 const archive = path.join(out, `${name}.tar.gz`);
-// No AppleDouble files from macOS's tar.
-run("tar", ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+// No AppleDouble files from macOS's tar. On Windows its own tar, which install.ps1 unpacks with too.
+const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+run(tar, ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
 // install.sh checks the download against this.
 writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
 writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
 
 if (!values["no-smoke"]) await smoke();
 
-const size = Number(run("du", ["-sk", root]).split("\t")[0]) * 1024;
+const sizeOf = (file: string): number => (statSync(file).isDirectory() ? readdirSync(file).reduce((sum, entry) => sum + sizeOf(path.join(file, entry)), 0) : statSync(file).size);
+const size = sizeOf(root);
 process.stdout.write(`${root}  ${mb(size)}\n${archive}  ${mb(statSync(archive).size)}\n`);
 
 /** The desktop shell: an app bundle on macOS (ad-hoc signed; WebKit needs Info.plist to allow 127.0.0.1). */
@@ -204,16 +206,33 @@ async function smoke() {
   mkdirSync(path.join(temp, "bin"));
   mkdirSync(path.join(temp, "games"));
   mkdirSync(home);
-  const omgPath = path.join(temp, "bin/omg");
-  symlinkSync(path.join(root, "bin/omg"), omgPath);
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: "/usr/bin:/bin", TMPDIR: os.tmpdir(), OMG_HOME: path.join(home, ".ohmygame-next"), OMG_LAN_ADDRESS: "127.0.0.1", OMG_NO_BROWSER: "1", OMG_NO_UPDATE_CHECK: "1", FAKE_MODEL_KEY: "smoke-key" };
+  const windows = process.platform === "win32";
+  // As install.sh makes it, through a symlink; install.ps1 puts bin itself on the PATH.
+  const omgPath = windows ? path.join(root, "bin/omg.exe") : path.join(temp, "bin/omg");
+  if (!windows) symlinkSync(path.join(root, "bin/omg"), omgPath);
+  const system = process.env.SystemRoot ?? "C:\\Windows";
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    PATH: windows ? `${system}\\System32;${system}` : "/usr/bin:/bin",
+    TMPDIR: os.tmpdir(),
+    // What Windows programs expect to find; Playwright's browsers are under LOCALAPPDATA.
+    ...(windows ? { SystemRoot: system, TEMP: os.tmpdir(), TMP: os.tmpdir(), USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: process.env.LOCALAPPDATA } : {}),
+    OMG_HOME: path.join(home, ".ohmygame-next"),
+    OMG_LAN_ADDRESS: "127.0.0.1",
+    OMG_NO_BROWSER: "1",
+    OMG_NO_UPDATE_CHECK: "1",
+    FAKE_MODEL_KEY: "smoke-key",
+  };
   const omg = (args: string[], cwd = path.join(temp, "games")) => run(omgPath, args, { cwd, env });
   const webkitData = ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.next"));
   const existed = new Set(webkitData.filter((folder) => existsSync(folder)));
   try {
     const status = JSON.parse(omg(["status", "--json"])) as { result: { data: { pid: number } } };
-    const runtime = run("ps", ["-o", "command=", "-p", String(status.result.data.pid)]);
-    if (!runtime.startsWith(path.join(root, "lib/omg/node"))) throw new Error(`The engine runs on something else: ${runtime}`);
+    const pid = String(status.result.data.pid);
+    const runtime = windows ? run("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).Path`]) : run("ps", ["-o", "command=", "-p", pid]);
+    // Windows may name the same folder by its short (8.3) name.
+    const ours = windows ? runtime.trim().toLowerCase().endsWith(path.join("lib", "omg", "node.exe")) : runtime.startsWith(path.join(root, "lib/omg/node"));
+    if (!ours) throw new Error(`The engine runs on something else: ${runtime}`);
     const settings = omg(["config", "list"]);
     for (const key of Object.keys(defaults)) if (!settings.includes(`${key} = ${defaults[key]}  (default)`)) throw new Error(`${key}'s default is missing:\n${settings}`);
     omg(["new", "smoke"]);
