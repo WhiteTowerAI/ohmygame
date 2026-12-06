@@ -74,6 +74,8 @@ async function eventsUntil(until: (event: EngineEvent) => boolean): Promise<Engi
   controller.abort();
   return seen.filter((event) => event.type.startsWith("chat."));
 }
+/** Waits until the fake's "slow please" reply has written its first line; the stream replays from the start, so any delta could be an earlier reply's. */
+const slowReplying = () => eventsUntil((event) => event.type === "chat.delta" && (event.data as { text: string }).text.startsWith("1\n"));
 /** Waits until the project's latest chat is idle again. */
 async function idle(): Promise<void> {
   for (let tries = 0; tries < 200; tries++) {
@@ -194,7 +196,7 @@ describe("chats", () => {
 
   test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
     const slow = await sendLater("slow please");
-    await eventsUntil((event) => event.type === "chat.delta");
+    await slowReplying();
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     const stopped = await finished(slow);
     expect(stopped.status).toBe("succeeded");
@@ -222,7 +224,7 @@ describe("chats", () => {
     const { chat } = await send("hello");
     await client.run("chat_rename", { title: "  A   greeting  " });
     const slow = await sendLater("slow please");
-    await eventsUntil((event) => event.type === "chat.delta");
+    await slowReplying();
     expect(await failure(client.run("chat_archive", { chat: chat.id }))).toMatchObject({ code: "conflict", message: expect.stringContaining("stop it before archiving") });
     await client.run("chat_stop");
     await finished(slow);
@@ -253,7 +255,7 @@ describe("chats", () => {
     try {
       const slow = await sendLater("slow please");
       expect(await until(1)).toEqual([`-i -w ${process.pid}`]);
-      await eventsUntil((event) => event.type === "chat.delta");
+      await slowReplying();
       await client.run("chat_stop");
       await finished(slow);
       expect(await until(2)).toEqual([`-i -w ${process.pid}`, "stopped"]);
@@ -272,7 +274,7 @@ describe("chats", () => {
 
   test("a message sent while the agent works waits in the queue, goes after the turn, and can be taken out or sent now", async () => {
     const slow = await sendLater("slow please");
-    await eventsUntil((event) => event.type === "chat.delta");
+    await slowReplying();
     const first = await sendLater("first in line");
     const second = await sendLater("second in line");
     const third = await sendLater("third in line");
@@ -338,7 +340,7 @@ describe("chats", () => {
     // Mid-reply: the reply still shows and ends, with a note that it isn't kept.
     chmodSync(file, 0o644);
     const slow = await sendLater("slow please");
-    await eventsUntil((event) => event.type === "chat.delta");
+    await slowReplying();
     chmodSync(file, 0o444);
     await client.run("chat_stop");
     expect((await finished(slow)).text).toContain(`${cant} This reply isn't kept.`);
@@ -554,7 +556,7 @@ describe("chats", () => {
   test("chats outlive the engine, a reply it cut short and messages left waiting are noted; the record skips a line cut short", async () => {
     const turn = await send("remember me");
     await sendLater("slow please");
-    await eventsUntil((event) => event.type === "chat.delta");
+    await slowReplying();
     await sendLater("then this");
     for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
     await engine.close();
