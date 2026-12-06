@@ -174,6 +174,11 @@ fn spawn(home: &Path) -> Result<(), CliError> {
     let mut command = engine_command(home)?;
     keep_own_handles();
     command.arg("--idle-timeout").arg(AUTOSTART_IDLE_MINUTES).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    // Not in the folder this command ran in: the engine would hold it (Windows then won't rename or delete it), and
+    // every call says its own folder anyway.
+    if home.is_absolute() {
+        command.current_dir(home);
+    }
     #[cfg(unix)]
     {
         // Its own process group, so Ctrl-C in this terminal leaves the engine running.

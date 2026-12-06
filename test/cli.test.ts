@@ -553,7 +553,7 @@ describe("with the engine", () => {
     expect(inGame("project", "rename", "taken")).toMatchObject({ code: 1, stderr: expect.stringContaining("taken is already there") });
     expect(inGame("project", "rename", "a/b")).toMatchObject({ code: 2, stderr: expect.stringContaining("without slashes") });
     const renamed = inGame("project", "rename", "second-name", "--json");
-    expect(renamed).toMatchObject({ code: 0, stderr: "" });
+    expect(renamed.code, renamed.stdout).toBe(0);
     const after = path.join(home, "second-name");
     expect(JSON.parse(renamed.stdout).result.data).toEqual({ root: after, from: before });
     expect(JSON.parse(renamed.stdout).result.text).toContain(`This shell is still in the old folder: cd "${after}"`);

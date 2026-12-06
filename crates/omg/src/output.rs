@@ -192,6 +192,7 @@ pub fn display_path(file: &str) -> String {
     let Ok(cwd) = std::env::current_dir() else { return file.to_owned() };
     std::path::Path::new(file)
         .strip_prefix(&cwd)
-        .map(|relative| relative.display().to_string())
+        // With `/` on Windows too, as the engine writes a project's paths (no file name there has a `\`).
+        .map(|relative| if cfg!(windows) { relative.display().to_string().replace('\\', "/") } else { relative.display().to_string() })
         .unwrap_or_else(|_| file.to_owned())
 }
