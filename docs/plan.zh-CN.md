@@ -250,7 +250,7 @@ docs/              本计划、decisions.md（记决定和原因）
 | M37 | 完成（2026-12-06）：维护者用出来的 13 条和补充都照旧版做了；桌面版的游戏有了自己的视图（不再 30 帧、不和页面抢线程）；和 Electron 量过，先留在系统 WebView |
 | M38 | 完成（2026-12-06）：插件声明 Agent，通用 ACP 驱动接 Gemini CLI、OpenCode、agy（随包）；对话里换 Agent 再换回来，各自接自己的会话、补上离开后的；Claude Code、Codex 的内置 `/` 命令；设置 › Agent 给装法 |
 | M39 | 进行中 |
-| M40 | 未开始（CI 的 Windows 机器等仓库公开、开 Actions） |
+| M40 | 未开始（2026-12-06 仓库已公开、Actions 已开） |
 
 每次开工先看这里：做完一项就勾上，并在同一个提交里更新。下一项永远是第一个没勾的；写明「交给维护者」的跳过。
 
@@ -856,7 +856,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 ### M40 任务
 
-照 [Windows 调研](research/windows.zh-CN.md)，先做到「能装、能开、能用 Claude Code 做游戏」。任务 1 在 Mac 上就能做。任务 2 起在 GitHub Actions 的 `windows-latest` 上跑（维护者 2026-12-06：不找同事、不装虚拟机；私有仓库的 Actions 要额度，打算把 `dogxii/ohmygame-next` 公开后开 Actions，待确认）。
+照 [Windows 调研](research/windows.zh-CN.md)，先做到「能装、能开、能用 Claude Code 做游戏」。任务 1 在 Mac 上就能做。任务 2 起在 GitHub Actions 的 `windows-latest` 上跑（维护者 2026-12-06：不找同事、不装虚拟机；2026-12-06 `dogxii/ohmygame-next` 已公开、开了 Actions）。
 
 - [ ] **1. Mac 上能做的**：`findProgram` 和插件的 `programs.find` 按 `PATHEXT` 找，`.cmd` 的经 shell 起并转义参数（分享时的 `npm` 同样）；`omg` 后台起引擎加 `DETACHED_PROCESS`、`CREATE_NEW_PROCESS_GROUP`；`install.ps1`（下 zip、核 SHA-256、解到 `%LOCALAPPDATA%\omg`、加进 PATH）和 `omg update` 先改名再换 `.exe`；打包出 `windows-x64` 的 zip；测试里 `#!/bin/sh` 的假程序改成 Node 脚本加一个起法；Rust 在 Mac 上交叉编译过一遍。
 - [ ] **2. Windows 上跑通**：CI 加 `windows-latest`：`bun run check` 全过；`install.ps1` 从打出的包装上、`omg doctor`、起引擎、开网页截图；修出来的问题。真 Agent 做游戏在 CI 上不跑（要登录）。
