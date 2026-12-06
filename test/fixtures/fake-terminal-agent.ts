@@ -5,6 +5,9 @@
 import { writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
+// The engine's own checks run the same program (its version, whether it's signed in): they mustn't overwrite the
+// record of the run being tested. They fail, as they did before.
+if (args[0] === "--version" || args[0] === "auth" || args[0] === "login") process.exit(1);
 const API_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "OMG_GATEWAY_KEY"];
 writeFileSync(process.env.FAKE_AGENT_OUT!, JSON.stringify({ args, env: Object.fromEntries(API_ENV.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))) }));
 

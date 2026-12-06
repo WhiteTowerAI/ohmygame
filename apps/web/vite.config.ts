@@ -45,5 +45,7 @@ export default defineConfig({
       "/v1": { target: engine, changeOrigin: true, headers: { origin: engine } },
     },
   },
-  build: { target: "es2023", sourcemap: true },
+  // CSS for the browsers the page runs in: without browsers named, the minifier takes -webkit-user-select and other
+  // prefixes out, and the desktop app's system WebKit needs them (text got selected while dragging a panel's edge).
+  build: { target: "es2023", cssTarget: ["chrome120", "safari16"], sourcemap: true },
 });

@@ -363,6 +363,20 @@ try {
   if ((await page.inputValue(field)) !== "") throw new Error("The field kept the sent message");
   step("Chat: a message gets the agent's reply");
 
+  // Dragging the chat's edge resizes it without selecting the text it passes over. The desktop app's system WebKit
+  // only takes -webkit-user-select, which the CSS minifier drops unless it is told the browsers.
+  const styles = readdirSync(path.join(root, "apps/web/dist/assets")).filter((name) => name.endsWith(".css"));
+  if (!styles.some((name) => readFileSync(path.join(root, "apps/web/dist/assets", name), "utf8").includes("-webkit-user-select:none")))
+    throw new Error("The built CSS lost -webkit-user-select, which the desktop app needs");
+  const edge = (await page.locator(".dock-resizer-left").boundingBox())!;
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x - 120, edge.y + 60, { steps: 12 });
+  await page.mouse.up();
+  if ((await page.evaluate("String(getSelection())")) !== "") throw new Error("Dragging the chat's edge selected text");
+  await page.locator(".dock-resizer-left").dblclick();
+  step("Chat: dragging its edge resizes it without selecting text; double-click puts the width back");
+
   // The model picker, as OhMyGame's: a card first, every model under All models.
   await page.click("button[aria-label=Model]");
   await page.click(".model-picker-more");

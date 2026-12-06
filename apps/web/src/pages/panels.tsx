@@ -463,6 +463,8 @@ export function Dock({
             aria-valuenow={sizeOf(area)}
             onPointerDown={(event) => {
               if (!root.current || event.button !== 0) return;
+              // A press here doesn't start selecting the text the drag passes over.
+              event.preventDefault();
               resizing.current = { area, bounds: root.current.getBoundingClientRect(), size: sizeOf(area) };
               event.currentTarget.setPointerCapture(event.pointerId);
               document.documentElement.classList.add("is-resizing-dock");
