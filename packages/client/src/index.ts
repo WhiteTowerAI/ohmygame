@@ -2,6 +2,8 @@
 // Browser-safe; `@omg/client/node` adds finding the local engine.
 import {
   CWD_HEADER,
+  EVENTS_BOOT_HEADER,
+  EVENTS_OLDEST_HEADER,
   WEB_HEADER,
   type CallResponse,
   type CallResult,
@@ -120,17 +122,29 @@ export class EngineClient {
     }
   }
 
-  /** Engine events as they happen, from `since` on. Ends when `signal` aborts. */
-  async *events(options: { since?: number; signal?: AbortSignal } = {}): AsyncGenerator<EngineEvent> {
+  /**
+   * Engine events as they happen, from `since` on. Ends when `signal` aborts, when the engine goes, or, with `stallMs`,
+   * when nothing (not even the engine's keep-alive, every 15 s) came for that long: a connection a sleep or the network
+   * dropped without saying. `onOpen` gets this run of the engine and the oldest event it still keeps, before any event.
+   */
+  async *events(options: { since?: number; signal?: AbortSignal; stallMs?: number; onOpen?: (stream: EventStreamInfo) => void } = {}): AsyncGenerator<EngineEvent> {
     const response = await this.#fetch(`${this.url}/v1/events?since=${options.since ?? 0}`, {
       headers: { ...this.#auth(), accept: "text/event-stream" },
       ...(options.signal ? { signal: options.signal } : {}),
     });
     if (!response.ok || !response.body) throw new Error(`Event stream failed with HTTP ${response.status}`);
+    options.onOpen?.({ boot: response.headers.get(EVENTS_BOOT_HEADER) ?? "", oldest: Number(response.headers.get(EVENTS_OLDEST_HEADER) ?? 1) || 1 });
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
+    let stall: ReturnType<typeof setTimeout> | undefined;
+    const watch = () => {
+      if (!options.stallMs) return;
+      clearTimeout(stall);
+      stall = setTimeout(() => void reader.cancel().catch(() => {}), options.stallMs);
+    };
     try {
       for (;;) {
+        watch();
         const { value, done } = await reader.read();
         if (done) return;
         buffer += value;
@@ -150,7 +164,16 @@ export class EngineClient {
       if (options.signal?.aborted) return;
       throw cause;
     } finally {
+      clearTimeout(stall);
       reader.releaseLock();
     }
   }
+}
+
+/** What an event stream says when it opens. */
+export interface EventStreamInfo {
+  /** This run of the engine; the next one starts its event ids at 1 again. */
+  boot: string;
+  /** The oldest event id the engine still keeps. */
+  oldest: number;
 }

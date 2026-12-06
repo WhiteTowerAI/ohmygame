@@ -703,6 +703,42 @@ try {
   await page.waitForSelector("text=You said: from the terminal");
   step("Chat: a message sent with omg chat shows up live");
 
+  // A page left open: two tabs of the project; the network drops, then the engine restarts. Each tab
+  // catches up by itself, nothing shows twice, and what's typed in the box stays.
+  const other = await browser.newPage();
+  await other.context().addCookies(await page.context().cookies());
+  const streams = new Map<Page, string[]>([[page, []], [other, []]]);
+  for (const [tab, urls] of streams) tab.on("request", (request) => void (request.url().includes("/v1/events") && urls.push(request.url())));
+  await other.goto(page.url());
+  await other.waitForSelector("text=You said: from the terminal");
+  // Its stream opens a second after the page loads.
+  for (let waited = 0; !streams.get(other)!.length; waited += 50) {
+    if (waited > 10_000) throw new Error("The second tab never opened its event stream");
+    await other.waitForTimeout(50);
+  }
+  const once = async (text: string) => {
+    for (const tab of [page, other]) {
+      await tab.getByText(text).first().waitFor();
+      if ((await tab.getByText(text).count()) !== 1) throw new Error(`${text} shows more than once`);
+    }
+  };
+  // The network drops: the engine ends the streams (Playwright's offline mode leaves a local one open), and a message
+  // goes before the tabs are back.
+  omg(["test", "drop-events"]);
+  omg(["chat", "send", "while offline"], path.join(work, "second"));
+  await once("You said: while offline");
+  for (const [tab, urls] of streams) if (!urls.some((url) => !url.endsWith("since=0"))) throw new Error(`${tab === page ? "The first" : "The second"} tab didn't come back from where it was`);
+  await page.fill(field, "half written");
+  omg(["stop"]);
+  omg(["chat", "send", "after the restart"], path.join(work, "second"));
+  await once("You said: after the restart");
+  await once("You said: while offline");
+  if ((await page.inputValue(field)) !== "half written") throw new Error("What was typed went when the engine restarted");
+  if (await page.locator(".work-activity-active").count()) throw new Error("The chat still shows as working after the restart");
+  await page.fill(field, "");
+  await other.close();
+  step("Chat: a page left open catches up by itself after the network comes back and after the engine restarts, in every tab, nothing twice, what's typed kept");
+
   await page.click("button[aria-label='New conversation']");
   await page.waitForSelector("text=Say what you want; the agent works in this project.");
   await page.fill(field, "a second chat");

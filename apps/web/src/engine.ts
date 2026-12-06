@@ -61,6 +61,7 @@ const pageLoaded = new Promise<void>((resolve) => {
 export const pageSettled = pageLoaded.then(() => new Promise<void>((resolve) => setTimeout(resolve, 1000)));
 
 const listeners = new Set<(event: EngineEvent) => void>();
+const resyncs = new Set<() => void>();
 const seen: EngineEvent[] = [];
 let following = false;
 
@@ -73,30 +74,68 @@ export function onNewEvents(listener: (event: EngineEvent) => void): () => void 
 }
 
 /**
+ * Called when the page has to read the engine's state again: its event stream came back to an engine that started
+ * again (event ids start over), or to one that no longer had every event the page missed. Returns a function that
+ * stops listening.
+ */
+export function onResync(listener: () => void): () => void {
+  resyncs.add(listener);
+  return () => resyncs.delete(listener);
+}
+
+/** No event, not even the engine's keep-alive (every 15 s), for this long: the connection is gone (a sleep, the network). */
+const STALL_MS = 40_000;
+
+/**
  * Engine events: the ones the page has seen first (from the engine's recent ones on), then each as it comes. The
- * whole page shares one stream, from a second after load (H3). It ends with the engine; the page finds out on its
- * next call. Returns a function that stops listening.
+ * whole page shares one stream, from a second after load (H3). When it drops (the engine restarted, the computer
+ * slept, the network went), it comes back by itself: from the last event seen, so none is missed or comes twice; or,
+ * when that can't be, with a resync (`onResync`). Returns a function that stops listening.
  */
 export function onEvents(listener: (event: EngineEvent) => void): () => void {
   for (const event of seen) listener(event);
   listeners.add(listener);
   if (!following) {
     following = true;
-    void (async () => {
-      await pageSettled;
-      try {
-        for await (const event of engine.events()) {
-          seen.push(event);
-          if (seen.length > 2_000) seen.shift();
-          // A copy: a listener added by another one gets this event from the replay, not twice.
-          for (const each of Array.from(listeners)) each(event);
-        }
-      } catch {
-        // The engine stopped.
-      }
-    })();
+    void follow();
   }
   return () => listeners.delete(listener);
+}
+
+async function follow(): Promise<void> {
+  await pageSettled;
+  let last = 0;
+  let boot = "";
+  for (let failures = 0; ; ) {
+    try {
+      const stream = engine.events({
+        since: last,
+        stallMs: STALL_MS,
+        onOpen: (opened) => {
+          failures = 0;
+          const restarted = boot !== "" && opened.boot !== boot;
+          const missed = !restarted && last > 0 && opened.oldest > last + 1;
+          boot = opened.boot;
+          if (!restarted && !missed) return;
+          if (restarted) last = 0;
+          seen.length = 0;
+          for (const each of Array.from(resyncs)) each();
+        },
+      });
+      for await (const event of stream) {
+        if (event.id <= last) continue;
+        last = event.id;
+        seen.push(event);
+        if (seen.length > 2_000) seen.shift();
+        // A copy: a listener added by another one gets this event from the replay, not twice.
+        for (const each of Array.from(listeners)) each(event);
+      }
+    } catch {
+      // The engine is gone or unreachable for now.
+    }
+    // Ended: try again, at once the first time, then up to every 5 s.
+    await new Promise((resolve) => setTimeout(resolve, Math.min(5_000, 250 * 2 ** failures++)));
+  }
 }
 
 /** Generation jobs (paid entries) running now, kept current from the event stream; only those in `root` when given. */

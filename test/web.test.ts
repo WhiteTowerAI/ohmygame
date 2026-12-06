@@ -1,5 +1,5 @@
 // The engine as a web server: the app, browser sign-in, and GET /v1/files.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -87,6 +87,23 @@ describe("web UI", () => {
     const again = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
     expect(again.status).toBe(401);
     expect(((await again.json()) as { error: { message: string } }).error.message).toContain("omg open");
+  });
+
+  test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {
+    await engine.close();
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    const cookie = await signIn();
+    const { url } = engine;
+    await engine.close();
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(engine.url).toBe(url);
+    // Node's fetch may first try its connection to the engine that stopped, as a browser does before it retries.
+    const read = () => fetch(`${engine.url}/v1/catalog`, { headers: { cookie } });
+    expect((await read().catch(read)).status).toBe(200);
+    // Only the cookie's hash is kept, readable by its owner only.
+    const kept = readFileSync(path.join(home, "web.json"), "utf8");
+    expect(kept).not.toContain(cookie.split("=")[1]);
+    expect(statSync(path.join(home, "web.json")).mode & 0o777).toBe(0o600);
   });
 
   test("the cookie reads freely, changes only with the web header, and never from another origin", async () => {

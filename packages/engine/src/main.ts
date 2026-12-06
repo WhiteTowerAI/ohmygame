@@ -46,7 +46,7 @@ async function main(): Promise<void> {
   try {
     const engine = await startEngine({
       home,
-      port: Number(values.port ?? 0),
+      port: values.port ? Number(values.port) : "last",
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
       modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver(), pi: piDriver() }, more: pluginAgents })],

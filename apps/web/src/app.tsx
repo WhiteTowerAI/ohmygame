@@ -43,7 +43,7 @@ export function App() {
 
   useEffect(() => {
     if (path === "/login" || path === "/pair") return;
-    // Any signed-in read tells whether the cookie is still good; the engine forgets it when it restarts.
+    // Any signed-in read tells whether the cookie is still good: it lasts 30 days, across the engine's restarts.
     // Signed out answers with an error body instead of entries.
     engine.catalog().then(
       (catalog) => {

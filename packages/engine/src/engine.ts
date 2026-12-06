@@ -31,8 +31,8 @@ export { ENGINE_VERSION } from "./version.ts";
 
 export interface EngineOptions {
   home: string;
-  /** 0 picks a free port. */
-  port?: number;
+  /** 0 (the default) picks a free port; "last" the one it had last time when that's free (see WebAccess), as `omg serve` does. */
+  port?: number | "last";
   /** Stop after this long with no requests and no running jobs. */
   idleTimeoutMs?: number;
   /** Register the `test_*` entries. */
@@ -98,7 +98,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, stop: () => void close(), update: updates.available }));
   catalog.register(...updates.entries);
   catalog.register(...configEntries(config));
-  if (options.testEntries) catalog.register(...testEntries());
+  if (options.testEntries) catalog.register(...testEntries(events));
   if (options.entries) catalog.register(...options.entries);
 
   let idleTimer: NodeJS.Timeout | undefined;
@@ -122,7 +122,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         log(`call listener failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
   };
-  const web = new WebAccess();
+  const web = new WebAccess(home);
   const routes = new Map<string, RouteHandler>();
   let url = "";
   catalog.register(...webEntries(web, () => url));
@@ -167,16 +167,24 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const checks: CheckSource[] = [
     () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
   ];
-  try {
-    await new Promise<void>((resolve, reject) => {
+  const listen = (port: number) =>
+    new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(options.port ?? 0, "127.0.0.1", () => resolve());
+      server.listen(port, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
     });
+  try {
+    // The port it had before, so a page left open finds it again; any free one when that's taken.
+    if (options.port !== "last") await listen(options.port ?? 0);
+    else await listen(web.port ?? 0).catch((cause: NodeJS.ErrnoException) => (web.port && cause.code === "EADDRINUSE" ? listen(0) : Promise.reject(cause)));
   } catch (cause) {
     releaseLock();
     throw cause;
   }
   const { port } = server.address() as AddressInfo;
+  if (options.port === "last") web.listening(port);
   url = `http://127.0.0.1:${port}`;
   syncPi();
   syncMedia();

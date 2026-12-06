@@ -387,6 +387,13 @@ Newest first. Each entry: the decision, why, and what it replaces.
   files of registered projects only, with the preview server's rules, for
   `<img>` tags that can't send headers. Both are protocol, open to every
   client. Sketches and the rest of the UI's choices: [design](design.zh-CN.md).
+  Since M36 a page left open survives the engine: the cookie lasts 30 days,
+  and the engine keeps only its SHA-256, with the port it listened on, in
+  `<home>/web.json` (owner only), as it does for paired devices, and takes
+  that port again when free. An open event stream keeps the engine from
+  stopping for being idle. The page's stream comes back by itself and
+  catches up from the last event it saw; when the engine started again or
+  no longer has every missed event, the page reads its state again.
 - **Transparent sprites are made on this computer: `omg image cutout` and
   `omg gen image --transparent`.** Image models don't give alpha, a fresh
   setup has no background-removal model, and in H1 every agent keyed colors

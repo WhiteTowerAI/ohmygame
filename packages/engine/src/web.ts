@@ -2,8 +2,8 @@
 // address, and a browser signs in with a one-time code from `omg open`, traded
 // for a cookie. See docs/design.zh-CN.md.
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { promisify } from "node:util";
@@ -16,10 +16,75 @@ import { defineEntry, type Entry } from "./entry.ts";
 export const SESSION_COOKIE = "omg_session";
 const CODE_TTL_MS = 2 * 60_000;
 
-/** One-time codes and the browser sessions they became. Both end with the engine. */
+const WEB_FILE = "web.json";
+/** A browser session lasts this long from when `omg open` signed it in. */
+const SESSION_DAYS = 30;
+const SESSIONS_KEPT = 50;
+
+interface SessionRecord {
+  /** SHA-256 of the cookie's value. */
+  hash: string;
+  createdAt: string;
+}
+
+const hashOf = (session: string) => createHash("sha256").update(session).digest("hex");
+
+/**
+ * One-time codes, which end with the engine, and the browser sessions they became. Sessions and the engine's port
+ * are kept in <home>/web.json (only the cookies' SHA-256, owner only), as paired devices are, so a page left open
+ * finds the engine again after it restarts. Without a home (tests), they end with the engine.
+ */
 export class WebAccess {
   readonly #codes = new Map<string, number>();
-  readonly #sessions = new Set<string>();
+  readonly #file: string | undefined;
+  #sessions: SessionRecord[] = [];
+  /** The port the engine last listened on. */
+  port: number | undefined;
+  /** There, but not a version this engine reads: never written over. */
+  readonly #unreadable: boolean = false;
+
+  constructor(home?: string) {
+    if (!home) return;
+    this.#file = path.join(home, WEB_FILE);
+    let text: string | undefined;
+    try {
+      text = readFileSync(this.#file, "utf8");
+    } catch {
+      return;
+    }
+    try {
+      const document = JSON.parse(text) as { version?: number; port?: number; sessions?: SessionRecord[] };
+      if (document.version !== 1 || !Array.isArray(document.sessions)) throw new Error("unknown version");
+      this.#sessions = document.sessions.filter((each) => typeof each.hash === "string" && typeof each.createdAt === "string");
+      if (Number.isInteger(document.port)) this.port = document.port;
+    } catch {
+      this.#unreadable = true;
+    }
+  }
+
+  /** Remembers the port the engine listens on, for its next start. */
+  listening(port: number): void {
+    if (this.port === port) return;
+    this.port = port;
+    this.#save();
+  }
+
+  #current(): SessionRecord[] {
+    const cutoff = Date.now() - SESSION_DAYS * 24 * 60 * 60_000;
+    return this.#sessions.filter((each) => Date.parse(each.createdAt) > cutoff);
+  }
+
+  #save(): void {
+    if (!this.#file || this.#unreadable) return;
+    try {
+      mkdirSync(path.dirname(this.#file), { recursive: true });
+      const temporary = `${this.#file}.${process.pid}.tmp`;
+      writeFileSync(temporary, `${JSON.stringify({ version: 1, ...(this.port ? { port: this.port } : {}), sessions: this.#sessions }, null, 2)}\n`, { mode: 0o600 });
+      renameSync(temporary, this.#file);
+    } catch {
+      // Not kept: the session still works until the engine stops.
+    }
+  }
 
   newCode(): string {
     const code = randomBytes(24).toString("base64url");
@@ -33,14 +98,17 @@ export class WebAccess {
     this.#codes.delete(code);
     if (!expires || expires < Date.now()) return undefined;
     const session = randomBytes(32).toString("base64url");
-    this.#sessions.add(session);
+    this.#sessions = [...this.#current(), { hash: hashOf(session), createdAt: new Date().toISOString() }].slice(-SESSIONS_KEPT);
+    this.#save();
     return session;
   }
 
   /** Whether the request carries a session cookie this engine gave out, from a page this engine served. */
   allows(request: IncomingMessage): boolean {
     const session = readCookie(request, SESSION_COOKIE);
-    return !!session && this.#sessions.has(session) && browserMayAsk(request);
+    if (!session || !browserMayAsk(request)) return false;
+    const hash = hashOf(session);
+    return this.#current().some((each) => each.hash === hash);
   }
 }
 

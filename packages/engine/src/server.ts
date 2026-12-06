@@ -5,7 +5,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CHAT_HEADER, CWD_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { EngineError, errorBody } from "./errors.ts";
@@ -240,12 +240,26 @@ export function createEngineServer(options: ServerOptions): Server {
   }
 
   function stream(request: IncomingMessage, response: ServerResponse, since: number): void {
-    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+    // Which run of the engine this is and the oldest event it still has, so a page coming back knows whether it can
+    // catch up from `since` or has to read everything again.
+    response.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+      connection: "keep-alive",
+      [EVENTS_BOOT_HEADER]: options.events.boot,
+      [EVENTS_OLDEST_HEADER]: String(options.events.oldest),
+    });
     const write = (event: { id: number; type: string }) => response.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     for (const event of options.events.since(since)) write(event);
     const unsubscribe = options.events.subscribe(write);
-    const heartbeat = setInterval(() => response.write(": keep-alive\n\n"), HEARTBEAT_MS);
+    const forget = options.events.opened(() => response.destroy());
+    // A page that is open is in use: the engine doesn't stop for being idle while one listens.
+    const heartbeat = setInterval(() => {
+      response.write(": keep-alive\n\n");
+      options.onActivity?.();
+    }, HEARTBEAT_MS);
     request.on("close", () => {
+      forget();
       clearInterval(heartbeat);
       unsubscribe();
     });

@@ -164,6 +164,21 @@ describe("events", () => {
     expect(events.map((event) => event.type)).toEqual(expect.arrayContaining(["engine.ready", "job.started", "job.progress", "job.finished"]));
     expect(events.map((event) => event.id)).toEqual(events.map((event) => event.id).toSorted((a, b) => a - b));
   });
+
+  test("a stream says which run of the engine it is and the oldest event kept; a stalled one ends", async () => {
+    const client = new EngineClient({ url: engine.url, token: engine.token });
+    const opened: { boot: string; oldest: number }[] = [];
+    const received: EngineEvent[] = [];
+    // Nothing comes within 200 ms after the engine's first events (its keep-alive is every 15 s): the stream ends.
+    for await (const event of client.events({ stallMs: 200, onOpen: (info) => opened.push(info) })) received.push(event);
+    expect(opened).toEqual([{ boot: expect.stringMatching(/^[0-9a-f]{12}$/), oldest: 1 }]);
+    expect(received[0]).toMatchObject({ id: 1, type: "engine.ready" });
+    await engine.close();
+    engine = await startEngine({ home, testEntries: true });
+    const again = new EngineClient({ url: engine.url, token: engine.token });
+    for await (const _ of again.events({ stallMs: 100, onOpen: (info) => opened.push(info) }));
+    expect(opened[1]!.boot).not.toBe(opened[0]!.boot);
+  });
 });
 
 describe("catalog registration", () => {

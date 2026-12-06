@@ -1439,12 +1439,19 @@ export interface Picks {
   sent: (sent: PickedElement[]) => void;
 }
 
+/** What each project's box says, unsent: it stays when the page is drawn again (a resync after the engine restarted). */
+const unsent = new Map<string, string>();
+
 function Composer({ state, busy, blocked, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; blocked?: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   // As OhMyGame's: the open board goes with each message until taken off; a new board or selection brings it back.
   const focusKey = focus ? `${focus.board}:${focus.nodes.join(",")}` : undefined;
   const [dismissed, setDismissed] = useState<string>();
   const carried = focus && focusKey !== dismissed ? focus : undefined;
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => unsent.get(state.root) ?? "");
+  useEffect(() => {
+    if (text) unsent.set(state.root, text);
+    else unsent.delete(state.root);
+  }, [state.root, text]);
   const [pictures, setPictures] = useState<Picture[]>([]);
   const [attached, setAttached] = useState<Attached[]>([]);
   const [notice, setNotice] = useState<string>();

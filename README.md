@@ -110,7 +110,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `POST /v1/call/<entry>?wait=<ms>&yes=1` | A result, a running job, a preview to confirm, or an error |
 | `GET /v1/jobs/<id>?wait=<ms>` | The job, once done or when the wait ends |
 | `POST /v1/jobs/<id>/cancel` | Cancels it |
-| `GET /v1/events?since=<id>` | Server-sent events |
+| `GET /v1/events?since=<id>` | Server-sent events; `x-omg-boot` names this run of the engine (ids start at 1 again in the next) and `x-omg-oldest` the oldest event still kept. While one is open the engine doesn't stop for being idle |
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |

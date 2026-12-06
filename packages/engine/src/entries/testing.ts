@@ -4,9 +4,10 @@ import vm from "node:vm";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
+import type { EventLog } from "../events.ts";
 
 /** Entries that exercise the protocol in tests; registered only with `OMG_TEST_ENTRIES=1`. */
-export function testEntries(): Entry[] {
+export function testEntries(events: EventLog): Entry[] {
   return [
     defineEntry({
       name: "test_echo",
@@ -84,6 +85,18 @@ export function testEntries(): Entry[] {
           text: `heap ${mb(memory.heapUsed)} MB, rss ${mb(memory.rss)} MB, ${Object.entries(resources).map(([kind, count]) => `${kind} ${count}`).join(", ")}`,
           data: { pid: process.pid, heapUsed: memory.heapUsed, heapTotal: memory.heapTotal, malloced: v8.getHeapStatistics().malloced_memory, rss: memory.rss, external: memory.external, arrayBuffers: memory.arrayBuffers, resources },
         };
+      },
+    }),
+    defineEntry({
+      name: "test_drop_events",
+      command: ["test", "drop-events"],
+      summary: "End every open event stream, as a dropped network does",
+      risk: "read",
+      scope: "global",
+      input: Type.Object({}),
+      async run() {
+        const count = events.drop();
+        return { text: `Ended ${count} event stream${count === 1 ? "" : "s"}.`, data: { count } };
       },
     }),
     defineEntry({
