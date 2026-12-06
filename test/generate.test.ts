@@ -23,7 +23,7 @@ export default [
     run: async (input, host) => {
       if (input.prompt.includes("slow")) await new Promise((resolve, reject) => host.signal.addEventListener("abort", () => reject(new Error("stopped"))));
       const file = await host.save("drawing.png", sprite);
-      return { text: "Drew " + file.split("/").pop(), data: { prompt: input.prompt, model: input.model, aspectRatio: input.aspectRatio ?? null } };
+      return { text: "Drew " + file.split(/[\\/]/).pop(), data: { prompt: input.prompt, model: input.model, aspectRatio: input.aspectRatio ?? null } };
     } },
   { name: "beep", summary: "Make a beep", risk: "paid", scope: "project", provides: "audio",
     input: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] },
@@ -242,7 +242,7 @@ describe("Codex Image", () => {
     writeFileSync(path.join(game, "art/hero.png"), "not really");
     const made = await client().run("gen_image", { prompt: "a red ship", images: ["art/hero.png"] });
     expect(made.text).toMatch(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-[\d-]+-[0-9a-f]+\.png: 1 × 1 PNG, transparent background\.$/);
-    expect(path.relative(game, made.files![0]!)).toMatch(/^\.ohmygame\/media\/codex\/codex-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    expect(path.relative(game, made.files![0]!).split(path.sep).join("/")).toMatch(/^\.ohmygame\/media\/codex\/codex-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
     expect(made.data).toMatchObject({ model: "codex/codex-image", revisedPrompt: "a red ship (pictures: hero.png)" });
     expect(readFileSync(made.files![0]!).subarray(1, 4).toString()).toBe("PNG");
     const thread = JSON.parse(readFileSync(path.join(home, "thread.json"), "utf8"));

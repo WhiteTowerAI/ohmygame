@@ -18,6 +18,9 @@ export const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArray
  * program's arguments: a fixture (its absolute path) or Node code (kept beside it). On Windows it is `file.cmd`, which PATHEXT
  * finds by `file`'s name. Returns the file written.
  */
+/** The file `writeProgram(file, …)` writes: `file.cmd` on Windows. */
+export const programFile = (file: string): string => (process.platform === "win32" ? `${file}.cmd` : file);
+
 export function writeProgram(file: string, script: string, args: string[] = []): string {
   mkdirSync(path.dirname(file), { recursive: true });
   let target = script;
@@ -26,8 +29,8 @@ export function writeProgram(file: string, script: string, args: string[] = []):
     writeFileSync(target, script);
   }
   if (process.platform === "win32") {
-    writeFileSync(`${file}.cmd`, `@"${process.execPath}" "${target}" ${args.map((arg) => `"${arg}" `).join("")}%*\r\n`);
-    return `${file}.cmd`;
+    writeFileSync(programFile(file), `@"${process.execPath}" "${target}" ${args.map((arg) => `"${arg}" `).join("")}%*\r\n`);
+    return programFile(file);
   }
   writeFileSync(file, `#!/bin/sh\nexec ${[process.execPath, target, ...args].map((word) => JSON.stringify(word)).join(" ")} "$@"\n`, { mode: 0o755 });
   return file;

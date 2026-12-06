@@ -1,7 +1,7 @@
 // Previews: the engine serves a project's folder on 127.0.0.1 so a browser,
 // `omg play` or a phone (later) can open the game. One server per project. A game a plugin builds for the web
 // (project/web.ts) is served from its build, made first when the project changed.
-import { existsSync, type FSWatcher, watch } from "node:fs";
+import { existsSync, type FSWatcher, statSync, watch } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -106,6 +106,12 @@ export class Previews {
       const state: { watcher: FSWatcher; timer?: NodeJS.Timeout; files: Set<string> } = { watcher: undefined as unknown as FSWatcher, files: new Set() };
       state.watcher = watch(root, { recursive: true }, (_event, name) => {
         if (!name || NOT_THE_GAME.test(name)) return;
+        // Windows also says a folder changed when a file in it did.
+        try {
+          if (statSync(path.join(root, name)).isDirectory()) return;
+        } catch {
+          // Removed: that is a change.
+        }
         state.files.add(name.split("\\").join("/"));
         clearTimeout(state.timer);
         state.timer = setTimeout(() => {

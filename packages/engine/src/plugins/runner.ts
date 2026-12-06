@@ -5,6 +5,7 @@
 // `host.run` too: the engine starts the programs the manifest lists (Godot, say), in the project's folder. And
 // `host.call`: the engine runs the entries the manifest's "uses" lists, under the rules in plugins/module.ts.
 import { type ChildProcess, spawn } from "node:child_process";
+import os from "node:os";
 import type { CallResult } from "@omg/protocol";
 import { EngineError } from "../errors.ts";
 import type { EntrySpec } from "./manifest.ts";
@@ -202,8 +203,8 @@ export class PluginProcess {
     this.#stderr = "";
     const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
     const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, ...project, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
-      // Its data folder, not its own: Windows won't replace a folder a running program works in, as an update does.
-      cwd: this.#data,
+      // Not its own folder or its data: Windows won't replace or remove a folder a running program works in.
+      cwd: os.tmpdir(),
       // Nothing of the engine's environment: no tokens, no keys. Windows' own folder, which Node needs there.
       env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
       stdio: ["ignore", "ignore", "pipe", "ipc"],

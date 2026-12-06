@@ -17,6 +17,7 @@ import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { UPLOADS } from "../server.ts";
 import { unzip } from "../zip.ts";
+import { relativePath } from "../relative.ts";
 
 const SETTLE_MS = 100;
 const MAX_WATCHED = 20;
@@ -97,7 +98,8 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
   data.board.nodes.forEach((node) => collect(node.data));
   if (wanted.size) {
     const registry = await readAssets(root).catch((cause: Error) => cause);
-    if (registry instanceof Error) issues.push(registry.message.replaceAll(`${root}${path.sep}`, ""));
+    // The file it names, as the project's own path.
+    if (registry instanceof Error) issues.push(registry.message.replace(/(\S+)( can't be read)/, (_, file: string, rest: string) => relativePath(root, file) + rest));
     else
       for (const id of wanted) {
         const asset = registry[id];

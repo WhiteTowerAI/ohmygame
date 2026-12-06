@@ -10,4 +10,8 @@ if (process.platform === "win32") {
   const { realpathSync } = await import("node:fs");
   const { default: os } = await import("node:os");
   process.env.TEMP = process.env.TMP = realpathSync.native(os.tmpdir());
+  // Windows names it Path; a test's { ...process.env, PATH } would hold both, and a program gets either. One name.
+  const search = process.env.PATH;
+  delete process.env.PATH;
+  process.env.PATH = search;
 }

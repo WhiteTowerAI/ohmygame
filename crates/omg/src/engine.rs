@@ -74,10 +74,20 @@ pub fn reconnect(home: &Path) -> Result<Endpoint, CliError> {
     connect(home, true)
 }
 
+/// `path` with links resolved, as people write it: on Windows without the `\\?\` that `canonicalize` puts first.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(plain) = real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|rest| !rest.starts_with("UNC")) {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(real)
+}
+
 /// A file of the installed package (`bin/omg` and `lib/omg/...`), found from this binary's real location (`bin/omg` may be a symlink).
 fn installed(relative: &str) -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
-    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+    let exe = real_path(&exe).unwrap_or(exe);
     let path = exe.parent()?.parent()?.join(relative);
     path.exists().then_some(path)
 }
@@ -111,11 +121,37 @@ pub fn engine_command(home: &Path) -> Result<Command, CliError> {
     // node:sqlite (the game service's rooms) says it is experimental at every start; that's for developers, not players.
     command.arg("--disable-warning=ExperimentalWarning").arg(entry).arg("serve").arg("--home").arg(home);
     // Agents the engine runs in chats call this same omg, whatever their PATH says.
-    if let Ok(exe) = env::current_exe().and_then(fs::canonicalize) {
+    if let Ok(exe) = env::current_exe().and_then(|exe| real_path(&exe)) {
         command.env("OMG_CLI", exe);
     }
     Ok(command)
 }
+
+/// Windows gives a new process every handle this one may pass on, not only the three it is told to: the engine would
+/// hold the pipes of whatever ran `omg` (a script waiting for its output) until it stops. This process's own standard
+/// handles stay with it.
+#[cfg(windows)]
+fn keep_own_handles() {
+    use std::ffi::c_void;
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE: -10, -11, -12.
+    for which in [-10i32, -11, -12] {
+        // SAFETY: both calls only read and set flags on this process's own handles; a bad one fails harmlessly.
+        unsafe {
+            let handle = GetStdHandle(which as u32);
+            if !handle.is_null() && handle as isize != -1 {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn keep_own_handles() {}
 
 fn spawn(home: &Path) -> Result<(), CliError> {
     fs::create_dir_all(home.join("run")).map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not create {}: {cause}", home.display())))?;
@@ -125,6 +161,7 @@ fn spawn(home: &Path) -> Result<(), CliError> {
         .open(home.join("run/engine.log"))
         .map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not open the engine log: {cause}")))?;
     let mut command = engine_command(home)?;
+    keep_own_handles();
     command.arg("--idle-timeout").arg(AUTOSTART_IDLE_MINUTES).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     #[cfg(unix)]
     {

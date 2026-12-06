@@ -35,7 +35,9 @@ function Fetch($name, $target) {
 # An engine started from the copy being replaced or removed keeps its files open.
 function Stop-Engine {
   $omg = Join-Path $Bin "omg.exe"
-  if (Test-Path $omg) { & $omg stop --no-start *> $null }
+  # What it says on stderr isn't an error here (Windows PowerShell would stop on it).
+  $ErrorActionPreference = "Continue"
+  if (Test-Path $omg) { & $omg stop --no-start 2>&1 | Out-Null }
 }
 
 # The user's own PATH (not the machine's), as stored, without expanding what it holds.

@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
-import { fakePluginIndex, type FakePluginIndex, writeProgram } from "./fakes.ts";
+import { fakePluginIndex, type FakePluginIndex, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR } from "../packages/engine/src/update.ts";
 import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -468,7 +468,7 @@ describe("running", () => {
       ];`,
     );
     await client().run("plugin_add", { source: tools }, { yes: true });
-    const editor = (version: string) => path.join(home, "Hub", "Editor", version, "bin", "editor");
+    const editor = (version: string) => programFile(path.join(home, "Hub", "Editor", version, "bin", "editor"));
     const versions = await client().run("tools_versions", {});
     expect(versions.data).toEqual([editor("6000.0.23f1"), editor("2022.3.10f1"), editor("2022.3.9f1")]);
     expect(versions.text).toBe(editor("6000.0.23f1"));
@@ -1090,7 +1090,7 @@ describe("the Godot plugin", () => {
     expect(["project.godot", "main.gd", "main.tscn", "export_presets.cfg", "AGENTS.md", "ohmygame.json"].every((file) => existsSync(path.join(folder, file)))).toBe(true);
     expect(existsSync(path.join(folder, "template.json"))).toBe(false);
 
-    expect((await client(folder).run("godot_status", {})).text).toBe(`Godot 4.6.1.stable: ${path.join(home, "bin", "godot")}\nWeb templates: Godot's own if it has them; the export downloads them otherwise.`);
+    expect((await client(folder).run("godot_status", {})).text).toBe(`Godot 4.6.1.stable: ${programFile(path.join(home, "bin", "godot"))}\nWeb templates: Godot's own if it has them; the export downloads them otherwise.`);
     const ran = await client(folder).run("godot_run", { args: ["--level", "2"] });
     expect(ran.text).toBe("Ran 60 frames with no errors (exit 0).\nOutput:\nGame started\nargs: --level 2\nframes: 60, OMG_ variables: 0");
     writeFileSync(path.join(folder, "main.gd"), "extends Node2D\n\nBUG\n");
@@ -1152,7 +1152,8 @@ describe("the Godot plugin", () => {
   });
 });
 
-describe("the Unity plugin", () => {
+// Laid out as on macOS; their Windows places come with M40 task 3.
+describe.skipIf(process.platform === "win32")("the Unity plugin", () => {
   let log: string;
   let project: string;
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
@@ -1238,7 +1239,7 @@ describe("the Unity plugin", () => {
   });
 });
 
-describe("the Unreal plugin", () => {
+describe.skipIf(process.platform === "win32")("the Unreal plugin", () => {
   let log: string;
   let project: string;
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
@@ -1351,7 +1352,7 @@ describe("the Aseprite plugin", () => {
     mkdirSync(path.join(folder, "art"));
     writeFileSync(path.join(folder, "art/hero.aseprite"), "ASE");
 
-    expect((await client(folder).run("aseprite_status", {})).text).toBe(`Aseprite 1.3.9.2-fake: ${path.join(home, "bin", "aseprite")}`);
+    expect((await client(folder).run("aseprite_status", {})).text).toBe(`Aseprite 1.3.9.2-fake: ${programFile(path.join(home, "bin", "aseprite"))}`);
     const exported = await client(path.join(folder, "art")).run("aseprite_export", { file: "art/hero.aseprite" });
     expect(exported.text).toBe("Exported art/hero.aseprite: assets/hero.png (32×32, 4 frames of 16×16) and assets/hero.json.\nTags: idle (0–1, forward), run (2–3, pingpong).\nSlices: hitbox.");
     expect(exported.files).toEqual([path.join(folder, "assets/hero.png"), path.join(folder, "assets/hero.json")]);
@@ -1411,7 +1412,7 @@ describe("the Tiled plugin", () => {
 
     // Without Tiled: .tmj maps still check; .tmx ones say where to get it.
     writeFileSync(path.join(folder, "maps/tiles.png"), "png");
-    rmSync(path.join(bin, "tiled"));
+    rmSync(programFile(path.join(bin, "tiled")));
     expect((await client(folder).run("tiled_status", {})).text).toContain("Tiled isn't on this computer. Get it from mapeditor.org");
     await expect(client(folder).run("tiled_export", { file: "maps/cave.tmx" })).rejects.toMatchObject({ body: { message: expect.stringContaining("a .tmx map needs it to become JSON") } });
     expect((await client(folder).run("tiled_export", { file: "maps/level.tmj" })).text).toContain("is ready for Phaser");
@@ -1443,7 +1444,7 @@ describe("the Blender plugin", () => {
     await client(home).run("project_new", { folder, template: "blender/three" });
     expect(["index.html", "game.js", "AGENTS.md", "models/hero.blend", "models/hero.glb", "vendor/three.module.js", "vendor/addons/loaders/GLTFLoader.js", "vendor/addons/utils/SkeletonUtils.js"].every((file) => existsSync(path.join(folder, file)))).toBe(true);
     expect(existsSync(path.join(folder, "make-hero.py"))).toBe(false);
-    expect((await client(folder).run("blender_status", {})).text).toBe(`Blender 5.0.1 (hash a3db93c5b259 built 2025-12-16 01:51:40): ${path.join(bin, "blender")}`);
+    expect((await client(folder).run("blender_status", {})).text).toBe(`Blender 5.0.1 (hash a3db93c5b259 built 2025-12-16 01:51:40): ${programFile(path.join(bin, "blender"))}`);
 
     const exported = await client(folder).run("blender_export", { file: "models/hero.blend" });
     expect(exported.text).toBe("Exported models/hero.blend to models/hero.glb (1 KB): 3 meshes, 1,240 triangles, 2 materials.\nAnimations: Idle, Walk.");

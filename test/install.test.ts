@@ -167,7 +167,7 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
 
   test("installs omg and ohmygame, keeps the install when the download is damaged, and uninstalls", () => {
     pack();
-    expect(install()).toMatchObject({ status: 0, stdout: expect.stringMatching(/Installed omg \S+ \(protocol 1\) in /) });
+    expect(install()).toMatchObject({ stderr: "", status: 0, stdout: expect.stringMatching(/Installed omg \S+ \(protocol 1\) in /) });
     expect(spawnSync(`"${path.join(place(), "bin", "ohmygame.cmd")}" --version`, { shell: true, encoding: "utf8" }).stdout).toMatch(/^omg \S+ \(protocol 1\)/);
     pack(true);
     expect(install()).toMatchObject({ status: 1, stderr: expect.stringContaining("The download is damaged") });

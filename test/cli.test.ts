@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/zip.ts";
 import { packageName, TAR } from "../packages/engine/src/update.ts";
-import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, pause, writeProgram } from "./fakes.ts";
+import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, pause, programFile, writeProgram } from "./fakes.ts";
 import { writeAppSettings, writeClaudeChat } from "./old-app.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -17,6 +17,8 @@ const binary = path.join(root, `crates/omg/target/debug/omg${process.platform ==
 let home: string;
 
 /** The agents bundled plugins add, as not on this computer whatever it has. */
+/** How Claude Code says to install it here. */
+const claudeInstall = process.platform === "win32" ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash";
 const NO_PLUGIN_AGENTS = { OMG_ANTIGRAVITY: "/nonexistent/agy", OMG_GEMINI: "/nonexistent/gemini", OMG_OPENCODE: "/nonexistent/opencode" };
 
 function run(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]) {
@@ -68,7 +70,7 @@ describe("before the engine runs", () => {
     const skill = readFileSync(path.join(root, "skills/ohmygame/SKILL.md"), "utf8");
     expect(readFileSync(path.join(user, ".claude/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
     expect(readFileSync(path.join(user, ".agents/skills/ohmygame/SKILL.md"), "utf8")).toBe(skill);
-    expect(readFileSync(path.join(user, ".codex/config.toml"), "utf8")).toContain(`command = "${realpathSync(binary)}"\nargs = ["mcp"]`);
+    expect(readFileSync(path.join(user, ".codex/config.toml"), "utf8")).toContain(`command = ${JSON.stringify(realpathSync(binary))}\nargs = ["mcp"]`);
     expect(run({ home, env }, ["setup", "cursor"]).code).toBe(2);
     // Pi comes with OhMyGame: nothing to install, and without Claude Code or Codex plain `setup` means it.
     const bare = { ...env, OMG_CLAUDE: path.join(user, "no-claude"), OMG_CODEX: path.join(user, "no-codex") };
@@ -188,11 +190,11 @@ describe("before the engine runs", () => {
     try {
       const claude = path.join(other, "bin", "claude");
       const env = { HOME: path.join(other, "user"), OMG_CLAUDE: claude, OMG_CODEX: path.join(other, "bin", "codex"), OMG_PI: path.join(other, "bin", "pi"), OMG_TEST_ENTRIES: "" };
-      expect(run({ home: other, env }, ["setup", "claude"]).stderr).toContain("Claude Code isn't on this computer yet; the Skill is ready for when it is. Install it with `curl -fsSL https://claude.ai/install.sh | bash`");
+      expect(run({ home: other, env }, ["setup", "claude"]).stderr).toContain(`Claude Code isn't on this computer yet; the Skill is ready for when it is. Install it with \`${claudeInstall}\``);
       const game = path.join(other, "game");
       expect(run({ home: other, env }, ["new", game]).code).toBe(0);
-      expect(run({ home: other, cwd: game, env }, ["chats"]).stdout).toContain("No coding agent is installed. Claude Code: curl -fsSL https://claude.ai/install.sh | bash; Codex: npm install -g @openai/codex; Gemini CLI:");
-      expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 3, stderr: expect.stringContaining("Claude Code isn't installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash`") });
+      expect(run({ home: other, cwd: game, env }, ["chats"]).stdout).toContain(`No coding agent is installed. Claude Code: ${claudeInstall}; Codex: npm install -g @openai/codex; Gemini CLI:`);
+      expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 3, stderr: expect.stringContaining(`Claude Code isn't installed on this computer. Install it with \`${claudeInstall}\``) });
       // The person installs it; the engine that is already running finds it.
       mkdirSync(path.dirname(claude), { recursive: true });
       writeProgram(claude, path.join(root, "test/fixtures/fake-claude.ts"));
@@ -1307,7 +1309,7 @@ describe("with the engine", () => {
       `export default [{ name: "run", summary: "Run the version asked for", risk: "read", positional: ["release"], input: { type: "object", properties: { release: { type: "string" } }, required: ["release"] },
         async run(input, host) {
           const found = await host.which("editor", { all: true });
-          const at = found.find((place) => place.includes("UE_" + input.release + "/"));
+          const at = found.find((place) => place.split(/[\\\\/]/).includes("UE_" + input.release));
           if (!at) throw new Error("No " + input.release + "; found " + found.join(", "));
           return (await host.run("editor", ["check"], { at })).output.trim();
         } }];\n`,
@@ -1316,7 +1318,7 @@ describe("with the engine", () => {
     try {
       expect(there("plugin", "add", plugin, "--yes").stdout).toContain("Installed editors 0.1.0: 1 entry");
       expect(there("editors", "run", "5.3")).toMatchObject({ code: 0, stdout: "UE 5.3: check" });
-      expect(there("editors", "run", "5.5").stderr).toContain(`No 5.5; found ${toolsHome}/Epic/UE_5.4/editor, ${toolsHome}/Epic/UE_5.3/editor`);
+      expect(there("editors", "run", "5.5").stderr).toContain(`No 5.5; found ${["5.4", "5.3"].map((version) => programFile(path.join(toolsHome, "Epic", `UE_${version}`, "editor"))).join(", ")}`);
     } finally {
       there("stop", "--no-start");
     }

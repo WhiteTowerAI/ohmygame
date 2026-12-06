@@ -70,6 +70,22 @@ async function writeNotes(root: string, notes: string | undefined): Promise<void
   await writeFile(path.join(root, "CLAUDE.md"), "@AGENTS.md\n");
 }
 
+/**
+ * Renames a project's folder. On Windows a program that just stopped (its agent, its preview's watcher) lets go of the
+ * folder a moment later, and until then the rename is refused: it is tried again for a few seconds.
+ */
+async function renameFolder(from: string, to: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await rename(from, to);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || tries >= 30) throw cause;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
 export function projectModule(): EngineModule {
   return ({ home, catalog, config, log, onCall, route, releaseProject, publish }) => {
     const registry = ProjectRegistry.for(home);
@@ -406,7 +422,7 @@ export function projectModule(): EngineModule {
           // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
           if (existsSync(target) && (await realpath(target)) !== (await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
           await releaseProject(root);
-          await rename(root, target);
+          await renameFolder(root, target);
           const moved = await realpath(target);
           await registry.move(root, moved);
           const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
