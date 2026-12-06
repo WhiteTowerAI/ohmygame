@@ -35,6 +35,13 @@ M38 之前做的。结论见[决定](../decisions.md)：Claude Code、Codex、Pi
 - `@agentclientprotocol/codex-acp`（Apache-2.0，原 `zed-industries/codex-acp` 已归档）：底下是 Codex App Server；`/status`、`/mcp`、`/skills`、`/goal`、`/review`、`/compact`、`/logout` 和 Skill；分叉、回滚、插话是它自己的扩展；带一份 `codex`（约 413 MB），`CODEX_PATH` 可以指到装好的。
 - `pi-acp`（MIT，个人维护）：驱动 `pi --mode rpc`；不转 MCP，不转权限。
 
+实测（临时家目录，`HOME`、`XDG_*`、`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 指到临时目录，做完删了）：
+
+- `claude-agent-acp` 0.115.0：没登录也能握手、建会话。能力有加载、接续、关闭、删除、分叉、列出、额外目录、标题、覆盖系统提示；`_meta` 里有插话（steering）、排队。模式五个（Manual、Accept edits、Plan、Auto、Bypass permissions），`configOptions` 有模型、思考强度（`thought_level`）、快速模式（`speed`）、Ultracode（`model_config`）、模式；命令列表连 Skill 一起报。
+- `codex-acp`：`CODEX_HOME` 指的文件夹不存在时底下的 Codex 直接退出，握手报错（`Codex process has exited with code 1`），没再试。
+
+这些都是我们的原生驱动已经有的，换成转接程序没多得什么，结论不变。
+
 和我们的原生驱动比，转接程序底下是同一个接口，多一层进程，少的是 ACP 没有的东西：订阅额度、按轮分叉（要 v2 或各自扩展）、每轮费用。所以这三个保持原生。
 
 ## 别人怎么做
