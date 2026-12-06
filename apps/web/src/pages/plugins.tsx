@@ -17,7 +17,7 @@ import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHo
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { wordsIn } from "./asset-sources.tsx";
-import { startProject } from "./home.tsx";
+import { startProject } from "./new-game.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, Tabs, useConfirm, useModal } from "../ui/index.ts";
 

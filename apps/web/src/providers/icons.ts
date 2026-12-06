@@ -1,0 +1,50 @@
+// Logos from LobeHub's icon set (MIT), as OhMyGame's provider-icons.ts has them; one-colour ones follow the theme.
+// Settings › Providers and the model picker show them; the agents' own (Claude Code, Codex) head their models.
+import anthropic from "./anthropic.svg";
+import claudeCode from "./claudecode-color.svg";
+import codex from "./codex-color.svg";
+import deepseek from "./deepseek-color.svg";
+import elevenlabs from "./elevenlabs.svg";
+import fal from "./fal-color.svg";
+import google from "./google-color.svg";
+import groq from "./groq.svg";
+import hyper3d from "./hyper3d.png";
+import meshy from "./meshy-color.svg";
+import minimax from "./minimax-color.svg";
+import mistral from "./mistral-color.svg";
+import moonshot from "./moonshot.svg";
+import openai from "./openai.svg";
+import openrouter from "./openrouter.svg";
+import tripo from "./tripo-color.svg";
+import volcengine from "./volcengine-color.svg";
+import xai from "./xai.svg";
+
+export interface ProviderIcon {
+  src: string;
+  tone: "color" | "monochrome";
+}
+
+const color = (src: string): ProviderIcon => ({ src, tone: "color" });
+const monochrome = (src: string): ProviderIcon => ({ src, tone: "monochrome" });
+
+export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
+  openai: monochrome(openai),
+  anthropic: monochrome(anthropic),
+  google: color(google),
+  openrouter: monochrome(openrouter),
+  deepseek: color(deepseek),
+  fal: color(fal),
+  volcengine: color(volcengine),
+  minimax: color(minimax),
+  elevenlabs: monochrome(elevenlabs),
+  meshy: color(meshy),
+  tripo: color(tripo),
+  hyper3d: monochrome(hyper3d),
+  xai: monochrome(xai),
+  mistral: color(mistral),
+  groq: monochrome(groq),
+  moonshot: monochrome(moonshot),
+  // The agents, keyed by their names in `omg chats`.
+  claude: color(claudeCode),
+  codex: color(codex),
+};

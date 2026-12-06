@@ -57,7 +57,7 @@ import { Markdown } from "../markdown.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
-import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
+import { isKind, kindPlaceholder, kindStart, openNewGame } from "./new-game.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
 import { saveTrimmed, VideoDialog, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
@@ -623,7 +623,8 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
       <div className="sidebar-group sidebar-recent">
         <div className="sidebar-project-list">
           {projects
-            .filter((project) => !project.missing)
+            // Plugin projects are listed in Plugins › Mine; the one open shows here too.
+            .filter((project) => !project.missing && (!project.plugin || project.root === current.root))
             .map((project) => {
               const here = project.root === current.root;
               return (
@@ -642,9 +643,9 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
             })}
         </div>
         <Tooltip content={t("sidebar.newProject")} placement="right-start">
-          <a href="/" className="sidebar-app sidebar-app-new" aria-label={t("sidebar.newProject")} onClick={(event) => follow(event, "/")}>
+          <button type="button" className="sidebar-app sidebar-app-new" aria-label={t("sidebar.newProject")} onClick={() => openNewGame()}>
             <CirclePlus size="md" />
-          </a>
+          </button>
         </Tooltip>
       </div>
       <span className="sidebar-spacer" />

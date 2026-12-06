@@ -1,12 +1,12 @@
 // The command menu, as OhMyGame's (command-menu.tsx): ⌘K (Ctrl+K elsewhere) or the sidebar's Search lists the
-// pages, the projects, the settings sections and a few actions; ⌘, opens Settings. OhMyGame's ⌘N opened its new-game
-// dialog; new projects start on Home here, so it opens Home.
+// pages, the projects, the settings sections and a few actions; ⌘, opens Settings; ⌘N opens the new project dialog.
 import { useEffect, useState } from "react";
 import { navigate } from "./app.tsx";
 import { setAppearance } from "./appearance.ts";
 import { listProjects, type Project } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { CirclePlus, FolderWithFiles, House, Palette, Plug, UsersGroupRounded } from "./icons.ts";
+import { openNewGame } from "./pages/new-game.tsx";
 import { SETTINGS_NAV } from "./pages/settings.tsx";
 import { ProjectCover, projectPath } from "./shell.tsx";
 import { type Command, CommandMenu } from "./ui/index.ts";
@@ -50,6 +50,10 @@ export function CommandMenuHost() {
       if (key === "k") {
         event.preventDefault();
         setOpen((value) => !value);
+      } else if (key === "n") {
+        event.preventDefault();
+        setOpen(false);
+        openNewGame();
       } else if (key === ",") {
         event.preventDefault();
         setOpen(false);
@@ -78,7 +82,7 @@ export function CommandMenuHost() {
   const commands: Command[] = open
     ? [
         ...PAGES.map(({ path, label, icon: Icon }) => ({ id: `page-${path}`, group: t("commandMenu.goTo"), label: label(), keywords: path, icon: <Icon size={16} />, run: () => go(path) })),
-        { id: "new-project", group: t("commandMenu.goTo"), label: t("sidebar.newProject"), keywords: "new create", icon: <CirclePlus size="md" />, run: () => go("/") },
+        { id: "new-project", group: t("commandMenu.goTo"), label: t("sidebar.newProject"), keywords: "new create", icon: <CirclePlus size="md" />, shortcut: shortcut("n"), run: () => openNewGame() },
         ...projects.map((project) => ({
           id: `project-${project.root}`,
           group: t("commandMenu.projects"),

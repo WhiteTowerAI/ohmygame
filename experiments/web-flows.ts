@@ -92,7 +92,7 @@ try {
   // No project yet: Home asks what to make, over the three kinds' cards; nothing is missing (the test entries' fake agent).
   await page.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
   await page.waitForSelector(".home-first h1:has-text('What game do you want to make?')");
-  if ((await page.locator(".new-game-card").count()) !== 4) throw new Error("Home doesn't show the four kinds");
+  if ((await page.locator(".new-game-card").count()) !== 3) throw new Error("Home doesn't show the three kinds");
   if (await page.locator(".projects-missing").count()) throw new Error("Home says this computer lacks something");
   await page.screenshot({ path: path.join(out, "home-first.png") });
   step("No project yet: Home asks what to make, with the three kinds' cards");
@@ -133,17 +133,28 @@ try {
   step("A project without a game page: the Game tab shows where the game will be");
   await page.goto(new URL("/projects", page.url()).href);
   await page.click(".sidebar a[href='/']");
+  // A kind's card opens the new project dialog on that kind, as OhMyGame's; Blank project makes it without a message.
   await page.click(".new-game-card:has-text('Web Game')");
+  await page.waitForSelector(".new-game-dialog .new-game-type[aria-checked=true]:has-text('Web Game')");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `new-game-dialog-${scheme}.png`) });
+  }
+  await page.click(".new-game-dialog button:has-text('Blank project')");
   await page.waitForURL(/\/p\/my-game$/);
   await page.waitForSelector("textarea[placeholder^='Describe your web game']");
   if (!existsSync(path.join(work, "my-game/index.html"))) throw new Error("The web game kind came without index.html");
   if (path.dirname(realpathSync(path.join(work, "my-game"))) !== realpathSync(work)) throw new Error("The project isn't beside the others");
   await page.screenshot({ path: path.join(out, "new-web-game.png") });
-  step("A kind's card makes that project beside the others and opens it, the chat asking for that kind of game");
-  // The first message names it (the fake agent takes what follows "call it"), and the page follows the new folder.
-  await page.fill("textarea[placeholder^='Describe your web game']", "a little racing game, call it second");
+  step("A kind's card opens the new project dialog; Blank project makes that kind beside the others and opens it, the chat asking for that kind of game (dark, light)");
+  // From the dialog with a message (the rail's + opens it on the kind used last): the next free name, then the first
+  // message names it (the fake agent takes what follows "call it"), and the page opens in the new folder.
+  await page.click(".project-rail .sidebar-app-new");
+  await page.fill(".new-game-dialog textarea", "a little racing game, call it second");
   await page.keyboard.press("Enter");
   await page.waitForURL(/\/p\/second$/);
+  if (!existsSync(path.join(work, "my-game"))) throw new Error("The dialog's project took my-game's folder");
   await page.waitForSelector(".project-name:has-text('second')");
   if (!readFileSync(path.join(work, "second/index.html"), "utf8").includes("<title>second</title>")) throw new Error("The game's title didn't take the name");
   step("The first message names the project: its folder and title, and the page follows");
@@ -289,11 +300,13 @@ try {
   if ((await page.inputValue(field)) !== "") throw new Error("The field kept the sent message");
   step("Chat: a message gets the agent's reply");
 
+  // The model picker, as OhMyGame's: a card first, every model under All models.
   await page.click("button[aria-label=Model]");
-  await page.waitForSelector("[role=menuitemradio]:has-text('Fake Large')");
+  await page.click(".model-picker-more");
+  await page.waitForSelector(".model-picker-item:has-text('Fake Large')");
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "chat-models.png") });
-  await page.click("[role=menuitemradio]:has-text('Fake Large')");
+  await page.click(".model-picker-item:has-text('Fake Large')");
   await page.waitForSelector(".model-selector-name:has-text('Fake Large')");
   // A blue square, as if picked from the + button.
   const square = path.join(work, "square.png");
@@ -447,9 +460,9 @@ try {
     // The model menu's thinking section, for a model with levels (Fake Large): the level shows by the model's name
     // and stays for later messages; Default goes back to the agent's own.
     await page.click("button[aria-label=Model]");
-    await page.getByRole("menuitemradio", { name: "Default (Medium)" }).waitFor();
+    await page.locator(".model-picker-thinking [aria-checked=true]:has-text('Medium')").waitFor();
     // Under them, the subscription's windows: the weekly one, at 85%, nears its limit.
-    const usage = page.locator(".ui-menu .agent-usage-inline");
+    const usage = page.locator(".model-picker .agent-usage-inline");
     await usage.locator("small:has-text('42%')").waitFor();
     await usage.locator(".agent-usage-meter.is-warning[aria-valuenow='85']").waitFor();
     for (const scheme of ["dark", "light"] as const) {
@@ -457,7 +470,7 @@ try {
       await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(out, `chat-effort-${scheme}.png`) });
     }
-    await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+    await page.click(".model-picker-thinking button:has-text('High')");
     await page.waitForSelector(".model-selector-reasoning-value:has-text('High')");
     const wide = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: 844 });
@@ -472,8 +485,9 @@ try {
       await replies.nth(before).waitFor();
     }
     await page.click("button[aria-label=Model]");
-    await page.getByRole("menuitemradio", { name: "Default (Medium)" }).click();
-    await page.waitForSelector(".model-selector-reasoning-value", { state: "detached" });
+    // The model's own level is its default: the agent goes on choosing it.
+    await page.click(".model-picker-thinking button:has-text('Medium')");
+    await page.waitForSelector(".model-selector-reasoning-value:has-text('Medium')");
     await page.fill(field, "what effort");
     await page.press(field, "Enter");
     await page.waitForSelector("text=Effort: its own");
@@ -1740,11 +1754,13 @@ try {
     throw new Error(`omg plugin shot on a broken page: ${JSON.stringify(broken)}`);
   omg(["plugin", "remove", "tinter", "--yes"]);
   step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which shows anew when its file is saved; omg plugin shot draws it light and dark and reports its script errors and refused calls");
-  // A plugin project, from Home: the Plugin panel in front; once in use, its command runs from a form made from its
-  // schema and its page shows; Publish asks to sign in to GitHub first.
+  // A plugin project, from Plugins › Mine's Create with AI: the Plugin panel in front; once in use, its command runs
+  // from a form made from its schema and its page shows; Publish asks to sign in to GitHub first.
   const beforePluginProject = page.url();
-  await page.click(".project-rail .sidebar-brand");
-  await page.click(".new-game-card:has-text('Plugin')");
+  await page.goto(new URL("/plugins", page.url()).href);
+  await page.click("[role=tab]:has-text('Mine')");
+  // No plugin of this person's yet: Mine says so, with Create with AI.
+  await page.click("main button:has-text('Create with AI')");
   await page.waitForSelector(".plugin-builder .plugin-head h1");
   await page.waitForSelector(".plugin-builder :text('Not in use')");
   await page.screenshot({ path: path.join(out, "plugin-project-new.png") });
@@ -1774,7 +1790,7 @@ try {
   const pluginName = JSON.parse(omg(["plugin", "list", "--json"])).result.data.plugins.find((each: { dev?: boolean }) => each.dev).name as string;
   omg(["plugin", "remove", pluginName, "--yes"]);
   await page.goto(beforePluginProject);
-  step("A plugin project from Home opens on its Plugin panel: in use, its command runs from a form and its page shows; Check passes; Publish asks to sign in (dark, light, phone)");
+  step("A plugin project from Plugins › Mine opens on its Plugin panel: in use, its command runs from a form and its page shows; Check passes; Publish asks to sign in (dark, light, phone)");
 
   {
     // Mine, as OhMyGame's: the plugin project just made, and Create with AI. Try it: a plugin's request goes into a

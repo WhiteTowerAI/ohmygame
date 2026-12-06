@@ -44,6 +44,13 @@ import { IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts
 
 const NARROW = "(max-width: 720px)";
 const COLLAPSED_KEY = "ohmygame:sidebar-collapsed";
+const WIDTH_KEY = "ohmygame:sidebar-width";
+const MIN_WIDTH = 200;
+const MAX_WIDTH = 360;
+const DEFAULT_WIDTH = 232;
+const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(width)));
+// While dragging, the width changes here only; it is kept when the drag ends.
+let dragged: number | undefined;
 const preferenceListeners = new Set<() => void>();
 
 function subscribeLayout(changed: () => void): () => void {
@@ -56,11 +63,59 @@ function subscribeLayout(changed: () => void): () => void {
   };
 }
 
-/** Collapsed by choice, or because the window is narrow. */
-export function useSidebarLayout(): { collapsed: boolean; narrow: boolean } {
+/** Collapsed by choice, or because the window is narrow; expanded, as wide as it was dragged (as OhMyGame's). */
+export function useSidebarLayout(): { collapsed: boolean; narrow: boolean; width: number } {
   const narrow = useSyncExternalStore(subscribeLayout, () => matchMedia(NARROW).matches);
   const chosen = useSyncExternalStore(subscribeLayout, () => localStorage.getItem(COLLAPSED_KEY) === "1");
-  return { collapsed: chosen || narrow, narrow };
+  const width = useSyncExternalStore(subscribeLayout, () => dragged ?? clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH));
+  return { collapsed: chosen || narrow, narrow, width };
+}
+
+function setWidth(width: number, keep = true): void {
+  dragged = keep ? undefined : clampWidth(width);
+  if (keep) localStorage.setItem(WIDTH_KEY, String(clampWidth(width)));
+  for (const listener of preferenceListeners) listener();
+}
+
+/** The expanded sidebar's right edge, as OhMyGame's: drag or use the arrow keys to resize, double-click to go back. */
+function SidebarResizer({ width }: { width: number }) {
+  const stop = () => {
+    if (!document.documentElement.classList.contains("is-resizing-sidebar")) return;
+    document.documentElement.classList.remove("is-resizing-sidebar");
+    if (dragged !== undefined) setWidth(dragged);
+  };
+  return (
+    <div
+      className="sidebar-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t("sidebar.resize")}
+      tabIndex={0}
+      aria-valuenow={width}
+      aria-valuemin={MIN_WIDTH}
+      aria-valuemax={MAX_WIDTH}
+      title={t("sidebar.resizeHint")}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        document.documentElement.classList.add("is-resizing-sidebar");
+      }}
+      onPointerMove={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        setWidth(event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left, false);
+      }}
+      onPointerUp={stop}
+      onLostPointerCapture={stop}
+      onDoubleClick={() => setWidth(DEFAULT_WIDTH)}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowLeft") setWidth(width - 16);
+        else if (event.key === "ArrowRight") setWidth(width + 16);
+        else return;
+        event.preventDefault();
+      }}
+    />
+  );
 }
 
 function setCollapsed(collapsed: boolean): void {
@@ -126,11 +181,13 @@ export function follow(event: React.MouseEvent, to: string): void {
 /** `bare`: the page brings its own scrolling area, as Home does. */
 /** `active`: the sidebar's item for this page; a plugin's page is `plugin:<name>:<page>`. */
 export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
-  const { collapsed, narrow } = useSidebarLayout();
+  const { collapsed, narrow, width } = useSidebarLayout();
   const list = useProjects();
+  // Plugin projects are listed in Plugins › Mine.
+  const quick = list?.filter((project) => !project.missing && !project.plugin) ?? [];
   const mac = macWindow();
   return (
-    <div className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": "232px" } as CSSProperties)}>
+    <div className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `${width}px` } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
         {/* On macOS the top row is the title bar, as OhMyGame's: the window's controls, then the sidebar toggle at its
             right end; collapsed, it spans the window. It drags the window, except at the toggle. */}
@@ -170,7 +227,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
           </div>
         ) : null}
         <SidebarEntries active={active} />
-        {list?.length ? (
+        {quick.length ? (
           <div className="sidebar-group sidebar-recent">
             {collapsed ? null : (
               <div className="sidebar-label-row">
@@ -178,8 +235,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
               </div>
             )}
             <div className="sidebar-project-list">
-              {list
-                .filter((project) => !project.missing)
+              {quick
                 .slice(0, 8)
                 .map((project) =>
                   collapsed ? (
@@ -200,6 +256,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
           </div>
         </div>
       </nav>
+      {collapsed ? null : <SidebarResizer width={width} />}
       <div className="page-sheet">
         {/* On macOS, the page's top edge drags the window. */}
         {mac ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}

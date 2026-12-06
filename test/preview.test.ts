@@ -325,6 +325,10 @@ describe("projects", () => {
     expect(readFileSync(video).includes(Buffer.from([0x44, 0x89, 0x88]))).toBe(true);
     expect(((await client(path.join(home, "my game")).run("playtest_list", { limit: 1 })).data as { playtests: { video?: string }[] }).playtests[0]!.video).toBe(video);
     await expect(client(home).run("project_new", { folder: "game" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    // A name for now takes the next free number instead.
+    const numbered = await client(home).run("project_new", { folder: "game", autoName: true });
+    expect(path.basename((numbered.data as { root: string }).root)).toBe("game-2");
+    expect(numbered.text).toContain("Made game-2");
     // ~/ is the home folder: the web UI has no folder of its own to start from.
     const realHome = process.env.HOME;
     process.env.HOME = home;

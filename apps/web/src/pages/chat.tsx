@@ -10,12 +10,12 @@ import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../en
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, FileText, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, FileText, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { openSignIn } from "./account.tsx";
-import { Alert, Button, DropdownMenu, Empty, IconButton, Input, Kbd, type MenuEntry } from "../ui/index.ts";
+import { Alert, Button, DropdownMenu, Empty, IconButton, Input, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { boardName } from "./canvas-boards.tsx";
 import { place } from "./panels.tsx";
@@ -23,6 +23,7 @@ import { ChatHistory } from "./chat-history.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
 import { size } from "./file-history.tsx";
 import { AgentUsageInline } from "./agent-usage.tsx";
+import { ModelPicker, pickerModels, type PickerModel } from "./model-picker.tsx";
 
 interface Agent {
   name: string;
@@ -204,20 +205,35 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   // Another model starts at its own effort, as the engine does it.
   const effort = mine?.effort !== undefined ? (mine.effort === "default" ? undefined : mine.effort) : mine?.model && mine.model !== chat?.model ? undefined : chat?.effort;
 
-  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while.
+  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. A new
+  // chat offers every ready agent's models, so choosing one chooses its agent; a chat keeps its own agent.
+  const listedAgents = useMemo(() => (chat ? agents.filter((candidate) => candidate.name === chat.agent) : ready), [chat, agents, ready]);
   const loadModels = useCallback(() => {
     if (!agent) return;
     client.run("chat_limits", { agent }).then(
       (result) => setLimits((known) => ({ ...known, [agent]: (result.data as { agents: { limits: AgentLimit[] }[] }).agents[0]?.limits ?? [] })),
       () => {},
     );
-    if (models[agent]) return;
-    setModels((known) => ({ ...known, [agent]: "loading" }));
-    client.run("chat_models", { agent }).then(
-      (result) => setModels((known) => ({ ...known, [agent]: (result.data as { models: ChatModel[] }).models })),
-      () => setModels((known) => ({ ...known, [agent]: "failed" })),
-    );
-  }, [client, agent, models]);
+    for (const { name } of listedAgents) {
+      if (models[name]) continue;
+      setModels((known) => ({ ...known, [name]: "loading" }));
+      client.run("chat_models", { agent: name }).then(
+        (result) => setModels((known) => ({ ...known, [name]: (result.data as { models: ChatModel[] }).models })),
+        () => setModels((known) => ({ ...known, [name]: "failed" })),
+      );
+    }
+  }, [client, agent, models, listedAgents]);
+  /** What the picker lists: undefined while none has answered yet. */
+  const picker = useMemo(() => {
+    const lists = listedAgents.map((each) => ({ each, list: models[each.name] }));
+    const loaded = lists.flatMap(({ each, list }) => (Array.isArray(list) ? pickerModels(each, list) : []));
+    const pending = lists.some(({ list }) => list === "loading" || list === undefined);
+    return { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && lists.length > 0 && lists.every(({ list }) => list === "failed") };
+  }, [listedAgents, models]);
+  const ownModels = agent ? models[agent] : undefined;
+  const ownList = Array.isArray(ownModels) ? ownModels : [];
+  const shownModel = ownList.find((option) => option.id === model) ?? (model ? undefined : ownList.find((option) => option.default));
+  const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (model && agent ? { agent, id: model, title: model, group: agent, groupName: agentTitle } : undefined);
 
   // Asked when "/" is typed, once for each agent while the page is open: Skills added later need a reload.
   const loadCommands = useCallback(() => {
@@ -282,7 +298,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
       setPicked(undefined);
     },
     model,
-    models: agent ? models[agent] : undefined,
+    models: ownModels,
+    /** The models the picker lists, its choice, and whether none could be listed. */
+    picker: { ...picker, value: pickerValue },
     loadModels,
     /** The agent's subscription windows, once the model menu asked for them. */
     limits: agent ? (limits[agent] ?? []) : [],
@@ -290,6 +308,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     commands: agent ? commands[agent] : undefined,
     loadCommands,
     chooseModel: (id: string) => setPicked({ chat: current, model: id }),
+    /** A model from the picker, of this agent or (in a new chat) another, at the level it was last used at. */
+    pick: (option: PickerModel, level?: string) => {
+      if (!chat) setNewAgent(option.agent);
+      setPicked({ chat: current, model: option.id, ...(level ? { effort: level === option.defaultEffort ? "default" : level } : {}) });
+    },
     /** How hard the model thinks: one of its `efforts`, or "default" for the agent's own. */
     effort,
     chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.model ? { model: mine.model } : {}), effort: level }),
@@ -1955,78 +1978,23 @@ function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: C
  * The agent and its model, in one menu where OhMyGame has its model picker. A new chat picks its agent here; a chat
  * keeps its agent, but its model can change for the next message. The models come from the agent's own program.
  */
+/** The composer's model picker: a new chat's lists every ready agent's models, a chat's only its agent's. */
 function ModelSelector({ state }: { state: ChatState }) {
-  const { models, model } = state;
-  const list = Array.isArray(models) ? models : [];
-  const current = list.find((option) => option.id === model) ?? (model ? undefined : list.find((option) => option.default));
-  const name = current?.title ?? model ?? t("chat.defaultModel");
-  const items: MenuEntry[] = [];
-  if (!state.chat && state.ready.length > 1)
-    items.push(
-      { heading: t("chat.agent") },
-      ...state.ready.map((option) => ({ label: option.title, checked: option.name === state.agent, radio: true, onSelect: () => state.chooseAgent(option.name) })),
-      "separator",
-    );
-  items.push({ heading: t("chat.modelOf", { agent: state.agentTitle }) });
-  if (models === "loading" || models === undefined) items.push({ label: t("chat.loadingModels"), disabled: true });
-  else if (models === "failed") items.push({ label: t("chat.modelsFailed"), disabled: true });
-  else if (!list.length) items.push({ label: t("chat.noModels"), disabled: true });
-  else
-    items.push(
-      ...list.map((option) => ({
-        label: option.title,
-        description: option.description,
-        checked: option === current,
-        radio: true,
-        onSelect: () => state.chooseModel(option.id),
-      })),
-    );
-  // How hard it thinks, for a model that offers a choice: kept for the chat's later messages, as its model is.
-  if (current?.efforts) {
-    const own = current.defaultEffort ? t("effort.defaultIs", { level: effortLabel(current.defaultEffort) }) : t("effort.default");
-    items.push(
-      "separator",
-      { heading: t("effort.title") },
-      { label: own, checked: !state.effort, radio: true, onSelect: () => state.chooseEffort("default") },
-      ...current.efforts.map((level) => ({ label: effortLabel(level), checked: state.effort === level, radio: true, onSelect: () => state.chooseEffort(level) })),
-    );
-  }
-  // The subscription's windows, as OhMyGame's composer shows them: what's left before the agent stops.
-  if (state.limits.length && state.agent)
-    items.push("separator", { heading: t("agentUsage.title") }, { label: <AgentUsageInline limits={state.limits} agent={state.agent} compact />, disabled: true });
-  const level = current?.efforts && state.effort ? effortLabel(state.effort) : undefined;
+  const { picker } = state;
   return (
-    <div className="model-selector">
-      <DropdownMenu
-        placement="top-start"
-        items={items}
-        trigger={(props) => (
-          <button
-            {...props}
-            onClick={() => {
-              state.loadModels();
-              props.onClick();
-            }}
-            type="button"
-            className="model-selector-trigger"
-            aria-label={t("chat.model")}
-            title={state.chat ? undefined : state.agentTitle}
-          >
-            <span className="model-selector-name">{name}</span>
-            {level ? <span className="model-selector-reasoning-value">{level}</span> : null}
-            <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
-          </button>
-        )}
-      />
-    </div>
+    <ModelPicker
+      models={picker.models}
+      failed={picker.failed}
+      value={picker.value}
+      effort={state.effort}
+      onOpen={state.loadModels}
+      onPick={state.pick}
+      // The model's own level is its default, so the agent goes on choosing it.
+      onEffort={(level) => state.chooseEffort(level === picker.value?.defaultEffort ? "default" : level)}
+      // The subscription's windows, as OhMyGame's composer shows them: what's left before the agent stops.
+      extra={state.limits.length && state.agent ? <AgentUsageInline limits={state.limits} agent={state.agent} compact /> : undefined}
+    />
   );
-}
-
-const EFFORT_LABELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
-
-/** An effort level in the page's language; one it doesn't know, as the agent says it. */
-function effortLabel(level: string): string {
-  return EFFORT_LABELS.has(level) ? t(`effort.${level}`) : level;
 }
 
 /** Items in order; tool calls in a row become one group. */

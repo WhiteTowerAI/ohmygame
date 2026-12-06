@@ -56,6 +56,12 @@ engine keeps running for agents and phones. `bun run check:desktop` lints and
 builds it and tries it in a temp home (not part of `bun run check`: Tauri's
 first build takes minutes).
 
+To work on the page with hot reload, run the web UI's dev server
+(`OMG_ENGINE_URL=<engine> bun run --cwd apps/web dev`); in a browser, open the
+`/login#…` path `omg open --no-browser` prints on its address. In the desktop
+window, start the shell with `OMG_DESKTOP_DEV_URL=http://127.0.0.1:5173` and it
+opens the dev server instead of the engine's page.
+
 `install.sh` installs a package for the current user (macOS, Linux) into
 `~/.local/share/omg`, links `omg` and `ohmygame` in `~/.local/bin` (and the
 app in `~/Applications`), and

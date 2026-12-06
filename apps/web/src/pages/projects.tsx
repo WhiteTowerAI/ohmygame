@@ -5,12 +5,12 @@ import { type DragEvent, type FormEvent, type ReactNode, useEffect, useRef, useS
 import { navigate } from "../app.tsx";
 import { ago, engine, onNewEvents, type Project, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Archive, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Spinner } from "../icons.ts";
+import { Archive, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
 import { openSignIn } from "./account.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Select, Tooltip } from "../ui/index.ts";
-import { KINDS, kindName, startProject } from "./home.tsx";
+import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
@@ -29,8 +29,9 @@ export function Projects({ paid }: { paid: Set<string> }) {
 
   const [sort, chooseSort] = useState<Sort>(() => (localStorage.getItem(SORT_KEY) === "name" ? "name" : "updated"));
   const [layout, chooseLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "grid"));
+  // Plugin projects are listed in Plugins › Mine.
   const shown = projects
-    ?.filter((project) => project.name.toLowerCase().includes(query.trim().toLowerCase()))
+    ?.filter((project) => !project.plugin && project.name.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((left, right) => (sort === "name" ? left.name.localeCompare(right.name, language()) : right.lastUsedAt.localeCompare(left.lastUsedAt)));
   return (
     <PageFrame active="projects">
@@ -97,7 +98,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
               <DropdownMenu
                 placement="bottom-end"
                 items={[
-                  ...KINDS.map((each) => ({ label: kindName(each.kind), icon: <each.icon size="sm" />, onSelect: () => projects && startProject(each.kind, projects).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause))) })),
+                  { label: t("sidebar.newProject"), icon: <FilePlus size="sm" />, onSelect: () => openNewGame() },
                   { label: t("home.fromFile"), icon: <FolderOpen size="sm" />, onSelect: () => setImporting({}) },
                 ]}
                 trigger={(props) => (

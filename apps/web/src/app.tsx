@@ -3,6 +3,7 @@
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
+import { NewGameHost } from "./pages/new-game.tsx";
 import { engine, projectClient } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
 import { Login } from "./pages/login.tsx";
@@ -96,6 +97,7 @@ export function App() {
       )}
       <SignInHost />
       <CommandMenuHost />
+      <NewGameHost />
     </>
   );
 }

@@ -3,7 +3,8 @@
 //!
 //! `omg` is found from `OMG_BIN`, the package this app sits in, `~/.local/bin` (where install.sh links it; apps
 //! started from Finder don't get the shell's PATH), or the PATH. With `OMG_DESKTOP_SMOKE=1` the shell prints the
-//! first page it finishes loading and quits: `bun run check:desktop` uses it.
+//! first page it finishes loading and quits: `bun run check:desktop` uses it. `OMG_DESKTOP_DEV_URL` opens the web UI's
+//! dev server instead of the engine's page (see `sign_in_address`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -52,9 +53,18 @@ fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
 }
 
 /// A one-time address that signs a window in to the engine; `omg` starts the engine first if it isn't running.
+/// For working on the page, `OMG_DESKTOP_DEV_URL` (the web UI's `bun run dev`, which passes /v1 to the engine) takes
+/// the engine's place, so the window reloads as the page's files change.
 fn sign_in_address() -> Result<Url, String> {
     let data = run_omg(&["open", "--no-browser"])?;
-    data["url"].as_str().and_then(|url| url.parse().ok()).ok_or_else(|| "The engine gave no address.".to_owned())
+    let mut url: Url = data["url"].as_str().and_then(|url| url.parse().ok()).ok_or_else(|| "The engine gave no address.".to_owned())?;
+    if let Some(dev) = std::env::var("OMG_DESKTOP_DEV_URL").ok().filter(|value| !value.is_empty()) {
+        let dev: Url = dev.parse().map_err(|_| format!("OMG_DESKTOP_DEV_URL isn't an address: {dev}"))?;
+        url.set_scheme(dev.scheme()).ok();
+        url.set_host(dev.host_str()).map_err(|cause| cause.to_string())?;
+        url.set_port(dev.port()).ok();
+    }
+    Ok(url)
 }
 
 fn open_in_browser(url: &str) {

@@ -176,7 +176,7 @@ export function projectModule(): EngineModule {
           example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
           from: Type.Optional(Type.String({ minLength: 1, description: "Start from a game's .zip or folder instead, such as one `omg export` made" })),
           kind: Type.Optional(Type.Union(Object.keys(STARTS).map((name) => Type.Literal(name)), { description: `What kind of project: ${Object.entries(STARTS).map(([name, start]) => `${name} (${start.summary})`).join(", ")}. Default web` })),
-          autoName: Type.Boolean({ default: false, description: "Name the folder for now: the first message in one of the project's chats names it, as the app does for projects it makes" }),
+          autoName: Type.Boolean({ default: false, description: "Name the folder for now: the first message in one of the project's chats names it, as the app does for projects it makes. A folder already in use takes the next free number (my-game-2)" }),
         }),
         async run(input, context) {
           if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
@@ -189,13 +189,22 @@ export function projectModule(): EngineModule {
           if (!template && !example && !start) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
           // HOME first: Bun's os.homedir() keeps the HOME it started with, so a test's HOME would be ignored.
           const folder = input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir());
-          const root = path.resolve(context.cwd ?? process.cwd(), folder);
-          const present = await readdir(root).catch((cause: NodeJS.ErrnoException) => {
-            if (cause.code === "ENOENT") return [];
-            throw new EngineError("invalid_input", `${input.folder} is not a folder.`);
-          });
-          if (present.some((name) => name !== ".DS_Store")) throw new EngineError("conflict", `${input.folder} already has files in it; use \`omg init\` there to make it a project as it is.`);
-          const next = `Next: cd ${/\s/.test(input.folder) ? JSON.stringify(input.folder) : input.folder} && omg play`;
+          const asked = path.resolve(context.cwd ?? process.cwd(), folder);
+          const taken = (root: string) =>
+            readdir(root).then(
+              (present) => present.some((name) => name !== ".DS_Store"),
+              (cause: NodeJS.ErrnoException) => {
+                if (cause.code === "ENOENT") return false;
+                throw new EngineError("invalid_input", `${input.folder} is not a folder.`);
+              },
+            );
+          // A name for now takes the next free number, as the app's new projects do (my-game, my-game-2, ...).
+          let root = asked;
+          if (input.autoName) for (let number = 2; await taken(root); number++) root = `${asked.replace(/-\d+$/, "")}-${number}`;
+          else if (await taken(root)) throw new EngineError("conflict", `${input.folder} already has files in it; use \`omg init\` there to make it a project as it is.`);
+          // What the messages call it: the folder as asked, or with the number it took.
+          const shown = root === asked ? input.folder : path.join(path.dirname(input.folder), path.basename(root));
+          const next = `Next: cd ${/\s/.test(shown) ? JSON.stringify(shown) : shown} && omg play`;
           if (input.from) {
             const source = path.resolve(context.cwd ?? process.cwd(), input.from.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()));
             let copied: string[];
@@ -213,7 +222,7 @@ export function projectModule(): EngineModule {
             if (made) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
             const playable = copied.includes("index.html") || copied.includes("package.json") || !made;
             await remember(await realpath(root), true);
-            const notes = [`Made ${input.folder} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`, ...(playable ? [] : ["It has no index.html at the top, so there is nothing to play yet."]), next];
+            const notes = [`Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`, ...(playable ? [] : ["It has no index.html at the top, so there is nothing to play yet."]), next];
             return { text: notes.join("\n"), data: { root: await realpath(root), from: source, files: copied.length } };
           }
           if (example) {
@@ -228,7 +237,7 @@ export function projectModule(): EngineModule {
             await settleExample(example, root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             await remember(await realpath(root), true);
-            return { text: `Made ${input.folder} from the example ${example.name}: ${files.join(", ")}.\n${next}`, data: { root: await realpath(root), example: example.id, files } };
+            return { text: `Made ${shown} from the example ${example.name}: ${files.join(", ")}.\n${next}`, data: { root: await realpath(root), example: example.id, files } };
           }
           if (start && !start.template) {
             await mkdir(root, { recursive: true });
@@ -246,7 +255,7 @@ export function projectModule(): EngineModule {
             if (input.autoName) await markUnnamed(root);
             const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
             await remember(await realpath(root), true);
-            return { text: `Made ${input.folder}, ${start.summary}: ${files.join(", ")}.`, data: { root: await realpath(root), kind: input.kind, files } };
+            return { text: `Made ${shown}, ${start.summary}: ${files.join(", ")}.`, data: { root: await realpath(root), kind: input.kind, files } };
           }
           await copyTemplate(template!, root);
           // Named after its folder: the title is what a shared game is called.
@@ -259,7 +268,7 @@ export function projectModule(): EngineModule {
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);
           return {
-            text: `Made ${input.folder} from the ${template!.title} template: ${files.join(", ")}.\n${next}`,
+            text: `Made ${shown} from the ${template!.title} template: ${files.join(", ")}.\n${next}`,
             data: { root: await realpath(root), template: template!.name, files },
           };
         },

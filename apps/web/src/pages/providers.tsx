@@ -10,46 +10,11 @@ import { CirclePlus, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Dialog, Field, IconButton, Input, Select, Tabs } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, money, Row, type Usage, useConfig } from "./settings.tsx";
-import anthropic from "../providers/anthropic.svg";
-import deepseek from "../providers/deepseek-color.svg";
-import elevenlabs from "../providers/elevenlabs.svg";
-import fal from "../providers/fal-color.svg";
-import google from "../providers/google-color.svg";
-import groq from "../providers/groq.svg";
-import hyper3d from "../providers/hyper3d.png";
-import meshy from "../providers/meshy-color.svg";
-import minimax from "../providers/minimax-color.svg";
-import mistral from "../providers/mistral-color.svg";
-import moonshot from "../providers/moonshot.svg";
-import openai from "../providers/openai.svg";
-import openrouter from "../providers/openrouter.svg";
-import tripo from "../providers/tripo-color.svg";
-import volcengine from "../providers/volcengine-color.svg";
-import xai from "../providers/xai.svg";
+import { PROVIDER_ICONS as ICONS } from "../providers/icons.ts";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
 const KINDS = ["language", "image", "video", "3d", "audio"] as const;
 type Kind = (typeof KINDS)[number];
-
-/** Logos from LobeHub's icon set (MIT), as OhMyGame's provider-icons.ts has them; one-colour ones follow the theme. */
-const ICONS: Record<string, { src: string; tone: "color" | "monochrome" }> = {
-  openai: { src: openai, tone: "monochrome" },
-  anthropic: { src: anthropic, tone: "monochrome" },
-  google: { src: google, tone: "color" },
-  openrouter: { src: openrouter, tone: "monochrome" },
-  deepseek: { src: deepseek, tone: "color" },
-  fal: { src: fal, tone: "color" },
-  volcengine: { src: volcengine, tone: "color" },
-  minimax: { src: minimax, tone: "color" },
-  elevenlabs: { src: elevenlabs, tone: "monochrome" },
-  meshy: { src: meshy, tone: "color" },
-  tripo: { src: tripo, tone: "color" },
-  hyper3d: { src: hyper3d, tone: "monochrome" },
-  xai: { src: xai, tone: "monochrome" },
-  mistral: { src: mistral, tone: "color" },
-  groq: { src: groq, tone: "monochrome" },
-  moonshot: { src: moonshot, tone: "monochrome" },
-};
 
 interface ModelProvider {
   id: string;
