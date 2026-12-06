@@ -19,7 +19,7 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, RunEvent, Theme, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, Theme, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
@@ -522,7 +522,7 @@ fn main() {
     app.run(|_app, _event| {
         // Clicking the Dock icon brings the window back.
         #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen { .. } = _event {
+        if let tauri::RunEvent::Reopen { .. } = _event {
             show(_app);
         }
     });
