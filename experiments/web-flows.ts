@@ -41,6 +41,7 @@ const pluginIndex = await fakePluginIndex();
 const env: Record<string, string | undefined> = {
   ...process.env,
   OMG_HOME: path.join(work, "home"),
+  OMG_APP_FOLDER: path.join(work, "no-app"),
   OMG_NODE: process.execPath,
   OMG_NO_BROWSER: "1",
   OMG_TEST_ENTRIES: "1",

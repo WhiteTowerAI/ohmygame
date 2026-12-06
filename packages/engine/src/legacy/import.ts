@@ -1,5 +1,5 @@
-// `omg import`: the OhMyGame app's projects and chats, brought over (import-app.ts, import-chats.ts). The app's
-// folder is only read.
+// `omg import`: the OhMyGame app's projects, chats and settings, brought over (import-app.ts, import-chats.ts,
+// import-settings.ts). The app's folder is only read.
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,9 +10,11 @@ import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { describePlan, planImport, runImport } from "./import-app.ts";
+import { describeLeft, describeSettings, importSettings, planSettings, settingsCount } from "./import-settings.ts";
 
-/** Where the desktop app keeps its user data on this system. */
+/** Where the desktop app keeps its user data on this system; OMG_APP_FOLDER first (tests and screenshots). */
 export function defaultAppFolder(): string {
+  if (process.env.OMG_APP_FOLDER) return process.env.OMG_APP_FOLDER;
   if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Application Support", "ohmygame");
   if (process.platform === "win32") return path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "ohmygame");
   return path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "ohmygame");
@@ -32,7 +34,7 @@ export function importModule(): EngineModule {
         command: ["import"],
         summary: "Bring the OhMyGame app's projects over",
         description:
-          "Copies the projects the app kept in its own folder into ordinary folders and lists the ones in your own folders where they are. Shows what it would do without --yes. Each project's chats in the app come as chats (what was said, steps and pictures; not the file history), and the agent gets a chat's conversation with the next message. The app's folder is only read; importing again only brings what is new. The sign-in stays behind.",
+          "Copies the projects the app kept in its own folder into ordinary folders and lists the ones in your own folders where they are. Shows what it would do without --yes. Each project's chats in the app come as chats (what was said, steps and pictures; not the file history), and the agent gets a chat's conversation with the next message. The app's folder is only read; importing again only brings what is new. Provider keys, custom providers and a set proxy come over where Next has none of its own; sign-ins stay behind.",
         risk: "write",
         scope: "global",
         input: Type.Object({
@@ -40,8 +42,11 @@ export function importModule(): EngineModule {
           into: Type.Optional(Type.String({ minLength: 1, description: "Where copied projects go; the projects.folder setting, else ~/Games, when left out" })),
         }),
         preview: async (input, context) => {
-          const plan = await planImport(...appFolders(input, context.cwd, config), home);
-          return { text: describePlan(plan), data: plan };
+          const [from, into] = appFolders(input, context.cwd, config);
+          const [plan, settings] = [await planImport(from, into, home), planSettings(from, home, config)];
+          // Always says what it would do, even nothing: Home asks it whether there is anything to bring.
+          const count = plan.copy.length + plan.add.length + plan.more.length + settingsCount(settings);
+          return { text: describePlan(plan, describeSettings(settings, false), describeLeft(settings)), data: { ...plan, settings, count } };
         },
         async run(input, context) {
           const [from, into] = appFolders(input, context.cwd, config);
@@ -49,13 +54,15 @@ export function importModule(): EngineModule {
           const plan = await planImport(from, into, home);
           const registry = ProjectRegistry.for(home);
           const { roots, chats, failed } = await runImport(plan, home, (root) => registry.record(root, { force: true }));
+          const settings = await importSettings(from, home, config, (provider, value) => catalog.get("provider_key")!.run({ provider, value }, context));
           const lines = [
             `Brought over ${roots.length} project${roots.length === 1 ? "" : "s"}${roots.length ? `: ${roots.map((root) => path.basename(root)).join(", ")}` : ""}${chats ? `, and ${chats} chat${chats === 1 ? "" : "s"}` : ""}.`,
             ...(failed.length ? [`Couldn't read ${failed.length} chat${failed.length === 1 ? "" : "s"}: ${failed.join("; ")}.`] : []),
             ...(plan.skipped.length ? [`Left out ${plan.skipped.length}: ${plan.skipped.map((skipped) => `${skipped.name} (${skipped.why})`).join("; ")}.`] : []),
-            "Sign in again with omg login.",
+            ...describeSettings(settings, true),
+            describeLeft(settings),
           ];
-          return { text: lines.join("\n"), data: { projects: roots, chats, failed, skipped: plan.skipped } };
+          return { text: lines.join("\n"), data: { projects: roots, chats, failed, skipped: plan.skipped, settings } };
         },
       }),
     );

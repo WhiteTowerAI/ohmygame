@@ -17,6 +17,7 @@ import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
 import { startFakeGitHub } from "../test/fixtures/fake-github.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
+import { writeAppSettings } from "../test/old-app.ts";
 
 const [out, ...paths] = process.argv.slice(2);
 if (!out) {
@@ -38,8 +39,17 @@ writeFileSync(path.join(bin, "opencode"), `#!/bin/sh\nFAKE_ACP_STATE=${JSON.stri
 const shipped = path.join(work, "shipped");
 cpSync(path.join(root, "plugins"), shipped, { recursive: true });
 // With OMG_SHOTS_GITHUB=1 a fake GitHub, whose sign-in waits for the code for ever; =signed-in, signed in to it as Octo.
+// The OhMyGame app's folder: with OMG_SHOTS_APP=1 one game it kept and its settings, else none.
+const app = path.join(work, "app");
+if (process.env.OMG_SHOTS_APP === "1") {
+  const id = "11111111-1111-4111-8111-111111111111";
+  mkdirSync(path.join(app, "data/projects", id, "workspace"), { recursive: true });
+  writeFileSync(path.join(app, "data/projects", id, "project.json"), JSON.stringify({ version: 2, id, type: "web-game", updatedAt: "2026-12-01T00:00:00Z" }));
+  writeFileSync(path.join(app, "data/projects", id, "workspace/index.html"), "<title>Doors</title>");
+  writeAppSettings(app);
+}
 const github = process.env.OMG_SHOTS_GITHUB ? await startFakeGitHub("Octo", [{ error: "authorization_pending" }], 2) : undefined;
-const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1", OMG_GEMINI: path.join(work, "no-gemini"), OMG_ANTIGRAVITY: path.join(work, "no-agy"),
+const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_APP_FOLDER: app, OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1", OMG_GEMINI: path.join(work, "no-gemini"), OMG_ANTIGRAVITY: path.join(work, "no-agy"),
   // Neither Claude Code nor Codex on this computer, for the chat's install help.
   ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex"), OMG_PI: path.join(work, "no-pi") } : {}) };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();

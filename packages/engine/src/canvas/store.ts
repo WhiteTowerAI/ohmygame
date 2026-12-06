@@ -9,6 +9,7 @@ import { EngineError } from "../errors.ts";
 import type { CanvasTable } from "@omg/protocol";
 import { defaults, mergePatch, nextPlace, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";
+import { assetsFromV1, boardFromV1 } from "../legacy/old-canvas.ts";
 
 const ID = /^[a-zA-Z0-9_-]{1,120}$/;
 
@@ -56,7 +57,7 @@ export function withCanvasLock<T>(root: string, work: () => Promise<T>): Promise
   return run;
 }
 
-async function readJson(file: string): Promise<unknown> {
+export async function readJson(file: string): Promise<unknown> {
   try {
     return JSON.parse(await readFile(file, "utf8")) as unknown;
   } catch (cause) {
@@ -139,7 +140,7 @@ export async function changeBoards(root: string, change: BoardChange): Promise<{
   await writeJson(indexFile(root), index);
   if ("remove" in change) {
     await rm(boardFile(root, id), { force: true });
-    // A version 1 board kept its layout here (OhMyGame's app moves it into the board when it opens one).
+    // A version 1 board kept its layout here (legacy/old-canvas.ts).
     await rm(path.join(root, "canvas", "editor", `${id}.json`), { force: true });
   }
   return { board: id, index };
@@ -157,8 +158,8 @@ export async function readBoard(root: string, id: string): Promise<Board> {
   const value = (await readJson(boardFile(root, id))) as Board | undefined;
   if (value === undefined) return { id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] };
   if (typeof value !== "object" || !Array.isArray(value.nodes)) throw new EngineError("conflict", `canvas/boards/${id}.json isn't a board.`);
-  // Version 1 boards kept their layout elsewhere; the app updates them when it opens them.
-  if (value.version !== 2) throw new EngineError("conflict", `canvas/boards/${id}.json is version ${String(value.version)}; open the project in the OhMyGame app once to update it.`);
+  if (value.version === 1) return boardFromV1(root, id, value);
+  if (value.version !== 2) throw new EngineError("conflict", `canvas/boards/${id}.json is from another version of OhMyGame, so it was left as it is.`);
   return { ...value, edges: Array.isArray(value.edges) ? value.edges : [] };
 }
 
@@ -227,9 +228,10 @@ export async function readTable(root: string, id: string): Promise<CanvasTable |
 
 export async function readAssets(root: string): Promise<Record<string, Asset>> {
   const value = (await readJson(assetsFile(root))) as { version?: number; assets?: Record<string, Asset> } | undefined;
-  if (value === undefined) return {};
-  if (value.version !== 2 || typeof value.assets !== "object" || !value.assets) throw new EngineError("conflict", ".ohmygame/assets.json is in a format this version doesn't write; open the project in the OhMyGame app once to update it.");
-  return value.assets;
+  if (value?.version === 2 && typeof value.assets === "object" && value.assets) return value.assets;
+  const old = value === undefined || value.version === 1 ? await assetsFromV1(root, value) : undefined;
+  if (!old) throw new EngineError("conflict", ".ohmygame/assets.json is from another version of OhMyGame or damaged, so it was left as it is.");
+  return old;
 }
 
 /** Records a project file (project-relative) and returns its id; a file already recorded keeps its id and name. */

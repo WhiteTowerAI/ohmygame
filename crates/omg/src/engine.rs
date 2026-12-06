@@ -40,6 +40,11 @@ pub fn connect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
     if !start {
         return Err(CliError::new(Exit::Unavailable, "The engine is not running.").next("omg status"));
     }
+    // In a chat the engine that runs it is up: not reaching it means the agent's sandbox blocks it, and an engine
+    // started in there would be a stray one.
+    if env::var_os("OMG_CHAT").is_some_and(|chat| !chat.is_empty()) {
+        return Err(CliError::new(Exit::Unavailable, "OhMyGame can't be reached from this sandbox.").next("the ohmygame MCP tools in this chat"));
+    }
     spawn(home)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {

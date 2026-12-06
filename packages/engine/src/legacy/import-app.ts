@@ -151,7 +151,7 @@ const chatCount = (chats: readonly unknown[]) => (chats.length ? `, ${chats.leng
 
 const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
-export function describePlan(plan: ImportPlan): string {
+export function describePlan(plan: ImportPlan, settings: string[], left: string): string {
   const lines = [`From ${plan.from}:`];
   if (plan.copy.length) {
     lines.push(`Copy ${plan.copy.length} project${plan.copy.length === 1 ? "" : "s"} the app kept in its own folder into ${plan.into} (${size(plan.copy.reduce((sum, project) => sum + project.bytes, 0))}, without node_modules):`);
@@ -170,10 +170,10 @@ export function describePlan(plan: ImportPlan): string {
     lines.push(`Leave out ${plan.skipped.length}:`);
     for (const skipped of plan.skipped) lines.push(`  ${skipped.name}: ${skipped.why}`);
   }
-  lines.push("Also copy the app's model, provider and plugin settings, as omg dev import-settings does.");
+  lines.push(...settings);
   if ([...plan.copy, ...plan.add, ...plan.more].some((project) => project.chats.length))
     lines.push("The app's chats come as chats in each project: what was said, steps and pictures, not the file history; the agent gets each one's conversation with your next message.");
-  lines.push("Not brought over: the sign-in (omg login again). The app's folder is only read.");
+  lines.push(left, "The app's folder is only read.");
   return lines.join("\n");
 }
 

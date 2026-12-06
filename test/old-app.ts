@@ -1,6 +1,7 @@
-// Conversations as the OhMyGame app (beta.9) keeps them, for `omg import`'s tests: Pi session files in
-// data/projects/<id>/session/ (and archived/), with the app's own `ohmygame-*` entries. See
-// docs/research/chat-import.zh-CN.md.
+// Conversations and settings as the OhMyGame app (beta.9) keeps them, for `omg import`'s tests: Pi session files in
+// data/projects/<id>/session/ (and archived/), with the app's own `ohmygame-*` entries (see
+// docs/research/chat-import.zh-CN.md); Pi's keys and providers, the app's own key files and proxy.
+import { createCipheriv, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -63,4 +64,27 @@ export function writeClaudeChat(storage: string, id = "claude-door", text = "fix
     message("b5", { role: "assistant", api: "ohmygame-native", provider: "claude-code-cli", model: "claude-sonnet-4-5", content: [{ type: "text", text: "Fixed the red door." }], usage: { input: 999, output: 999, cacheRead: 0, cacheWrite: 0 }, stopReason: "stop", timestamp: 0 }),
     custom("b6", "ohmygame-native-usage", { version: 1, runtime: "claude-code-cli", model: "claude-sonnet-4-5", at: 0, input: 50, output: 5, cacheRead: 10, cacheWrite: 0 }),
   ]);
+}
+
+/** The app's settings: a DeepSeek key and an OpenAI sign-in (Pi's), a custom provider with its key, Meshy's key, fal's
+ * and GitHub's plugin keys (encrypted as the app does), and a proxy set by hand. */
+export function writeAppSettings(appFolder: string) {
+  const write = (file: string, value: object) => {
+    mkdirSync(path.dirname(path.join(appFolder, file)), { recursive: true });
+    writeFileSync(path.join(appFolder, file), JSON.stringify(value));
+  };
+  const custom = "custom-22222222-2222-4222-8222-222222222222";
+  write("pi-agent/auth.json", { deepseek: { type: "api_key", key: "sk-deepseek" }, openai: { type: "oauth", access: "x", refresh: "y", expires: 0 }, [custom]: { type: "api_key", key: "sk-relay" } });
+  write("pi-agent/models.json", { providers: { [custom]: { name: "Relay", api: "openai-completions", baseUrl: "https://relay.test/v1", models: [{ id: "relay-1" }] } } });
+  write("data/meshy.json", { version: 1, apiKey: "msy-key" });
+  const key = randomBytes(32);
+  const encrypt = (value: string) => {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
+  };
+  write("data/plugin-configuration.json", { plugins: { fal: { values: {}, secretRefs: { apiKey: "ref-fal" } }, github: { values: { login: "me" }, secretRefs: { token: "ref-github" } } }, credentials: { "ref-fal": encrypt("fal-key"), "ref-github": encrypt("ghp-token") } });
+  writeFileSync(path.join(appFolder, "data", "plugin-credentials.key"), key);
+  write("data/network-settings.json", { mode: "manual", proxyUrl: "http://user:pass@127.0.0.1:7890", noProxy: "" });
 }

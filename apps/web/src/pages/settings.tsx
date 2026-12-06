@@ -9,6 +9,7 @@
 // one). The rest of `omg config` (sign-in and cloud addresses) is for development and stays on the command line. On a
 // paired phone, keys and folders only show: neither belongs on the network; there the section list is a page of its
 // own, and a section opens from it.
+import { AppImportDialog, useAppImport } from "./app-import.tsx";
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
@@ -990,7 +991,24 @@ function Computer() {
           );
         })}
       </Group>
+      <AppImportGroup />
     </>
+  );
+}
+
+/** Bringing the OhMyGame app's games and settings over again (app-import.tsx). */
+function AppImportGroup() {
+  const { plan, check } = useAppImport();
+  const [open, setOpen] = useState(false);
+  return (
+    <Group label={t("appImport.row")}>
+      <Row title={t("appImport.row")} description={plan?.count ? t("appImport.rowSome", { count: plan.count }) : t("appImport.rowNone")}>
+        <Button size="sm" disabled={!plan?.count} onClick={() => setOpen(true)}>
+          {t("appImport.rowButton")}
+        </Button>
+      </Row>
+      {plan ? <AppImportDialog plan={plan} open={open} onClose={() => setOpen(false)} onDone={check} /> : null}
+    </Group>
   );
 }
 

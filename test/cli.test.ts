@@ -10,7 +10,7 @@ import { writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/zip.ts";
 import { packageName } from "../packages/engine/src/update.ts";
 import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy } from "./fakes.ts";
-import { writeClaudeChat } from "./old-app.ts";
+import { writeAppSettings, writeClaudeChat } from "./old-app.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, "crates/omg/target/debug/omg");
@@ -204,7 +204,7 @@ describe("before the engine runs", () => {
     }
   });
 
-  test("omg import brings the app's chats, and the agent carries one on with what was said", () => {
+  test("omg import brings the app's chats and settings, and the agent carries a chat on with what was said", () => {
     const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-import-")));
     try {
       const claude = path.join(other, "bin", "claude");
@@ -218,9 +218,23 @@ describe("before the engine runs", () => {
       writeFileSync(path.join(storage, "project.json"), JSON.stringify({ version: 2, id, type: "web-game", updatedAt: "2026-12-01T00:00:00Z" }));
       writeFileSync(path.join(storage, "workspace", "index.html"), "<title>Doors</title>");
       writeClaudeChat(storage, "claude-door", "fix the door", false);
+      writeAppSettings(path.join(other, "app"));
+      // Next has its own fal key already: that one stays.
+      expect(run({ home: other, env }, ["provider", "key", "fal", "next-fal"]).code).toBe(0);
       const preview = run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games")]);
       expect(preview.stdout).toContain("Untitled project → Untitled project (1 chat)");
-      expect(run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games"), "--yes"]).stdout).toContain("Brought over 1 project: Untitled project, and 1 chat.");
+      expect(preview.stdout).toContain("Bring over the keys for DeepSeek, Meshy.\nBring over the custom provider Relay.\nSet the proxy to http://user:***@127.0.0.1:7890, as in the app.\nThe app's chats come as chats");
+      const imported = run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games"), "--yes"]).stdout;
+      expect(imported).toContain("Brought over 1 project: Untitled project, and 1 chat.");
+      expect(imported).toContain("Brought over the keys for DeepSeek, Meshy.");
+      expect(imported).toContain("Left behind: the OhMyGame sign-in (sign in again with omg login), and the OpenAI sign-in, the github plugin's token (sign in or add them again in Settings).");
+      for (const secret of ["sk-", "msy-key", "fal-key", "ghp-", "pass"]) expect(imported + preview.stdout).not.toContain(secret);
+      const providers = run({ home: other, env }, ["providers", "--json"]).stdout;
+      const set = (JSON.parse(providers).result.data.providers as { id: string; set: boolean }[]).filter((provider) => provider.set).map((provider) => provider.id);
+      expect(set.sort()).toEqual(["deepseek", "fal", "meshy", "relay"]);
+      expect(readFileSync(path.join(other, "config.json"), "utf8")).toContain("http://user:pass@127.0.0.1:7890");
+      // Again: everything is there, so nothing more comes.
+      expect(run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games")]).stdout).not.toMatch(/Bring over the|custom provider|Set the proxy/);
       const game = path.join(other, "Games", "Untitled project");
       const chats = run({ home: other, cwd: game, env }, ["chats"]).stdout;
       expect(chats).toMatch(/^\w+ {2}claude {2}/m);
@@ -244,11 +258,15 @@ describe("before the engine runs", () => {
     }
   }, 60_000);
 
-  test("--no-start fails as unavailable", () => {
+  test("--no-start fails as unavailable, and so does an agent's sandbox in a chat, without starting an engine", () => {
     const result = omg("status", "--no-start");
     expect(result.code).toBe(3);
     expect(result.stdout).toBe("");
     expect(result.stderr).toMatch(/^error: /);
+    const sandboxed = run({ home, env: { OMG_CHAT: "abc123" } }, ["gen", "image", "a ship"]);
+    expect(sandboxed).toMatchObject({ code: 3, stderr: expect.stringContaining("OhMyGame can't be reached from this sandbox.") });
+    expect(sandboxed.stderr).toContain("the ohmygame MCP tools in this chat");
+    expect(existsSync(path.join(home, "run/endpoint.json"))).toBe(false);
   });
 });
 

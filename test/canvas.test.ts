@@ -212,7 +212,7 @@ test("tables: made from columns and rows, changed whole or in part, imported fro
   expect(broken.issues).toContain(`canvas/tables/${tableId}.json isn't a table this version knows.`);
 });
 
-test("no canvas yet, an unknown board, and files it can't read", async () => {
+test("no canvas yet, an unknown board, files from an older OhMyGame and files it can't read", async () => {
   const empty = await board();
   expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, files: {}, issues: [] });
   expect(empty.text).toContain("This project has no canvas yet.");
@@ -229,8 +229,24 @@ test("no canvas yet, an unknown board, and files it can't read", async () => {
   expect(odd.data.assets).toEqual({});
   expect(odd.data.issues).toEqual([
     `canvas/boards/${BOARD}.json is version 3, from a newer OhMyGame; some of it may be missing here.`,
-    ".ohmygame/assets.json can't be read (not valid JSON).",
+    ".ohmygame/assets.json can't be read (not valid JSON); fix or remove it first.",
   ]);
+
+  // As the app wrote them before beta.9 updated them: a version 1 board with its places in canvas/editor/, asset
+  // records by path, and the canvas's media named in canvas/assets.json. Read as they are now; the next edit writes that.
+  write(`canvas/boards/${BOARD}.json`, { version: 1, viewport: { width: 1280, height: 720 }, nodes: [image("ship", "Player ship", "asset-ship"), image("enemy", "Enemy ship", "asset-enemy")], edges: [] });
+  write(`canvas/editor/${BOARD}.json`, { version: 1, nodes: { ship: { x: 10, y: 20 } }, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" });
+  write(".ohmygame/assets.json", { version: 1, prompts: { "enemy.png": "a red saucer" }, origins: { "enemy.png": "generated" } });
+  write("canvas/assets.json", { version: 1, assets: { "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png", libraryAssetId: "lib-1" } } });
+  const old = await board();
+  expect(old.data.issues).toEqual([]);
+  expect(old.data.board?.nodes.map((node) => [node.id, node.position])).toEqual([["ship", { x: 10, y: 20 }], ["enemy", { x: 570, y: 96 }]]);
+  expect(old.data.assets).toEqual({ "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png" } });
+  await edit([{ op: "update", id: "enemy", title: "Saucer" }]);
+  expect(file(`canvas/boards/${BOARD}.json`)).toMatchObject({ version: 2, nodes: [{ id: "ship", position: { x: 10, y: 20 } }, { id: "enemy", title: "Saucer", position: { x: 570, y: 96 } }] });
+  write(`canvas/boards/${BOARD}.json`, { version: 1, nodes: [image("ship", "Player ship")], edges: [] });
+  write(`canvas/editor/${BOARD}.json`, "{ not json");
+  expect((await board()).data.issues).toEqual([`canvas/boards/${BOARD}.json can't be read (canvas/boards/${BOARD}.json is from an older OhMyGame and canvas/editor/${BOARD}.json can't be read, so both were left as they are.).`]);
 
   write("canvas/index.json", "[]");
   expect((await board()).data).toMatchObject({ boards: [], issues: ["canvas/index.json can't be read (not a canvas index)."] });

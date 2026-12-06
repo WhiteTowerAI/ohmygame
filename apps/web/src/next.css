@@ -2460,3 +2460,8 @@ a.project-row-open {
 .share-menu {
   display: contents;
 }
+
+/* Bringing the OhMyGame app over (pages/app-import.tsx): longer labels than a plugin's facts. */
+.app-import-facts dt {
+  flex-basis: 128px;
+}

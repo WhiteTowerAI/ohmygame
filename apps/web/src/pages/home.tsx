@@ -12,6 +12,7 @@ import { Missing, ProjectCard, useChecks } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { KINDS, kindHint, kindName, openNewGame } from "./new-game.tsx";
+import { AppImportNotice } from "./app-import.tsx";
 
 export function Home() {
   const projects = useProjects();
@@ -26,6 +27,7 @@ export function Home() {
       <main className="home-page scroll-on-hover">
         <div className="home-body">
           <Missing checks={checks} />
+          <AppImportNotice />
           {firstRun ? (
             <header className="home-first">
               <div className="home-first-copy">

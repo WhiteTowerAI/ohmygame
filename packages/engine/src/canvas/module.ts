@@ -12,6 +12,7 @@ import { applyEdits, openSpot, RESIZABLE, sourceIds, type Edit } from "./edit.ts
 import { type BoardChange, changeBoards, chooseBoard, ensureIndex, mainDocument, MAX_BOARDS, readAssets, readBoard, readDocument, readIndex, readJobs, readTable, registerAsset, setMainDocument, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../errors.ts";
+import { boardFromV1 } from "../legacy/old-canvas.ts";
 import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { UPLOADS } from "../server.ts";
@@ -69,16 +70,12 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
   }
 
   const file = `canvas/boards/${chosen.id}.json`;
-  const board = /^[\w-]+$/.test(chosen.id) ? await readJson(path.join(root, file)) : new Error("its id isn't a file name");
+  let board = /^[\w-]+$/.test(chosen.id) ? await readJson(path.join(root, file)) : new Error("its id isn't a file name");
+  if (isObject(board) && board.version === 1 && Array.isArray(board.nodes)) board = await boardFromV1(root, chosen.id, board).catch((cause: Error) => cause);
   if (board === undefined) data.board = { ...chosen, nodes: [], edges: [] };
   else if (board instanceof Error || !isObject(board) || !Array.isArray(board.nodes)) issues.push(`${file} can't be read (${board instanceof Error ? board.message : "not a board"}).`);
   else {
-    if (board.version !== 2)
-      issues.push(
-        typeof board.version === "number" && board.version > 2
-          ? `${file} is version ${board.version}, from a newer OhMyGame; some of it may be missing here.`
-          : `${file} is in an older format; \`omg canvas read\` updates it.`,
-      );
+    if (typeof board.version === "number" && board.version > 2) issues.push(`${file} is version ${board.version}, from a newer OhMyGame; some of it may be missing here.`);
     const nodes = board.nodes.filter((node): node is Json => isObject(node) && typeof node.id === "string" && typeof node.type === "string");
     data.board = {
       ...chosen,
@@ -99,16 +96,13 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
   };
   data.board.nodes.forEach((node) => collect(node.data));
   if (wanted.size) {
-    const registry = await readJson(path.join(root, ".ohmygame/assets.json"));
-    if (registry instanceof Error || (registry !== undefined && !(isObject(registry) && isObject(registry.assets))))
-      issues.push(`.ohmygame/assets.json can't be read (${registry instanceof Error ? registry.message : "not an asset registry"}).`);
-    else if (isObject(registry)) {
-      if (registry.version !== 2) issues.push(`.ohmygame/assets.json is version ${String(registry.version)}; \`omg canvas read\` updates an older one.`);
+    const registry = await readAssets(root).catch((cause: Error) => cause);
+    if (registry instanceof Error) issues.push(registry.message.replaceAll(`${root}${path.sep}`, ""));
+    else
       for (const id of wanted) {
-        const asset = (registry.assets as Json)[id];
+        const asset = registry[id];
         if (isObject(asset) && typeof asset.path === "string") data.assets[id] = { path: asset.path, name: typeof asset.name === "string" ? asset.name : path.basename(asset.path) };
       }
-    }
   }
 
   // The documents the board's document nodes show, with their Markdown (canvas/documents/<id>.md).

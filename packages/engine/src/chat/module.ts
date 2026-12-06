@@ -148,6 +148,9 @@ class Chat {
    * start stops at once. */
   preparing = 0;
   stopPrepared = false;
+  /** Settles once the last message sent has taken its place (queued or its turn begun): messages get ready together
+   * but take their places in the order they were sent. */
+  placed: Promise<void> = Promise.resolve();
   /** The engine is closing: the chat has said so, and a stop isn't noted again. */
   closing = false;
   /** The main design document as the agent was last told of it (id, title and text's hash); "" for none. */
@@ -443,23 +446,31 @@ export class Chats {
   /** Gets a message ready (pictures saved, context read) and sends it; stopped meanwhile, the turn it starts stops at once. */
   async prepareAndSend(chat: Chat, prepare: () => Promise<Outgoing>, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
     chat.preparing++;
+    const before = chat.placed;
+    let placed!: () => void;
+    chat.placed = new Promise((resolve) => (placed = resolve));
     let message: Outgoing;
     try {
       message = await prepare();
+      await before;
     } catch (cause) {
+      placed();
       if (--chat.preparing === 0) chat.stopPrepared = false;
       throw cause;
     }
     chat.preparing--;
-    return this.send(chat, message, progress, signal);
+    const sent = this.send(chat, message, progress, signal, placed);
+    // In place once queued or its turn begun; also when it ends first (an error before either).
+    void sent.then(placed, placed);
+    return sent;
   }
 
-  async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+  async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<TurnResult> {
     // A message to an archived chat brings it back.
     if (chat.meta.archived) await this.archive(chat, false);
     if (chat.turn || chat.settling || chat.handoff || chat.queue.length) {
       // Sent now into the turn running (`sendNow`): it ends with that turn.
-      const sent = await this.#wait(chat, message, progress, signal);
+      const sent = await this.#wait(chat, message, progress, signal, placed);
       if (sent) {
         const stop = () => this.stop(chat);
         signal.addEventListener("abort", stop, { once: true });
@@ -467,7 +478,7 @@ export class Chats {
       }
     }
     try {
-      return await this.#turn(chat, message, progress, signal);
+      return await this.#turn(chat, message, progress, signal, placed);
     } finally {
       this.#next(chat);
       void this.#renameWhenFree(chat.project);
@@ -475,7 +486,7 @@ export class Chats {
     }
   }
 
-  async #turn(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+  async #turn(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<TurnResult> {
     const { text } = message;
     if (signal.aborted) throw new EngineError("failed", "Cancelled before it was sent.");
     const switched = message.agent && message.agent !== chat.meta.agent ? await this.#switchAgent(chat, message.agent) : undefined;
@@ -513,6 +524,7 @@ export class Chats {
         ...(chat.stopPrepared ? { stopWanted: true } : {}),
       };
       chat.stopPrepared = false;
+      placed?.();
       if (switched) items.set(switched.id, switched);
     });
     try {
@@ -611,7 +623,7 @@ export class Chats {
    * Waits in the queue until the turns before end; throws when taken out or cancelled first. Resolves with the
    * result of the turn it was sent into instead, when it was (`sendNow`).
    */
-  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<{ into: Promise<TurnResult> } | undefined> {
+  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<{ into: Promise<TurnResult> } | undefined> {
     return new Promise((resolve, reject) => {
       const waiting: Waiting = {
         id: `q${++chat.queued}`,
@@ -634,6 +646,7 @@ export class Chats {
       };
       signal.addEventListener("abort", cancel, { once: true });
       chat.queue.push(waiting);
+      placed?.();
       this.#publishQueue(chat);
       progress(`Queued as ${waiting.id}: it goes when ${chat.queue.length === 1 ? "the agent's turn ends" : "the messages before it are done"} (omg chat unqueue ${waiting.id} --chat ${chat.meta.id} takes it out).`);
     });
