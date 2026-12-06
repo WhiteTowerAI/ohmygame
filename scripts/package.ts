@@ -144,10 +144,10 @@ function desktop() {
   step("Building the desktop shell");
   const crate = path.join(repo, "apps/desktop");
   run("cargo", ["build", "-q", "--release"], { cwd: crate });
-  const binary = path.join(crate, "target/release/ohmygame-desktop");
+  const binary = path.join(crate, `target/release/ohmygame-desktop${exe}`);
   if (process.platform !== "darwin") {
-    copyFileSync(binary, path.join(root, "bin/omg-desktop"));
-    chmodSync(path.join(root, "bin/omg-desktop"), 0o755);
+    copyFileSync(binary, path.join(root, `bin/omg-desktop${exe}`));
+    chmodSync(path.join(root, `bin/omg-desktop${exe}`), 0o755);
     return;
   }
   mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
