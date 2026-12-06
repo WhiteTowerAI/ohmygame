@@ -3,6 +3,7 @@
 // replies open workspace files. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
 import { Fragment, type ReactNode } from "react";
+import { within } from "./paths.ts";
 
 type Block = { kind: "p"; lines: string[] } | { kind: "h"; lines: string[]; level: number } | { kind: "ul" | "ol"; items: string[] } | { kind: "code"; lines: string[] };
 
@@ -46,7 +47,7 @@ export function projectFile(target: string, root?: string): string | undefined {
     file = decodeURIComponent(file);
   } catch {}
   if (file.startsWith("file://")) file = file.slice(7);
-  if (root && file.startsWith(`${root}/`)) file = file.slice(root.length + 1);
+  if (root) file = within(root, file) ?? file;
   file = file.replace(/^\.\//, "");
   if (!file || /^[a-z][a-z0-9+.-]*:/i.test(file) || file.startsWith("/") || file.split("/").includes("..")) return undefined;
   return file;

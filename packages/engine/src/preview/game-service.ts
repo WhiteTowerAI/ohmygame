@@ -44,7 +44,9 @@ export class LocalGameService {
 async function start(): Promise<GameService> {
   // node:sqlite (rooms) warns that it is experimental; `omg` starts the engine with --disable-warning for it.
   const { startGameService } = await import("@omg/game-server");
-  return await startGameService();
+  // OMG_GAME_SERVICE_PORT: another port than the app's (0 for any), for the tests' engines, which start at once.
+  const port = process.env.OMG_GAME_SERVICE_PORT;
+  return await startGameService(port ? { port: Number(port) } : {});
 }
 
 /** The id a game has on the local service: the same for a project folder every time. */

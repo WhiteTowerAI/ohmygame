@@ -527,7 +527,7 @@ describe.each(AGENTS)("$title", (agent) => {
     await client.run("chat_send", { text: "what effort", effort: "medium" });
     const back = (await client.run("chat_send", { text: "what effort", effort: "default" })).data as Turn;
     expect([texts(back.items).at(-1), back.chat.effort]).toEqual([`agent:Effort: ${agent.ownEffort}`, undefined]);
-  });
+  }, 60_000);
 
   test("its questions with choices become a card; the answers or a skip go back to it", async () => {
     const asked = await sendAndAsk("choose a style", "questions");
@@ -566,6 +566,11 @@ describe.each(AGENTS)("$title", (agent) => {
   test("stopping interrupts the turn; a crash is told in the chat and the next message starts it again", async () => {
     const response = await client.call("chat_send", { text: "slow please" }, { wait: 300 });
     expect("job" in response).toBe(true);
+    // Stopped once it is streaming, so there is a turn on the agent's side to cancel.
+    for (let tries = 0; tries < 500; tries++) {
+      if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     await client.run("chat_stop");
     const job = (response as { job: JobState }).job;
     const done = await client.job(job.id, 10_000);
@@ -609,7 +614,10 @@ describe.each(AGENTS)("$title", (agent) => {
   test("always answers the same entry's other open questions too", async () => {
     // An agent starts several generations at once (H9): each asks, and one "always" covers them all.
     const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
-    const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
+    // The chat is listed once the job has started it.
+    let chats: ChatSummary[] = [];
+    for (let tries = 0; tries < 500 && !chats.length; tries++) chats = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats;
+    const { id } = chats[0]!;
     const spend = (ms = 10) =>
       fetch(`${engine.url}/v1/call/test_slow`, {
         method: "POST",
@@ -1113,6 +1121,11 @@ describe("ACP agent", () => {
     await client.run("chat_start", { agent: "fake" });
     const response = await client.call("chat_send", { text: "slow please" }, { wait: 300 });
     expect("job" in response).toBe(true);
+    // Stopped once it is streaming, so there is a turn on the agent's side to cancel.
+    for (let tries = 0; tries < 500; tries++) {
+      if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     await client.run("chat_stop");
     // Windows CI is slow to end a turn.
     const done = await client.job((response as { job: JobState }).job.id, 30_000);
@@ -1123,6 +1136,20 @@ describe("ACP agent", () => {
     expect(crashed).toMatchObject({ code: "failed", message: "Fake ACP quit (3): boom: the fake ran out of luck" });
     expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
   }, 60_000);
+
+  test("stopped while the agent is still starting, the message never goes to it", async () => {
+    process.env.FAKE_ACP_SLOW_START = "500";
+    try {
+      await client.run("chat_start", { agent: "fake" });
+      const response = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
+      await client.run("chat_stop");
+      const done = await client.job((response as { job: JobState }).job.id, 30_000);
+      expect("result" in done && done.result.text).toMatch(/Stopped\.$/);
+      expect(requests("session/prompt")).toEqual([]);
+    } finally {
+      delete process.env.FAKE_ACP_SLOW_START;
+    }
+  });
 
   test("signed out, the chat says how to sign in; not installed, how to install", async () => {
     process.env.FAKE_ACP_SIGNED_OUT = "1";

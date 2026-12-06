@@ -29,6 +29,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
 import { signMac } from "./sign.ts";
@@ -66,10 +67,13 @@ const bundle = path.join(engine, "main.mjs");
 run("bun", ["build", path.join(repo, "packages/engine/src/main.ts"), "--target=node", "--format=esm", "--external", "playwright-core", "--outfile", bundle]);
 // Bun writes this machine's folder into CommonJS modules' `__dirname`. The two that have one (msgpackr's
 // optional native addon, Colyseus) only look there for optional files, so the engine's own folder does.
-const dirnames = new RegExp(`__dirname = "${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/node_modules/[^"]*"`, "g");
+// On Windows the folder is written with `\\` or `/`.
+const repoForms = [...new Set([repo, JSON.stringify(repo).slice(1, -1), repo.split(path.sep).join("/")])];
+const dirnames = new RegExp(`__dirname = "(?:${repoForms.map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})[^"]*node_modules[^"]*"`, "g");
 writeFileSync(bundle, readFileSync(bundle, "utf8").replace(dirnames, "__dirname = import.meta.dirname"));
 // A path only this machine has would work here and nowhere else.
-if (readFileSync(bundle, "utf8").includes(repo)) throw new Error(`The bundle refers to ${repo}; it would only run on this machine.`);
+const bundled = readFileSync(bundle, "utf8");
+if (repoForms.some((form) => bundled.includes(form))) throw new Error(`The bundle refers to ${repo}; it would only run on this machine.`);
 
 copyFileSync(path.join(repo, `crates/omg/target/release/omg${exe}`), path.join(root, `bin/omg${exe}`));
 const node = process.env.OMG_PACKAGE_NODE || process.execPath;
@@ -196,7 +200,7 @@ ${entries.join("\n")}
 async function smoke() {
   step("Trying the package");
   // A fake model for Pi, in a process of its own: the checks below wait on the package synchronously.
-  const model = spawn(process.execPath, ["--input-type=module", "-e", `const { fakeModel } = await import(${JSON.stringify(path.join(repo, "test/fakes.ts"))}); console.log((await fakeModel()).url);`], { stdio: ["ignore", "pipe", "inherit"] });
+  const model = spawn(process.execPath, ["--input-type=module", "-e", `const { fakeModel } = await import(${JSON.stringify(pathToFileURL(path.join(repo, "test/fakes.ts")).href)}); console.log((await fakeModel()).url);`], { stdio: ["ignore", "pipe", "inherit"] });
   const modelUrl = await new Promise<string>((resolve, reject) => {
     model.stdout!.once("data", (chunk: Buffer) => resolve(chunk.toString().trim()));
     model.once("exit", (code) => reject(new Error(`The fake model quit (${code})`)));
@@ -256,7 +260,7 @@ async function smoke() {
     const commands = omg(["chat", "commands", "--agent", "pi"], path.join(temp, "games/smoke"));
     if (!commands.includes("/skill:ohmygame")) throw new Error(`Pi hasn't OhMyGame's Skill:\n${commands}`);
     const chunks = path.join(engine, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/x.js");
-    run(path.join(root, `lib/omg/node${exe}`), ["--input-type=module", "-e", `import { createRequire } from "node:module"; await import(createRequire(${JSON.stringify(chunks)}).resolve("@silvia-odwyer/photon-node"));`]);
+    run(path.join(root, `lib/omg/node${exe}`), ["--input-type=module", "-e", `import { createRequire } from "node:module"; import { pathToFileURL } from "node:url"; await import(pathToFileURL(createRequire(${JSON.stringify(chunks)}).resolve("@silvia-odwyer/photon-node")).href);`]);
     step("  Pi: ok");
     if (existsSync(app)) {
       // Found from inside the package, with nothing on the PATH; WebKit's data for it is removed below.

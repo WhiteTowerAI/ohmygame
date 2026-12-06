@@ -3,6 +3,7 @@ import { EngineClient } from "@omg/client";
 import { type EngineEvent, type JobState, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { language, t } from "./i18n.ts";
+import { within } from "./paths.ts";
 
 export const engine = new EngineClient({ url: "" });
 
@@ -45,7 +46,7 @@ export async function listProjects(): Promise<Project[]> {
 
 /** The address of a file in a known project, for <img> and links. */
 export function fileUrl(root: string, file: string): string {
-  const relative = file.startsWith(`${root}/`) ? file.slice(root.length + 1) : file;
+  const relative = within(root, file) ?? file;
   return `/v1/files?${new URLSearchParams({ root, path: relative })}`;
 }
 
@@ -148,7 +149,7 @@ export function useGenerating(paid: Set<string>, root?: string, onFinished?: (jo
     let stopped = false;
     let stop = () => {};
     // Not every job: reading the project is a job too, and refreshing on those would never end.
-    const mine = (job: Partial<JobState>) => paid.has(job.entry ?? "") && (!root || job.cwd === root || job.cwd?.startsWith(`${root}/`) === true);
+    const mine = (job: Partial<JobState>) => paid.has(job.entry ?? "") && (!root || job.cwd === root || within(root, job.cwd ?? "") !== undefined);
     const update = (change: (next: Map<string, JobState>) => void) =>
       setJobs((current) => {
         const next = new Map(current);

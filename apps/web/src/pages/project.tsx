@@ -11,6 +11,7 @@ import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, nativeGame, useNativeGame } from "../native-game.tsx";
 import { HighlightedCode } from "../highlighted-code.tsx";
 import { ago, engine, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { within } from "../paths.ts";
 import { t } from "../i18n.ts";
 import {
   ChevronDown,
@@ -895,8 +896,8 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
         <h3>{title}</h3>
         <div className="asset-grid">
           {items.map((asset) => {
-            const isCover = cover === `${root}/${asset.path}`;
-            const isIcon = icon === `${root}/${asset.path}`;
+            const isCover = !!cover && within(root, cover) === asset.path;
+            const isIcon = !!icon && within(root, icon) === asset.path;
             const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
             const items = [
               ...(canCover

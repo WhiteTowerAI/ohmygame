@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { within } from "../apps/web/src/paths.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -132,6 +133,15 @@ describe("web UI", () => {
     const { path: file } = (await sent.json()) as { path: string };
     await tokenClient(home).run("project_new", { folder: "dropped", from: file });
     expect([readFileSync(path.join(home, "dropped/index.html"), "utf8"), [...readFileSync(path.join(home, "dropped/art/ship 1.png"))], readFileSync(path.join(home, "dropped/说明.txt"), "utf8"), existsSync(file)]).toEqual(["<title>Drop</title>", [137, 80, 78, 71, 0, 255], "你好", false]);
+  });
+
+  test("the page finds a project's files in the paths the engine gives, Windows' too", () => {
+    expect(within("/games/ship", "/games/ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("/games/ship", "/games/ship-2/a.png")).toBeUndefined();
+    expect(within("/games/ship", "/games/ship\\a.png")).toBeUndefined();
+    expect(within("D:\\games\\ship", "D:\\games\\ship\\.ohmygame\\playtest\\1\\1.png")).toBe(".ohmygame/playtest/1/1.png");
+    expect(within("D:\\games\\ship", "D:\\games\\ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("D:\\games\\ship", "D:\\games\\ship2\\a.png")).toBeUndefined();
   });
 
   test("GET /v1/files serves known projects' files only", async () => {
