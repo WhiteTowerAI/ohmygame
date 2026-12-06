@@ -117,6 +117,35 @@ describe("AgentTimeline", () => {
     }
   });
 
+  it("shows each file a call changed with how it changed", () => {
+    const edit: ThreadItem = { id:"edit",turnId:"turn-1",type:"dynamicToolCall",toolCallId:"edit",tool:"edit",status:"completed",arguments:{path:"/w/a.ts",files:["/w/a.ts","/w/notes.md","/w/old.md","/w/b.ts"]},lineChanges:{added:2,removed:2},fileDiffs:[
+      { path:"/w/a.ts",change:"update",hunks:[[{kind:"removed",text:"old code",before:1},{kind:"added",text:"new code",after:1}]] },
+      { path:"/w/notes.md",change:"add",hunks:[[{kind:"added",text:"fresh note",after:1}]],truncated:true },
+      { path:"/w/old.md",change:"delete",hunks:[[{kind:"removed",text:"gone",before:1}]] },
+      { path:"/w/b.ts",change:"update",from:"/w/c.ts",hunks:[] },
+    ] };
+    const html = renderToStaticMarkup(<AgentTimeline items={[user(),edit]} activeTurnId="turn-1" />);
+    for (const text of ["/w/a.ts","new code","New file","fresh note","Deleted file","gone","Moved from /w/c.ts","truncated"]) expect(html).toContain(text);
+    // A move without edits has no lines to show, which is not a line-ending change.
+    expect(html).not.toContain("line endings");
+    expect(html).toContain('aria-label="Lines added: 2; lines removed: 2"');
+    const written = renderToStaticMarkup(<AgentTimeline items={[user(),{...edit,lineChanges:undefined,fileDiffs:[
+      { path:"/w/notes.md",change:"write",hunks:[[{kind:"same",text:"written content",before:1,after:1}]] },
+    ]}]} activeTurnId="turn-1" />);
+    expect(written).toContain("Written file");
+    expect(written).toContain("The previous contents are unavailable.");
+    expect(written).toContain("<pre>written content</pre>");
+    expect(written).not.toContain("New file");
+    expect(written).not.toContain("change-counts");
+    expect(written).not.toContain("turn-change-line-added");
+
+    const failed = renderToStaticMarkup(<AgentTimeline items={[user(),{...edit,status:"failed",fileChangeMayBePartial:true,output:"/w/notes.md"}]} activeTurnId="turn-1" />);
+    expect(failed).not.toContain("fresh note");
+    expect(failed).toContain("/w/notes.md");
+    expect(failed).toContain("File change incomplete");
+    expect(failed).toContain("Some changes may have been applied.");
+  });
+
   it("does not render structured plans in conversation history", () => {
     const html = renderToStaticMarkup(<AgentTimeline items={[
       user(),

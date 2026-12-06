@@ -14,7 +14,10 @@
       },
       "result": {
         "isError": false,
-        "text": "2:function update() {\nlet player = { x: 0 };\nfunction update() {\n  player.x += 1;\n}\n"
+        "text": "2:function update() {\nlet player = { x: 0 };\nfunction update() {\n  player.x += 1;\n}\n",
+        "details": {
+          "exitCode": 0
+        }
       }
     }
   ],

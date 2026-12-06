@@ -35,6 +35,7 @@ import {
   type CodexServerLease,
 } from "./codex-server-pool.js";
 import { sealedCodexConfig } from "./codex-sealed.js";
+import { codexFileChangeResult } from "./codex-file-changes.js";
 import { NativeSessionExpiredError, type NativeUsage } from "./native-session.js";
 import type { AgentContextUsage, NativeActivity, QuestionnaireInput } from "../../shared/contracts.js";
 import { CodexTasks, commandText, type CodexChild } from "./codex-tasks.js";
@@ -1037,24 +1038,13 @@ export class CodexDriver implements NativeDriver {
             item.status === "declined",
         );
         return;
-      case "fileChange": {
-        const changes = Array.isArray(item.changes)
-          ? (item.changes as Array<Record<string, unknown>>)
-          : [];
+      case "fileChange":
         sink.toolResult(
           id,
-          textResult(
-            changes
-              .map(
-                (change) =>
-                  `${changeKind(change.kind)} ${String(change.path ?? "")}`,
-              )
-              .join("\n"),
-          ),
+          codexFileChangeResult(item),
           item.status === "failed" || item.status === "declined",
         );
         return;
-      }
       case "dynamicToolCall": {
         const stored = this.#turn?.bridged.take(id);
         sink.toolResult(
@@ -1232,12 +1222,6 @@ function codexInput(input: NativeTurnInput, skillsRoot?: string): Array<Record<s
       url: `data:${image.mimeType};base64,${image.data}`,
     })),
   ];
-}
-
-/** The command as the person would type it, without the login shell Codex wraps it in. */
-function changeKind(kind: unknown): string {
-  const type = record(kind)?.type;
-  return type === "add" ? "Added" : type === "delete" ? "Deleted" : "Updated";
 }
 
 function dynamicResult(items: unknown): NativeToolResult {
