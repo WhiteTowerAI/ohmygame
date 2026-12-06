@@ -410,8 +410,8 @@ except animation, which combines every output into one GLB.
 `host` holds:
 
 - **`host.fetch(url, init)`**: HTTPS to the plugin's `capabilities.network`
-  hosts. From API 2.40 a `GET` or `HEAD` without `auth`, `json`, `body` or
-  `multipart` may also go to any public HTTPS host; anything else, including
+  hosts. From API 2.40 a `GET` or `HEAD` without `auth`, which sends no body,
+  may also go to any public HTTPS host; anything else, including
   every request with the key, stays on the listed hosts. A public host is one
   whose every address is outside this computer and private networks
   (loopback, `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, link-local,

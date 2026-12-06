@@ -28,7 +28,7 @@ import { composeGif, withMediaTask } from "./media-tools.js";
 import { PluginMediaModelChoiceError, PluginMediaModelChoices, type PluginMediaModelChoice } from "./plugin-media-models.js";
 import { runMediaAdapter, type MediaFetchRequest, type MediaFetchResponse } from "./plugin-media-sandbox.js";
 import { pluginModelProviderId } from "./plugin-model-providers.js";
-import { publicHostProblem, resolveHost, type ResolveHost } from "./public-host.js";
+import { publicHostProblem, type ResolveHost } from "./public-host.js";
 import type { PluginServices } from "./plugin-services.js";
 import { VideoGenerationError, type GeneratedVideo, type VideoGenerationInput } from "./video-generation.js";
 
@@ -162,7 +162,7 @@ export class PluginMediaProviders {
     private readonly log: (pluginId: string, message: string) => void = () => {},
     private readonly choices = new PluginMediaModelChoices(),
     dataDirectory?: string,
-    private readonly resolve: ResolveHost = resolveHost,
+    private readonly resolve?: ResolveHost,
   ) {
     this.#dataDirectory = dataDirectory;
     this.#reuse = dataDirectory ? new MediaTaskReuse(path.join(dataDirectory, "plugin-media-reuse")) : undefined;
@@ -1282,10 +1282,8 @@ export class PluginMediaProviders {
     const encoding = request.decode !== undefined ? audioResponseEncoding(request.decode) : undefined;
     const method = typeof request.method === "string" ? request.method.toUpperCase() : "GET";
     if (!METHODS.has(method)) throw new Error(`host.fetch can't send ${method}`);
-    // Only a plain read, without the key or anything of the person's in a body, may go past the declared hosts.
-    const download = (method === "GET" || method === "HEAD") && request.auth !== true
-      && request.json === undefined && request.body === undefined && request.multipart === undefined;
-    const url = await this.#allowed(item, request?.url, Error, download);
+    // A read without the key may go past the declared hosts: GET and HEAD never send a body.
+    const url = await this.#allowed(item, request?.url, Error, (method === "GET" || method === "HEAD") && request.auth !== true);
     const headers = new Headers();
     for (const [name, value] of Object.entries(request.headers && typeof request.headers === "object" ? request.headers : {}))
       if (typeof value === "string") headers.set(name, value);
@@ -1426,7 +1424,7 @@ export class PluginMediaProviders {
     if ((!localHttp && url.protocol !== "https:") || url.username || url.password)
       throw new Failure("host.fetch needs HTTPS or an approved local HTTP port, without a user name");
     if (networkCovers(item.entry.manifest.capabilities?.network, url)) return url;
-    if (!download || url.protocol !== "https:") throw new Failure(`${url.host} isn't in the plugin's capabilities.network`);
+    if (!download) throw new Failure(`${url.host} isn't in the plugin's capabilities.network`);
     const problem = await publicHostProblem(url.hostname, this.resolve);
     if (problem) throw new Failure(`${url.host} ${problem}`);
     return url;
