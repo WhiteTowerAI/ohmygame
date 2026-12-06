@@ -96,6 +96,8 @@ interface Turn {
   /** The person's message that started it, once added; and the agent's last mark for it. */
   user?: string;
   mark?: string;
+  /** Stop was asked for before the agent had the message: it is stopped as soon as it has it. */
+  stopWanted?: boolean;
   progress(message: string): void;
   done(error?: string): void;
   /** What its `send` resolves with, once what it changed is noted too. */
@@ -474,8 +476,9 @@ export class Chats {
     await this.#clearing.get(chat.project);
     const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
-    if (signal.aborted) this.stop(chat);
     agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
+    // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
+    if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
     let result: TurnResult;
     try {
       result = await finished;
@@ -817,6 +820,7 @@ export class Chats {
   /** Stops the current turn; questions still open are answered no. */
   stop(chat: Chat): boolean {
     if (!chat.turn || !chat.agent) return false;
+    chat.turn.stopWanted = true;
     chat.agent.session.stop();
     this.#closeQuestions(chat);
     return true;

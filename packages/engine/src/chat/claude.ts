@@ -115,13 +115,25 @@ export function toolStep(name: string, input: Message, cwd: string): ChatStep {
 /** What a tool returned, shortly, for the item's detail. */
 const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
 
-/** A result message's usage, when it has any. */
-function claudeUsage(message: Message): ChatUsage | undefined {
+/**
+ * Claude Code's `total_cost_usd` is what the session has cost so far, not the turn: it adds up over the process's
+ * turns, and a resumed (or forked) session can start from where its last process left off. The last total seen for
+ * each session, while the engine runs, so a turn's cost is what it added.
+ */
+const costTotals = new Map<string, number>();
+
+/**
+ * A result message's usage, when it has any. `before` is the session's total before the turn: undefined when it
+ * isn't known (a session resumed after the engine started again), and then the turn's cost isn't said. A total below
+ * it means Claude Code started the session's count again.
+ */
+function claudeUsage(message: Message, before: number | undefined): ChatUsage | undefined {
   const usage: Message = message.usage ?? {};
   const spent = { input: count(usage.input_tokens), output: count(usage.output_tokens), cacheRead: count(usage.cache_read_input_tokens), cacheWrite: count(usage.cache_creation_input_tokens) };
   if (!spent.input && !spent.output && !spent.cacheRead && !spent.cacheWrite) return undefined;
-  const cost = count(message.total_cost_usd);
-  return { ...spent, ...(cost ? { costUsd: cost } : {}) };
+  const total = count(message.total_cost_usd);
+  const cost = before === undefined ? 0 : Math.round((total >= before ? total - before : total) * 1e9) / 1e9;
+  return { ...spent, ...(cost > 0 ? { costUsd: cost } : {}) };
 }
 
 function resultText(content: unknown): string {
@@ -339,6 +351,8 @@ class ClaudeSession {
   /** The effort level set on it; undefined: its own (it starts with no `--effort`, so clearing the overlay goes back there). */
   #effort: string | undefined;
   #busy = false;
+  /** The session's cost so far (`costTotals`); undefined while it isn't known. */
+  #costBefore: number | undefined;
   #stopping = false;
   #closing = false;
   #requests = 0;
@@ -350,6 +364,8 @@ class ClaudeSession {
     this.#sink = sink;
     this.#cwd = start.cwd;
     this.#model = start.model;
+    const from = start.fork?.session ?? start.resume;
+    this.#costBefore = from === undefined ? 0 : costTotals.get(from);
     child.stdin!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => {
       this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
@@ -482,7 +498,12 @@ class ClaudeSession {
         const stopped = this.#stopping;
         this.#stopping = false;
         // The result's usage adds up the turn's requests.
-        const usage = claudeUsage(message);
+        const usage = claudeUsage(message, this.#costBefore);
+        const total = count(message.total_cost_usd);
+        if (total) {
+          this.#costBefore = total;
+          if (typeof message.session_id === "string") costTotals.set(message.session_id, total);
+        }
         const spent = usage ? { usage } : {};
         if (stopped) return this.#sink.ended({ stopped: true, ...spent });
         if (message.subtype === "success" && !message.is_error) return this.#sink.ended(spent);

@@ -105,13 +105,13 @@ function tool(name: string, input: Message, result: string, isError = false): vo
   out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: result, is_error: isError }] } });
 }
 
-// A turn's usage, as Claude Code adds up its requests.
+// A turn's usage, as Claude Code adds up its requests; its cost is the session's so far, resumed ones included.
 const done = (subtype = "success"): void => {
   const all = histories();
   const turns = all[session] ?? (all[session] = []);
   if (turns.length) turns.at(-1)!.reply = lastReply;
   keep(all);
-  out({ type: "result", subtype, is_error: subtype !== "success", session_id: session, total_cost_usd: 0.0123, usage: { input_tokens: 120, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 55 } });
+  out({ type: "result", subtype, is_error: subtype !== "success", session_id: session, total_cost_usd: Math.max(1, turns.length) * 0.0123, usage: { input_tokens: 120, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 55 } });
 };
 
 function ask(request: Message): Promise<Message> {

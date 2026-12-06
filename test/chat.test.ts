@@ -189,6 +189,11 @@ describe("chats", () => {
     await client.run("chat_stop");
     expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
+
+    // Stopped straight away, while the files are noted and the agent hasn't the message yet: it stops once it has it.
+    const early = await sendLater("slow from the start");
+    expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
+    expect((await finished(early)).text).toMatch(/— Stopped\.$/);
   });
 
   test("renaming, archiving and deleting a chat are told as events; a working chat can't be archived, nor one in use deleted", async () => {
