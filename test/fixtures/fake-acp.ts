@@ -78,6 +78,8 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
   const id = session.id;
   update(id, { sessionUpdate: "usage_update", used: 1000 * session.messages.length, size: 200000, cost: { amount: session.cost, currency: "USD" } });
   const usage = { inputTokens: 1000, cachedReadTokens: 800, outputTokens: 50, totalTokens: 1050 };
+  // What it does depends on the message's first line: what the chat adds after (a handoff) isn't the person's words.
+  const asked = text.split("\n")[0]!;
   if (session.mode === "plan" || text.startsWith("[Plan mode")) {
     const toolCall = { toolCallId: `edit-${session.messages.length}`, title: "Write notes.txt", kind: "edit", status: "pending" };
     update(id, { sessionUpdate: "tool_call", ...toolCall });
@@ -87,15 +89,15 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     say(id, `1. Write notes (edit was ${answer.outcome?.optionId})`);
     return { stopReason: "end_turn", usage };
   }
-  if (/what mode/.test(text)) say(id, `Mode: ${session.mode}`);
-  else if (/which model/.test(text)) say(id, `Model: ${session.model}`);
-  else if (/what effort/.test(text)) say(id, `Effort: ${session.effort}`);
-  else if (/told\?/.test(text)) say(id, told ? "Told." : "Not told.");
-  else if (/recall/.test(text)) say(id, `Messages: ${session.messages.length}`);
-  else if (/die/.test(text)) {
+  if (/what mode/.test(asked)) say(id, `Mode: ${session.mode}`);
+  else if (/which model/.test(asked)) say(id, `Model: ${session.model}`);
+  else if (/what effort/.test(asked)) say(id, `Effort: ${session.effort}`);
+  else if (/told\?/.test(asked)) say(id, told ? "Told." : "Not told.");
+  else if (/recall/.test(asked)) say(id, `Messages: ${session.messages.length}`);
+  else if (/die/.test(asked)) {
     console.error("boom: the fake ran out of luck");
     process.exit(3);
-  } else if (/slow/.test(text)) {
+  } else if (/slow/.test(asked)) {
     let count = 0;
     await new Promise<void>((resolve) => {
       const timer = setInterval(() => say(id, `${++count}\n`), 20);
@@ -106,13 +108,13 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     });
     cancelled = undefined;
     return { stopReason: "cancelled" };
-  } else if (/edit/.test(text)) {
+  } else if (/edit/.test(asked)) {
     const file = path.join(session.cwd, "notes.txt");
     update(id, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write notes.txt", kind: "edit", status: "in_progress", locations: [{ path: file }] });
     writeFileSync(file, "notes\n");
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
     say(id, "Wrote it.");
-  } else if (/run/.test(text)) {
+  } else if (/run/.test(asked)) {
     const toolCall = { toolCallId: `run-${session.messages.length}`, title: "Run rm -rf build", kind: "execute", status: "pending", rawInput: { command: "rm -rf build" } };
     update(id, { sessionUpdate: "tool_call", ...toolCall });
     const answer = await ask("session/request_permission", {

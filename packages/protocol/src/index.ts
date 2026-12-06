@@ -294,6 +294,11 @@ export type ChatItem = { id: string; at: string } & (
    * else it was sent again as it was.
    */
   | { kind: "rewound"; from: string; edited: boolean }
+  /**
+   * From here the chat's messages go to `agent` (a name in `omg agents`), not `from` (`chat_send --agent`). Each agent
+   * keeps its own session: one the chat had before carries on, told what happened since it left.
+   */
+  | { kind: "switched"; agent: string; from: string }
 );
 
 /**

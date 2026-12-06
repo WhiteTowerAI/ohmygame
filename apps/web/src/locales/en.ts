@@ -860,6 +860,7 @@ export default {
     plan: "A plan is ready for your review",
   },
   chat: {
+    switched: "Now with {{agent}}",
     laterLabel: "Scheduled messages",
     laterCommand: "Send later: 30m, 2h, 1d, 02:30, or limit for when the usage limit resets",
     laterInvalid: "Add a time after /later, such as 30m, 2h, 1d or 02:30. A plain number is hours.",

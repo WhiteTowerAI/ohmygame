@@ -10,7 +10,7 @@ import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../en
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, FileText, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, FileText, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -76,7 +76,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
    * The model and effort picked for the next message: a new chat's, or a change to the shown chat's. Undefined: as
    * it is; effort "default": the agent's own.
    */
-  const [picked, setPicked] = useState<{ chat?: string; model?: string; effort?: string }>();
+  /** A model chosen in the menu for the next message; `agent`: another agent's, which the chat moves to with it. */
+  const [picked, setPicked] = useState<{ chat?: string; agent?: string; model?: string; effort?: string }>();
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>({});
   const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
   /** Each agent's subscription windows, asked when the model menu opens (the engine asks its program once a minute). */
@@ -198,16 +199,18 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   );
 
   const chat = chats?.find((candidate) => candidate.id === current);
-  const agent = chat?.agent ?? newAgent ?? ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
-  const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
   const mine = picked && picked.chat === current ? picked : undefined;
-  const model = mine?.model ?? chat?.model;
+  // Another agent's model chosen in a chat: the chat moves to it with the next message.
+  const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
+  const agent = moving ?? chat?.agent ?? newAgent ?? ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
+  const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
+  const model = mine?.model ?? (moving ? undefined : chat?.model);
   // Another model starts at its own effort, as the engine does it.
   const effort = mine?.effort !== undefined ? (mine.effort === "default" ? undefined : mine.effort) : mine?.model && mine.model !== chat?.model ? undefined : chat?.effort;
 
-  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. A new
-  // chat offers every ready agent's models, so choosing one chooses its agent; a chat keeps its own agent.
-  const listedAgents = useMemo(() => (chat ? agents.filter((candidate) => candidate.name === chat.agent) : ready), [chat, agents, ready]);
+  // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Every
+  // ready agent's models are offered, so choosing one chooses its agent; in a chat, its own agent's come first.
+  const listedAgents = useMemo(() => (chat ? [...agents.filter((candidate) => candidate.name === chat.agent), ...ready.filter((candidate) => candidate.name !== chat.agent)] : ready), [chat, agents, ready]);
   const loadModels = useCallback(() => {
     if (!agent) return;
     client.run("chat_limits", { agent }).then(
@@ -263,12 +266,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     setFailed(undefined);
     try {
       const id = await ensureChat();
-      // A model changed in the menu goes with the message; the chat keeps it for the next ones.
-      const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
+      // A model changed in the menu goes with the message, with its agent when that is another; the chat keeps them.
+      const change = model && (moving || model !== chats?.find((candidate) => candidate.id === id)?.model) ? model : undefined;
       const level = mine?.effort;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
-      if (change || level) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }) } : candidate)));
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
+      if (change || level || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }) } : candidate)));
       setPicked(undefined);
     } catch (cause) {
       fail(cause);
@@ -311,11 +314,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     /** A model from the picker, of this agent or (in a new chat) another, at the level it was last used at. */
     pick: (option: PickerModel, level?: string) => {
       if (!chat) setNewAgent(option.agent);
-      setPicked({ chat: current, model: option.id, ...(level ? { effort: level === option.defaultEffort ? "default" : level } : {}) });
+      const other = chat && option.agent !== chat.agent ? { agent: option.agent } : {};
+      setPicked({ chat: current, ...other, model: option.id, ...(level ? { effort: level === option.defaultEffort ? "default" : level } : {}) });
     },
     /** How hard the model thinks: one of its `efforts`, or "default" for the agent's own. */
     effort,
-    chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.model ? { model: mine.model } : {}), effort: level }),
+    chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), effort: level }),
     items,
     status,
     failed,
@@ -655,6 +659,8 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
       </section>
     ) : item.kind === "note" ? (
       <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
+    ) : item.kind === "switched" ? (
+      <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: state.agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
     ) : item.kind === "changes" ? (
       <TurnChanges key={item.id} item={item} busy={busy} onUndo={state.undo} onDiff={state.diff} />
     ) : item.kind === "skill" ? (

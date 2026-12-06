@@ -140,6 +140,7 @@ import {
   WindowFrameIcon,
   LibraryIcon,
   RunningIcon,
+  TransferHorizontalIcon,
 } from "@solar-icons/react/linear";
 import {
   BoltIcon as BoltBoldIcon,
@@ -259,6 +260,7 @@ export const ArrowDownToLine = icon(DownloadMinimalisticIcon);
 export const ArrowLeft = icon(ArrowLeftIcon);
 export const ArrowRight = icon(ArrowRightIcon);
 export const ArrowUp = icon(ArrowUpIcon);
+export const ArrowLeftRight = icon(TransferHorizontalIcon);
 export const Balloon = icon(BalloonIcon);
 export const Bell = icon(BellIcon);
 export const Bolt = icon(BoltIcon);

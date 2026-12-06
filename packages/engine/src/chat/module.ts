@@ -30,7 +30,7 @@ import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/stor
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, usageRows } from "./usage.ts";
-import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, CHATS_FOLDER, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 
 export type { AgentDriver, AgentInstall, DriverSession, DriverSink, StartOptions, UserMessage } from "./driver.ts";
 
@@ -69,6 +69,8 @@ export interface ChatOptions {
  */
 interface Outgoing {
   text: string;
+  /** Another agent for this message and later ones: the chat moves to it first (`switched`). */
+  agent?: string;
   images?: string[];
   /** Other files, absolute paths in the chat's folder. */
   files?: string[];
@@ -476,9 +478,10 @@ export class Chats {
   async #turn(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
     const { text } = message;
     if (signal.aborted) throw new EngineError("failed", "Cancelled before it was sent.");
+    const switched = message.agent && message.agent !== chat.meta.agent ? await this.#switchAgent(chat, message.agent) : undefined;
     if (message.model && message.model !== chat.meta.model) {
       // From the person's own sign-in to OhMyGame's models or back: the agent starts again, set up for the other.
-      if (chat.agent && !chat.turn && !this.#drivers[chat.meta.agent]?.providerKeys && isOwnModel(message.model) !== isOwnModel(chat.meta.model)) this.#letGo(chat);
+      if (chat.agent && !chat.turn && !this.#drivers[chat.meta.agent]?.providerKeys && isOwnModel(message.model) !== isOwnModel(chat.meta.model ?? undefined)) this.#letGo(chat);
       chat.meta.model = message.model;
       appendMeta(chat.project, chat.meta.id, { model: message.model });
       // Another model has levels of its own: it starts at its own unless the message says one.
@@ -510,6 +513,7 @@ export class Chats {
         ...(chat.stopPrepared ? { stopWanted: true } : {}),
       };
       chat.stopPrepared = false;
+      if (switched) items.set(switched.id, switched);
     });
     try {
       const result = await this.#run(chat, message, signal, finished);
@@ -674,7 +678,7 @@ export class Chats {
     const turn = chat.turn;
     const session = chat.agent?.session;
     // A message in plan mode makes a turn of its own: the running turn's mode can't change.
-    if (turn && session?.steer && !waiting!.message.plan) {
+    if (turn && session?.steer && !waiting!.message.plan && !(waiting!.message.agent && waiting!.message.agent !== chat.meta.agent)) {
       const { message } = waiting!;
       const images = message.images ?? [];
       const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }).catch(() => false);
@@ -810,11 +814,13 @@ export class Chats {
     await this.#closeAgent(chat);
     const earlier = visible.filter((each) => Number(each.id) < Number(id));
     // A message not noted as starting a turn (sent into one, or before turns were noted) has no point to fork at.
-    const from = chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN) } : {};
+    const from = chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) } : {};
     chat.meta.session = null;
     chat.meta.fork = from.fork ?? null;
     chat.meta.handoff = from.handoff ?? null;
-    appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff });
+    // The other agents' sessions went on past this point: one the chat goes back to starts again, told what was said.
+    chat.meta.others = null;
+    appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff, others: null });
     const rewound = this.#add(chat, { kind: "rewound", from: id, edited: text !== undefined && text !== item.text });
     const images = (item.images ?? []).map((file) => path.join(chat.project, file));
     const files = (item.files ?? []).map((file) => path.join(chat.project, file));
@@ -870,7 +876,9 @@ export class Chats {
    */
   #carryOn(chat: Chat, earlier: ChatItem[], next: string | undefined): Pick<ChatMeta, "fork" | "handoff"> {
     if (!earlier.some((each) => each.kind === "user")) return {};
-    const forks = this.#drivers[chat.meta.agent]?.forks;
+    // A point in another agent's turns: that session isn't this agent's to fork.
+    const at = next ?? earlier.findLast((each) => each.kind === "user")!.id;
+    const forks = speakers(chat.items.values(), chat.meta.agent)(at) === chat.meta.agent ? this.#drivers[chat.meta.agent]?.forks : undefined;
     if (forks === "before") {
       const point = next ? chat.turns.get(next) : undefined;
       if (next === undefined && chat.meta.session) return { fork: { session: chat.meta.session } };
@@ -881,7 +889,48 @@ export class Chats {
       if (point?.session && point.mark && (next === undefined || chat.turns.has(next))) return { fork: { session: point.session, through: point.mark } };
       if (next === undefined && chat.meta.session) return { fork: { session: chat.meta.session } };
     }
-    return { handoff: handoffOf(earlier, WENT_BACK, AS_THEN) };
+    return { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) };
+  }
+
+  /** Who said an agent item, as the chat's agent is told it: "You" for its own, the other agent's title else. */
+  #who(chat: Chat): (item: ChatItem) => string {
+    const of = speakers(chat.items.values(), chat.meta.agent);
+    return (item) => {
+      const agent = of(item.id);
+      return agent === chat.meta.agent ? "You" : (this.#drivers[agent]?.title ?? agent);
+    };
+  }
+
+  /**
+   * Moves the chat to agent `to`, from the next message on. The one it leaves keeps its session for when the chat comes
+   * back to it; `to` carries on in its own session, told what happened since it left, or starts one told the chat.
+   */
+  async #switchAgent(chat: Chat, to: string): Promise<ChatItem> {
+    if (!this.#drivers[to]) throw new EngineError("invalid_input", `There is no agent ${to}; \`omg agents\` lists them.`, { next: "omg agents" });
+    if (!this.installed(to)) throw this.#notInstalled(to);
+    await this.#closeAgent(chat);
+    const from = chat.meta.agent;
+    const items = [...chat.items.values()];
+    const others: Record<string, AgentStay> = { ...chat.meta.others };
+    if (chat.meta.session && items.length) others[from] = { session: chat.meta.session, seen: items.at(-1)!.id, ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}) };
+    const back = others[to];
+    delete others[to];
+    const folded = foldedItems(items);
+    const visible = items.filter((each) => !folded.has(each.id) && each.kind !== "rewound");
+    // Who said what, before this switch is noted: up to here the chat was `from`'s.
+    const said = speakers(items, from);
+    const who = (item: ChatItem) => (said(item.id) === to ? "You" : (this.#drivers[said(item.id)]?.title ?? said(item.id)));
+    chat.meta.agent = to;
+    let handoff: string | null = null;
+    if (back && chat.items.has(back.seen)) {
+      const since = visible.filter((each) => Number(each.id) > Number(back.seen));
+      const changed = [...new Set(since.flatMap((each) => (each.kind === "changes" && !each.undone ? each.files.map((file) => file.path) : [])))];
+      if (since.some((each) => each.kind === "user")) handoff = handoffOf(since, BACK, changed.length ? `Files changed since: ${changed.slice(0, 50).join(", ")}${changed.length > 50 ? `, and ${changed.length - 50} more` : ""}. Read them again before relying on what you remember of them.` : "No project files changed since.", who, "What was said since you left");
+    } else if (visible.some((each) => each.kind === "user")) handoff = handoffOf(visible, JOINED, AS_NOW, who);
+    const resumed = back && chat.items.has(back.seen) ? back : undefined;
+    Object.assign(chat.meta, { session: resumed?.session ?? null, model: resumed?.model ?? null, effort: resumed?.effort ?? null, fork: null, handoff, others });
+    appendMeta(chat.project, chat.meta.id, { agent: to, session: chat.meta.session, model: chat.meta.model, effort: chat.meta.effort, fork: null, handoff, others });
+    return this.#add(chat, { kind: "switched", agent: to, from });
   }
 
   /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
@@ -1230,6 +1279,9 @@ export function foldedItems(items: Iterable<ChatItem>): Set<string> {
 
 /** How a session that starts again from an earlier point is told the conversation before it. */
 const WENT_BACK = "This chat went back to an earlier point, and you start it again without its conversation";
+const JOINED = "Another agent had this chat until now, and you join it without its conversation";
+const AS_NOW = "The project's files are as that conversation left them.";
+const BACK = "You're back in this chat after another agent worked in it; your session has what was said before you left";
 const AS_THEN = "The project's files are as they were at that point.";
 
 /** The folder of the omg that started the engine (`OMG_CLI`) first on the agent's PATH, so its `omg` reaches this engine. */
@@ -1374,8 +1426,19 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
   };
 }
 
-/** A chat as text: what people and agents read. */
-export function describeItem(item: ChatItem, agent: string): string {
+/**
+ * Which agent each item of a chat came in with, by its id: the agent before the chat's first switch (its first
+ * agent), then the one each `switched` item names. `current` is the chat's agent, for a chat that never switched.
+ */
+export function speakers(items: Iterable<ChatItem>, current: string): (id: string) => string {
+  const list = [...items];
+  const switches = list.filter((item): item is ChatItem & { kind: "switched" } => item.kind === "switched");
+  const first = switches[0]?.from ?? current;
+  return (id) => switches.findLast((each) => Number(each.id) <= Number(id))?.agent ?? first;
+}
+
+/** A chat as text: what people and agents read. `agent`: the title of the agent that said the item. */
+export function describeItem(item: ChatItem, agent: string, titleOf: (name: string) => string = (name) => name): string {
   switch (item.kind) {
     case "user":
       // Numbered, as `omg chat edit` and `branch` take it.
@@ -1407,6 +1470,8 @@ export function describeItem(item: ChatItem, agent: string): string {
       return `  # ${describeUsage(item.usage)}`;
     case "rewound":
       return `  ↺ Went back to before [${item.from}] and ${item.edited ? "sent the message changed" : "sent it again"}; what came after is folded above`;
+    case "switched":
+      return `  ⇄ ${titleOf(item.agent)} from here on (was ${titleOf(item.from)})`;
     case "skill":
       return `  * ${item.updated ? "Updated" : "Saved"} the Skill ${item.name} in .agents/skills (omg skill move ${item.name} --to global for every project)`;
   }
@@ -1820,7 +1885,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "send"],
         summary: "Send a message to a chat's agent and wait for its reply",
         description:
-          "Sends the message to the chat (the project's latest, or a new one with --agent when there is none) and waits until the agent's turn ends. While the agent is busy the message waits in the chat's queue and goes when the turns before it end (`omg chat unqueue`, `omg chat send-now`). Its reply, tool calls and questions are also events (chat.item, chat.delta) for every frontend. When the agent asks for a yes, answer with `omg chat answer`. Cancelling the job stops the turn.",
+          "Sends the message to the chat (the project's latest, or a new one with --agent when there is none) and waits until the agent's turn ends. With --chat and another --agent, the chat moves to that agent from this message on: each agent keeps its own session in the chat, and one coming back is told what happened since it left. While the agent is busy the message waits in the chat's queue and goes when the turns before it end (`omg chat unqueue`, `omg chat send-now`). Its reply, tool calls and questions are also events (chat.item, chat.delta) for every frontend. When the agent asks for a yes, answer with `omg chat answer`. Cancelling the job stops the turn.",
         risk: "write",
         scope: "project",
         experimental: true,
@@ -1845,11 +1910,13 @@ export function chatModule(options: ChatOptions): EngineModule {
         async run(input, call) {
           const root = await project(call.cwd);
           const found = input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat);
-          const named = found?.meta.agent ?? input.agent ?? chats.defaultAgent;
+          const named = input.agent ?? found?.meta.agent ?? chats.defaultAgent;
+          // Another agent for this chat: its models and levels are its own, from where the chat left it if it had it.
+          const switching = found && input.agent && input.agent !== found.meta.agent ? input.agent : undefined;
           if (input.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
           if (named && input.effort && input.effort !== "default") {
             // Checked against the model's own levels when the agent lists them; when it can't, the agent itself says.
-            const model = input.model ?? found?.meta.model;
+            const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
             const offered = (await Promise.resolve(named).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
             if (offered && !offered.efforts?.includes(input.effort))
               throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
@@ -1863,12 +1930,12 @@ export function chatModule(options: ChatOptions): EngineModule {
             if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
             const sent = input.document ? await documentContext(root, input.document) : undefined;
             const context = (await designContext(chat)) + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-            const outgoing: Outgoing = { text: input.text, images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
+            const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;
           };
           const turn = await chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
-          const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
+          const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent, titleOf));
           const text = said.length ? said.join("\n") : `${agent} said nothing.`;
           if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
           return { text, data: { chat: chat.summary(), items: turn.items } };
@@ -1894,7 +1961,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chat = await named(call.cwd, input.chat);
           const turn = await chats.edit(chat, input.item, input.text, input.conflicts, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
-          const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));
+          const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent, titleOf));
           if (turn.error && !turn.items.some((item) => item.kind === "agent")) throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${chat.meta.id}` });
           return { text: said.length ? said.join("\n") : `${agent} said nothing.`, data: { chat: chat.summary(), items: turn.items } };
         },
@@ -2215,6 +2282,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         async run(input, call) {
           const chat = await named(call.cwd, input.chat);
           const agent = titleOf(chat.meta.agent);
+          const said = speakers(chat.items.values(), chat.meta.agent);
           const items = [...chat.items.values()].map((item) => (item.kind === "agent" && chat.open.has(item.id) ? { ...item, text: chat.open.get(item.id)! } : item));
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
           // What a chat went back from is left out of the text; `data.items` has it, `data.folded` says which.
@@ -2223,7 +2291,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const queued = chat.queue.map((waiting) => `Queued [${waiting.id}]: ${oneLine(waiting.text, TITLE_LENGTH)}`);
           const scheduled = later.list(chat.project, chat.meta.id);
           const foot = [...queued, ...scheduled.map(describeLater), ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
-          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, agent)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}) } };
+          return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, titleOf(said(item.id)), titleOf)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}) } };
         },
       }),
     );

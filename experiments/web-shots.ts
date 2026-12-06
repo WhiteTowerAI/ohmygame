@@ -5,7 +5,7 @@
 //
 // Paths default to "/"; "/p/meteor-run>Files" clicks the text Files first ("a>b>c" clicks b, then c; "@Add panel" clicks what has that aria-label, "!meteor.png" right-clicks the text, "+Background" adds it to the selection, "=/" types into the focused field, "~.css-selector" hovers the first match). Sample projects come from `omg new`, and get a
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
-// an earlier turn written into its record, then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
+// an earlier turn written into its record (with Claude Code, before the chat moved to the fake), then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
 // also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer pixel-sprites comes with Next; with OMG_SHOTS_MAKER=1 there is also maker-game, a TapTap Maker project; OMG_SHOTS_LOCALE=zh-CN gives the browser that language; OMG_SHOTS_GITHUB=1 a fake GitHub to publish Skills to (=signed-in, signed in to it); OMG_SHOTS_SIZE=900x700 sets the window; OMG_SHOTS_DESKTOP=1 renders in WebKit as the macOS shell's page (desktop-macos), for its scrollbars and title row.
 import { execFileSync } from "node:child_process";
@@ -31,12 +31,15 @@ const work = mkdtempSync(path.join(os.tmpdir(), "omg-web-shots-"));
 const bin = path.join(work, "bin");
 mkdirSync(bin);
 writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nFAKE_GODOT_VERSION=4.6.1.stable.custom_build FAKE_GODOT_NO_TEMPLATES=1 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
+// The agents bundled plugins add: OpenCode is the fake ACP agent, so the model menu lists a second agent's models;
+// this computer's own Gemini CLI and Antigravity stay out (listing their models makes a session in their history).
+writeFileSync(path.join(bin, "opencode"), `#!/bin/sh\nFAKE_ACP_STATE=${JSON.stringify(path.join(work, "fake-acp"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-acp.ts"))} "$@"\n`, { mode: 0o755 });
 // The plugins that come with Next, from a copy, so OMG_SHOTS_UPDATE=1 can ship a newer pixel-sprites after it's installed.
 const shipped = path.join(work, "shipped");
 cpSync(path.join(root, "plugins"), shipped, { recursive: true });
 // With OMG_SHOTS_GITHUB=1 a fake GitHub, whose sign-in waits for the code for ever; =signed-in, signed in to it as Octo.
 const github = process.env.OMG_SHOTS_GITHUB ? await startFakeGitHub("Octo", [{ error: "authorization_pending" }], 2) : undefined;
-const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1",
+const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1", OMG_GEMINI: path.join(work, "no-gemini"), OMG_ANTIGRAVITY: path.join(work, "no-agy"),
   // Neither Claude Code nor Codex on this computer, for the chat's install help.
   ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex"), OMG_PI: path.join(work, "no-pi") } : {}) };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
@@ -207,16 +210,18 @@ function seedCanvas(game: string) {
 function seedChat(game: string): void {
   const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   const lines = [
-    { meta: { version: 1, id: "c0ffee01", agent: "fake", title: "Add a boss at the end of level 1", createdAt: at(9) } },
+    // Started with Claude Code, then moved to the fake agent (switched), which has it since.
+    { meta: { version: 1, id: "c0ffee01", agent: "fake", title: "Add a boss at the end of level 1", createdAt: at(9), others: { claude: { session: "11111111-2222-4333-8444-555555555555", seen: "8" } } } },
     { item: { id: "1", at: at(9), kind: "user", text: "Add a boss at the end of level 1, a big ship that shoots spreads" } },
     ...["Read game.js", "Searched for spawnEnemy", "Edited game.js", 'Ran omg play --step "hold right 2000"'].map((title, index) => ({ item: { id: String(index + 2), at: at(8), kind: "tool", title, status: "done" } })),
     { item: { id: "6", at: at(8), kind: "confirm", title: 'Spend credits: omg gen image "Top-down boss battleship sprite, heavy armor plates, glowing red core, pointing down…"', always: true, answer: "always" } },
     { item: { id: "7", at: at(7), kind: "agent", text: "**The boss is in.** It comes after the last wave:\n\n- 40 HP, with a health bar at the top\n- a five-bullet spread every two seconds\n- its sprite is `assets/boss.png`\n\nThe playtest shows no errors." } },
     { item: { id: "8", at: at(7), kind: "usage", usage: { input: 2100, cacheRead: 148_000, cacheWrite: 3400, output: 1850 } } },
+    { item: { id: "9", at: at(6), kind: "switched", agent: "fake", from: "claude" } },
     // A turn asked to save the chat as a Skill, and the Skill it wrote.
-    { item: { id: "9", at: at(6), kind: "user", text: "Keep how the boss fires", skill: true } },
-    { item: { id: "10", at: at(6), kind: "agent", text: "Saved it as **boss-patterns**." } },
-    { item: { id: "11", at: at(6), kind: "skill", name: "boss-patterns", description: "How meteor-run's bosses fire their spreads", updated: false } },
+    { item: { id: "10", at: at(6), kind: "user", text: "Keep how the boss fires", skill: true } },
+    { item: { id: "11", at: at(6), kind: "agent", text: "Saved it as **boss-patterns**." } },
+    { item: { id: "12", at: at(6), kind: "skill", name: "boss-patterns", description: "How meteor-run's bosses fire their spreads", updated: false } },
   ];
   mkdirSync(path.join(game, ".agents/skills/boss-patterns"), { recursive: true });
   writeFileSync(path.join(game, ".agents/skills/boss-patterns/SKILL.md"), "---\nname: boss-patterns\ndescription: How meteor-run's bosses fire their spreads\n---\n\nA five-bullet spread every two seconds, 15° apart.\n");

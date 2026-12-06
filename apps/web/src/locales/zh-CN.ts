@@ -861,6 +861,7 @@ const zhCN: typeof en = {
     plan: "计划已准备好，等你审阅",
   },
   chat: {
+    switched: "换成 {{agent}}",
     laterLabel: "定时消息",
     laterCommand: "稍后发送：30m、2h、1d、02:30，或 limit（额度恢复后）",
     laterInvalid: "请在 /later 后写明时间，例如 30m、2h、1d 或 02:30。只写数字时按小时算。",

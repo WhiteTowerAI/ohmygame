@@ -18,8 +18,8 @@ export interface ChatMeta {
   createdAt: string;
   /** The agent's own session id; null once the chat went back to before its first turn. */
   session?: string | null;
-  /** The agent's model, by its id; its default when absent. */
-  model?: string;
+  /** The agent's model, by its id; its default when absent or null. */
+  model?: string | null;
   /** How hard the model thinks, one of its `efforts`; null or absent: the agent's own. */
   effort?: string | null;
   /** The next start makes a new session from another (`StartOptions.fork`); null once it has. */
@@ -28,6 +28,19 @@ export interface ChatMeta {
   handoff?: string | null;
   /** When the person archived it; null once brought back. */
   archived?: string | null;
+  /**
+   * The other agents this chat had, by name, each as it was when the chat moved on from it: its session, the last
+   * item it saw, and its model and effort. Gone when it is the chat's agent again; null once the chat went back.
+   */
+  others?: Record<string, AgentStay> | null;
+}
+
+/** An agent the chat moved on from (`ChatMeta.others`). */
+export interface AgentStay {
+  session: string;
+  seen: string;
+  model?: string;
+  effort?: string;
 }
 
 /**
@@ -128,10 +141,10 @@ const HANDOFF_CHARS = 30_000;
  * What a session that starts without the conversation is told of it, after the person's message: `why` it starts
  * without it, what was said, then `files` (how the project's files stand).
  */
-export function handoffOf(items: ChatItem[], why: string, files: string): string {
+export function handoffOf(items: ChatItem[], why: string, files: string, who: (item: ChatItem) => string = () => "You", what = "What was said before this message"): string {
   let said = items
-    .flatMap((item) => (item.kind === "user" ? [`Person: ${item.text}`] : item.kind === "agent" && item.text.trim() ? [`You: ${item.text}`] : []))
+    .flatMap((item) => (item.kind === "user" ? [`Person: ${item.text}`] : item.kind === "agent" && item.text.trim() ? [`${who(item)}: ${item.text}`] : []))
     .join("\n\n");
   if (said.length > HANDOFF_CHARS) said = `…${said.slice(-HANDOFF_CHARS)}`;
-  return `\n\n(${why}. What was said before this message, oldest first:\n\n${said}\n\n${files})`;
+  return `\n\n(${why}. ${what}, oldest first:\n\n${said}\n\n${files})`;
 }

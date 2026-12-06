@@ -136,7 +136,11 @@ needs a yes, a `confirm` item waits for whichever frontend answers first
 (`chat_answer`). Chats are kept in the project's `.ohmygame/chats/`, left out
 of git, previews and shares. `omg chat models` lists an agent's models (asked
 from its own program, without a model request); `--model` on `chat start` or
-`chat send` picks one for the chat from then on. `omg chat commands` lists the
+`chat send` picks one for the chat from then on, and `--chat <id> --agent
+<name>` moves the chat to another agent (the model menu does it when you pick
+another agent's model): each agent keeps its own session in the chat, and one
+the chat comes back to is told only what happened since it left and which
+files changed. `omg chat commands` lists the
 `/` commands the agent runs in this project (its Skills, your own commands and
 the built-in ones that work outside its terminal); a message starting with
 `/<name>` runs one. `--images <file>` (or a

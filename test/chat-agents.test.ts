@@ -1113,6 +1113,52 @@ describe("ACP agent", () => {
     expect(await failure(client.run("chat_send", { text: "hi" }))).toMatchObject({ code: "unavailable", message: "Fake ACP isn't installed on this computer. Install it with `npm install -g fake-acp` (https://example.com/fake), sign in with `fake-acp --login`, then try again." });
   });
 
+  test("a chat moves to another agent and back: each keeps its session, and one coming back is told only what it missed", async () => {
+    await engine.close();
+    await start({ fake: acpDriver(SPEC, { program: process.execPath }), other: acpDriver({ ...SPEC, id: "other", title: "Other ACP" }, { program: process.execPath }) });
+    const first = (await client.run("chat_start", { agent: "fake", model: "fake-smart" })).data as ChatSummary;
+    await send("hello");
+    const prompts = () => requests("session/prompt").map((each) => (each.params.prompt as { text?: string }[]).map((block) => block.text ?? "").join("\n"));
+
+    // The first time, the other agent gets the chat so far, the first agent's replies under its name.
+    const moved = (await client.run("chat_send", { chat: first.id, agent: "other", text: "told?" })).data as Turn;
+    expect(moved.chat).toMatchObject({ agent: "other" });
+    expect(moved.chat.model).toBeUndefined();
+    expect(moved.items[0]).toMatchObject({ kind: "switched", agent: "other", from: "fake" });
+    expect(prompts().at(-1)).toContain("Another agent had this chat until now");
+    expect(prompts().at(-1)).toContain("Person: hello\n\nFake ACP: You said: hello");
+    expect(texts((await send("edit the notes")).items)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it.", "changes:"]);
+
+    // Back: the first agent's own session and model, told what it missed and which files changed.
+    const back = (await client.run("chat_send", { chat: first.id, agent: "fake", text: "recall" })).data as Turn;
+    expect(texts(back.items).at(-1)).toBe("agent:Messages: 2");
+    expect(back.chat.model).toBe("fake-smart");
+    expect(prompts().at(-1)).toContain("What was said since you left");
+    expect(prompts().at(-1)).toContain("Person: told?\n\nOther ACP: Told.");
+    expect(prompts().at(-1)).not.toContain("Person: hello");
+    expect(prompts().at(-1)).toContain("Files changed since: notes.txt.");
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-smart");
+
+    // And over again: still two sessions.
+    await client.run("chat_send", { chat: first.id, agent: "other", text: "recall" });
+    expect(texts(((await client.run("chat_show", {})).data as { items: ChatItem[] }).items).at(-1)).toBe("agent:Messages: 3");
+    expect(requests("session/new").length).toBe(2);
+    const shown = (await client.run("chat_show", {})).text;
+    expect(shown).toContain("  ⇄ Other ACP from here on (was Fake ACP)");
+    expect(shown).toContain("Fake ACP: You said: hello");
+    expect(shown.split("\n").at(-1)).toMatch(/^Used .+ over 6 turns/);
+
+    // Going back to before a switch: the agent now carries on told what was said; the other starts over when it comes back.
+    const items = ((await client.run("chat_show", {})).data as { items: ChatItem[] }).items;
+    const edit = items.find((item) => item.kind === "user" && item.text === "edit the notes")!;
+    expect(texts(((await client.run("chat_edit", { item: edit.id, text: "edit the notes again", conflicts: "overwrite" })).data as Turn).items).at(-1)).toBe("changes:");
+    expect(prompts().at(-1)).toContain("This chat went back to an earlier point");
+    expect(prompts().at(-1)).toContain("Person: told?\n\nYou: Told.");
+    await client.run("chat_send", { chat: first.id, agent: "fake", text: "told?" });
+    expect(prompts().at(-1)).toContain("Another agent had this chat until now");
+    expect(requests("session/new").length).toBe(4);
+  });
+
   test("plugins add agents: the bundled ones always, an installed one's too; a bad list adds none", async () => {
     await engine.close();
     const home = path.join(temp, "home");
