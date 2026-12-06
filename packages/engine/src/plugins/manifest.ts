@@ -44,7 +44,14 @@ export interface Manifest {
   icon?: string;
   /** Sites to search for assets made by others, as OhMyGame's `assetSources`: `omg assets search`, the Assets panel's Sources. */
   sources?: Source[];
+  /**
+   * Requests to try it with, as OhMyGame's plugin examples: up to MAX_TRIES sentences a person could send an agent.
+   * "Try it" on the plugins page puts one in a new chat's box in a project they pick. Optional; older manifests have none.
+   */
+  try?: Words[];
 }
+
+export const MAX_TRIES = 3;
 
 /** A name in the person's language: text, or language → text with "en" among them. */
 export type Words = string | Record<string, string>;
@@ -288,8 +295,10 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (raw.displayName !== undefined && (typeof raw.displayName !== "string" || !raw.displayName.trim() || raw.displayName.length > 60)) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters`);
   const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : undefined;
   const sources = readSources(raw.sources);
+  const tries = raw.try === undefined ? [] : Array.isArray(raw.try) && raw.try.length <= MAX_TRIES ? raw.try.map((each) => words(each, 200)) : [undefined];
+  if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   if (sources.length && !entries) throw bad(`${MANIFEST} "sources" need "entries", the module with their search and fetch`);
-  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}) };
+  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}) };
 }
 
 /** The snake_case prefix of a plugin's entries. */

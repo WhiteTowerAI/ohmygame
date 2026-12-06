@@ -657,6 +657,8 @@ describe("with the engine", () => {
     // What each is for groups them on the plugins page; one that says nothing has no categories.
     expect(available.find((plugin) => plugin.name === "godot")).toMatchObject({ displayName: "Godot", categories: ["engine"] });
     expect(available.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
+    // Each says what to try it with (Try it on the plugins page), in English and Chinese.
+    for (const plugin of available as { name: string; try?: { en: string; "zh-CN": string }[] }[]) expect(plugin.try?.[0], plugin.name).toMatchObject({ en: expect.any(String), "zh-CN": expect.any(String) });
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }], skills: ["tiled-maps"] });
     expect(available.filter((plugin) => plugin.skills.length).map((plugin) => `${plugin.name}:${plugin.skills.join(",")}`)).toEqual(["aseprite:aseprite-assets", "blender:blender-assets", "taptap-maker:taptap-maker,taptap-release", "tiled:tiled-maps"]);

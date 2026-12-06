@@ -3,6 +3,7 @@
   "displayName": "Sketchfab",
   "version": "0.1.0",
   "description": "Downloadable 3D models from Sketchfab under CC0, CC BY and CC BY-SA, added as GLB",
+  "try": [{"en": "Find a free low-poly tree model and add it to the project.", "zh-CN": "找一个免费的低多边形树模型，加到项目里。"}],
   "icon": "assets/icon.svg",
   "categories": ["3d"],
   "secrets": {

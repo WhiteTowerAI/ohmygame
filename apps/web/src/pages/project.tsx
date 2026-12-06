@@ -137,13 +137,16 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [codeFile, setCodeFile] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
-  const chat = useChat(client, project.root);
   // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
-  const [kind] = useState(() => {
-    const asked = new URLSearchParams(location.search).get("kind");
-    if (asked) history.replaceState(null, "", location.pathname);
-    return isKind(asked) ? asked : undefined;
+  // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
+  const [{ kind, tried }] = useState(() => {
+    const query = new URLSearchParams(location.search);
+    const asked = query.get("kind");
+    const words = query.get("try")?.trim().slice(0, 2000) || undefined;
+    if (asked || words) history.replaceState(null, "", location.pathname);
+    return { kind: isKind(asked) ? asked : undefined, tried: words };
   });
+  const chat = useChat(client, project.root, { fresh: Boolean(tried) });
 
   const loadPlaytest = useCallback(
     () =>
@@ -566,7 +569,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             placeholder={chatKind && kindPlaceholder(chatKind)}
             focus={canvasShown ? canvasFocus : undefined}
             picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
-            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked }}
+            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked, ...(tried ? { draft: tried } : {}) }}
           />,
           chatInput,
         )}

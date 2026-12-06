@@ -35,9 +35,9 @@ export const kindStart = (kind: Kind) => t(`chat.start.${WORDS[kind]}`);
 export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin";
 
 /** Makes a project of `kind` beside the latest one and opens it; the project page reads `?kind=` once, for its first panel and the chat's words. */
-export async function startProject(kind: Kind, projects: Project[]): Promise<void> {
+export async function startProject(kind: Kind, projects: Project[], tried?: string): Promise<void> {
   const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder()), kind, autoName: true })).data as { root: string };
-  navigate(`${projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) })}?kind=${kind}`);
+  navigate(`${projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) })}?${new URLSearchParams({ kind, ...(tried ? { try: tried } : {}) })}`);
 }
 
 export function Home() {

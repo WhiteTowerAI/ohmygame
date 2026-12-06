@@ -30,6 +30,7 @@
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
 - `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`，和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
+- `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字，和素材来源的 `title` 一样是一句英文或 `{"en": …, "zh-CN": …}`（没有的语言显示英文）。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
 ## 条目模块

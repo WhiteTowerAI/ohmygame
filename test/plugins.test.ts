@@ -718,6 +718,21 @@ describe("working on a plugin", () => {
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
     expect((await client(root).run("plugin_ui", { plugin: "lamp-maker", page: "panel" })).data).toMatchObject({ page: "panel", place: "project" });
+    // The plugins page's Mine: the projects list marks plugin projects; the plugin list, the linked plugin.
+    const listed = ((await client(home).run("project_list", {})).data as { projects: { root: string; plugin?: true }[] }).projects;
+    expect(listed.find((project) => project.root === realpathSync(root))).toMatchObject({ plugin: true });
+    expect(listed.filter((project) => project.plugin)).toHaveLength(1);
+    // Try it: up to three requests, in English or by language; anything else is said.
+    const manifestFile = path.join(root, "plugin", "omg-plugin.json");
+    const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] }));
+    await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
+    const plugins = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; dev?: true; try?: unknown }[] }).plugins;
+    expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
+    for (const wrong of [["a", "b", "c", "d"], [{ "zh-CN": "只有中文" }], "Light it"]) {
+      writeFileSync(manifestFile, JSON.stringify({ ...manifest, try: wrong }));
+      await expect(client(root).run("plugin_check", { folder: "plugin" })).rejects.toThrow('"try" must list up to 3 requests');
+    }
     // A broken manifest says what is wrong; a project that isn't a plugin project says so.
     writeFileSync(path.join(root, "plugin", "omg-plugin.json"), "{");
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", problem: expect.stringContaining("not valid JSON") } });

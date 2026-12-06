@@ -3,6 +3,7 @@
   "displayName": "Meshy",
   "version": "0.1.1",
   "description": "Meshy 3D models from a prompt or pictures, on your Meshy account",
+  "try": [{"en": "Make a 3D model of a wooden barrel for the level.", "zh-CN": "给关卡做一个木桶的 3D 模型。"}],
   "icon": "assets/icon.svg",
   "secrets": {
     "apiKey": { "about": "Meshy API key, from meshy.ai/settings/api", "hosts": ["api.meshy.ai"] }

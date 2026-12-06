@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { chosenCover, chosenIcon, chosenSymbol, PROJECT_FILE } from "./paths.ts";
+import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, PROJECT_FILE } from "./paths.ts";
 
 export interface ProjectRecord {
   root: string;
@@ -22,6 +22,8 @@ export interface ProjectListing extends ProjectRecord {
   icon?: string;
   /** The library icon and background it chose (`omg project icon --symbol`), shown where it has no picture. */
   symbol?: { icon?: string; tone?: number };
+  /** It makes a plugin: its ohmygame.json names the plugin's folder (a plugin project, `omg new --kind plugin`). */
+  plugin?: true;
 }
 
 const FILE = "projects.json";
@@ -120,7 +122,8 @@ export class ProjectRegistry {
         const cover = missing ? undefined : ((await chosenCover(record.root)) ?? (await latestShot(record.root)));
         const icon = missing ? undefined : await chosenIcon(record.root);
         const symbol = missing ? undefined : await chosenSymbol(record.root);
-        return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}), ...(icon ? { icon } : {}), ...(symbol ? { symbol } : {}) };
+        const plugin = !missing && (await chosenPlugin(record.root));
+        return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}), ...(icon ? { icon } : {}), ...(symbol ? { symbol } : {}), ...(plugin ? { plugin: true as const } : {}) };
       }),
     );
   }

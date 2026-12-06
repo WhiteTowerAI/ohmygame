@@ -3,6 +3,7 @@
   "displayName": "MiniMax",
   "version": "0.1.1",
   "description": "MiniMax (Hailuo) videos from a prompt, first and last frames or reference pictures, on your MiniMax account",
+  "try": [{"en": "Make a 6-second trailer shot of the ship flying through the asteroid field.", "zh-CN": "做一段 6 秒的预告镜头：飞船穿过小行星带。"}],
   "icon": "assets/icon.svg",
   "secrets": {
     "apiKey": { "about": "MiniMax API key, from the API keys page of platform.minimax.io", "hosts": ["api.minimax.io"] },

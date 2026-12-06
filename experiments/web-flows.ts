@@ -1826,6 +1826,49 @@ try {
   omg(["plugin", "remove", pluginName, "--yes"]);
   await page.goto(beforePluginProject);
   step("A plugin project from Home opens on its Plugin panel: in use, its command runs from a form and its page shows; Check passes; Publish asks to sign in (dark, light, phone)");
+
+  {
+    // Mine, as OhMyGame's: the plugin project just made, and Create with AI. Try it: a plugin's request goes into a
+    // new chat's box in the project picked, not sent.
+    await page.goto(new URL("/plugins", page.url()).href);
+    await page.click("[role=tab]:has-text('Mine')");
+    await page.waitForSelector(".plugins-mine .plugin-card:has-text('Plugin project')");
+    await page.waitForSelector(".plugins-mine button:has-text('Create with AI')");
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `plugins-mine-${scheme}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    omg(["plugin", "add", "pixel-sprites", "--yes"]);
+    const tried = "Find pixel sprites for a sword, a shield and a potion and add them to the project.";
+    await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
+    await page.waitForSelector(`.plugin-prompt:has-text('${tried}')`);
+    await page.click(".plugin-head-actions button:has-text('Try now')");
+    await page.waitForSelector(".ui-dialog .plugin-try-project:has-text('second')");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `plugin-try-${scheme}.png`) });
+    }
+    await page.click(".ui-dialog .plugin-try-project:has-text('second')");
+    await page.waitForURL(/\/p\/second$/);
+    const box = page.locator(".dock-area-left textarea[aria-label=Message]");
+    for (let tries = 0; tries < 50 && (await box.inputValue()) !== tried; tries++) await page.waitForTimeout(100);
+    if ((await box.inputValue()) !== tried) throw new Error(`The box has "${await box.inputValue()}", not the plugin's request`);
+    if (await page.locator(".dock-area-left .assistant-message").count()) throw new Error("Try it didn't open a new chat");
+    await page.screenshot({ path: path.join(out, "plugin-try-project.png") });
+    await box.fill("");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
+    await page.waitForSelector(`.plugin-prompt:has-text('${tried}') >> visible=true`);
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "plugin-try-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    omg(["plugin", "remove", "pixel-sprites", "--yes"]);
+    await page.goto(beforePluginProject);
+    step("Plugins: Mine lists the plugin project with Create with AI; Try it puts a plugin's request in a new chat's box in the project picked (light, dark, phone)");
+  }
   // A TapTap Maker game: the TapTap Maker panel's steps (Maker's fake CLI where prepare puts the real one, signed in),
   // connecting, the preview in Maker Runtime's window; the Game tab says it runs there and opens the panel.
   const beforeMaker = page.url();

@@ -26,6 +26,8 @@ export interface Project {
   icon?: string;
   /** The library icon and background it chose (`omg project icon --symbol`). */
   symbol?: { icon?: string; tone?: number };
+  /** It makes a plugin (a plugin project). */
+  plugin?: true;
 }
 
 /** Sends a file to the engine (PUT /v1/uploads) and returns where it keeps it, for an entry such as `project_new --from`. */

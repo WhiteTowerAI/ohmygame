@@ -1068,6 +1068,7 @@ export function pluginsModule(): EngineModule {
               ...((own, shippedOne) => ({
                 ...((own?.displayName ?? shippedOne?.displayName) ? { displayName: own?.displayName ?? shippedOne?.displayName } : {}),
                 ...((own?.categories ?? shippedOne?.categories) ? { categories: own?.categories ?? shippedOne?.categories } : {}),
+                ...((own?.try ?? shippedOne?.try) ? { try: own?.try ?? shippedOne?.try } : {}),
               }))(current?.manifest, installed.source === name ? shippedManifests.get(name) : undefined),
               ...(icon ? { icon } : {}),
               entries: current?.entries ?? [],
@@ -1096,6 +1097,7 @@ export function pluginsModule(): EngineModule {
                   skills: skillsOf(folder, manifest.skills),
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
+                  ...(manifest.try ? { try: manifest.try } : {}),
                   ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
                 })),
             )

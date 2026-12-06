@@ -61,7 +61,8 @@ export const MAX_PICKS = 6;
 export const pickLabel = (pick: Pick<PickedElement, "tag" | "text">) => `<${pick.tag}>${pick.text?.trim() ? ` "${pick.text.trim()}"` : ""}`;
 
 /** One project's chats: the list, the one shown, what it says, and what can be done with it. */
-export function useChat(client: EngineClient, root: string) {
+/** `fresh`: start on a new chat instead of the latest ("Try it" from the plugins page puts its words in its box). */
+export function useChat(client: EngineClient, root: string, { fresh = false }: { fresh?: boolean } = {}) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>();
   /** The chat shown; undefined while writing the first message of a new one. */
@@ -100,8 +101,9 @@ export function useChat(client: EngineClient, root: string) {
     [client],
   );
 
+  const startFresh = useRef(fresh);
   useEffect(() => {
-    loadList().then((data) => setCurrent((chosen) => chosen ?? data.chats[0]?.id), fail);
+    loadList().then((data) => setCurrent((chosen) => chosen ?? (startFresh.current ? undefined : data.chats[0]?.id)), fail);
   }, [loadList, fail]);
 
   // Without an agent, the person is likely installing one in a terminal: look again when they come back.
@@ -1354,6 +1356,8 @@ export interface Asks {
   quote?: { text: string; at: number };
   /** Counts up each time "Save style as Skill" is asked for. */
   style: number;
+  /** Words put in the box once, replacing what's there ("Try it" from the plugins page). */
+  draft?: string;
 }
 
 export interface Picks {
@@ -1388,6 +1392,12 @@ function Composer({ state, busy, placeholder, focus, picks, asks }: { state: Cha
     setSavingSkill("style");
     field.current?.focus();
   }, [styleAsked]);
+  const drafted = asks?.draft;
+  useEffect(() => {
+    if (!drafted) return;
+    setText(drafted);
+    field.current?.focus();
+  }, [drafted]);
   const quoted = asks?.quote;
   useEffect(() => {
     if (!quoted) return;
@@ -1395,13 +1405,27 @@ function Composer({ state, busy, placeholder, focus, picks, asks }: { state: Cha
     setText((written) => (written.trim() ? `${written.trimEnd()}\n\n${block}` : block));
     field.current?.focus();
   }, [quoted]);
-  // Grows with what is written; the editor's own max-height caps it.
-  useLayoutEffect(() => {
+  // Grows with what is written; the editor's own max-height caps it. Text put in before the box is on the page (it
+  // waits in a detached holder until the chat panel takes it) is measured again once the box has its width.
+  const fit = useCallback(() => {
     const element = field.current;
     if (!element) return;
     element.style.height = "auto";
     element.style.height = `${element.scrollHeight}px`;
-  }, [text]);
+  }, []);
+  useLayoutEffect(fit, [text, fit]);
+  useEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    let width = element.offsetWidth;
+    const observer = new ResizeObserver(() => {
+      if (element.offsetWidth === width) return;
+      width = element.offsetWidth;
+      fit();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [fit]);
   // The previews' object URLs go with the composer.
   const shown = useRef(pictures);
   shown.current = pictures;

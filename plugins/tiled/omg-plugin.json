@@ -3,6 +3,7 @@
   "displayName": "Tiled",
   "version": "0.1.0",
   "description": "Levels made in Tiled: a Phaser template that plays a Tiled map, and the export of .tmx maps to the JSON games load",
+  "try": [{"en": "Make the first level as a Tiled map and have the game load it.", "zh-CN": "用 Tiled 做第一关的地图，让游戏读它。"}],
   "icon": "assets/icon.svg",
   "categories": ["design"],
   "programs": {

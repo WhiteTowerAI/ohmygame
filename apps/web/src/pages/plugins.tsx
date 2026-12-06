@@ -4,15 +4,20 @@
 // lists what's installed beside the open one's page. Add takes a folder or a GitHub repository and shows what the
 // plugin reaches and keeps before it installs, as `omg plugin add` does without --yes. Keys are typed here instead of
 // in a shell, so they stay out of its history; on a paired phone the page only shows, since a key shouldn't cross the
-// network. Next has no plugin market and no "Mine" tab; a plugin's tile shows its icon (`icon` in its manifest), or
-// the name's first letter, as OhMyGame's does for a plugin without one.
+// network. A plugin's tile shows its icon (`icon` in its manifest), or the name's first letter, as OhMyGame's does for
+// a plugin without one. Mine, as OhMyGame's: the plugins this person makes (plugin projects, and plugins linked with
+// `omg plugin dev`), and Create with AI, which makes a plugin project. Try it, as OhMyGame's examples: a plugin's `try`
+// requests, one put in a new chat's box in a project the person picks (docs/research/gaps.zh-CN.md §4).
 import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ChevronLeft, CirclePlus, Code, Globe2, MoreHorizontal, RefreshCw, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
-import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
+import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
+import type { Project } from "../engine.ts";
+import { wordsIn } from "./asset-sources.tsx";
+import { startProject } from "./home.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, Tabs, useConfirm, useModal } from "../ui/index.ts";
 
@@ -47,7 +52,13 @@ interface Installed {
   problems: string[];
   /** A newer version that comes with this Next. */
   update?: string;
+  /** Linked from a folder with `omg plugin dev`: this person is making it. */
+  dev?: boolean;
+  try?: Words[];
 }
+
+/** Text, or language → text with "en" among them, as a manifest's `try`. */
+type Words = string | Record<string, string>;
 
 /** What `omg plugin update` would change, from its preview. */
 interface Update {
@@ -89,6 +100,7 @@ interface Available {
   programs: { name: string; about: string; found: boolean }[];
   templates?: { name: string; title: string }[];
   ui?: boolean;
+  try?: Words[];
 }
 
 /** A plugin in the plugin index, as `plugin market` lists it. */
@@ -181,13 +193,16 @@ export function PluginTile({ name, icon, large = false }: { name: string; icon?:
 
 const categoryLabel = (category: string) => t(`plugins.categories.${category}`);
 
+type Tab = "discover" | "installed" | "mine";
+
 export function Plugins({ selected }: { selected?: string }) {
   const [plugins, setPlugins] = useState<Installed[]>();
   const [available, setAvailable] = useState<Available[]>([]);
   const [entries, setEntries] = useState<Map<string, Entry>>(new Map());
   const [failed, setFailed] = useState<string>();
   const [adding, setAdding] = useState(false);
-  const [tab, setTab] = useState<"discover" | "installed">(selected ? "installed" : "discover");
+  const [tab, setTab] = useState<Tab>(selected ? "installed" : "discover");
+  const projects = useProjects();
   const [shelf, setShelf] = useState<"all" | Group>("all");
   const [query, setQuery] = useState("");
   const [viewing, setViewing] = useState<Available>();
@@ -365,13 +380,69 @@ export function Plugins({ selected }: { selected?: string }) {
     );
   };
 
+  // Mine: plugin projects, each as the plugin it makes once linked, then plugins linked from elsewhere.
+  const [creating, setCreating] = useState(false);
+  const create = async () => {
+    setCreating(true);
+    try {
+      await startProject("plugin", projects ?? []);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setCreating(false);
+    }
+  };
+  const mine = () => {
+    const made = (projects ?? []).filter((project) => project.plugin && !project.missing);
+    const linkedTo = (project: Project) => plugins?.find((plugin) => plugin.dev && plugin.source.startsWith(`${project.root}/`));
+    const rows = [
+      ...made.map((project) => {
+        const plugin = linkedTo(project);
+        return { key: project.root, title: plugin ? titleOf(plugin) : project.name, icon: plugin?.icon, about: plugin?.description || t("plugins.pluginProject"), open: () => navigate(projectPath(project)) };
+      }),
+      ...(plugins ?? [])
+        .filter((plugin) => plugin.dev && !made.some((project) => linkedTo(project) === plugin))
+        .map((plugin) => ({ key: plugin.name, title: titleOf(plugin), icon: plugin.icon, about: plugin.description || t("plugins.inDevelopment"), open: () => navigate(`/plugins/${encodeURIComponent(plugin.name)}`) })),
+    ].filter((row) => matches({ name: row.title, description: row.about }));
+    const createButton = (
+      <Button icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating || !local} onClick={() => void create()}>
+        {t("plugins.createWithAi")}
+      </Button>
+    );
+    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} description={t("plugins.noneMineHint")} action={local ? createButton : undefined} />;
+    return (
+      <div className="plugins-browse-main plugins-mine">
+        <section className="plugins-section" aria-label={t("plugins.mineTab")}>
+          <div className="plugins-section-head">
+            <h2>{t("plugins.mineTab")}</h2>
+            {local ? createButton : null}
+          </div>
+          <div className="plugins-grid">
+            {rows.map((row) => (
+              <article key={row.key} className="plugin-card">
+                <button className="plugin-card-link" type="button" onClick={row.open}>
+                  <PluginTile name={row.title} icon={row.icon} />
+                  <span className="plugin-card-text">
+                    <strong>
+                      <span className="plugin-card-name">{row.title}</span>
+                    </strong>
+                    <small>{row.about}</small>
+                  </span>
+                </button>
+              </article>
+            ))}
+          </div>
+        </section>
+      </div>
+    );
+  };
+
   return (
     <PageFrame active="plugins">
       <section className={`plugins-page page-wide${tab === "installed" && plugins?.length ? " is-split" : ""}`}>
         <PageHeader
           title={t("plugins.title")}
           lead={
-            <Tabs<"discover" | "installed">
+            <Tabs<Tab>
               variant="pills"
               label={t("plugins.title")}
               value={tab}
@@ -382,12 +453,13 @@ export function Plugins({ selected }: { selected?: string }) {
               tabs={[
                 { value: "discover", label: t("plugins.discoverTab") },
                 { value: "installed", label: t("plugins.installedTab"), attention: updates.length ? t("plugins.updatesAvailable") : plugins?.some(needsKey) ? t("plugins.needsKey") : undefined },
+                { value: "mine", label: t("plugins.mineTab") },
               ]}
             />
           }
           actions={
             <div className="plugins-toolbar">
-              <SearchInput value={query} onChange={setQuery} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : "plugins.search")} label={t("plugins.searchLabel")} />
+              <SearchInput value={query} onChange={setQuery} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : tab === "mine" ? "plugins.searchMine" : "plugins.search")} label={t("plugins.searchLabel")} />
               {local ? (
                 <Button variant="primary" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
                   {t("plugins.add")}
@@ -400,7 +472,7 @@ export function Plugins({ selected }: { selected?: string }) {
         {!local ? <p className="plugins-note">{t("plugins.onComputer")}</p> : null}
         {plugins ? (
           <div className="plugins-panel" role="tabpanel" aria-label={t(`plugins.${tab}Tab`)}>
-            {tab === "discover" ? discover() : <div className="installed-plugin-workspace">{installed()}</div>}
+            {tab === "discover" ? discover() : tab === "mine" ? mine() : <div className="installed-plugin-workspace">{installed()}</div>}
           </div>
         ) : null}
       </section>
@@ -546,6 +618,8 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
   const keys = Object.keys(plugin.keys);
   // A key it can't work without opens Settings, as OhMyGame opens a plugin that needs setting up.
   const [tab, setTab] = useState<"about" | "settings">(needsKey(plugin) ? "settings" : "about");
+  const [trying, setTrying] = useState<string>();
+  const tries = (plugin.try ?? []).map(wordsIn).filter(Boolean);
   const remove = async () => {
     if (!(await confirm({ title: t("plugins.removeTitle", { name: titleOf(plugin) }), description: t("plugins.removeDescription"), confirmLabel: t("plugins.remove"), danger: true }))) return;
     try {
@@ -605,6 +679,11 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
                 {t("plugins.updateTo", { version: plugin.update })}
               </Button>
             ) : null}
+            {tries.length && !plugin.problems.length ? (
+              <Button variant={plugin.update ? "secondary" : "primary"} icon={<Play size="sm" />} aria-haspopup="dialog" onClick={() => setTrying(tries[0])}>
+                {t("plugins.tryNow")}
+              </Button>
+            ) : null}
             <DropdownMenu
               placement="bottom-end"
               items={[{ label: t("plugins.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }]}
@@ -640,6 +719,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
             />
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
+            <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
             <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} />
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} />
           </div>
@@ -657,8 +737,78 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
         </div>
         <Information source={plugin.source} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={keys.length} />
       </div>
+      {trying ? <TryProject name={titleOf(plugin)} words={trying} onClose={() => setTrying(undefined)} /> : null}
       {confirmDialog}
     </div>
+  );
+}
+
+/** A plugin's `try` requests, as OhMyGame's examples; `onTry` absent: they can't be tried yet. */
+function TryList({ tries, onTry }: { tries: string[]; onTry?: (words: string) => void }) {
+  if (!tries.length) return null;
+  return (
+    <section className="plugins-section" aria-label={t("plugins.tryIt")}>
+      <h2>{t("plugins.tryIt")}</h2>
+      <div className="plugin-prompt-list">
+        {tries.map((words) => (
+          <button type="button" key={words} className="plugin-prompt" disabled={!onTry} onClick={() => onTry?.(words)}>
+            {words}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** Where to try a plugin, as OhMyGame's: a project (or a new one), whose new chat gets the words in its box. */
+function TryProject({ name, words, onClose }: { name: string; words: string; onClose: () => void }) {
+  const projects = useProjects();
+  const [query, setQuery] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const wanted = query.trim().toLowerCase();
+  // Games to try it in: plugin projects make plugins, not games.
+  const shown = (projects ?? []).filter((project) => !project.missing && !project.plugin && (!wanted || project.name.toLowerCase().includes(wanted)));
+  const fresh = async () => {
+    setStarting(true);
+    try {
+      await startProject("web", projects ?? [], words);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setStarting(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="sm"
+      className="plugin-try"
+      title={t("plugins.chooseProject")}
+      description={t("plugins.promptAdded")}
+      footer={
+        <Button icon={starting ? <Spinner size="sm" /> : <FolderPlus size="sm" />} disabled={starting} onClick={() => void fresh()}>
+          {t("plugins.tryNewProject")}
+        </Button>
+      }
+    >
+      <div className="plugin-try-body" aria-label={t("plugins.tryName", { name })}>
+        <blockquote className="plugin-try-words">{words}</blockquote>
+        <SearchInput value={query} onChange={setQuery} placeholder={t("projects.search")} label={t("projects.search")} />
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+        <div className="plugin-try-projects">
+          {!projects ? <Spinner size="md" /> : null}
+          {shown.map((project) => (
+            <button key={project.root} type="button" className="plugin-try-project" onClick={() => navigate(`${projectPath(project)}?${new URLSearchParams({ try: words })}`)}>
+              <ProjectCover project={project} className="plugin-try-project-cover" iconSize={14} mark />
+              <span>{project.name}</span>
+              <ChevronRight size="sm" />
+            </button>
+          ))}
+          {projects && !shown.length ? <p className="plugins-note">{t("plugins.noMatchingProjects")}</p> : null}
+        </div>
+      </div>
+    </Dialog>
   );
 }
 
@@ -702,6 +852,12 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
         {missing.length ? <Alert tone="info" title={t("plugins.needsProgram", { name: missing.join(", ") })}>{plugin.programs.filter((program) => !program.found).map((program) => program.about).join(" ")}</Alert> : null}
         <div className="plugin-layout">
           <div className="plugin-main">
+            {plugin.try?.length ? (
+              <>
+                <TryList tries={plugin.try.map(wordsIn).filter(Boolean)} />
+                <p className="plugins-note">{t("plugins.enableToTry")}</p>
+              </>
+            ) : null}
             <AddsList entries={[]} templates={plugin.templates} ui={plugin.ui} />
             <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} />
             {Object.keys(plugin.keyNotes).length ? (
