@@ -277,6 +277,11 @@ class AcpSession {
         this.#planned = "";
         this.#costBefore = this.#cost?.amount ?? 0;
         const prompt = await this.#prompt(message, this.#planning && !ownPlan);
+        // Stopped while the agent was starting or taking the settings: the message never goes.
+        if (this.#stopped) {
+          this.#busy = false;
+          return this.#sink.ended({ stopped: true });
+        }
         const answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
         this.#busy = false;
         const reason = answer.stopReason;
@@ -341,9 +346,9 @@ class AcpSession {
   }
 
   stop(): void {
-    if (!this.#busy || !this.#session) return;
+    if (!this.#busy) return;
     this.#stopped = true;
-    this.#notify("session/cancel", { sessionId: this.#session });
+    if (this.#session) this.#notify("session/cancel", { sessionId: this.#session });
   }
 
   /** Removes a session made only to list what the agent offers, when the agent can. */

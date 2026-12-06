@@ -14,6 +14,7 @@
 // In plan mode (the mode, or a message that starts "[Plan mode") a turn asks to edit notes.txt, then answers with a
 // plan saying what it was told.
 // Anything else: "You said: <message>". FAKE_ACP_SIGNED_OUT makes session/new fail as a signed-out agent's does.
+// FAKE_ACP_SLOW_START=<ms> makes session/new take that long.
 // FAKE_ACP_LOG names a file each request's method and params go to, one JSON line each.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -145,6 +146,7 @@ async function handle(record: Message): Promise<Message> {
       };
     case "session/new": {
       if (process.env.FAKE_ACP_SIGNED_OUT) throw Object.assign(new Error("Authentication required"), { code: -32000 });
+      if (process.env.FAKE_ACP_SLOW_START) await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_ACP_SLOW_START)));
       const session: Session = { id: randomUUID(), cwd: params.cwd, model: "fake-fast", effort: "low", mode: "build", cost: 0, messages: [] };
       sessions.set(session.id, session);
       save(session);
