@@ -1859,6 +1859,32 @@ try {
     if (await page.locator(".dock-area-left .assistant-message").count()) throw new Error("Try it didn't open a new chat");
     await page.screenshot({ path: path.join(out, "plugin-try-project.png") });
     await box.fill("");
+    {
+      // New project: one made and opened with the request in its box; it has no design document yet, so the Design
+      // panel offers to have one written.
+      await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
+      await page.click(".plugin-head-actions button:has-text('Try now')");
+      await page.click(".ui-dialog button:has-text('New project')");
+      await page.waitForURL(/\/p\/[^/?]+\?/);
+      const made = decodeURIComponent(new URL(page.url()).pathname.split("/").pop()!);
+      if (made === "second") throw new Error("New project opened an existing project");
+      const fresh = page.locator(".dock-area-left textarea[aria-label=Message]");
+      for (let tries = 0; tries < 50 && (await fresh.inputValue()) !== tried; tries++) await page.waitForTimeout(100);
+      if ((await fresh.inputValue()) !== tried) throw new Error(`The new project's box has "${await fresh.inputValue()}", not the plugin's request`);
+      await fresh.fill("");
+      // The last layout used was the plugin project's: a game doesn't take it.
+      const tabs = await page.locator(".dock-area-center [role=tab]").allInnerTexts();
+      if (tabs.map((each) => each.trim()).join() !== "Game,Canvas") throw new Error(`The new game opened with ${tabs.join(", ") || "no panels"}, not Game and Canvas`);
+      await openPanel(page, "Design");
+      await page.waitForSelector("button:has-text('Ask the agent to write one') >> visible=true");
+      for (const scheme of ["dark", "light"] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: path.join(out, `design-empty-${scheme}.png`) });
+      }
+      const listed = JSON.parse(omg(["projects", "--json"])) as { result: { data: { projects: { root: string }[] } } };
+      omg(["project", "forget", listed.result.data.projects.find((each) => each.root.endsWith(`/${made}`))!.root]);
+    }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
     await page.waitForSelector(`.plugin-prompt:has-text('${tried}') >> visible=true`);
@@ -1867,7 +1893,7 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["plugin", "remove", "pixel-sprites", "--yes"]);
     await page.goto(beforePluginProject);
-    step("Plugins: Mine lists the plugin project with Create with AI; Try it puts a plugin's request in a new chat's box in the project picked (light, dark, phone)");
+    step("Plugins: Mine lists the plugin project with Create with AI; Try it puts a plugin's request in a new chat's box in the project picked or a new one, whose Design panel offers to have a document written (light, dark, phone)");
   }
   // A TapTap Maker game: the TapTap Maker panel's steps (Maker's fake CLI where prepare puts the real one, signed in),
   // connecting, the preview in Maker Runtime's window; the Game tab says it runs there and opens the panel.

@@ -172,12 +172,12 @@ export function loadLayout(project: string, fallback: Layout): Layout {
   const own = readLayout(`${LATEST_KEY}:${project}`);
   if (own) return own;
   const latest = readLayout(LATEST_KEY);
-  // A plugin project's layout isn't a game's.
-  if (!latest || fallback.center.active === "plugin") return fallback;
+  // A plugin project's layout isn't a game's, nor a game's a plugin project's: without its Plugin panel it is
+  // the chat alone.
+  if (!latest || fallback.center.active === "plugin" || AREAS.some((area) => latest[area].panels.includes("plugin"))) return fallback;
   return Object.fromEntries(
     AREAS.map((area) => {
-      // The Plugin panel belongs to plugin projects.
-      const panels: PanelId[] = latest[area].panels.filter((panel) => panel !== "plugin");
+      const panels: PanelId[] = latest[area].panels;
       const front = fallback[area].active;
       return [area, { ...latest[area], panels, active: front && panels.includes(front) ? front : panels[0] }];
     }),
