@@ -1,7 +1,8 @@
 /* Next's own rules, after OhMyGame's (ohmygame.css). Values come from ui/tokens.css. */
 
-/* OhMyGame's sidebar items and cards are buttons; here they are links, so the page's address follows them. */
-a:is(.sidebar-item, .sidebar-brand, .sidebar-app, .project-card-open, .ui-icon-button, .ui-button) {
+/* OhMyGame's sidebar items and cards are buttons; here they are links, so the page's address follows them. :where()
+   keeps their own colours (a sidebar item not chosen is quieter) above this. */
+:where(a:is(.sidebar-item, .sidebar-brand, .sidebar-app, .project-card-open, .ui-icon-button, .ui-button)) {
   color: inherit;
   text-decoration: none;
 }
@@ -2391,8 +2392,10 @@ a.project-row-open {
 /* The desktop shell's WebKit can't hide a scrollbar by colour (scrollbar-color), and a `scrollbar-width` makes it
    ignore the ::-webkit-scrollbar rules, so its bars stayed wide and always shown. There the copied ::-webkit-scrollbar
    rules draw them, as thin as OhMyGame's, and a scroll-on-hover area shows its thumb only under the pointer.
-   :where() keeps this under the rules that hide a bar (scrollbar-width: none). */
-:where(.desktop-macos) * {
+   :where() keeps this under the rules that hide a bar (scrollbar-width: none); the copied rules that ask for a thin
+   bar by class are named, or WebKit draws its own bar, track and all, beside the chat. */
+:where(.desktop-macos) *,
+.desktop-macos :is(.plugins-rail, .agent-body, .conversation-list, .tool-group-items, .composer-command-menu) {
   scrollbar-width: auto;
 }
 .desktop-macos .scroll-on-hover::-webkit-scrollbar-thumb {

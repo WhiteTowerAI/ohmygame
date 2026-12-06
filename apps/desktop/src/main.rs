@@ -159,7 +159,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let navigation_engine = engine.clone();
     let retry = app.clone();
     let opener = app.clone();
-    let builder = WebviewWindowBuilder::new(app, label, url)
+    let builder = new_window(app, label, url)
         .on_navigation(move |url| {
             // The page's appearance (Settings), so the title bar matches it: omg-appearance:system|light|dark.
             if url.scheme() == "omg-appearance" {
@@ -258,18 +258,36 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
 /// On macOS, as OhMyGame's window: no title bar of its own; the page's top row (42px) is it, with the window's controls
 /// over its left end, centred on the row as the sidebar toggle is. Electron's `trafficLightPosition: { x: 13, y: 13 }`
 /// puts the buttons' top at 13; tao's y makes the buttons' strip y taller than a button and leaves each 6px up from its
-/// foot (AppKit's 16px button at y 6), so its 19 puts their middle at 21, where Electron's 13 does. The page knows
-/// before it draws (desktop-macos), and marks where it drags the window (data-tauri-drag-region, which
-/// capabilities/main.json lets the engine's page ask for).
+/// foot (AppKit's 16px button at y 6), so its 19 puts their middle at 21, where Electron's 13 does. The position goes on
+/// the window (tao keeps it there through redraws), not the builder's `traffic_light_position`: that one goes to the
+/// page's view, which with the game's view beside it (`unstable`, game_view.rs) is a child and ignores it.
+#[cfg(target_os = "macos")]
+fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    use tauri::utils::config::{LogicalPosition, WindowConfig};
+    let config = WindowConfig {
+        label: label.to_owned(),
+        url: url.clone(),
+        title_bar_style: tauri::TitleBarStyle::Overlay,
+        hidden_title: true,
+        traffic_light_position: Some(LogicalPosition { x: 13.0, y: 19.0 }),
+        ..WindowConfig::default()
+    };
+    // Only a parent window that is not there fails it; there is none.
+    WebviewWindowBuilder::from_config(app, &config).unwrap_or_else(|_| WebviewWindowBuilder::new(app, label, url))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    WebviewWindowBuilder::new(app, label, url)
+}
+
+/// The page knows it is in the macOS shell before it draws (desktop-macos), and marks where it drags the window
+/// (data-tauri-drag-region, which capabilities/main.json lets the engine's page ask for).
 #[cfg(target_os = "macos")]
 fn title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
-    builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(13.0, 19.0))
-        .initialization_script(
-            "(function mark() { if (document.documentElement) document.documentElement.classList.add('desktop-macos'); else document.addEventListener('readystatechange', mark, { once: true }); })();",
-        )
+    builder.initialization_script(
+        "(function mark() { if (document.documentElement) document.documentElement.classList.add('desktop-macos'); else document.addEventListener('readystatechange', mark, { once: true }); })();",
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
