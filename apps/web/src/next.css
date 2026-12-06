@@ -2393,3 +2393,28 @@ a.project-row-open {
 .theme-tile:focus-visible .theme-preview-split {
   box-shadow: 0 0 0 2px var(--color-focus);
 }
+
+/* The desktop shell (apps/desktop marks the page data-shell="desktop"): as a native app, the interface's own words
+   aren't selectable, only what is content: messages, documents, code, paths, codes to copy, and what is typed. */
+[data-shell="desktop"] body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+[data-shell="desktop"] :is(input, textarea, [contenteditable]:not([contenteditable="false"]), pre, code, .markdown-content, .assistant-message, .user-message, .skill-markdown, .workspace-code, .settings-device-code, .plugin-publish-code, .file-content-path, .turn-change-path, .project-gone-path) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* The desktop shell's WebKit can't hide a scrollbar by colour (scrollbar-color), and a `scrollbar-width` makes it
+   ignore the ::-webkit-scrollbar rules, so its bars stayed wide and always shown. There the copied ::-webkit-scrollbar
+   rules draw them, as thin as OhMyGame's, and a scroll-on-hover area shows its thumb only under the pointer.
+   :where() keeps this under the rules that hide a bar (scrollbar-width: none). */
+:where(.desktop-macos) * {
+  scrollbar-width: auto;
+}
+.desktop-macos .scroll-on-hover::-webkit-scrollbar-thumb {
+  background-color: transparent;
+}
+.desktop-macos .scroll-on-hover:hover::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}

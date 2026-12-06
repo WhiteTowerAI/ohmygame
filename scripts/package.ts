@@ -113,7 +113,7 @@ const defaults = Object.fromEntries(
 writeFileSync(path.join(root, "lib/omg/VERSION"), `${version}\n`);
 writeFileSync(path.join(engine, "defaults.json"), `${JSON.stringify(defaults, null, 2)}\n`);
 const missing = ["auth.url", "auth.key", "cloud.url"].filter((key) => !(key in defaults));
-if (missing.length) step(`No default for ${missing.join(", ")}: people set them with omg config set.`);
+if (missing.length) step(`No default for ${missing.join(", ")}, so this package can't sign in, show the community or share until they are set with omg config set. Give OMG_DEFAULT_AUTH_URL, OMG_DEFAULT_AUTH_KEY and OMG_DEFAULT_CLOUD_URL to build one that can.`);
 
 const app = path.join(root, "OhMyGame Next.app");
 if (values.desktop) desktop();

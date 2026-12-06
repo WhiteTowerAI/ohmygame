@@ -62,6 +62,11 @@ fn open_in_browser(url: &str) {
     let _ = Command::new(opener).arg(url).spawn();
 }
 
+/// On this computer: the game's preview and other local pages the engine serves.
+fn loopback(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
@@ -139,8 +144,11 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 show(&retry);
                 return false;
             }
+            // Every frame's navigations come here, not only the window's: the game's preview is a frame on another of
+            // this computer's ports, and a plugin's panel a srcdoc frame. What is on this computer stays; anything
+            // else (a link to a website) opens in the browser.
             match &navigation_engine {
-                Some(engine) if !same_origin(url, engine) && url.scheme() != "about" => {
+                Some(engine) if !same_origin(url, engine) && !matches!(url.scheme(), "about" | "blob" | "data") && !loopback(url) => {
                     open_in_browser(url.as_str());
                     false
                 }
