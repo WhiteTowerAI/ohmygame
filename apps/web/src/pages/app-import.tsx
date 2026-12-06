@@ -116,7 +116,7 @@ export function AppImportNotice() {
     }
   };
   return (
-    <div className="projects-missing">
+    <div className="app-import-notice">
       <Alert
         title={t("appImport.found")}
         action={

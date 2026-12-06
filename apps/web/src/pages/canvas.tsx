@@ -76,6 +76,8 @@ interface MediaModel {
   name: string;
   aspectRatios?: string[];
   aspectRatiosByResolution?: Record<string, string[]>;
+  /** What a node without a model of its own runs with. */
+  default?: boolean;
 }
 
 /** What `models` says about one kind. */
@@ -84,6 +86,7 @@ interface Listed {
   label?: string;
   node: { provider: string; id: string };
   aspectRatios?: string[];
+  default?: boolean;
 }
 
 /** The nodes a node reads (its prompt text, pictures, source model, plugin inputs), each once. */
@@ -311,7 +314,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       client.run("models", { media }).then(
         (result) => {
           const listed = (result.data as { media: { models: Listed[] }[] }).media[0]?.models ?? [];
-          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, ...(model.aspectRatios ? { aspectRatios: model.aspectRatios } : {}) }));
+          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, ...(model.aspectRatios ? { aspectRatios: model.aspectRatios } : {}), ...(model.default ? { default: true } : {}) }));
           setMediaModels((list) => ({ ...list, [media]: shown }));
         },
         () => {
@@ -945,7 +948,9 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
   const list = media ? models(media) : [];
   const options = Array.isArray(list) ? list : [];
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
-  const ratios = chosen ? (chosen.aspectRatiosByResolution ? (chosen.aspectRatiosByResolution[params.resolution ?? ""] ?? Object.values(chosen.aspectRatiosByResolution)[0] ?? []) : (chosen.aspectRatios ?? [])) : [];
+  // A node without a model of its own runs with the default: its shapes are that one's.
+  const shaped = chosen ?? (model ? undefined : options.find((option) => option.default));
+  const ratios = shaped ? (shaped.aspectRatiosByResolution ? (shaped.aspectRatiosByResolution[params.resolution ?? ""] ?? Object.values(shaped.aspectRatiosByResolution)[0] ?? []) : (shaped.aspectRatios ?? [])) : [];
   const modelItems: MenuEntry[] =
     list === "loading"
       ? [{ label: t("canvas.loadingModels"), disabled: true }]

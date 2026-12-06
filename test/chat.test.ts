@@ -249,13 +249,14 @@ describe("chats", () => {
     process.env.OMG_CAFFEINATE = fake;
     const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
     const until = async (count: number) => {
-      for (let tries = 0; tries < 200 && lines().length < count; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+      for (let tries = 0; tries < 500 && lines().length < count; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
       return lines();
     };
     try {
       const slow = await sendLater("slow please");
-      expect(await until(1)).toEqual([`-i -w ${process.pid}`]);
+      // Once the reply begins the turn has started, and with it caffeinate: in a busy suite that takes over 2 s.
       await slowReplying();
+      expect(await until(1)).toEqual([`-i -w ${process.pid}`]);
       await client.run("chat_stop");
       await finished(slow);
       expect(await until(2)).toEqual([`-i -w ${process.pid}`, "stopped"]);
