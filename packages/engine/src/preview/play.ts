@@ -148,7 +148,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       const context = await browser.newContext({ viewport: { width: options.width, height: options.height } });
       const page = await context.newPage();
       const who = players > 1 ? `player ${player}: ` : "";
-      // A playtest plays the game as saved, not with values moved in the tuning panel (tuning.ts).
+      // A playtest plays the game alone, without the bridge to the page that shows it (bridge.ts).
       await page.addInitScript("window.__omgPlaytest = true");
       page.on("pageerror", (error) => report.errors.length < 50 && report.errors.push(who + error.message));
       page.on("console", (message) => {

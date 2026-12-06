@@ -37,7 +37,6 @@ import {
   RefreshCw,
   Running,
   Share2,
-  SlidersHorizontal,
   Spinner,
   type IconComponent,
 } from "../icons.ts";
@@ -59,7 +58,6 @@ import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, ha
 import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, kindPlaceholder, kindStart } from "./home.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
-import { TUNING_FILES, TuningPanel } from "./tuning.tsx";
 import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
 import { saveTrimmed, VideoDialog, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
 
@@ -225,14 +223,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // wrong shows in the game panel, where the game would be.
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
-  const [tunable, setTunable] = useState(false);
-  const [tuning, setTuning] = useState(false);
   const loadPreview = useCallback(
     () =>
       client.run("preview", {}).then(
         (result) => {
-          const { url, lanUrl, built, page, kind } = result.data as { url: string; lanUrl?: string; built?: true; page?: boolean; kind?: "taptap-maker" };
-          setTunable(!built);
+          const { url, lanUrl, page, kind } = result.data as { url: string; lanUrl?: string; page?: boolean; kind?: "taptap-maker" };
           setNoPage(page === false && (kind ?? "empty"));
           // A paired phone can't reach this computer's 127.0.0.1.
           setPreview(isLocal() ? url : (lanUrl ?? url));
@@ -330,9 +325,6 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         working = data.status === "working" || data.status === "waiting";
         if (!working && pending) refresh();
       } else if (event.type === "preview.changed") {
-        // The tuning file reaches the running game by itself (tuning.tsx); saving it shouldn't restart the game.
-        const files = (event.data as { files?: string[] }).files ?? [];
-        if (files.length && files.every((file) => TUNING_FILES.includes(file))) return;
         if (working) pending = true;
         else refresh();
       }
@@ -364,7 +356,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const pluginPages = usePluginPages("project");
   const makerPage = pluginPages?.find((page) => page.plugin === "taptap-maker");
 
-  // Picking an element in the game, as OhMyGame's: the preview's bridge (preview/tuning.ts) says it is there, takes
+  // Picking an element in the game, as OhMyGame's: the preview's bridge (preview/bridge.ts) says it is there, takes
   // the next click as a pick while asked to, and posts it back. Only a pick asked of the game shown here is taken;
   // picks go with the next message.
   const gameFrame = useRef<HTMLIFrameElement>(null);
@@ -445,20 +437,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     plugin: () => <PluginBuilder client={client} />,
     chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={chatKind && kindStart(chatKind)} onOpenFile={openFile} />,
     game: () => (
-      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})}>
-        {tuning && tunable && (
-          <TuningPanel
-            client={client}
-            root={project.root}
-            running={!!preview && !previewError}
-            onAskAgent={(text) => {
-              void chat.send(text);
-              if (narrow) show("chat");
-            }}
-            onClose={() => setTuning(false)}
-          />
-        )}
-      </GamePanel>
+      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
     ),
     canvas: () => (
       <Suspense fallback={<Spinner size="md" />}>
@@ -515,17 +494,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         <IconButton size="sm" label={t("game.reload")} onClick={() => void loadPreview()}>
           <RefreshCw size="md" />
         </IconButton>
-        {/* As OhMyGame's: tuning and the browser in the game's More menu. */}
         <DropdownMenu
           placement="bottom-end"
           items={[
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="md" />, onSelect: recording.start }] : []),
-            ...(tunable ? [{ label: t("gameTuning.title"), icon: <SlidersHorizontal size="md" />, checked: tuning, onSelect: () => setTuning((open) => !open) }] : []),
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
           ]}
           trigger={(props) => (
-            <IconButton {...props} size="sm" label={t("game.more")} disabled={!tunable && (!preview || !!noPage)}>
+            <IconButton {...props} size="sm" label={t("game.more")} disabled={!preview || !!noPage}>
               <MoreHorizontal size="md" />
             </IconButton>
           )}
@@ -694,7 +671,7 @@ function pickedElement(value: unknown): PickedElement | undefined {
   return { tag, ...(typeof text === "string" && text.trim() ? { text: text.replace(/\s+/g, " ").trim().slice(0, 120) } : {}), selector: selector.slice(0, 500), box: { x: x!, y: y!, width: width!, height: height! }, page: page.slice(0, 2000) };
 }
 
-function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, picking, onMaker, children }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; onMaker?: () => void; children?: ReactNode }) {
+function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, picking, onMaker }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; onMaker?: () => void }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
   // window, from the TapTap Maker plugin's panel; without the plugin, the Plugins page adds it.
   if (empty && !error)
@@ -719,7 +696,6 @@ function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, pick
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
           <Empty fill title={t("game.notRunning")} description={error} tone="error" action={<Button onClick={onRetry}>{t("game.tryAgain")}</Button>} />
-          {children}
         </div>
       </section>
     );
@@ -736,7 +712,6 @@ function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, pick
             {t("game.pickHint")}
           </span>
         ) : null}
-        {children}
       </div>
     </section>
   );

@@ -6,9 +6,8 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { Type } from "typebox";
-import type { PreviewChangedEvent, PreviewTuningEvent, TuningScalar } from "@omg/protocol";
+import type { PreviewChangedEvent } from "@omg/protocol";
 import { defineEntry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
 import { serveFile } from "../files.ts";
 import type { LanAccess } from "../lan.ts";
 import type { EngineModule } from "../module.ts";
@@ -17,14 +16,14 @@ import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-s
 import { projectRoot } from "../project/module.ts";
 import { ensurePlayable } from "../project/web.ts";
 import { listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
-import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG, describeTuning, parseChange, STREAM_PATH, Tuning, TUNING_CONTRACT, TUNING_FILES } from "./tuning.ts";
+import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG } from "./bridge.ts";
 
 export interface Preview {
   url: string;
   root: string;
   /** For paired devices, while the engine is on the local network. */
   lanUrl?: string;
-  /** Served from a plugin's build (Godot), which can't be tuned while it runs. */
+  /** Served from a plugin's build (Godot), which the page showing it can't pick in or record. */
   built?: true;
 }
 
@@ -47,7 +46,6 @@ export class Previews {
   /** Each previewed project's folder, watched so a page showing the game can reload it. */
   readonly #watchers = new Map<string, { watcher: FSWatcher; timer?: NodeJS.Timeout; files: Set<string> }>();
   readonly #onChange: (root: string, files: string[]) => void;
-  readonly #tuning: Tuning | undefined;
   /** A game's manifest.json as its preview serves it (game-service.ts), or undefined for as it is. */
   readonly #manifest: ((root: string, text: string) => Promise<string | undefined>) | undefined;
 
@@ -55,13 +53,11 @@ export class Previews {
     onRequest: () => void = () => {},
     lan?: LanAccess,
     onChange: (root: string, files: string[]) => void = () => {},
-    tuning?: Tuning,
     manifest?: (root: string, text: string) => Promise<string | undefined>,
   ) {
     this.#onRequest = onRequest;
     this.#lan = lan;
     this.#onChange = onChange;
-    this.#tuning = tuning;
     this.#manifest = manifest;
     // Previews follow the engine onto the network and off it.
     lan?.onChange(() => void this.#followLan());
@@ -133,23 +129,17 @@ export class Previews {
         return;
       }
       this.#onRequest();
-      // The game as the project has it can be tuned while it runs (tuning.ts); a plugin's build can't.
-      const tuning = this.#served.has(root) ? undefined : this.#tuning;
+      // The game as the project has it talks to the page showing it (bridge.ts); a plugin's build doesn't.
+      const bridge = !this.#served.has(root);
       const pathname = (request.url ?? "/").split("?")[0];
-      if (tuning && pathname === BRIDGE_PATH) {
+      if (bridge && pathname === BRIDGE_PATH) {
         response.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
         response.end(BRIDGE);
         return;
       }
-      if (tuning && pathname === STREAM_PATH) {
-        response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
-        const stop = tuning.listen(root, (values: Record<string, TuningScalar>) => response.write(`data: ${JSON.stringify(values)}\n\n`));
-        request.once("close", stop);
-        return;
-      }
       const manifest = this.#manifest;
       void serveFile(this.#served.get(root) ?? root, request.url ?? "/", response, {
-        ...(tuning ? { inject: BRIDGE_TAG } : {}),
+        ...(bridge ? { inject: BRIDGE_TAG } : {}),
         ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
       });
     });
@@ -197,7 +187,6 @@ export function previewModule(): EngineModule {
       if (!existsSync(found.path)) return [{ name: "Playtests", status: "fail", detail: `OMG_BROWSER is ${found.path}, which isn't there`, fix: "Point OMG_BROWSER at a Chrome or Chromium, or unset it.", code: "playtests.missing", values: { path: found.path } }];
       return [{ name: "Playtests", status: "ok", detail: `the browser at ${found.path}`, code: "playtests.ok", values: { path: found.path } }];
     });
-    const tuning = new Tuning((project, state) => publish("preview.tuning", { project, state } satisfies PreviewTuningEvent));
     const gameService = new LocalGameService();
     // A game with the SDK saves, signs in and ranks on this computer's game service before it is shared.
     const manifest = async (root: string, text: string) => {
@@ -213,11 +202,7 @@ export function previewModule(): EngineModule {
     const previews = new Previews(
       activity,
       lan,
-      (project, files) => {
-        if (files.some((file) => TUNING_FILES.includes(file))) tuning.refresh(project);
-        publish("preview.changed", { project, files } satisfies PreviewChangedEvent);
-      },
-      tuning,
+      (project, files) => publish("preview.changed", { project, files } satisfies PreviewChangedEvent),
       manifest,
     );
     // A project being renamed: its preview stops, and starts again at the new folder when asked.
@@ -326,35 +311,6 @@ export function previewModule(): EngineModule {
                 .join("\n\n")
             : "No playtests yet. `omg play` runs one.";
           return { text, data: { root, playtests } };
-        },
-      }),
-    );
-    catalog.register(
-      defineEntry({
-        name: "tune",
-        command: ["tune"],
-        summary: "Show or change the values the running game is tuned with (tuning.json)",
-        description: `Lists the game's tuning values (saved, and moved but not saved) and whether the running game listens. \`omg tune player.speed=300 debug=on\` moves values in the running game at once (the preview's pages, not playtests) without saving; \`id=saved\` puts one back; --save writes the moved values to the file, --undo puts the file back as it was before the last save, --revert drops what isn't saved. ${TUNING_CONTRACT}`,
-        risk: "write",
-        scope: "project",
-        positional: ["set"],
-        input: Type.Object({
-          set: Type.Optional(Type.Array(Type.String({ minLength: 3 }), { maxItems: 100, description: "id=value: a number, on or off, or saved" })),
-          save: Type.Boolean({ default: false, description: "Write the moved values to the tuning file" }),
-          undo: Type.Boolean({ default: false, description: "Put the tuning file back as it was before the last save" }),
-          revert: Type.Boolean({ default: false, description: "Drop the moved values that aren't saved" }),
-        }),
-        async run(input, context) {
-          const root = await projectRoot(context.cwd ?? process.cwd());
-          if ([input.save, input.undo, input.revert].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Give one of --save, --undo and --revert");
-          let state = await tuning.state(root);
-          if (input.revert && Object.keys(state.draft).length) state = await tuning.set(root, Object.fromEntries(Object.keys(state.draft).map((id) => [id, null])));
-          if (input.set?.length) state = await tuning.set(root, Object.fromEntries(input.set.map(parseChange)));
-          let saved: number | undefined;
-          if (input.save) ({ state, saved } = await tuning.save(root));
-          if (input.undo) state = await tuning.undo(root);
-          const done = saved !== undefined ? `Saved ${saved} value${saved === 1 ? "" : "s"} to ${state.file}.\n` : input.undo ? `Put ${state.file} back as it was before the last save.\n` : "";
-          return { text: done + describeTuning(state), data: { root, ...(saved !== undefined ? { saved } : {}), ...state } };
         },
       }),
     );

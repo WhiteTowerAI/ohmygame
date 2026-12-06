@@ -18,7 +18,6 @@ import {
   Scissors,
   Search,
   Share2,
-  SlidersHorizontal,
   Terminal,
   Toolbox,
   UsersGroupRounded,
@@ -59,7 +58,6 @@ const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   jobs_list: { key: "waitJob", icon: Cpu },
   job_wait: { key: "waitJob", icon: Cpu },
   share: { key: "share", icon: Share2 },
-  tune: { key: "tune", icon: SlidersHorizontal },
 };
 
 /** `omg <words>` as the entry it runs: the CLI's commands are the entries' (`omg gen image` is gen_image). */
@@ -87,7 +85,6 @@ const COMMANDS: Record<string, string> = {
   doctor: "doctor",
   jobs: "jobs_list",
   share: "share",
-  tune: "tune",
 };
 
 /** The entry a lone `omg …` command runs; a command line doing more than that is a command. */

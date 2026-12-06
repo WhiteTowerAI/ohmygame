@@ -842,58 +842,6 @@ try {
   if (omg(["chat", "show"], path.join(work, "second")).includes("Later [")) throw new Error("A removed scheduled message is still set");
   step("Chat: /later sets a message to go later, listed above the box (light, dark, phone); a time it can't read is said; Edit puts the command back, Remove takes it out");
 
-  // Tuning: the game's own (Phaser) has no tuning file; the agent is asked for one, which the flow then writes as an
-  // agent would, and the panel moves the running game.
-  const tuned = path.join(work, "second");
-  const gameJs = readFileSync(path.join(tuned, "game.js"), "utf8");
-  await page.getByRole("tab", { name: "Game", exact: true }).click();
-  // In the game's More menu, as OhMyGame's.
-  await page.click("button[aria-label='More game actions']");
-  await page.click("[role=menuitemcheckbox]:has-text('Tune the game'), [role=menuitem]:has-text('Tune the game')");
-  await page.waitForSelector(".game-tuning-panel :text('Nothing to tune yet')");
-  await page.screenshot({ path: path.join(out, "tuning-empty.png") });
-  await page.click(".game-tuning-panel button:has-text('Ask the agent to set this up')");
-  await page.waitForSelector("text=You said: Make this game tunable from the Tune panel");
-  // The file first: a game that doesn't listen is reported once it stays away.
-  writeFileSync(path.join(tuned, "tuning.json"), JSON.stringify({ schemaVersion: 1, values: [{ id: "player.speed", label: "Speed", value: 200, min: 100, max: 400, step: 10 }, { id: "debug", label: "Show hitboxes", value: false }] }, null, 2));
-  await page.waitForSelector(".game-tuning-panel .ui-alert:has-text('listening yet')", { timeout: 10_000 });
-  await page.screenshot({ path: path.join(out, "tuning-not-listening.png") });
-  writeFileSync(path.join(tuned, "game.js"), `${gameJs}\nwindow.tuned = {};\nwindow.__OHMYGAME_TUNING__ = { set(id, value) { window.tuned[id] = value; } };\n`);
-  await page.waitForSelector(".game-tuning-status.is-connected", { timeout: 10_000 });
-  const gameFrame = () => page.frames().find((frame) => frame.url().startsWith(omg(["preview"], tuned)))!;
-  await page.locator(".game-tuning-panel input[type=range]").fill("300");
-  await page.click(".game-tuning-panel [role=switch]");
-  await gameFrame().waitForFunction("window.tuned['player.speed'] === 300 && window.tuned.debug === true");
-  await page.waitForSelector(".game-tuning-status:has-text('2 changed')");
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: path.join(out, "tuning.png") });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.waitForTimeout(200);
-  await page.screenshot({ path: path.join(out, "tuning-dark.png") });
-  await page.emulateMedia({ colorScheme: "light" });
-  // Saving doesn't restart the game: the page that was tuned is still there.
-  await gameFrame().evaluate("window.notReloaded = true");
-  await page.click(".game-tuning-panel button:has-text('Save')");
-  await page.waitForSelector(".game-tuning-status:has-text('Saved to tuning.json')");
-  const savedValues = () => (JSON.parse(readFileSync(path.join(tuned, "tuning.json"), "utf8")) as { values: { value: unknown }[] }).values.map((item) => item.value).join();
-  if (savedValues() !== "300,true") throw new Error(`Save wrote ${savedValues()}`);
-  await page.click(".game-tuning-panel button:has-text('Undo')");
-  await page.waitForSelector(".game-tuning-status:has-text('Save undone')");
-  if (savedValues() !== "200,false") throw new Error(`Undo left ${savedValues()}`);
-  await gameFrame().waitForFunction("window.tuned['player.speed'] === 200 && window.tuned.debug === false");
-  if (!(await gameFrame().evaluate("window.notReloaded === true"))) throw new Error("Saving the tuning reloaded the game");
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("tab", { name: "Game", exact: true }).click();
-  await page.waitForSelector(".game-tuning-status.is-connected", { timeout: 10_000 });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "tuning-phone.png") });
-  await page.click("[role=tab]:has-text('Chat')");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.click(".game-tuning-panel button[aria-label=Close]");
-  rmSync(path.join(tuned, "tuning.json"));
-  writeFileSync(path.join(tuned, "game.js"), gameJs);
-  step("Tune: no file asks the agent; with one, sliders and switches move the running game, Save writes the file without restarting it and Undo puts it back (light, dark, phone)");
-
   // The canvas: Next writes it; a node with the old app's model runs there (test/fixtures/fake-legacy-canvas.ts).
   const second = path.join(work, "second");
   const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };

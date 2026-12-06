@@ -1,6 +1,6 @@
 // Recording the game while the person plays, as OhMyGame's (game-recording.tsx): "Record the game" in the game's
 // More menu, the time while it records (which stops it), then the recording saved to the project's media. The game's
-// page records itself (the preview bridge, preview/tuning.ts: its largest canvas and its Web Audio) and sends a piece
+// page records itself (the preview bridge, preview/bridge.ts: its largest canvas and its Web Audio) and sends a piece
 // each second; this page keeps them and saves the file in .ohmygame/media/recordings/ (docs/research/gaps.zh-CN.md §1).
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { projectClient, upload } from "./engine.ts";
