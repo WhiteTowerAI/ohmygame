@@ -2405,3 +2405,15 @@ a.project-row-open {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+/* The game takes the keyboard: reaching it by Tab shows where focus went. */
+.preview-frame:focus {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+/* A theme reached by Tab is ringed as other controls are, not only outlined as on hover. */
+.theme-tile:focus-visible .theme-preview,
+.theme-tile:focus-visible .theme-preview-split {
+  box-shadow: 0 0 0 2px var(--color-focus);
+}

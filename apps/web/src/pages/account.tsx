@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
 import { InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "../icons.ts";
 import { shortcut } from "../command-menu.tsx";
-import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator } from "../ui/index.ts";
+import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator, useModal } from "../ui/index.ts";
 
 interface User {
   id: string;
@@ -111,7 +111,7 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
       placement="top-start"
       items={items}
       trigger={(props) => (
-        <button type="button" {...props} className="sidebar-account" title={user?.email ?? name} disabled={user === undefined}>
+        <button type="button" {...props} className="sidebar-account" aria-label={name} title={user?.email ?? name} disabled={user === undefined}>
           {face}
         </button>
       )}
@@ -121,15 +121,16 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
 
 /** OhMyGame's sign-in dialog (sign-in-dialog.tsx), asking the engine instead of the app. */
 function SignInDialog({ onClose }: { onClose: () => void }) {
+  // As every dialog: focus goes in, Tab stays inside, Escape closes, and focus goes back to what opened it.
+  const panel = useModal(true, onClose);
   return (
     <div
       className="ui-backdrop"
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
-      onKeyDown={(event) => event.key === "Escape" && onClose()}
     >
-      <section className="ui-dialog ui-dialog-sm sign-in-dialog" role="dialog" aria-modal="true" aria-labelledby="sign-in-title">
+      <div ref={panel} tabIndex={-1} className="ui-dialog ui-dialog-sm sign-in-dialog" role="dialog" aria-modal="true" aria-labelledby="sign-in-title">
         <div className="ui-dialog-head">
           <div className="sign-in-heading">
             <img src={mark} alt="" />
@@ -142,7 +143,7 @@ function SignInDialog({ onClose }: { onClose: () => void }) {
           </IconButton>
         </div>
         <SignInForm />
-      </section>
+      </div>
     </div>
   );
 }

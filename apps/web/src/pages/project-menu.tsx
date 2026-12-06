@@ -240,7 +240,6 @@ function Rename({ project, onClose, onRenamed }: { project: Project; onClose: ()
               aria-label={t("projectMenu.name")}
               aria-describedby={failed ? "rename-project-error" : undefined}
               aria-invalid={failed ? true : undefined}
-              autoFocus
               value={name}
               onChange={(event) => setName(event.target.value)}
               onFocus={(event) => event.target.select()}

@@ -251,7 +251,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     clearTimeout(idleTimer);
     updates.stop();
     for (const module of modules) module.closing?.();
-    for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id);
+    for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id, "OhMyGame stopped before this finished. Run it again once OhMyGame is running.");
     await Promise.allSettled(modules.map((module) => module.stop()));
     await lan.stop();
     useProxy(undefined);

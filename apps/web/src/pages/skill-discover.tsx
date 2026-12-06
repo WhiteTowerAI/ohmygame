@@ -468,7 +468,7 @@ export function AddSkill({ projects, onClose, onInstalled }: { projects: Project
           }}
         >
           <Field label={t("skillAdd.source")} hint={t("skillAdd.sourceHint")} error={failed}>
-            {(field) => <Input {...field} autoFocus value={source} onChange={(event) => setSource(event.target.value)} placeholder="https://github.com/owner/repo" spellCheck={false} />}
+            {(field) => <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder="https://github.com/owner/repo" spellCheck={false} />}
           </Field>
           <Field label={t("skillAdd.to")}>
             {({ id }) => <Select id={id} label={t("skillAdd.to")} value={place} onChange={setPlace} options={[{ value: "global", label: t("skills.everyProject") }, ...projects.map((project) => ({ value: project.root, label: project.name }))]} />}

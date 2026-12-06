@@ -193,7 +193,6 @@ function NameBoard({ initial, title, onClose, onSave }: { initial: string; title
               placeholder={t("canvas.boardName")}
               aria-describedby={failed ? "name-board-error" : undefined}
               aria-invalid={failed ? true : undefined}
-              autoFocus
               maxLength={120}
               value={name}
               onChange={(event) => setName(event.target.value)}

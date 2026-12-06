@@ -37,7 +37,7 @@ export function errorBody(cause: unknown): ErrorBody {
     // Nothing reached through a proxy: likely the proxy, which the person set and can change.
     const proxy = proxyInUse();
     if (proxy && cause.code === "unavailable" && /can't be reached|Couldn't reach/.test(body.message))
-      return { ...body, message: `${body.message} Requests go through the proxy ${shownProxy(proxy)}; check it in Settings › Network.` };
+      return { ...body, message: `${body.message.replace(/([^.!?])$/, "$1.")} Requests go through the proxy ${shownProxy(proxy)}; check it in Settings › Network.` };
     return body;
   }
   const message = fileProblem(cause) ?? (cause instanceof Error ? cause.message : String(cause));

@@ -1059,7 +1059,7 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
           }}
         >
           <Field label={t("plugins.sourceLabel")} error={failed}>
-            {(field) => <Input {...field} autoFocus value={source} onChange={(event) => setSource(event.target.value)} placeholder={t("plugins.sourcePlaceholder")} spellCheck={false} />}
+            {(field) => <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder={t("plugins.sourcePlaceholder")} spellCheck={false} />}
           </Field>
         </form>
       )}

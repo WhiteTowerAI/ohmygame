@@ -425,7 +425,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       void chat.send(text);
       if (narrow) show("chat");
     },
-    onFailed: (message) => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" }),
+    // A reload failing because the folder went is said once, by the page that replaces this one: no toast over it.
+    onFailed: (message) =>
+      void listProjects().then(
+        (list) => {
+          publishProjects(list);
+          if (!list.find((each) => each.root === project.root)?.missing) toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" });
+        },
+        () => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" }),
+      ),
   });
 
   // The question waiting for an answer and the composer: in the chat panel, or in the floating bar over the area in

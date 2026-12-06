@@ -1950,7 +1950,10 @@ try {
     rmSync(path.join(work, "deleted"), { recursive: true });
     await page.evaluate("dispatchEvent(new Event('focus'))");
     await page.waitForSelector(".ui-empty:has-text(\"This project's folder is gone\")");
-    if (!(await page.locator(".project-gone-path").innerText()).endsWith("deleted") || (await page.locator(":text('No such folder')").count())) throw new Error("The gone project's page doesn't say it once, with its path");
+    // Also nothing else, such as a toast from a panel's reload that failed as the folder went.
+    await page.waitForTimeout(1000);
+    if (!(await page.locator(".project-gone-path").innerText()).endsWith("deleted") || (await page.locator(":text('No such folder')").count()))
+      throw new Error(`The gone project's page doesn't say it once, with its path: ${String(await page.evaluate("document.body.innerText")).slice(-500)}`);
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
@@ -1966,6 +1969,61 @@ try {
     if (JSON.parse(omg(["projects", "--json"])).result.data.projects.some((each: { name: string }) => each.name === "deleted")) throw new Error("Remove from list left the project listed");
     await page.goto(before);
     step("A project's folder deleted while open: one notice with its path; Remove from list goes back to Projects (light, dark, phone)");
+  }
+  {
+    // The keyboard alone: Tab goes round each main page, every stop has a name and shows that it has focus (on itself,
+    // a box holding it, or a part of it such as a card's cover). A dialog opened from a menu gives focus back on closing.
+    const before = page.url();
+    const RING = `(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      const ring = (node) => { const s = getComputedStyle(node); return (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) || s.boxShadow !== "none"; };
+      let shown = ring(el) || [...el.querySelectorAll("*")].some(ring);
+      for (let up = el.parentElement, i = 0; !shown && up && i < 3; up = up.parentElement, i++) shown = up.matches(":focus-within") && ring(up);
+      return { where: el.tagName.toLowerCase() + (typeof el.className === "string" && el.className ? "." + el.className.trim().split(/ +/)[0] : ""), shown };
+    })()`;
+    const problems: string[] = [];
+    const routes = ["/", "/projects", "/p/my-game", "/plugins", "/skills", "/community", ...["general", "appearance", "agents", "providers", "search", "mcp", "network", "account", "computer", "about"].map((section) => `/settings/${section}`)];
+    for (const route of routes) {
+      await page.goto(new URL(route, page.url()).href);
+      // The project page's rail may be hidden (it was on a phone): there only the page's own controls take Tab.
+      // Settings shows its own sections instead of the sidebar.
+      await page.waitForSelector("nav.sidebar, nav.settings-nav", { state: "attached" });
+      await page.waitForTimeout(800);
+      const seen = new Set<string>();
+      for (let presses = 0; presses < 150; presses++) {
+        await page.keyboard.press("Tab");
+        const stop = (await page.evaluate(RING)) as { where: string; shown: boolean } | null;
+        // The game's own page takes the keyboard from here.
+        if (!stop || stop.where.startsWith("iframe")) break;
+        const head = ((await page.locator(":focus").first().ariaSnapshot({ timeout: 2000 }).catch(() => "")).split("\n")[0] ?? "").trim();
+        if (seen.has(head + stop.where)) break;
+        seen.add(head + stop.where);
+        // A name with a colon in it is quoted whole: - 'button "Name: more"':
+        if (!/^- '?[\w-]+ "[^"]+"/.test(head) && !/^- (textbox|combobox|searchbox|slider|checkbox|switch|radio)\b/.test(head)) problems.push(`${route}: ${stop.where} has no name (${head})`);
+        if (!stop.shown) problems.push(`${route}: ${stop.where} (${head}) shows no focus`);
+      }
+      if (seen.size < 5) problems.push(`${route}: Tab reached only ${seen.size} places`);
+    }
+    if (problems.length) throw new Error(`Keyboard: ${problems.join("; ")}`);
+    // From a card's menu by keyboard: Rename opens with its name selected; Escape gives focus back to the card's button.
+    await page.goto(new URL("/projects", page.url()).href);
+    const actions = page.locator(".project-card:has-text('my-game') .project-card-actions button").first();
+    await actions.focus();
+    await page.keyboard.press("Enter");
+    await page.locator("[role=menuitem]:has-text('Rename')").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".ui-dialog input:focus");
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".ui-dialog", { state: "detached" });
+    // Given back as the dialog's effects end, just after it leaves the page.
+    await page
+      .waitForFunction("document.activeElement?.matches('.project-card-actions button') && document.activeElement.closest('.project-card')?.innerText.includes('my-game')", undefined, { timeout: 2000 })
+      .catch(async () => {
+        throw new Error(`Closing Rename didn't give focus back to the card's menu button, but to ${String(await page.evaluate("document.activeElement?.outerHTML.slice(0, 200)"))}`);
+      });
+    await page.goto(before);
+    step("Keyboard: Tab reaches every main page's controls, each named and showing focus; a dialog from a menu gives focus back");
   }
   // A TapTap Maker game: the TapTap Maker panel's steps (Maker's fake CLI where prepare puts the real one, signed in),
   // connecting, the preview in Maker Runtime's window; the Game tab says it runs there and opens the panel.

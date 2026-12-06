@@ -437,6 +437,7 @@ function SidebarOrder() {
               className={`settings-row sidebar-order-row${dragged === entry.id ? " is-dragged" : ""}`}
               draggable={local}
               tabIndex={local ? 0 : undefined}
+              aria-label={local ? entry.label : undefined}
               aria-keyshortcuts={local ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
               onDragStart={(event) => {
                 event.dataTransfer.effectAllowed = "move";

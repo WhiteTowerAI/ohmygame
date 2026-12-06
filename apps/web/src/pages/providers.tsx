@@ -392,7 +392,6 @@ function KeyDialog({ provider, onClose, onSaved }: { provider: ModelProvider; on
               autoComplete="off"
               spellCheck={false}
               disabled={busy}
-              autoFocus
             />
           )}
         </Field>
@@ -452,7 +451,7 @@ function CustomDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =
     >
       <form id={form} className="provider-key-form" onSubmit={(event) => void submit(event)}>
         <Field label={t("settings.providerName")}>
-          {(field) => <Input {...field} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("settings.providerNamePlaceholder")} disabled={busy} autoFocus />}
+          {(field) => <Input {...field} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("settings.providerNamePlaceholder")} disabled={busy} />}
         </Field>
         <Field label="Base URL" hint={t("settings.providerUrlHint")}>
           {(field) => <Input {...field} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://api.example.com/v1" spellCheck={false} disabled={busy} />}

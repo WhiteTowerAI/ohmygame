@@ -187,7 +187,7 @@ function McpDialog({ server, onClose, onSaved }: { server?: McpServer; onClose: 
         />
         {way !== "paste" && !server ? (
           <Field label={t("settings.mcp.name")} hint={t("settings.mcp.nameHint")}>
-            {(props) => <Input {...props} value={name} onChange={(event) => setName(event.target.value)} placeholder="files" spellCheck={false} autoFocus />}
+            {(props) => <Input {...props} value={name} onChange={(event) => setName(event.target.value)} placeholder="files" spellCheck={false} />}
           </Field>
         ) : null}
         {way === "url" ? (

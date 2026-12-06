@@ -197,7 +197,6 @@ function NameDialog({ title, initial, onClose, onSave }: { title: string; initia
               aria-label={t("files.name")}
               aria-describedby={failed ? "file-name-error" : undefined}
               aria-invalid={failed ? true : undefined}
-              autoFocus
               value={name}
               onChange={(event) => setName(event.target.value)}
               ref={field}

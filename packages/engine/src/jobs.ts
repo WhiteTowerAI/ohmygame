@@ -73,11 +73,12 @@ export class Jobs {
     return job.state;
   }
 
-  cancel(id: string): JobState {
+  /** `why`: said to whoever waits for it instead of only that it was cancelled. */
+  cancel(id: string, why?: string): JobState {
     const job = this.#jobs.get(id);
     const state = this.get(id);
     if (job && state.status === "running") {
-      Object.assign(state, { status: "cancelled", finishedAt: new Date(this.now()).toISOString() });
+      Object.assign(state, { status: "cancelled", finishedAt: new Date(this.now()).toISOString(), ...(why ? { error: { code: "cancelled", message: why, retryable: true } } : {}) });
       job.controller.abort(new EngineError("cancelled", "Cancelled"));
       this.events.publish("job.finished", { id, entry: state.entry, status: "cancelled" });
     }
