@@ -174,8 +174,8 @@ docs/              本计划、decisions.md（记决定和原因）
 | M34 | 不挡日常的差距 | 评估里「还少的」我自己能做的：人玩时的录屏、画布的图片查看器和裁剪、「设计」面板和存成风格技能、插件的「我的」和「试一试」 | 换过来的人少碰到「旧版有、这里没有」 |
 | M35 | 第一次用和出错的时候 | 空目录里照新人的路从装到发布；常见的故障（没装 Agent、没登录、没 key、引擎重启、断网、项目文件夹没了）各走一遍；键盘和读屏 | 新人不绕路，出错时知道发生了什么、怎么办，不用重启 |
 | M36 | 用上一整天 | 引擎和页面像用上一整天那样跑：几百轮对话、大项目、页面开着过引擎重启和电脑睡眠；看内存、文件、速度会不会越用越坏 | 评估第 3 条「稳定」里我能先验的那部分有数，越用越坏的都修掉 |
-| M39 | 换过来的准备 | 兼容规则和实践文档；`omg import` 成兼容代码、网页里能搬；删掉旧版桥接；插件换到 `ohmygame-plugins` 的准备 | 旧版停了 Next 不少东西；换过来的人在页面里就能搬 |
-| M40 | Windows | 找程序、起进程、安装脚本、打包；测试的假程序能在 Windows 上跑；虚拟机里跑通检查、安装、Claude Code 做一个游戏、桌面壳 | Windows 上能装、能开、能用 Claude Code 做游戏 |
+| M39 | 换过来的准备 | 兼容规则和实践文档；给 Agent 看的文字改成检查、随包的做对照实验；`omg import` 成兼容代码、网页里能搬；删掉旧版桥接；插件换到 `ohmygame-plugins` 的准备 | 旧版停了 Next 不少东西；换过来的人在页面里就能搬 |
+| M40 | Windows | 找程序、起进程、安装脚本、打包；测试的假程序能在 Windows 上跑；CI 的 Windows 机器上跑通检查、安装、桌面壳 | Windows 上能装、能开、能用 |
 | M38 | 更多 Agent，对话中换 Agent | 插件清单声明 Agent；通用 ACP 驱动接 Gemini CLI、agy、OpenCode；对话中换到别的 Agent；补齐原生的 `/` 命令；启动引导按需装 | 用自己习惯的 Agent，额度用完换一个接着做 |
 
 ## 6. 实验规则
@@ -203,7 +203,7 @@ docs/              本计划、decisions.md（记决定和原因）
 
 4. **项目交给 Claude 负责**：从现在起，所有决定都由 Claude 做，并由 Claude 长期维护，记在 [decisions.md](decisions.md)。
 5. **命令名** `omg`，别名 `ohmygame`；**命令行用 Rust**；~~前端用 PawKit 的 React 组件，覆盖 token 改成扁平、描边输入框~~ 2026-12-04 改：**前端复刻 OhMyGame**，用它的 token 和组件（M7 任务 3）。
-6. **Windows 版要做**（2026-12-06）。在这台 Mac 上的 Windows 11 ARM 虚拟机里测：维护者装好系统、打开 OpenSSH 服务，之后经 ssh 自动跑；桌面窗口截图来看。
+6. **Windows 版要做**（2026-12-06）。在 GitHub Actions 的 Windows 机器上测，不找同事、不装虚拟机（这台 Mac 剩的空间也紧）；CrossOver 是 Wine，不算 Windows。
 7. **去背景不留**（2026-12-06）：旧版的「去除背景」调服务商的付费抠图，Next 只是桥接过去。本机的 `omg image cutout` 和生成时 `--transparent` 够做游戏素材；真要 AI 抠图，由服务商插件当一个图片模型提供。
 
 ## 9. 进度
@@ -250,7 +250,7 @@ docs/              本计划、decisions.md（记决定和原因）
 | M37 | 完成（2026-12-06）：维护者用出来的 13 条和补充都照旧版做了；桌面版的游戏有了自己的视图（不再 30 帧、不和页面抢线程）；和 Electron 量过，先留在系统 WebView |
 | M38 | 完成（2026-12-06）：插件声明 Agent，通用 ACP 驱动接 Gemini CLI、OpenCode、agy（随包）；对话里换 Agent 再换回来，各自接自己的会话、补上离开后的；Claude Code、Codex 的内置 `/` 命令；设置 › Agent 给装法 |
 | M39 | 进行中 |
-| M40 | 未开始（虚拟机等维护者装） |
+| M40 | 未开始（CI 的 Windows 机器等仓库公开、开 Actions） |
 
 每次开工先看这里：做完一项就勾上，并在同一个提交里更新。下一项永远是第一个没勾的；写明「交给维护者」的跳过。
 
@@ -839,20 +839,23 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 
 ### M39 任务
 
-维护者 2026-12-06 定的（[已定的事](#8-已定的事)）：先放在 `WhiteTowerAI/ohmygame` 的 `next` 分支；插件替换时直接换掉旧的；导入做成到期删的兼容代码；去背景不留；旧版的实践文档搬过来。替换的时间和方式还没定，这里只做换过来之前 Next 自己要做好的。
+维护者 2026-12-06 定的（[已定的事](#8-已定的事)）：先放在 `WhiteTowerAI/ohmygame` 的 `next` 分支（推过一次，之后不跟着推，还在「初始化」，只在 `dogxii/ohmygame-next`）；插件替换时直接换掉旧的；导入做成到期删的兼容代码；去背景不留；旧版的实践文档搬过来。替换的时间和方式还没定，这里只做换过来之前 Next 自己要做好的。
 
-- [ ] **1. 兼容规则和实践文档**：照旧版写 [兼容](compatibility.zh-CN.md)；`AGENTS.md` 加不写冗余代码、测试和文档聚焦的规则。照新规则查一遍存下的数据：都带 `version`，读不懂的不覆盖（`plugins/module.ts` 读到别的版本就当空的，会写掉），各修掉并加测试。
-- [ ] **2. 导入成兼容代码、网页里能搬**：`legacy/import-*.ts` 标 `compat:`；首页发现旧版的数据、还没搬过时说一句，点了照 `omg import` 的计划给人看要搬什么、再搬，搬完不再说；设置 › 这台电脑里也能再搬。真数据的副本里验：服务商的 key 搬没搬过来（没验过），没搬的说清楚。
-- [ ] **3. 删掉旧版桥接**：旧版停了它就没了。`legacy/bridge.ts`、`daemon.ts`、`mcp.ts`、`fake-legacy*.ts`、`legacy-smoke.ts`、`legacy.root` 设置、画布里交给旧版跑的节点都删；去背景（`omg image remove-bg`、`bg-models`）不留；3D 动画（`gen animate`）看 Meshy、Tripo 插件能不能做，不能就记进对照表的「还少的」；对照表、Skill、文档跟着改。
-- [ ] **4. 插件换到 `ohmygame-plugins` 的准备**：列出旧仓库里的插件和 Next 随包的对照（哪些 Next 已有、哪些要写、哪些不要了）；索引照旧版 v2 的形状，替换时用旧的地址、topic 和公钥。在 `ohmygame-plugins` 起分支或改仓库之前先问维护者。
-- [ ] **5. 验收和回顾**：检查和网页流程全过；回顾，下一个是 M40。
+- [x] **1. 兼容规则和实践文档**：照旧版写 [兼容](compatibility.zh-CN.md)；`AGENTS.md` 加不写冗余代码、测试和文档聚焦的规则。照新规则查一遍存下的数据：都带 `version`，读不懂的不覆盖（`plugins/module.ts` 读到别的版本就当空的，会写掉），各修掉并加测试。
+  - 做了：[兼容](compatibility.zh-CN.md)、`AGENTS.md` 的两节。存下的数据一处一处查：设置、插件状态、插件密钥、服务商密钥、搜索密钥、自定义服务商、定时消息、MCP 服务器的值、MCP 客户端（坏了的）、分享状态读不懂时原来都当空的再写掉（分享会把游戏当新的再上架一次），现在都不覆盖、改动被拒绝并说原因。各处原来各写一遍的读法合成 `stored.ts` 一个，项目列表、配对设备、网页登录也改用它。`config.json` 加上 `version`。测试：`test/stored.test.ts` 一张表（每个存储放别的版本和坏了的文件），插件和分享的各在原来的测试里加一段。画布的文件原来就拒绝；旧版的 v1 画布让人「用旧版打开一次」，旧版停了以后不成立，放进任务 4。
+- [ ] **2. 给 Agent 看的文字：仓库里的**：照 [poteto 的提示词](https://github.com/InDreamer/agent-text-audit-prompt)第 1、2 步（维护者 2026-12-06 同意）：列出 `AGENTS.md` 和它叫人读的文档，每条分成「重复代码的」（删）、「能机器查的」（改成检查、测试，再删文字）、「只能靠判断的」（留，写短）。比如 `compat:` 过期由 `bun run check` 查；`AGENTS.md` 叫人先读整份计划（300 KB），改成只读第 9 节和当前里程碑。不做对照实验（仓库里的文字只给我自己用，跑一轮不值）。
+- [ ] **3. 给 Agent 看的文字：随包的**：照提示词第 3、4 步，对随包给用户 Agent 的文字做盲评对照实验：每个驱动的说明（`chat/*.ts` 的 `INSTRUCTIONS`）、`skills/ohmygame/SKILL.md`、MCP 条目的说明。用 Codex 跑（维护者的登录，记花费），1–2 个照 H1 的真任务，A 全部、B 只留领域的、C 最少，各 3 次，新的临时文件夹；先写下删的规则再跑；查记录里实际读了哪些文件；只给评分的模型看去掉名字的改动和做出来的游戏，加自动探测（能不能开、能不能玩、素材在不在）。输不了的删掉，反复出的错改成测试，不加文字。结果写进 `experiments/M39-text/RESULT.md`。
+- [ ] **4. 导入成兼容代码、网页里能搬**：`legacy/import-*.ts` 标 `compat:`；首页发现旧版的数据、还没搬过时说一句，点了照 `omg import` 的计划给人看要搬什么、再搬，搬完不再说；设置 › 这台电脑里也能再搬。真数据的副本里验：服务商的 key 搬没搬过来（没验过），没搬的说清楚；旧版 v1 的画布板子和 `assets.json` 现在叫人「用旧版打开一次」，改成 Next 读的时候迁移。
+- [ ] **5. 删掉旧版桥接**：旧版停了它就没了。`legacy/bridge.ts`、`daemon.ts`、`mcp.ts`、`fake-legacy*.ts`、`legacy-smoke.ts`、`legacy.root` 设置、画布里交给旧版跑的节点都删；去背景（`omg image remove-bg`、`bg-models`）不留；3D 动画（`gen animate`）看 Meshy、Tripo 插件能不能做，不能就记进对照表的「还少的」；对照表、Skill、文档跟着改。
+- [ ] **6. 插件换到 `ohmygame-plugins` 的准备**：列出旧仓库里的插件和 Next 随包的对照（哪些 Next 已有、哪些要写、哪些不要了）；索引照旧版 v2 的形状，替换时用旧的地址、topic 和公钥。在 `ohmygame-plugins` 起分支或改仓库之前先问维护者。
+- [ ] **7. 验收和回顾**：检查和网页流程全过；回顾，下一个是 M40。
 
 ### M40 任务
 
-照 [Windows 调研](research/windows.zh-CN.md)，先做到「能装、能开、能用 Claude Code 做游戏」。任务 1 在 Mac 上就能做，任务 2 起要虚拟机：维护者在 UTM（免费）或 Parallels 里装 Windows 11 ARM，打开「OpenSSH 服务器」，告诉我地址和用户。
+照 [Windows 调研](research/windows.zh-CN.md)，先做到「能装、能开、能用 Claude Code 做游戏」。任务 1 在 Mac 上就能做。任务 2 起在 GitHub Actions 的 `windows-latest` 上跑（维护者 2026-12-06：不找同事、不装虚拟机；私有仓库的 Actions 要额度，打算把 `dogxii/ohmygame-next` 公开后开 Actions，待确认）。
 
 - [ ] **1. Mac 上能做的**：`findProgram` 和插件的 `programs.find` 按 `PATHEXT` 找，`.cmd` 的经 shell 起并转义参数（分享时的 `npm` 同样）；`omg` 后台起引擎加 `DETACHED_PROCESS`、`CREATE_NEW_PROCESS_GROUP`；`install.ps1`（下 zip、核 SHA-256、解到 `%LOCALAPPDATA%\omg`、加进 PATH）和 `omg update` 先改名再换 `.exe`；打包出 `windows-x64` 的 zip；测试里 `#!/bin/sh` 的假程序改成 Node 脚本加一个起法；Rust 在 Mac 上交叉编译过一遍。
-- [ ] **2. 虚拟机里跑通**：经 ssh 装 Node、bun、git，`bun run check` 全过；`install.ps1` 装上、`omg doctor`、`omg open`；真 Claude Code 做一个小游戏并试玩；修出来的问题。
+- [ ] **2. Windows 上跑通**：CI 加 `windows-latest`：`bun run check` 全过；`install.ps1` 从打出的包装上、`omg doctor`、起引擎、开网页截图；修出来的问题。真 Agent 做游戏在 CI 上不跑（要登录）。
 - [ ] **3. 桌面壳和剩下的**：Tauri（WebView2）编出来、开得起引擎、关窗照 macOS；钥匙串先放文件；引擎类插件补 Windows 的安装位置；截图看深色、浅色。
-- [ ] **4. 验收和回顾**：交给维护者在虚拟机或真 Windows 上走一遍；签名等维护者定。
+- [ ] **4. 验收和回顾**：CI 上的截图和安装都过；真机走一遍留到维护者有 Windows 时；签名等维护者定。
 

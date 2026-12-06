@@ -3,10 +3,10 @@
 // due while the engine was stopped is marked missed and never sent by itself: the person sends or removes it, so an
 // agent doesn't start working (and spending) at a time nobody chose.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ChatLater } from "@omg/protocol";
 import { EngineError } from "../errors.ts";
+import { readStored, unreadableError, writeStored } from "../stored.ts";
 
 const TICK_MS = 30_000;
 const MINUTE_MS = 60_000;
@@ -63,6 +63,8 @@ export class Later {
   readonly #hooks: LaterHooks;
   readonly #tickMs: number;
   #items: Stored[] = [];
+  /** chat-later.json is there but this version can't read it: never written over. */
+  #unreadable = false;
   #timer?: NodeJS.Timeout;
 
   constructor(home: string, hooks: LaterHooks, tickMs = TICK_MS) {
@@ -74,10 +76,14 @@ export class Later {
   /** Reads what was set; what came due meanwhile is missed. Then looks every tick. */
   start(): void {
     try {
-      const value = JSON.parse(readFileSync(this.#file, "utf8")) as { version?: number; items?: Stored[] };
-      if (value.version === 1 && Array.isArray(value.items)) this.#items = value.items;
+      const stored = readStored(this.#file, [] as Stored[], (value) => (value.version === 1 && Array.isArray(value.items) ? (value.items as Stored[]) : undefined));
+      this.#items = stored.value;
+      if (stored.unreadable) {
+        this.#unreadable = true;
+        this.#hooks.log(`scheduled messages not read: ${this.#file} is from another version or damaged`);
+      }
     } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== "ENOENT") this.#hooks.log(`scheduled messages not read: ${cause instanceof Error ? cause.message : String(cause)}`);
+      this.#hooks.log(`scheduled messages not read: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
     const now = Date.now();
     const missed = this.#items.filter((item) => !item.missed && Date.parse(item.at) <= now);
@@ -100,6 +106,7 @@ export class Later {
   }
 
   add(project: string, chat: string, text: string, at: number, afterLimit?: true): ChatLater {
+    if (this.#unreadable) throw unreadableError(this.#file);
     const item: Stored = { id: `l${randomBytes(3).toString("hex")}`, project, chat, text, at: new Date(at).toISOString(), ...(afterLimit ? { afterLimit } : {}) };
     this.#items.push(item);
     this.#items.sort((a, b) => a.at.localeCompare(b.at));
@@ -144,11 +151,9 @@ export class Later {
   }
 
   #save(): void {
+    if (this.#unreadable) return;
     try {
-      mkdirSync(path.dirname(this.#file), { recursive: true });
-      const temp = `${this.#file}.${process.pid}.tmp`;
-      writeFileSync(temp, `${JSON.stringify({ version: 1, items: this.#items }, null, 2)}\n`);
-      renameSync(temp, this.#file);
+      writeStored(this.#file, { version: 1, items: this.#items });
     } catch (cause) {
       this.#hooks.log(`scheduled messages not saved: ${cause instanceof Error ? cause.message : String(cause)}`);
     }

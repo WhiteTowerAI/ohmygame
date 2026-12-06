@@ -3,13 +3,14 @@
 // for a cookie. See docs/design.zh-CN.md.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import path from "node:path";
 import { WEB_HEADER } from "@omg/protocol";
+import { readStored, writeStored } from "./stored.ts";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 
@@ -46,20 +47,11 @@ export class WebAccess {
   constructor(home?: string) {
     if (!home) return;
     this.#file = path.join(home, WEB_FILE);
-    let text: string | undefined;
-    try {
-      text = readFileSync(this.#file, "utf8");
-    } catch {
-      return;
-    }
-    try {
-      const document = JSON.parse(text) as { version?: number; port?: number; sessions?: SessionRecord[] };
-      if (document.version !== 1 || !Array.isArray(document.sessions)) throw new Error("unknown version");
-      this.#sessions = document.sessions.filter((each) => typeof each.hash === "string" && typeof each.createdAt === "string");
-      if (Number.isInteger(document.port)) this.port = document.port;
-    } catch {
-      this.#unreadable = true;
-    }
+    const stored = readStored(this.#file, undefined as { port?: number; sessions: SessionRecord[] } | undefined, (document) =>
+      document.version === 1 && Array.isArray(document.sessions) ? (document as { port?: number; sessions: SessionRecord[] }) : undefined);
+    this.#unreadable = Boolean(stored.unreadable);
+    this.#sessions = (stored.value?.sessions ?? []).filter((each) => typeof each.hash === "string" && typeof each.createdAt === "string");
+    if (Number.isInteger(stored.value?.port)) this.port = stored.value!.port;
   }
 
   /** Remembers the port the engine listens on, for its next start. */
@@ -77,10 +69,7 @@ export class WebAccess {
   #save(): void {
     if (!this.#file || this.#unreadable) return;
     try {
-      mkdirSync(path.dirname(this.#file), { recursive: true });
-      const temporary = `${this.#file}.${process.pid}.tmp`;
-      writeFileSync(temporary, `${JSON.stringify({ version: 1, ...(this.port ? { port: this.port } : {}), sessions: this.#sessions }, null, 2)}\n`, { mode: 0o600 });
-      renameSync(temporary, this.#file);
+      writeStored(this.#file, { version: 1, ...(this.port ? { port: this.port } : {}), sessions: this.#sessions }, 0o600);
     } catch {
       // Not kept: the session still works until the engine stops.
     }

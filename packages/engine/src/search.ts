@@ -11,6 +11,7 @@ import { EngineError } from "./errors.ts";
 import type { EngineModule } from "./module.ts";
 import { netFetch } from "./network.ts";
 import { Secret } from "./secrets.ts";
+import { parseStored, refuseUnreadable, stringsOf } from "./stored.ts";
 
 const EXA = "https://mcp.exa.ai/mcp";
 const PARALLEL = "https://search.parallel.ai/mcp";
@@ -65,15 +66,13 @@ export class WebSearch {
   }
 
   keys(): Keys {
-    try {
-      return JSON.parse(this.#secret.read() ?? "{}") as Keys;
-    } catch {
-      return {};
-    }
+    return parseStored(this.#secret.read(), {}, stringsOf).value as Keys;
   }
 
   setKey(service: Service, value: string): void {
-    const keys = { ...this.keys() };
+    const stored = parseStored(this.#secret.read(), {}, stringsOf);
+    refuseUnreadable(stored, `The search keys (in ${this.keptIn})`);
+    const keys = { ...stored.value } as Keys;
     if (value) keys[service] = value;
     else delete keys[service];
     if (Object.keys(keys).length) this.#secret.write(JSON.stringify(keys));

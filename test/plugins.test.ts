@@ -294,6 +294,19 @@ describe("installing", () => {
     expect((await client().run("demo_echo", { text: "again" })).text).toBe("echo again");
     expect((await client().run("plugin_config", { plugin: "demo" })).text).toContain("apiKey  set");
 
+    // What this version can't read is left as it is (docs/compatibility.zh-CN.md), and the change refused.
+    for (const [file, change] of [
+      ["plugin-keys.json", () => client().run("plugin_config", { plugin: "demo", key: "apiKey", value: "sk-other" })],
+      ["plugins.json", () => client().run("plugin_remove", { name: "demo" })],
+    ] as const) {
+      const kept = readFileSync(path.join(home, file), "utf8");
+      writeFileSync(path.join(home, file), '{"version":99}');
+      await expect(change()).rejects.toMatchObject({ body: { code: "conflict", message: expect.stringContaining("left as it is") } });
+      expect(readFileSync(path.join(home, file), "utf8")).toBe('{"version":99}');
+      writeFileSync(path.join(home, file), kept);
+    }
+    expect((await client().run("demo_echo", { text: "still" })).text).toBe("echo still");
+
     expect((await client().run("plugin_remove", { name: "demo" })).text).toBe("Removed demo with its downloads and keys");
     expect(await commands()).not.toContain("demo echo");
     expect(existsSync(path.join(home, "plugins", "demo"))).toBe(false);

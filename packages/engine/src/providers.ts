@@ -8,6 +8,7 @@ import { EngineError } from "./errors.ts";
 import type { EngineModule } from "./module.ts";
 import { bundledPlugins } from "./plugins/bundled.ts";
 import { Secret } from "./secrets.ts";
+import { parseStored, refuseUnreadable, stringsOf } from "./stored.ts";
 import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, OHMYGAME_PROVIDER, piProvider, readCustom, readPiModels, saveCustom } from "./custom-providers.ts";
 
 export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
@@ -66,11 +67,7 @@ export class ProviderKeys {
   }
 
   read(): Record<string, string> {
-    try {
-      return JSON.parse(this.#secret.read() ?? "{}") as Record<string, string>;
-    } catch {
-      return {};
-    }
+    return parseStored(this.#secret.read(), {}, stringsOf).value;
   }
 
   get(id: string): string | undefined {
@@ -79,7 +76,9 @@ export class ProviderKeys {
 
   /** An empty value clears it. */
   set(id: string, value: string): void {
-    const all = this.read();
+    const stored = parseStored(this.#secret.read(), {}, stringsOf);
+    refuseUnreadable(stored, `The provider keys (in ${this.keptIn})`);
+    const all = { ...stored.value };
     if (value) all[id] = value;
     else delete all[id];
     if (Object.keys(all).length) this.#secret.write(JSON.stringify(all));

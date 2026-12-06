@@ -165,6 +165,15 @@ describe("omg share", () => {
     expect(JSON.parse(readFileSync(path.join(game, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ gameId: "game-1", publisherId: "user-1", url: "https://ohmygame.example/g/game-1" });
     expect(JSON.stringify(shared)).not.toContain("access-1");
 
+    // A share.json this version can't read stops sharing (it would list the game again) and is left as it is.
+    const state = readFileSync(path.join(game, ".ohmygame", "share.json"), "utf8");
+    const asked = cloud.seen.length;
+    writeFileSync(path.join(game, ".ohmygame", "share.json"), '{"version":99}');
+    await expect(client().run("share", {}, { yes: true })).rejects.toMatchObject({ body: { code: "conflict", message: expect.stringContaining("left as it is") } });
+    expect(cloud.seen.length).toBe(asked);
+    expect(readFileSync(path.join(game, ".ohmygame", "share.json"), "utf8")).toBe('{"version":99}');
+    writeFileSync(path.join(game, ".ohmygame", "share.json"), state);
+
     // Again: a new version of the same game.
     write("assets/meteor.png", "y");
     await expect(client().run("share", {})).rejects.toMatchObject({ confirm: { text: expect.stringMatching(/^Shares a new version of "game" as Pat Example, at https:\/\/ohmygame\.example\/g\/game-1\./) } });

@@ -2,7 +2,6 @@
 // becomes a paired device with its own cookie, and the engine listens on the
 // local network only while a device is paired. See docs/design.zh-CN.md.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import type { IncomingMessage, Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -12,6 +11,7 @@ import qrcode from "qrcode-generator";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
+import { readStored } from "./stored.ts";
 import { browserMayAsk, readCookie } from "./web.ts";
 
 export const DEVICE_COOKIE = "omg_device";
@@ -48,21 +48,11 @@ export class Devices {
 
   constructor(home: string) {
     this.#file = path.join(home, FILE);
-    let text: string | undefined;
-    try {
-      text = readFileSync(this.#file, "utf8");
-    } catch {
-      // None yet.
-    }
-    if (text === undefined) return;
-    try {
-      const document = JSON.parse(text) as { version?: number; port?: number; devices?: DeviceRecord[] };
-      if (document.version !== 1 || !Array.isArray(document.devices)) throw new Error("unknown version");
-      this.#records = document.devices;
-      this.#port = document.port;
-    } catch {
-      this.unreadable = true;
-    }
+    const stored = readStored(this.#file, undefined as { port?: number; devices: DeviceRecord[] } | undefined, (document) =>
+      document.version === 1 && Array.isArray(document.devices) ? (document as { port?: number; devices: DeviceRecord[] }) : undefined);
+    this.unreadable = Boolean(stored.unreadable);
+    this.#records = stored.value?.devices ?? [];
+    this.#port = stored.value?.port;
   }
 
   list(): Device[] {

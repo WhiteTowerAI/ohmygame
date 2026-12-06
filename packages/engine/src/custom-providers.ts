@@ -2,7 +2,7 @@
 // written into Pi's models.json (its key named as a variable there, given through Pi's environment); an image one
 // becomes an entry of the engine's own that calls its OpenAI-compatible Images API. Kept in <home>/providers.json.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
@@ -10,6 +10,7 @@ import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import { netFetch } from "./network.ts";
 import { projectRoot } from "./project/paths.ts";
+import { readStored, refuseUnreadable, type Stored, writeStored } from "./stored.ts";
 
 /** The APIs a custom provider may speak: three for language models (Pi's names), one for pictures. */
 export const CUSTOM_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "openai-images"] as const;
@@ -33,22 +34,10 @@ export const isImageApi = (api: CustomApi) => api === "openai-images";
 /** The variable Pi reads a custom provider's key from. */
 export const keyVariable = (id: string) => `OMG_PROVIDER_KEY_${id.toUpperCase().replaceAll("-", "_")}`;
 
-export function readCustom(home: string): CustomProvider[] {
-  const file = path.join(home, FILE);
-  if (!existsSync(file)) return [];
-  try {
-    const stored = JSON.parse(readFileSync(file, "utf8")) as { version?: number; custom?: CustomProvider[] };
-    return stored.version === 1 && Array.isArray(stored.custom) ? stored.custom : [];
-  } catch {
-    return [];
-  }
-}
+const loadCustom = (home: string): Stored<CustomProvider[]> =>
+  readStored(path.join(home, FILE), [] as CustomProvider[], (value) => (value.version === 1 && Array.isArray(value.custom) ? (value.custom as CustomProvider[]) : undefined));
 
-function writeJson(file: string, value: unknown): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(`${file}.tmp`, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(`${file}.tmp`, file);
-}
+export const readCustom = (home: string): CustomProvider[] => loadCustom(home).value;
 
 /**
  * Saves the custom providers and puts the language model ones into Pi's models.json, leaving everything else there
@@ -56,6 +45,7 @@ function writeJson(file: string, value: unknown): void {
  * is left alone and stops the change.
  */
 export function saveCustom(home: string, custom: CustomProvider[], dropped: string[] = []): void {
+  refuseUnreadable(loadCustom(home), path.join(home, FILE));
   const piFile = path.join(home, "pi", "models.json");
   const models = readPiModels(home);
   const providers = { ...models.providers };
@@ -65,8 +55,8 @@ export function saveCustom(home: string, custom: CustomProvider[], dropped: stri
     if (isImageApi(provider.api)) continue;
     providers[provider.id] = { baseUrl: provider.url, api: provider.api, apiKey: `$${keyVariable(provider.id)}`, models: provider.models.map((id) => ({ id })) };
   }
-  writeJson(piFile, { ...models, providers });
-  writeJson(path.join(home, FILE), { version: 1, custom });
+  writeStored(piFile, { ...models, providers });
+  writeStored(path.join(home, FILE), { version: 1, custom });
 }
 
 /** Pi's provider for OhMyGame's models, through the engine's gateway (gateway.ts): written by the engine, not a custom one. */
@@ -99,7 +89,7 @@ export function setPiProvider(home: string, id: string, value: Record<string, un
   if (value) providers[id] = value;
   else if (!(id in providers)) return;
   else delete providers[id];
-  writeJson(path.join(home, "pi", "models.json"), { ...models, providers });
+  writeStored(path.join(home, "pi", "models.json"), { ...models, providers });
 }
 
 /** An id for `name`, unlike the others and Pi's own providers. */

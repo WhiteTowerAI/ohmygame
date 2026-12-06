@@ -1,11 +1,12 @@
 // The engine's settings: a few known keys in `<home>/config.json`, over the defaults a package was built with.
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import { proxyProblem, shownProxy } from "./network.ts";
+import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "./stored.ts";
 
 interface KeySpec {
   description: string;
@@ -163,31 +164,28 @@ export class Config {
     this.#defaults = defaults;
   }
 
-  #read(): Partial<Record<ConfigKey, string>> {
-    try {
-      return JSON.parse(readFileSync(this.#file, "utf8")) as Partial<Record<ConfigKey, string>>;
-    } catch {
-      return {};
-    }
+  /** The settings as `{ version: 1, [key]: value }`. Written before 2026-12-06 without `version`: read as 1. */
+  #read(): Stored<Partial<Record<ConfigKey, string>>> {
+    return readStored(this.#file, {}, ({ version, ...values }) => ((version ?? 1) === 1 ? stringsOf(values) : undefined));
   }
 
   /** The value in effect, and where it comes from. */
   get(key: ConfigKey): { value: string | undefined; from: "env" | "file" | "default" | "unset" } {
     const env = (CONFIG_KEYS[key] as KeySpec).env;
     if (env && process.env[env]) return { value: process.env[env], from: "env" };
-    const value = this.#read()[key];
+    const value = this.#read().value[key];
     if (value !== undefined) return { value, from: "file" };
     const fallback = this.#defaults[key];
     return fallback === undefined ? { value: undefined, from: "unset" } : { value: fallback, from: "default" };
   }
 
   set(key: ConfigKey, value: string | undefined): void {
-    const values = this.#read();
+    const stored = this.#read();
+    refuseUnreadable(stored, this.#file);
+    const values = { ...stored.value };
     if (value === undefined) delete values[key];
     else values[key] = value;
-    const temporary = `${this.#file}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(values, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, this.#file);
+    writeStored(this.#file, { version: 1, ...values }, 0o600);
     for (const listener of this.#listeners) listener(key);
   }
 

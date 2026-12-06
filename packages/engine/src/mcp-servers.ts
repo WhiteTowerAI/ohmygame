@@ -6,13 +6,13 @@
 //
 // Names, commands and addresses are in `<home>/mcp-servers.json`; the values of environment variables and headers
 // are secrets, kept like provider keys (the keychain when it works), and reach the agents as environment variables.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import type { EngineModule } from "./module.ts";
 import { Secret } from "./secrets.ts";
+import { parseStored, readStored, refuseUnreadable, type Stored, unreadableError, writeStored } from "./stored.ts";
 
 const FILE = "mcp-servers.json";
 const VERSION = 1;
@@ -63,31 +63,26 @@ export class McpServers {
   }
 
   #read(): { servers: McpServer[]; unreadable?: true } {
-    if (!existsSync(this.#file)) return { servers: [] };
-    try {
-      const value = JSON.parse(readFileSync(this.#file, "utf8")) as { version?: number; servers?: McpServer[] };
-      if (value.version !== VERSION || !Array.isArray(value.servers)) return { servers: [], unreadable: true };
-      return { servers: value.servers.filter((server) => typeof server?.name === "string").map((server) => ({ ...server, env: server.env ?? [], headers: server.headers ?? [] })) };
-    } catch {
-      return { servers: [], unreadable: true };
-    }
+    const { value, unreadable } = readStored(this.#file, [] as McpServer[], (stored) =>
+      stored.version === VERSION && Array.isArray(stored.servers)
+        ? (stored.servers as McpServer[]).filter((server) => typeof server?.name === "string").map((server) => ({ ...server, env: server.env ?? [], headers: server.headers ?? [] }))
+        : undefined);
+    return { servers: value, ...(unreadable ? { unreadable } : {}) };
+  }
+
+  #loadValues(): Stored<Values> {
+    return parseStored(this.#secret.read(), {}, (value) => (Object.values(value).every((each) => each && typeof each === "object") ? (value as Values) : undefined));
   }
 
   #values(): Values {
-    try {
-      return JSON.parse(this.#secret.read() ?? "{}") as Values;
-    } catch {
-      return {};
-    }
+    return this.#loadValues().value;
   }
 
   /** Writes the connections and their values; refuses over a file it can't read. */
   save(servers: McpServer[], values: Values): void {
-    if (this.#read().unreadable) throw new EngineError("conflict", `${this.#file} is from another version of OhMyGame, so it was left as it is; move it away to start again.`);
-    mkdirSync(path.dirname(this.#file), { recursive: true });
-    const temp = `${this.#file}.${process.pid}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ version: VERSION, servers }, null, 2)}\n`);
-    renameSync(temp, this.#file);
+    if (this.#read().unreadable) throw unreadableError(this.#file);
+    refuseUnreadable(this.#loadValues(), `The MCP servers' values (in ${this.#secret.keptIn})`);
+    writeStored(this.#file, { version: VERSION, servers });
     const kept = Object.fromEntries(Object.entries(values).filter(([name]) => servers.some((server) => server.name === name)));
     if (Object.keys(kept).length) this.#secret.write(JSON.stringify(kept));
     else this.#secret.delete();

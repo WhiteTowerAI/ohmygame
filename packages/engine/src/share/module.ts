@@ -4,13 +4,14 @@
 // the cloud isn't free hosting. `omg unshare` deletes it. Both reach other
 // people, so both are `public`: without --yes they only preview, without
 // building or the network.
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import type { MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { defineEntry, type CallContext } from "../entry.ts";
 import { EngineError } from "../errors.ts";
+import { parseStored, refuseUnreadable, writeStored } from "../stored.ts";
 import type { EngineModule } from "../module.ts";
 import { chosenCover, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
@@ -50,13 +51,13 @@ const PAGE_NAME_RULES = "Use 3 to 32 lowercase letters, digits and hyphens, star
 
 const stateFile = (root: string) => path.join(root, ".ohmygame", "share.json");
 
+/** The last share; a share.json this version can't read stops sharing, which would list the game again. */
 async function readShared(root: string): Promise<Shared | undefined> {
-  try {
-    const value = JSON.parse(await readFile(stateFile(root), "utf8")) as Partial<Shared>;
-    return value.version === 1 && typeof value.gameId === "string" && typeof value.url === "string" ? (value as Shared) : undefined;
-  } catch {
-    return undefined;
-  }
+  const text = await readFile(stateFile(root), "utf8").catch(() => undefined);
+  const stored = parseStored(text, undefined as Shared | undefined, (value) =>
+    value.version === 1 && typeof value.gameId === "string" && typeof value.url === "string" ? (value as unknown as Shared) : undefined);
+  refuseUnreadable(stored, ".ohmygame/share.json");
+  return stored.value;
 }
 
 /** The game's <title>, else its folder's name. */
@@ -107,10 +108,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       return shared && shared.cloud === url && shared.publisherId === publisherId ? shared : undefined;
     };
     const cloudFailure = (cause: unknown) => (cause instanceof CloudError ? cause.toEngineError() : cause);
-    const save = async (root: string, state: Shared) => {
-      await mkdir(path.dirname(stateFile(root)), { recursive: true });
-      await writeFile(stateFile(root), `${JSON.stringify(state, null, 2)}\n`);
-    };
+    const save = async (root: string, state: Shared) => writeStored(stateFile(root), state);
 
     /** What `share` would upload, for its preview. */
     const preview = async (cwd: string | undefined, about: About = {}) => {

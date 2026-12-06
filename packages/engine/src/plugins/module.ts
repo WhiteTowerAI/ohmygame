@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, type FSWatcher, watch } from "node:fs";
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CallResult, Risk } from "@omg/protocol";
@@ -19,6 +19,7 @@ import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { skillsOf } from "../skills/library.ts";
 import { providerKeys, sharedProvider } from "../providers.ts";
 import { Secret } from "../secrets.ts";
+import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStored } from "../stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { allowedHost, checkEntry, entryPrefix, iconOf, type Manifest, MANIFEST, MAX_ICON_BYTES, PLUGIN_NAME, readManifest } from "./manifest.ts";
 import { DATA, environment, findProgram, findPrograms, runProgram } from "./programs.ts";
@@ -81,27 +82,24 @@ export function pluginsModule(): EngineModule {
       return turn;
     };
 
-    const readState = async (): Promise<State> => {
-      try {
-        const state = JSON.parse(await readFile(stateFile, "utf8")) as State;
-        return state.version === 1 && state.plugins ? state : { version: 1, plugins: {} };
-      } catch {
-        return { version: 1, plugins: {} };
-      }
-    };
+    const loadState = (): Stored<State> =>
+      parseStored(readText(stateFile), { version: 1, plugins: {} } as State, (value) =>
+        value.version === 1 && value.plugins && typeof value.plugins === "object" ? (value as unknown as State) : undefined);
+    const readState = async (): Promise<State> => loadState().value;
     const writeState = async (state: State) => {
-      await mkdir(home, { recursive: true });
-      await writeFile(`${stateFile}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
-      await rename(`${stateFile}.tmp`, stateFile);
+      refuseUnreadable(loadState(), stateFile);
+      writeStored(stateFile, state);
     };
     const shared = providerKeys(home);
     /** Each plugin's own keys, as stored: what writes start from. */
-    const ownKeys = (): Record<string, Record<string, string>> => {
-      try {
-        return JSON.parse(keys.read() ?? "{}") as Record<string, Record<string, string>>;
-      } catch {
-        return {};
-      }
+    const loadKeys = (): Stored<Record<string, Record<string, string>>> => parseStored(keys.read(), {}, stringMapsOf);
+    const ownKeys = () => loadKeys().value;
+    /** Keeps each plugin's own keys; refuses over ones it can't read. */
+    const writeKeys = (all: Record<string, Record<string, string>>) => {
+      refuseUnreadable(loadKeys(), `The plugin keys (in ${keys.keptIn})`);
+      for (const name of Object.keys(all)) if (!Object.keys(all[name]!).length) delete all[name];
+      if (Object.keys(all).length) keys.write(JSON.stringify(all));
+      else keys.delete();
     };
     /** The keys plugins use: their own, with a provider's shared key in place of the secret it is (OpenAI's apiKey). */
     const readKeys = (): Record<string, Record<string, string>> => {
@@ -127,10 +125,7 @@ export function pluginsModule(): EngineModule {
           delete secrets[secret];
           moved = true;
         }
-      if (!moved) return;
-      for (const name of Object.keys(all)) if (!Object.keys(all[name]!).length) delete all[name];
-      if (Object.keys(all).length) keys.write(JSON.stringify(all));
-      else keys.delete();
+      if (moved) writeKeys(all);
     };
 
     /**
@@ -1185,18 +1180,19 @@ export function pluginsModule(): EngineModule {
         positional: ["name"],
         input: Type.Object({ name: Type.String({ minLength: 1 }) }),
         run: (input) => exclusive(async () => {
-          const state = await readState();
+          const stored = loadState();
+          refuseUnreadable(stored, stateFile);
+          const state = stored.value;
           if (!state.plugins[input.name]) throw new EngineError("not_found", `No plugin ${input.name}`, { next: "omg plugin list" });
-          unload(input.name);
           delete state.plugins[input.name];
           await writeState(state);
+          unload(input.name);
           await rm(path.join(folder, input.name), { recursive: true, force: true });
           await rm(dataOf(input.name), { recursive: true, force: true });
           const all = ownKeys();
           if (all[input.name]) {
             delete all[input.name];
-            if (Object.keys(all).length) keys.write(JSON.stringify(all));
-            else keys.delete();
+            writeKeys(all);
           }
           return { text: `Removed ${input.name} with its downloads and keys` };
         }),
@@ -1235,7 +1231,7 @@ export function pluginsModule(): EngineModule {
           if (input.value) own[input.key] = input.value;
           else delete own[input.key];
           all[input.plugin] = own;
-          keys.write(JSON.stringify(all));
+          writeKeys(all);
           return { text: `${input.value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(input.value), keptIn: keys.keptIn } };
         },
       }),

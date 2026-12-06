@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { parseStored } from "../stored.ts";
 import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, PROJECT_FILE } from "./paths.ts";
 
 export interface ProjectRecord {
@@ -58,22 +59,10 @@ export class ProjectRegistry {
 
   async #load(): Promise<Map<string, ProjectRecord>> {
     if (this.#records) return this.#records;
-    let records: ProjectRecord[] = [];
-    let text: string | undefined;
-    try {
-      text = await readFile(this.#file, "utf8");
-    } catch {
-      // No file yet.
-    }
-    if (text !== undefined) {
-      try {
-        const document = JSON.parse(text) as { version?: number; projects?: ProjectRecord[] };
-        if (document.version !== 1 || !Array.isArray(document.projects)) throw new Error("unknown version");
-        records = document.projects;
-      } catch {
-        this.#unreadable = true;
-      }
-    }
+    const text = await readFile(this.#file, "utf8").catch(() => undefined);
+    const { value: records, unreadable } = parseStored(text, [] as ProjectRecord[], (document) =>
+      document.version === 1 && Array.isArray(document.projects) ? (document.projects as ProjectRecord[]) : undefined);
+    this.#unreadable = Boolean(unreadable);
     this.#records = new Map(records.map((record) => [record.root, record]));
     return this.#records;
   }

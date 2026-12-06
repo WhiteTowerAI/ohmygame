@@ -3,7 +3,6 @@
 // they gave (`clientInfo.name`), when they last called and how many times. `mcp.server` off refuses their calls; a
 // chat's own agents, which use `omg mcp` too, carry their chat and are neither refused nor listed.
 // Kept in <home>/mcp-clients.json.
-import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +11,7 @@ import type { Config } from "./config.ts";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import { builtinSkill } from "./skills/library.ts";
+import { readStored } from "./stored.ts";
 
 const FILE = "mcp-clients.json";
 const VERSION = 1;
@@ -29,7 +29,7 @@ export class McpClients {
   readonly #file: string;
   readonly #config: Config;
   #clients: McpClient[] | undefined;
-  /** A file from a newer version: read as empty, never written over. */
+  /** A file from another version, or damaged: read as empty, never written over. */
   #unreadable = false;
   #writing: Promise<void> = Promise.resolve();
 
@@ -44,14 +44,12 @@ export class McpClients {
 
   list(): McpClient[] {
     if (!this.#clients) {
-      this.#clients = [];
-      try {
-        const saved = JSON.parse(readFileSync(this.#file, "utf8")) as { version?: number; clients?: McpClient[] };
-        if ((saved.version ?? 0) > VERSION) this.#unreadable = true;
-        else this.#clients = (saved.clients ?? []).filter((client) => typeof client?.name === "string" && typeof client.lastUsedAt === "string");
-      } catch {
-        // None yet, or cut short: start again.
-      }
+      const stored = readStored(this.#file, [] as McpClient[], (saved) =>
+        saved.version === VERSION && Array.isArray(saved.clients)
+          ? (saved.clients as McpClient[]).filter((client) => typeof client?.name === "string" && typeof client.lastUsedAt === "string")
+          : undefined);
+      this.#clients = stored.value;
+      this.#unreadable = Boolean(stored.unreadable);
     }
     return [...this.#clients].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
   }
