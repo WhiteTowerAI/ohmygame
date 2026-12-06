@@ -152,6 +152,9 @@ const zhCN: typeof en = {
     tooMany: "这个文件夹里的文件太多了。",
   },
   project: {
+    folderGone: "这个项目的文件夹不见了",
+    backToProjects: "回到项目",
+    removeFromList: "从列表移除",
     notFound: "这里没有叫 {{name}} 的项目。",
   },
   settings: {

@@ -1940,6 +1940,33 @@ try {
     omg(["project", "forget", path.join(work, "signed-out")]);
     step("An agent that can't answer yet: signed-out Claude Code says what to do above the box, which keeps the words and sends once signed in (light, dark, phone)");
   }
+  {
+    // A project's folder deleted while it is open: coming back to the window, the page says so once, with the path,
+    // and removing it from the list goes back to Projects.
+    const before = page.url();
+    omg(["new", "deleted", "--kind", "web"]);
+    await page.goto(new URL("/p/deleted", page.url()).href);
+    await page.waitForSelector(".dock-area-left textarea[aria-label=Message]");
+    rmSync(path.join(work, "deleted"), { recursive: true });
+    await page.evaluate("dispatchEvent(new Event('focus'))");
+    await page.waitForSelector(".ui-empty:has-text(\"This project's folder is gone\")");
+    if (!(await page.locator(".project-gone-path").innerText()).endsWith("deleted") || (await page.locator(":text('No such folder')").count())) throw new Error("The gone project's page doesn't say it once, with its path");
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `project-folder-gone-${scheme}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "project-folder-gone-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.click("button:has-text('Remove from list')");
+    await page.waitForURL(/\/projects$/);
+    if (JSON.parse(omg(["projects", "--json"])).result.data.projects.some((each: { name: string }) => each.name === "deleted")) throw new Error("Remove from list left the project listed");
+    await page.goto(before);
+    step("A project's folder deleted while open: one notice with its path; Remove from list goes back to Projects (light, dark, phone)");
+  }
   // A TapTap Maker game: the TapTap Maker panel's steps (Maker's fake CLI where prepare puts the real one, signed in),
   // connecting, the preview in Maker Runtime's window; the Game tab says it runs there and opens the panel.
   const beforeMaker = page.url();

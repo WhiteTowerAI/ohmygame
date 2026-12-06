@@ -56,4 +56,5 @@ export interface ModuleContext {
 }
 
 /** A part of the engine that adds entries and may own processes, such as the legacy bridge. */
-export type EngineModule = (context: ModuleContext) => { stop(): Promise<void> };
+/** `closing` runs as the engine starts to close, before its running jobs are cancelled. */
+export type EngineModule = (context: ModuleContext) => { closing?(): void; stop(): Promise<void> };

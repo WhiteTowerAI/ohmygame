@@ -221,6 +221,7 @@ describe("ui.sidebar", () => {
     expect((await call("config_set", { key: "ui.sidebar", value: "home,-home" })).body).toMatchObject({ ok: false, error: { code: "invalid_input", message: expect.stringContaining("once") } });
     expect((await call("config_set", { key: "ui.sidebar", value: "home,settings" })).body).toMatchObject({ ok: false, error: { code: "invalid_input" } });
     await call("config_unset", { key: "ui.sidebar" });
+    expect((await call("config_get", { key: "ui.sidebar" })).body).toMatchObject({ ok: true, result: { text: "ui.sidebar is not set (omg config set ui.sidebar <value>)", data: { key: "ui.sidebar" } } });
   });
 });
 
@@ -242,7 +243,8 @@ describe("network.proxy", () => {
       expect(checked.body).toMatchObject({ ok: true, result: { data: { latest: "99.0.0" } } });
       // https asks the proxy for a tunnel.
       await call("config_set", { key: "update.url", value: "https://updates.example.test" });
-      expect((await call("update", { check: true })).body).toMatchObject({ ok: false });
+      // Not reached: the proxy is named, its password hidden, with where to change it.
+      expect((await call("update", { check: true })).body).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringContaining(`Requests go through the proxy http://pat:***@${address.host}; check it in Settings › Network.`) } });
       expect(proxy.seen).toEqual([`GET http://10.255.255.1/omg/${packageName()}.version`, "CONNECT updates.example.test:443"]);
 
       await call("config_unset", { key: "network.proxy" });

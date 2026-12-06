@@ -151,6 +151,9 @@ export default {
     tooMany: "That folder has too many files.",
   },
   project: {
+    folderGone: "This project's folder is gone",
+    backToProjects: "Back to projects",
+    removeFromList: "Remove from list",
     notFound: "No project called {{name}} here.",
   },
   settings: {

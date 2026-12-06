@@ -1,5 +1,5 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -329,6 +329,24 @@ describe("chats", () => {
     expect(texts(again.items)).toEqual(["user:back?", expect.stringMatching(/^agent:Resumed fake-\d+\.$/), "agent:You said: back?"]);
   });
 
+  test("a chat file that can't be written ends the turn with what to do, and the chat carries on once it can", async () => {
+    const first = await send("hi");
+    const file = path.join(project, ".ohmygame/chats", `${first.chat.id}.jsonl`);
+    const cant = `Can't write .ohmygame/chats/${first.chat.id}.jsonl: there's no permission. Check that the folder isn't read-only, then try again.`;
+    chmodSync(file, 0o444);
+    expect(await failure(send("kept?"))).toMatchObject({ code: "failed", message: cant });
+    // Mid-reply: the reply still shows and ends, with a note that it isn't kept.
+    chmodSync(file, 0o644);
+    const slow = await sendLater("slow please");
+    await eventsUntil((event) => event.type === "chat.delta");
+    chmodSync(file, 0o444);
+    await client.run("chat_stop");
+    expect((await finished(slow)).text).toContain(`${cant} This reply isn't kept.`);
+    await idle();
+    chmodSync(file, 0o644);
+    expect(texts((await send("back?")).items)).toEqual(["user:back?", "agent:You said: back?"]);
+  });
+
   test("an idle agent stops, and the next message resumes it", async () => {
     await engine.close();
     await start(50);
@@ -533,13 +551,18 @@ describe("chats", () => {
     ]);
   });
 
-  test("chats outlive the engine; the record skips a line cut short", async () => {
+  test("chats outlive the engine, a reply it cut short and messages left waiting are noted; the record skips a line cut short", async () => {
     const turn = await send("remember me");
+    await sendLater("slow please");
+    await eventsUntil((event) => event.type === "chat.delta");
+    await sendLater("then this");
+    for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
     await engine.close();
     appendFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), '{"item": {"id": "9", "ki');
     await start();
     expect((await client.run("chats")).data).toMatchObject({ chats: [{ id: turn.chat.id, status: "off", title: "remember me" }] });
-    expect((await client.run("chat_show")).text).toContain("Fake agent: You said: remember me");
+    const { items } = (await client.run("chat_show")).data as Turn;
+    expect(texts(items).slice(-2)).toEqual([expect.stringMatching(/^agent:1\n/), 'note:OhMyGame closed during this reply; send again to carry on. Not sent before OhMyGame closed: "then this".']);
     expect(texts((await send("and now?")).items)[1]).toMatch(/^agent:Resumed fake-\d+\.$/);
   });
 

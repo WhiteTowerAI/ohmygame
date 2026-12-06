@@ -9,7 +9,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { HighlightedCode } from "../highlighted-code.tsx";
-import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
+import { ago, engine, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
   ChevronDown,
@@ -105,6 +105,8 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const projects = useProjects();
   if (!projects) return null;
   const project = projects.find((candidate) => candidate.name === name && !candidate.missing);
+  const gone = !project && projects.find((candidate) => candidate.name === name && candidate.missing);
+  if (gone) return <FolderGone project={gone} />;
   if (!project) {
     // Not opened at the start again: it's gone, or moved.
     forgetProject(name);
@@ -116,6 +118,41 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   }
   return <Workspace key={project.root} project={project} projects={projects} paid={paid} />;
 }
+
+/** The project's folder was moved or deleted: one place says so, with the ways on. */
+function FolderGone({ project }: { project: ProjectInfo }) {
+  const toast = useToast();
+  const remove = async () => {
+    try {
+      await engine.run("project_forget", { folder: project.root }, { yes: true });
+      forgetProject(project.name);
+      publishProjects(await listProjects());
+      navigate("/projects");
+    } catch (cause) {
+      toast({ title: t("projectMenu.forgetFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+    }
+  };
+  return (
+    <PageFrame active="projects">
+      <Empty
+        fill
+        title={t("project.folderGone")}
+        description={<span className="project-gone-path">{project.root}</span>}
+        action={
+          <>
+            <Button variant="secondary" onClick={() => navigate("/projects")}>
+              {t("project.backToProjects")}
+            </Button>
+            <Button onClick={() => void remove()}>{t("project.removeFromList")}</Button>
+          </>
+        }
+      />
+    </PageFrame>
+  );
+}
+
+/** The folder of the open project can go while it is open: the list is read again when the page comes back, or a call fails. */
+const recheckProjects = () => void listProjects().then(publishProjects, () => {});
 
 function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
@@ -136,7 +173,14 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
   const [failed, setFailed] = useState<string>();
-  const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
+  const fail = useCallback((cause: unknown) => {
+    setFailed(cause instanceof Error ? cause.message : String(cause));
+    recheckProjects();
+  }, []);
+  useEffect(() => {
+    window.addEventListener("focus", recheckProjects);
+    return () => window.removeEventListener("focus", recheckProjects);
+  }, []);
   // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
   // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
   const [{ kind, tried }] = useState(() => {

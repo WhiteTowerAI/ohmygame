@@ -2398,3 +2398,10 @@ a.project-row-open {
 .chat-agent-setup .copy-command {
   margin: 6px 0;
 }
+
+/* A project whose folder is gone: its path, whole, to find it again. */
+.project-gone-path {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

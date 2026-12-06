@@ -12,7 +12,7 @@ import path from "node:path";
 import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
+import { EngineError, fileProblem } from "../errors.ts";
 import type { EngineModule, ModuleContext } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { piHasKey, providerKeys } from "../providers.ts";
@@ -102,6 +102,8 @@ interface Turn {
   mark?: string;
   /** Stop was asked for before the agent had the message: it is stopped as soon as it has it. */
   stopWanted?: boolean;
+  /** The chat's file couldn't be written during it, and a note has said so. */
+  unsaved?: boolean;
   progress(message: string): void;
   done(error?: string): void;
   /** What its `send` resolves with, once what it changed is noted too. */
@@ -138,6 +140,8 @@ class Chat {
   handoff = false;
   /** A provider key changed during the turn: the agent starts again once it ends. */
   restart = false;
+  /** The engine is closing: the chat has said so, and a stop isn't noted again. */
+  closing = false;
   /** The main design document as the agent was last told of it (id, title and text's hash); "" for none. */
   designTold?: string;
 
@@ -478,8 +482,14 @@ export class Chats {
       whole(result);
       return result;
     } catch (cause) {
-      whole({ items: [], error: cause instanceof Error ? cause.message : String(cause) });
-      throw cause;
+      // Whatever went wrong, the turn is over: the chat isn't left busy with its queue waiting behind it.
+      const error = fileProblem(cause) ?? (cause instanceof Error ? cause.message : String(cause));
+      if (chat.turn) {
+        this.#status(chat, chat.agent ? "idle" : "off");
+        chat.turn.done(error);
+      }
+      whole({ items: [], error });
+      throw fileProblem(cause) ? new EngineError("failed", error) : cause;
     }
   }
 
@@ -489,7 +499,7 @@ export class Chats {
     const images = message.images ?? [];
     const files = message.files ?? [];
     const agent = chat.agent!;
-    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.skill && message.style ? { style: true as const } : {}), ...(message.document ? { document: message.document } : {}), ...(message.plan ? { plan: true as const } : {}) });
+    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.skill && message.style ? { style: true as const } : {}), ...(message.document ? { document: message.document } : {}), ...(message.plan ? { plan: true as const } : {}) }, true);
     this.#status(chat, "working");
     if (chat.turn) chat.turn.user = user.id;
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
@@ -733,7 +743,12 @@ export class Chats {
   /** Notes where the agent's session is at a turn. */
   #point(chat: Chat, point: TurnPoint): void {
     chat.turns.set(point.item, point);
-    appendTurn(chat.project, chat.meta.id, point);
+    // Not written, going back to this turn starts the agent afresh; the turn itself goes on.
+    try {
+      appendTurn(chat.project, chat.meta.id, point);
+    } catch (cause) {
+      this.#context.log(`chat ${chat.meta.id}: turn point not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
   }
 
   /** Throws unless the chat is free and no agent is working in its project: going back changes the project's files. */
@@ -911,6 +926,19 @@ export class Chats {
     return this.#answer(chat, id, answer, resolve);
   }
 
+  /** Before the engine cancels its jobs (the turns and queued messages among them). */
+  closing(): void {
+    // Said in the chat, so a reply cut short reads as cut short, and messages that were waiting aren't lost silently.
+    for (const chat of this.#chats.values()) {
+      if (!chat.turn && !chat.queue.length) continue;
+      this.#flush(chat);
+      const waiting = chat.queue.map((each) => `"${oneLine(each.text, TITLE_LENGTH)}"`);
+      const text = [chat.turn ? "OhMyGame closed during this reply; send again to carry on." : "", waiting.length ? `Not sent before OhMyGame closed: ${waiting.join(", ")}.` : ""];
+      this.#add(chat, { kind: "note", text: text.filter(Boolean).join(" ") });
+      chat.closing = true;
+    }
+  }
+
   async close(): Promise<void> {
     this.#unwatch();
     this.#awake.set(false);
@@ -974,7 +1002,11 @@ export class Chats {
           // A fork is made once: from here on the chat resumes the new session.
           chat.meta.session = id;
           chat.meta.fork = null;
-          appendMeta(chat.project, chat.meta.id, { session: id, fork: null });
+          try {
+            appendMeta(chat.project, chat.meta.id, { session: id, fork: null });
+          } catch (cause) {
+            this.#context.log(`chat ${chat.meta.id}: session not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
         },
         mark: (mark) => {
           if (live() && chat.turn) chat.turn.mark = mark;
@@ -1015,7 +1047,7 @@ export class Chats {
           if (!live()) return;
           this.#flush(chat);
           this.#closeQuestions(chat);
-          if (outcome.stopped) this.#add(chat, { kind: "note", text: "Stopped." });
+          if (outcome.stopped && !chat.closing) this.#add(chat, { kind: "note", text: "Stopped." });
           if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
           // Known at once, not at the next minute's asking: the composer says how to sign in.
           if (outcome.signedOut) this.#signedIn.set(chat.meta.agent, { at: Date.now(), value: false });
@@ -1089,9 +1121,9 @@ export class Chats {
     chat.open.clear();
   }
 
-  #add(chat: Chat, item: DistributiveOmit<ChatItem, "id" | "at">): ChatItem {
+  #add(chat: Chat, item: DistributiveOmit<ChatItem, "id" | "at">, strict = false): ChatItem {
     const full = { ...item, id: String(chat.items.size + 1), at: now() } as ChatItem;
-    this.#save(chat, full);
+    this.#save(chat, full, strict);
     return full;
   }
 
@@ -1109,10 +1141,26 @@ export class Chats {
     return item;
   }
 
-  #save(chat: Chat, item: ChatItem): void {
-    this.#remember(chat, item);
-    appendItem(chat.project, chat.meta.id, item);
-    this.#publishItem(chat, item);
+  /**
+   * Keeps an item and writes it to the chat's file. When the file can't be written, strict throws (the person's
+   * message: it isn't sent); otherwise the agent's work goes on and shows, and a note says once a turn that it isn't
+   * kept, so a failed write never leaves the chat busy.
+   */
+  #save(chat: Chat, item: ChatItem, strict = false): void {
+    try {
+      appendItem(chat.project, chat.meta.id, item);
+    } catch (cause) {
+      if (strict) throw cause;
+      this.#context.log(`chat ${chat.meta.id}: not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+      this.#publishItem(chat, this.#remember(chat, item));
+      if (chat.turn && !chat.turn.unsaved) {
+        chat.turn.unsaved = true;
+        const why = fileProblem(cause) ?? `Can't write this chat: ${cause instanceof Error ? cause.message : String(cause)}`;
+        this.#publishItem(chat, this.#remember(chat, { id: String(chat.items.size + 1), at: now(), kind: "note", text: `${why} This reply isn't kept.` }));
+      }
+      return;
+    }
+    this.#publishItem(chat, this.#remember(chat, item));
   }
 
   #publishItem(chat: Chat, item: ChatItem): void {
@@ -2137,6 +2185,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       }),
     );
     return {
+      closing: () => chats.closing(),
       stop: () => {
         later.stop();
         return chats.close();

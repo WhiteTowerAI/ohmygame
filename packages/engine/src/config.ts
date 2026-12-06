@@ -230,7 +230,8 @@ export function configEntries(config: Config): Entry[] {
       input: Type.Object({ key }),
       async run(input) {
         const { value, from } = config.get(input.key);
-        if (value === undefined) throw new EngineError("not_found", `${input.key} is not set`, { next: `omg config set ${input.key} <value>` });
+        // A setting not set is an answer, not an error: pages read their settings this way on every load.
+        if (value === undefined) return { text: `${input.key} is not set (omg config set ${input.key} <value>)`, data: { key: input.key, from } };
         return { text: shown(input.key, value)!, data: { key: input.key, value: shown(input.key, value), from } };
       },
     }),

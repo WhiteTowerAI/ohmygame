@@ -39,6 +39,9 @@ export function proxyProblem(value: string): string | undefined {
   return undefined;
 }
 
+/** The proxy the engine's requests go through now, if any. */
+export const proxyInUse = (): string | undefined => proxy;
+
 /** The address with its password hidden, for output. */
 export function shownProxy(value: string): string {
   try {

@@ -250,6 +250,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
     updates.stop();
+    for (const module of modules) module.closing?.();
     for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id);
     await Promise.allSettled(modules.map((module) => module.stop()));
     await lan.stop();

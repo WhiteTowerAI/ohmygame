@@ -64,6 +64,7 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
         fill
         title={t("skillDiscover.unavailable")}
         description={t("skillDiscover.unavailableHint")}
+        details={failed}
         action={
           <Button onClick={onRetry}>{t("skillDiscover.retry")}</Button>
         }
