@@ -16,7 +16,7 @@
     "test": "vitest run",
     "test:cli": "cargo test --manifest-path crates/omg/Cargo.toml",
     "typecheck": "node node_modules/tsgo/bin/tsc --noEmit && bun run --cwd apps/web typecheck",
-    "lint": "oxlint --deny-warnings && cargo clippy -q --manifest-path crates/omg/Cargo.toml -- -D warnings",
+    "lint": "oxlint --deny-warnings && node scripts/check-compat.ts && cargo clippy -q --manifest-path crates/omg/Cargo.toml -- -D warnings",
     "check": "bun run typecheck && bun run lint && bun run test:cli && bun run test",
     "bench": "node experiments/H3/bench.ts",
     "bench:web": "bun run build:web && node experiments/H3/web.ts",

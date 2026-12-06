@@ -112,8 +112,8 @@ export function pluginsModule(): EngineModule {
         }
       return all;
     };
-    // Compatibility (M25 task 8): a key given to a plugin before providers shared them becomes its provider's, so
-    // Pi uses it too. Goes before Next's first release.
+    // compat: until the first release. A key given to a plugin before providers shared them (M25 task 8) becomes its
+    // provider's, so Pi uses it too.
     const shareOldKeys = () => {
       const all = ownKeys();
       let moved = false;

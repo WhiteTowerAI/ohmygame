@@ -164,8 +164,9 @@ export class Config {
     this.#defaults = defaults;
   }
 
-  /** The settings as `{ version: 1, [key]: value }`. Written before 2026-12-06 without `version`: read as 1. */
+  /** The settings as `{ version: 1, [key]: value }`. */
   #read(): Stored<Partial<Record<ConfigKey, string>>> {
+    // compat: until the first release. Settings written before 2026-12-06 have no `version`: read as 1.
     return readStored(this.#file, {}, ({ version, ...values }) => ((version ?? 1) === 1 ? stringsOf(values) : undefined));
   }
 

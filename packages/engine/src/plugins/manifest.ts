@@ -248,8 +248,8 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const secrets: Record<string, Secret> = {};
   for (const [key, value] of Object.entries(rawSecrets)) {
     let secret = value as Partial<Secret>;
-    // Compatibility (M28 task 2): a secret used to be its description, and "network" listed the hosts every key went
-    // to. Read as each key going to all of them. Goes before Next's first release.
+    // compat: until the first release. A secret used to be its description, and "network" listed the hosts every key
+    // went to (M28 task 2). Read as each key going to all of them.
     if (typeof value === "string") secret = { about: value, hosts: raw.network as string[] };
     if (!SECRET_NAME.test(key) || !secret || typeof secret.about !== "string" || !secret.about.trim() || !hostList(secret.hosts))
       throw bad(`Secret "${key}" needs a camelCase name, "about" (what it is and where to get it) and "hosts" (where it may be sent, such as "api.example.com" or "*.example.com")`);

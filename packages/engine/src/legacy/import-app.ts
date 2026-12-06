@@ -1,7 +1,7 @@
 // `omg import`: brings the OhMyGame app's projects over. The app's folder is only read.
-// compat: reads the app's data layout as of beta.9 (data/projects/<id>/project.json version 1 or 2, a project's
-// name in <workspace>/.ohmygame/settings.json). This file is the only place Next reads it (plan §7); it goes when
-// the app is retired.
+// compat: since the first release, remove from two series later and 90 days after it shipped (the old app's last
+// update brings people here). Reads the app's data layout as of beta.9 (data/projects/<id>/project.json version 1
+// or 2, a project's name in <workspace>/.ohmygame/settings.json). This file is the only place Next reads it (plan §7).
 //
 // A project the app kept inside its own folder (data/projects/<id>/workspace) is copied out into an ordinary
 // folder; one in the person's own folder (`workspacePath`) stays where it is and is only listed. Both apps can then

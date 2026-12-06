@@ -1,8 +1,9 @@
 // `omg import`'s chats: the OhMyGame app's conversations, as chats in the project's `.ohmygame/chats/`. The app's
 // files are only read. See docs/research/chat-import.zh-CN.md.
-// compat: reads the app's conversation layout as of beta.9: Pi session files (format versions 1–3) in
+// compat: since the first release, remove from two series later and 90 days after it shipped, with import-app.ts.
+// Reads the app's conversation layout as of beta.9: Pi session files (format versions 1–3) in
 // data/projects/<id>/session/ and its archived/ folder, with the app's `ohmygame-*` custom entries. This file and
-// import-app.ts are the only places Next reads it (plan §7); they go when the app is retired.
+// import-app.ts are the only places Next reads it (plan §7).
 //
 // Only the branch the app showed is brought over: from the file's last entry back along `parentId`. A file is read
 // twice, line by line, so a session holding pictures is never in memory whole: first for the tree, then for the

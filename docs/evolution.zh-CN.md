@@ -30,26 +30,13 @@
 
 ## 3. 怎么证明改好了
 
+- **能查的不写成文字**（M39，照 [poteto 的提示词](https://github.com/InDreamer/agent-text-audit-prompt)）：给 Agent 看的每条文字，重复代码和类型的删掉；能机器查的改成检查、测试，再删掉文字（例：`compat:` 过期由 `scripts/check-compat.ts` 查，测试的钥匙串和局域网地址由 `vitest.config.ts` 设）；只留检查不了的判断，写短。
 - **写 Skill 之前先看到失败**：先在没有这个 Skill 的情况下让 Agent 做一遍，记下它错在哪里。不先看到失败，就不写这个 Skill，也不改它。
-- **用 Claude Code 自带的 `claude plugin eval` 评测**：
-  - 开发用的 Skill 放进仓库里的一个本地插件（`devkit/`，带 `plugin.json`，Skill 用链接）；
-  - 评测写在 `devkit/evals/<case>/prompt.md`，评分方式用 `regex`、`tool_used`、`file_exists`、`llm`、`baseline`；
-  - 默认同时跑「带 Skill」和「基线」，报告两者的差值；修改 Skill 时，基线是改之前的版本；
-  - 结果在 `evals/results/<时间>/aggregate-result.json`，CI 里运行 `claude plugin eval devkit --trust-plugin --json results.json`，并固定模型版本。
-- **Codex 交叉检查**：同样的任务用 `codex exec` 跑一遍，确认 Skill 和规则不只是对 Claude 有用。
-- **产品也用同一套方法**：H1 的任务集是 `ohmygame` Skill 和 CLI 的固定回归评测；用 `claude -p … --output-format stream-json --verbose` 跑，记下花费和步数。每个里程碑结束时都和上一次比较。
+- **随包的文字做对照实验**：给用户 Agent 的说明、`ohmygame` Skill、条目说明，改之前和删之前用真任务比：全部、只留领域的、最少，各跑几次，盲评改动和做出来的游戏，加自动探测；先写下删的规则再跑。结果进 `experiments/`。仓库里给我自己看的文字不做（不值）。
 
 ## 4. 定期清理
 
-每个里程碑结束时做一次：
-
-- 用 `/doctor prompt-audit` 检查 `AGENTS.md`、Skill 是否有问题；用 `/insights` 看最近的会话。
-- 回顾时找三类问题：
-  - 被违反的规则：改成强制手段；
-  - 缺的规则：之前被纠正过、但还没记下来的；
-  - 过时的规则：删掉。
-- Skill 超过 500 行，或者描述里开始写步骤了，就拆分或者改写。
-- 会话记录在 `~/.claude/projects/<路径>/<session>.jsonl`，30 天后会被清理，格式也可能变。需要长期保存的数据，用 `stream-json` 另外存进 `experiments/`。
+每个里程碑的回顾里：被违反的规则改成强制手段；缺的规则（被纠正过还没记下的）补上；过时的删掉。Skill 超过 500 行，或者描述里开始写步骤了，就拆分或者改写。
 
 ## 5. Hook（先少用）
 
