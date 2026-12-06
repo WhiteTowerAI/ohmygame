@@ -41,7 +41,7 @@ Next 有、旧版没有的：手机扫码就能看、玩、对话、分享；Age
 | 风险 | 影响 | 怎么办 |
 | --- | --- | --- |
 | **没签名、没发布过** | macOS 会拦没签名的包；`omg update` 接好了，但还没有第一个 Release | 维护者把证书和公证的 6 个 secrets 加进仓库，打 tag（见 `release.yml` 开头和 README） |
-| **没有 Windows** | 旧版的 Windows 用户换不过来 | 他们先留在旧版；要做 Windows 就排一个里程碑（引擎是 Node，命令行是 Rust，都能跨平台，但没测过） |
+| **没有 Windows** | 旧版的 Windows 用户换不过来 | 他们先留在旧版。[要做什么](research/windows.zh-CN.md)查过了：能装、能用 Claude Code 做游戏约一个里程碑（找程序认 `.exe`、`.cmd`，`install.ps1`，发布加 Windows，测试的假程序和 CI），和 Mac 差不多再一个；建议等有 Windows 用户要换、有一台能长期用的 Windows 电脑再排 |
 | **真机没验过的** | 只在这台电脑的临时目录和假服务上测过 | [真机清单](real-device.zh-CN.md)：手机配对和分享（M4）、干净电脑安装（M5）、手机对话（M6）、自己做一个游戏（M7 的 22 条：自己的 key 跑视频和 3D、Unity、Unreal、TapTap Maker、真云端的多人和存档、账号额度、订阅额度、桌面壳通知） |
 | **只用假服务测过的** | 云存档、排行榜、游戏内登录、多人房间登记 | 真机清单 M7 第 19 条走多人；存档、排行榜、登录在自己用时发一个用了 SDK 的游戏顺带看 |
 
