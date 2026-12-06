@@ -36,7 +36,7 @@ const MAX_PIECES = 50;
 /** Whether the engine can crop the file: it reads PNG and JPEG. */
 export const croppable = (path: string) => /\.(png|jpe?g)$/i.test(path);
 
-/** `editable`: it can be cropped and cut here (not on a paired phone, whose canvas only shows). */
+/** `editable`: it can be cropped and cut here (not on a phone-sized screen, where the canvas only shows). */
 export function ImageDialog({ root, path, editable = true, onClose, onSaved }: { root: string; path: string; editable?: boolean; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const url = fileUrl(root, path);
   const name = path.slice(path.lastIndexOf("/") + 1);
