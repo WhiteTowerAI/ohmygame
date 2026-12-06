@@ -219,7 +219,8 @@ export function Plugins({ selected }: { selected?: string }) {
       const names = new Set(data.plugins.map((plugin) => plugin.name));
       const indexed = ((market?.data as { plugins?: Indexed[] } | undefined)?.plugins ?? []).filter((plugin) => !names.has(plugin.name)).map(fromIndex);
       setPlugins(data.plugins);
-      setAvailable([...(data.available ?? []), ...indexed]);
+      // The agents that come with Next work without adding their plugins: Settings › Agents has them.
+      setAvailable([...(data.available ?? []).filter((plugin) => !plugin.categories?.includes("agent")), ...indexed]);
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));

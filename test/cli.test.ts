@@ -191,7 +191,7 @@ describe("before the engine runs", () => {
       expect(run({ home: other, env }, ["setup", "claude"]).stderr).toContain("Claude Code isn't on this computer yet; the Skill is ready for when it is. Install it with `curl -fsSL https://claude.ai/install.sh | bash`");
       const game = path.join(other, "game");
       expect(run({ home: other, env }, ["new", game]).code).toBe(0);
-      expect(run({ home: other, cwd: game, env }, ["chats"]).stdout).toContain("No coding agent is installed. Claude Code: curl -fsSL https://claude.ai/install.sh | bash; Codex: npm install -g @openai/codex; Antigravity CLI:");
+      expect(run({ home: other, cwd: game, env }, ["chats"]).stdout).toContain("No coding agent is installed. Claude Code: curl -fsSL https://claude.ai/install.sh | bash; Codex: npm install -g @openai/codex; Gemini CLI:");
       expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 3, stderr: expect.stringContaining("Claude Code isn't installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash`") });
       // The person installs it; the engine that is already running finds it.
       mkdirSync(path.dirname(claude), { recursive: true });
@@ -1352,9 +1352,9 @@ describe("with the engine", () => {
         "✗ Agents: none is on this computer, so chats can't start",
         expect.stringMatching(/^  Claude Code: .+$/),
         expect.stringMatching(/^  Codex: .+$/),
-        expect.stringMatching(/^  Antigravity CLI: .+$/),
         expect.stringMatching(/^  Gemini CLI: .+$/),
         expect.stringMatching(/^  OpenCode: .+$/),
+        expect.stringMatching(/^  Antigravity CLI: .+$/),
         `✗ Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
         "  Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
         "! Plugin needs-tool: 0.1.0; omg-nothere isn't on this computer, so the entries that start it fail",
@@ -1382,9 +1382,9 @@ describe("with the engine", () => {
         expect.stringMatching(/^claude {7}Claude Code  not installed: .+install/),
         expect.stringMatching(/^codex {8}Codex  not installed: .+codex/),
         "pi           Pi  not installed",
-        expect.stringMatching(/^antigravity  Antigravity CLI  not installed: .+install/),
         expect.stringMatching(/^gemini {7}Gemini CLI  not installed: npm install -g @google\/gemini-cli$/),
         expect.stringMatching(/^opencode {5}OpenCode  not installed: .+install/),
+        expect.stringMatching(/^antigravity  Antigravity CLI  not installed: .+install/),
       ]);
       // The bundle: the report, the log and the settings, with the engine's token and anything like a key taken out.
       const token = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")).token as string;

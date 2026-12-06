@@ -17,7 +17,7 @@ import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice,
 import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
-import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, RefreshCw, Routing, Search, Server, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
+import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, ExternalLink, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, RefreshCw, Routing, Search, Server, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
 import { Alert, Avatar, Badge, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, notificationsAvailable } from "../run-alerts.ts";
@@ -800,7 +800,10 @@ function Agents() {
     }
   };
   if (!agents && !failed) return null;
-  // As OhMyGame's: each agent's mark, name and state, the default marked; what it still needs under its name.
+  const here = agents?.filter((agent) => agent.installed) ?? [];
+  const more = agents?.filter((agent) => !agent.installed) ?? [];
+  // As OhMyGame's: each agent's mark, name and state, the default marked; what it still needs under its name. The
+  // ones to add after: how to install each, and where other agents come from.
   return (
     <>
     <Group
@@ -812,7 +815,7 @@ function Agents() {
       }
     >
       {failed ? <Row title={failed} /> : null}
-      {agents?.map((agent) => (
+      {here.map((agent) => (
         <Row
           key={agent.name}
           className="settings-agent-row"
@@ -820,25 +823,18 @@ function Agents() {
           title={
             <>
               {agent.title}
-              {agent.installed && agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
+              {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
             </>
           }
           description={
-            agent.installed ? (
-              <>
-                {[t("settings.agentInstalled"), shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ")}
-                {agent.needs === "signIn" && agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
-              </>
-            ) : (
-              <>
-                {t("settings.agentMissing")}
-                {agent.install ? <CopyCommand command={agent.install.command} /> : null}
-              </>
-            )
+            <>
+              {[t("settings.agentInstalled"), shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ")}
+              {agent.needs === "signIn" && agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
+            </>
           }
         >
           {limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} compact /> : null}
-          {agent.installed && !agent.default ? (
+          {!agent.default ? (
             <Button size="sm" onClick={() => void choose(agent.name)}>
               {t("settings.agentUse")}
             </Button>
@@ -846,6 +842,36 @@ function Agents() {
         </Row>
       ))}
     </Group>
+    {agents ? (
+      <Group title={t("settings.agentsMore")} description={t("settings.agentsMoreHint")}>
+        {more.map((agent) => (
+          <Row
+            key={agent.name}
+            className="settings-agent-row"
+            icon={<SettingsMark id={agent.name} name={agent.title} />}
+            title={agent.title}
+            description={
+              <>
+                {agent.install ? (
+                  <a className="settings-agent-guide" href={agent.install.url} target="_blank" rel="noreferrer">
+                    {t("chat.installGuide")}
+                    <ExternalLink size="sm" />
+                  </a>
+                ) : (
+                  t("settings.agentMissing")
+                )}
+                {agent.install ? <CopyCommand command={agent.install.command} /> : null}
+              </>
+            }
+          />
+        ))}
+        <Row title={t("settings.agentsOther")} description={t("settings.agentsOtherHint")}>
+          <Button size="sm" onClick={() => navigate("/plugins")}>
+            {t("settings.agentsOtherOpen")}
+          </Button>
+        </Row>
+      </Group>
+    ) : null}
     <AgentInstructions />
     </>
   );

@@ -933,7 +933,8 @@ a.settings-nav-item {
   font-size: var(--text-sm);
 }
 
-.agent-install-head a {
+.agent-install-head a,
+.settings-agent-guide {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);

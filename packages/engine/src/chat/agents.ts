@@ -9,6 +9,8 @@ import { acpDriver } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
 
 const MANIFEST = "omg-plugin.json";
+/** After Claude Code, Codex and Pi (the engine's own). */
+const RECOMMENDED = ["gemini", "opencode", "antigravity"];
 
 /** The agents of the plugin in `folder`, as its manifest lists them; none when it can't be read. */
 function agentsIn(folder: string): AgentSpec[] {
@@ -47,8 +49,10 @@ export function pluginAgents(home: string): Record<string, AgentDriver> {
   const known = cache.get(home);
   if (known?.stamp === stamp) return known.drivers;
   const drivers: Record<string, AgentDriver> = {};
-  for (const folder of pluginFolders(home).values())
-    for (const spec of agentsIn(folder)) if (spec.driver === "acp" && !drivers[spec.id]) drivers[spec.id] = acpDriver(spec);
+  const found = [...pluginFolders(home).values()].flatMap(agentsIn).filter((spec) => spec.driver === "acp");
+  // The ones OhMyGame suggests first, in that order (docs/decisions.md), then the rest as their plugins come.
+  const rank = (id: string) => (RECOMMENDED.includes(id) ? RECOMMENDED.indexOf(id) : RECOMMENDED.length);
+  for (const spec of found.sort((a, b) => rank(a.id) - rank(b.id))) if (!drivers[spec.id]) drivers[spec.id] = acpDriver(spec);
   cache.set(home, { stamp, drivers });
   return drivers;
 }

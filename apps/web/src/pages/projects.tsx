@@ -502,6 +502,9 @@ export function Missing({ checks }: { checks: Check[] | undefined }) {
               <Button size="sm" onClick={() => navigate("/settings/providers")}>
                 {t("projects.keyMissingAdd")}
               </Button>
+              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/agents")}>
+                {t("projects.keyMissingAgents")}
+              </Button>
             </>
           ) : (
             <Button size="sm" onClick={() => navigate("/settings/computer")}>

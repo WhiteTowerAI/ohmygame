@@ -6,7 +6,7 @@
 //
 // Always: New game, then Playtest, then chatting with the test entries' fake
 // agent (streaming, a question, tool steps, stop, a message from `omg chat`, a
-// second chat), then the canvas (Next's own, with a fake Codex and the fake old daemon's models), then a paid job shows as generating, then signing in by
+// second chat, moving a chat to another agent), then the canvas (Next's own, with a fake Codex and the fake old daemon's models), then a paid job shows as generating, then signing in by
 // emailed code (against a fake sign-in service) and out again, then a project card's menu (rename, duplicate,
 // remove from the list), then sharing. Skills come from a fake market.
 // --lan: also pairs a phone-sized browser over this computer's real network
@@ -62,6 +62,10 @@ const env: Record<string, string | undefined> = {
   FAKE_MAKER_STATE: path.join(work, "maker-state"),
   // Show in Finder runs this open (xdg-open elsewhere), which writes down what it was given instead.
   PATH: `${path.join(work, "bin")}${path.delimiter}${process.env.PATH}`,
+  // The agents bundled plugins add: OpenCode is the fake ACP agent (in bin), the others aren't here, so this
+  // computer's own never start (listing their models makes a session in their history).
+  OMG_GEMINI: path.join(work, "no-gemini"),
+  OMG_ANTIGRAVITY: path.join(work, "no-agy"),
 };
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;
@@ -83,6 +87,8 @@ for (const name of ["open", "xdg-open"]) writeFileSync(path.join(work, "bin", na
 // Signed out while claude-signed-out is there (the M35 step), as `claude auth status` and its turns say.
 writeFileSync(env.OMG_CLAUDE!, `#!/bin/sh\n[ -f ${JSON.stringify(path.join(work, "claude-signed-out"))} ] && export FAKE_CLAUDE_SIGNED_OUT=1\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-claude.ts"))} "$@"\n`, { mode: 0o755 });
 writeFileSync(env.OMG_CODEX!, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-codex.ts"))} "$@"\n`, { mode: 0o755 });
+// OpenCode, as the fake ACP agent, its sessions kept in the work folder.
+writeFileSync(path.join(work, "bin", "opencode"), `#!/bin/sh\nFAKE_ACP_STATE=${JSON.stringify(path.join(work, "fake-acp"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-acp.ts"))} "$@"\n`, { mode: 0o755 });
 
 try {
   const browser = await launchBrowser();
@@ -550,6 +556,35 @@ try {
     await page.waitForSelector("text=Effort: its own");
   }
   step("Chat: the model menu sets how hard a model with levels thinks, and shows the subscription's windows; the level shows by the model's name and stays until Default (dark, light, phone)");
+
+  {
+    // Another agent's model: the chat moves to it with the next message, marked in the chat; the chat's own comes back.
+    await page.click("button[aria-label=Model]");
+    await page.click(".model-picker-more");
+    await page.waitForSelector(".model-picker-item:has-text('Fake Smart')");
+    const names = await page.locator(".model-picker-item").allTextContents();
+    if (names.findIndex((name) => name.includes("Fake Small")) > names.findIndex((name) => name.includes("Fake Smart"))) throw new Error("The chat's own agent's models didn't come first");
+    await page.screenshot({ path: path.join(out, "chat-models-agents.png") });
+    await page.click(".model-picker-item:has-text('Fake Smart')");
+    await page.waitForSelector(".model-selector-name:has-text('Fake Smart')");
+    await page.fill(field, "which model");
+    await page.press(field, "Enter");
+    await page.waitForSelector("text=Model: fake-smart");
+    await page.waitForSelector(".timeline-event:has-text('Now with OpenCode')");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `chat-switched-${scheme}.png`) });
+    }
+    await page.click("button[aria-label=Model]");
+    await page.click(".model-picker-more");
+    await page.click(".model-picker-item:has-text('Fake Small')");
+    await page.fill(field, "which model is this");
+    await page.press(field, "Enter");
+    await page.waitForSelector("text=Model: fake-small");
+    await page.waitForSelector(".timeline-event:has-text('Now with Fake agent')");
+  }
+  step("Chat: the model menu lists other agents' models after the chat's own; one moves the chat to its agent with the next message, marked in the chat, and the chat's own brings it back (dark, light)");
 
   {
     // Any file goes with a message: a chip in the box, uploaded when it goes, then a chip in the message; the agent
@@ -2368,6 +2403,32 @@ try {
   await page.waitForSelector("button[aria-label='Connect DeepSeek']");
   if (!/^deepseek\s+not set\b/m.test(omg(["providers"]))) throw new Error("The DeepSeek key wasn't removed");
   step("Settings → Providers: filtered by kind; a key connects one, which moves to Added, and is removed again (dark, light, phone)");
+
+  {
+    // Agents: the ones here, then the rest with how to install each, then where other agents come from.
+    await page.click(".settings-nav-item:has-text('Agents')");
+    await page.waitForSelector("section[aria-label='On this computer'] .settings-agent-row:has-text('OpenCode')");
+    await page.waitForSelector("section[aria-label='More agents'] .settings-agent-row:has-text('Gemini CLI') .copy-command:has-text('npm install -g @google/gemini-cli')");
+    await page.waitForSelector("section[aria-label='More agents'] .settings-agent-row:has-text('Antigravity CLI') a:has-text('Install guide')");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `agents-${scheme}.png`), fullPage: true });
+    }
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "agents-phone.png"), fullPage: true });
+    await page.setViewportSize(size);
+    // The agents that come with Next aren't plugins to add.
+    await page.click("section[aria-label='More agents'] button:has-text('Plugins')");
+    await page.waitForSelector(".plugin-card");
+    if (await page.isVisible(".plugin-card:has-text('Gemini CLI')")) throw new Error("Discover lists Gemini CLI's plugin");
+    await page.goBack();
+    await page.click(".settings-nav-item:has-text('Providers')");
+    await page.waitForSelector(".settings-catalogue");
+  }
+  step("Settings → Agents: the agents here, then more with an install guide and command each, and Plugins for other agents, where the bundled ones aren't listed (dark, light, phone)");
   // A custom provider: a model on this computer, which needs no key, named with its models.
   await page.click(".settings-catalogue-head button:has-text('Custom')");
   await page.fill(".ui-dialog input >> nth=0", "Local Llama");
@@ -2920,7 +2981,9 @@ try {
     writeFileSync(path.join(usageChat, "usagedemo.jsonl"), usageLines.map((line) => JSON.stringify(line)).join("\n") + "\n");
     await page.reload();
     const usage = page.locator("section[aria-label='Token usage']");
-    await usage.locator(".ui-stat:has-text('Total tokens'):has-text('5 turns')").waitFor();
+    // Five of the fake agent's, and the turn a chat had with OpenCode (the fake ACP agent reports every turn), twice:
+    // in that chat and in its branch.
+    await usage.locator(".ui-stat:has-text('Total tokens'):has-text('7 turns')").waitFor();
     if ((await usage.locator(".usage-heatmap .usage-heatmap-cell").count()) !== 53 * 7) throw new Error("The heatmap isn't a year of days");
     if ((await usage.locator(".usage-heatmap .usage-heatmap-cell:not(.is-level-0)").count()) !== 9) throw new Error("The heatmap doesn't mark the nine days with usage");
     await usage.locator("text=Current streak 4 days").waitFor();
@@ -2928,7 +2991,7 @@ try {
     await page.waitForSelector("section[aria-label='By project'] .usage-row:has-text('lantern')");
     await page.waitForSelector("section[aria-label='By project'] .usage-row:has-text('first')");
     await usage.getByRole("radio", { name: "All time" }).click();
-    await usage.locator(".ui-stat:has-text('Total tokens'):has-text('9 turns')").waitFor();
+    await usage.locator(".ui-stat:has-text('Total tokens'):has-text('11 turns')").waitFor();
     await page.locator("section[aria-label='By project']").scrollIntoViewIfNeeded();
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });

@@ -821,6 +821,7 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
   - Claude Code（2.1.337，临时 Git 项目里用 haiku 每个跑一次，记录目录和 `/insights` 写的 `~/.claude/usage-data` 都删了）：能用、进菜单的加了 `/init`、`/code-review`、`/simplify`、`/verify`、`/goal`（原有 `/compact`、`/context`、`/usage`）；`/security-review` 要 Git 远端，`/insights` 读所有项目的会话，`/recap`、`/mcp`、`/rename` 界面已有，都不列。注意这台电脑的环境里有 `ANTHROPIC_API_KEY`，这几次花的是它。
   - Codex：`/review`（`review/start`，带话就按话看，没有就看未提交的改动，不是 Git 项目就看代码）、`/compact`（`thread/compact/start`，自己一轮，轮 id 从 `turn/started` 来）、`/init`（照它自己的做法发一段请求写 AGENTS.md）；接口照 codex-cli 0.172.0 生成的类型写，假 Codex 测过。在真 Codex 上跑一轮被权限拦下了，留给验收。
   - ACP Agent 的命令本来就是它自己报的（任务 1），Pi 照旧。
-- [ ] **4. 启动引导和添加 Agent**：推荐 Claude Code、Codex、Gemini CLI、OpenCode、agy，自带 Pi；检测本机已装的 CLI，装了的直接能用，没装的给装法和登录命令；设置 › Agent 能加别的 ACP Agent（插件）。网页流程加一步（深色、浅色、手机）。
+- [x] **4. 启动引导和添加 Agent**：推荐 Claude Code、Codex、Gemini CLI、OpenCode、agy，自带 Pi；检测本机已装的 CLI，装了的直接能用，没装的给装法和登录命令；设置 › Agent 能加别的 ACP Agent（插件）。网页流程加一步（深色、浅色、手机）。
+  - 照 M32 定的不做弹窗引导：设置 › Agent 分「本机」和「更多 Agent」，后者按推荐顺序（Gemini CLI、OpenCode、agy）给安装说明链接和安装命令，最后一行「其他 Agent」去插件页；首页「连一个模型就能开始」多一个「用 Agent」；随包的 Agent 插件不在插件页「发现」里列（不用添加就能用）。网页流程加两步：模型菜单换 Agent 再换回来、设置 › Agent（深色、浅色、手机），99 步全过。流程和截图脚本里本机的 Gemini、agy 不出现，OpenCode 是假 ACP Agent，免得列模型时在真 CLI 的历史里开会话。
 - [ ] **5. 验收和回顾**：网页流程全过，重新打包装上，交给维护者；写回顾和下一个里程碑。
 
