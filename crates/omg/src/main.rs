@@ -246,6 +246,10 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     let input = args::parse(entry, rest, &args::RealSource)?;
     let endpoint = engine::connect(home, !globals.no_start)?;
     let mut client = Client::new(endpoint, globals.wait);
+    // Windows won't rename a folder a program works in, this one included; the call still names it to the engine.
+    if cfg!(windows) && entry.name == "project_rename" {
+        let _ = std::env::set_current_dir(home);
+    }
     let mut reply = client.call(&entry.name, &input, globals.yes, globals.wait);
     // One retry where it is safe: the engine restarted, or the call never left.
     let retry = match &reply {

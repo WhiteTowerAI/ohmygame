@@ -10,6 +10,8 @@ pub struct Client {
     agent: ureq::Agent,
     /// The outside MCP client `omg mcp` calls for, named to the engine.
     mcp_client: Option<String>,
+    /// The folder this command ran in, as calls name it to the engine (it may step out of it: `leave_folder`).
+    cwd: Option<std::path::PathBuf>,
 }
 
 /// What became of a request.
@@ -29,7 +31,7 @@ impl Client {
             // The engine holds a call for up to `wait`; leave room for the answer.
             .timeout_read(wait + Duration::from_secs(30))
             .build();
-        Client { endpoint, agent, mcp_client: None }
+        Client { endpoint, agent, mcp_client: None, cwd: std::env::current_dir().ok() }
     }
 
     pub fn for_mcp_client(mut self, name: Option<String>) -> Self {
@@ -55,9 +57,9 @@ impl Client {
             Ok(chat) if !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_alphanumeric()) => request.set(CHAT_HEADER, &chat),
             _ => request,
         };
-        match std::env::current_dir() {
-            Ok(cwd) => request.set(CWD_HEADER, &percent_encode(&cwd.to_string_lossy())),
-            Err(_) => request,
+        match &self.cwd {
+            Some(cwd) => request.set(CWD_HEADER, &percent_encode(&cwd.to_string_lossy())),
+            None => request,
         }
     }
 
