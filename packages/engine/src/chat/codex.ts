@@ -3,7 +3,7 @@
 // command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
-import { spawnProgram } from "../process.ts";
+import { killProgram, spawnProgram } from "../process.ts";
 import type { McpForAgent } from "../mcp-servers.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
 import type { ChildProcess } from "node:child_process";
@@ -439,8 +439,8 @@ class CodexSession {
   async close(): Promise<void> {
     this.#closing = true;
     this.#child.stdin!.end();
-    const timer = setTimeout(() => this.#child.kill("SIGKILL"), STOP_GRACE_MS);
-    this.#child.kill("SIGTERM");
+    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
+    void killProgram(this.#child);
     await this.#exited;
     clearTimeout(timer);
   }

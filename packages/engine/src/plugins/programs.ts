@@ -1,7 +1,7 @@
 // The programs a plugin may start (`programs` in omg-plugin.json), found and run by the engine for it: a plugin's
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
-import { programIn, spawnProgram } from "../process.ts";
+import { killProgram, programIn, spawnProgram } from "../process.ts";
 import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -125,7 +125,7 @@ export function runProgram(executable: string, request: ExecRequest, cwd: string
     };
     child.stdout!.on("data", take("stdout"));
     child.stderr!.on("data", take("stderr"));
-    const stop = () => child.kill();
+    const stop = () => void killProgram(child);
     const timer = setTimeout(() => {
       timedOut = true;
       stop();

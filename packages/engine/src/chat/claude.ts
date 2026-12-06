@@ -3,7 +3,7 @@
 // chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
-import { spawnProgram } from "../process.ts";
+import { killProgram, spawnProgram } from "../process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
 import type { ChildProcess } from "node:child_process";
@@ -219,7 +219,7 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
     let stderr = "";
     const finish = (error?: Error, answer?: Message) => {
       clearTimeout(timer);
-      child.kill();
+      void killProgram(child);
       if (error) reject(error);
       else resolve(answer!);
     };
@@ -450,8 +450,8 @@ class ClaudeSession {
   async close(): Promise<void> {
     this.#closing = true;
     this.#child.stdin!.end();
-    const timer = setTimeout(() => this.#child.kill("SIGKILL"), STOP_GRACE_MS);
-    this.#child.kill("SIGTERM");
+    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
+    void killProgram(this.#child);
     await this.#exited;
     clearTimeout(timer);
   }

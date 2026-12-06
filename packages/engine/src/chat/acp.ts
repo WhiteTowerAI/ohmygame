@@ -1,7 +1,7 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
 // `agents`, driver "acp"): Gemini CLI, Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn). docs/research/agents.zh-CN.md.
-import { spawnProgram } from "../process.ts";
+import { killProgram, spawnProgram } from "../process.ts";
 import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -357,8 +357,8 @@ class AcpSession {
   async close(): Promise<void> {
     this.#closing = true;
     this.#child.stdin!.end();
-    const timer = setTimeout(() => this.#child.kill("SIGKILL"), STOP_GRACE_MS);
-    this.#child.kill("SIGTERM");
+    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
+    void killProgram(this.#child);
     await this.#exited;
     clearTimeout(timer);
   }

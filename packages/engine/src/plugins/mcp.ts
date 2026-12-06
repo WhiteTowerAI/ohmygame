@@ -3,7 +3,7 @@
 // server's tools may hold state, and starting one can take seconds), and stops it when idle, when the plugin goes
 // and when the engine stops. Only tools are passed through: `tools/list` and `tools/call`. What the server prints
 // on stderr never leaves the engine: servers print tokens there.
-import { spawnProgram } from "../process.ts";
+import { killProgram, spawnProgram } from "../process.ts";
 import type { ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -87,7 +87,7 @@ class McpConnection {
   }
 
   close(): void {
-    this.#child.kill();
+    void killProgram(this.#child);
   }
 
   #send(message: unknown): void {

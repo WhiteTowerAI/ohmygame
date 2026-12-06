@@ -1,7 +1,6 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { spawn } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -27,6 +26,7 @@ import { ProjectRegistry } from "./registry.ts";
 import { ensureWebBuild } from "./web.ts";
 import { buildGame, gameContents, writeZip } from "../share/pack.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
+import { openProgram } from "../process.ts";
 
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 
@@ -592,13 +592,8 @@ export function projectModule(): EngineModule {
             file === root
               ? [process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", root]
               : process.platform === "darwin" ? ["open", "-R", file] : process.platform === "win32" ? ["explorer", `/select,${file}`] : ["xdg-open", path.dirname(file)];
-          await new Promise<void>((resolve, reject) => {
-            const child = spawn(command!, args, { stdio: "ignore", detached: true });
-            child.once("error", () => reject(new EngineError("unavailable", `${command} couldn't be started to show the file.`)));
-            child.once("spawn", () => {
-              child.unref();
-              resolve();
-            });
+          await openProgram(command!, args).catch(() => {
+            throw new EngineError("unavailable", `${command} couldn't be started to show the file.`);
           });
           const relative = path.relative(root, file).split(path.sep).join("/");
           if (!relative) return { text: "Opened the project's folder.", data: { root, file: "." } };

@@ -360,6 +360,11 @@ class CanvasWatch {
     this.#pending.set(root, pending);
   }
 
+  /** Stops watching `root`: its folder is about to move (Windows won't move a watched folder). */
+  release(root: string): void {
+    if (this.#watchers.has(root)) this.#forget(root);
+  }
+
   #forget(root: string): void {
     this.#watchers.get(root)?.watcher.close();
     this.#watchers.delete(root);
@@ -373,8 +378,13 @@ class CanvasWatch {
 }
 
 export function canvasModule(): EngineModule {
-  return ({ home, catalog, publish, log }) => {
+  return ({ home, catalog, publish, log, onRelease }) => {
     const watching = new CanvasWatch((data) => publish("canvas.changed", data), log);
+    // Watched again at the new folder when its canvas is next read.
+    onRelease((root) => {
+      watching.release(root);
+      return undefined;
+    });
     catalog.register(
       defineEntry({
         name: "canvas_read",

@@ -4,7 +4,7 @@
 // It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call by itself:
 // OhMyGame's extension (`confirmExtension`) asks for the calls Codex would ask about, and they become questions in
 // the chat.
-import { spawnProgram } from "../process.ts";
+import { killProgram, spawnProgram } from "../process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -467,7 +467,7 @@ class PiSession {
     this.#closing = true;
     // Pi ends on its own when its input closes; a stuck one is ended after a moment.
     this.#child.stdin!.end();
-    const timer = setTimeout(() => this.#child.kill("SIGKILL"), STOP_GRACE_MS);
+    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
     await this.#exited;
     clearTimeout(timer);
   }

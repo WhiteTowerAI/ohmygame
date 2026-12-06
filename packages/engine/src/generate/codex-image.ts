@@ -2,7 +2,7 @@
 // `codex app-server` per picture, in an empty folder, with a thread that can use nothing but Codex's built-in
 // image generation: no shell, no MCP servers, no project instructions, no approvals. As the old app does it
 // (src/daemon/agent-runtimes/codex-image-provider.ts), so the same Codex versions work.
-import { spawnProgram } from "../process.ts";
+import { killProgram, spawnProgram } from "../process.ts";
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -129,8 +129,8 @@ class AppServer {
 
   async stop(): Promise<void> {
     if (this.#child.exitCode !== null || this.#child.signalCode !== null) return;
-    this.#child.kill("SIGTERM");
-    const killed = setTimeout(() => this.#child.kill("SIGKILL"), 3_000);
+    await killProgram(this.#child);
+    const killed = setTimeout(() => void killProgram(this.#child, "SIGKILL"), 3_000);
     await this.exited;
     clearTimeout(killed);
   }
@@ -202,7 +202,7 @@ async function generate(command: string[], prompt: string, images: string[], sig
     throw new EngineError("failed", cause instanceof Error ? cause.message : String(cause));
   } finally {
     await server.stop();
-    await rm(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true, maxRetries: 10 });
   }
 }
 
