@@ -20,7 +20,8 @@
 // prompt naming a size ("1536×1024") gets a picture that size, blue with a one-pixel red border; others a 1×1.
 // Anything else: "You said: <message>", and the pictures (localImage) and Skills if any came. `skills/list` gives
 // /wave (and a turned-off one) for any folder. `model/list` gives two models
-// on two pages, as codex-cli 0.172.0 lists them. FAKE_CODEX_ARGS names a file to write its arguments to.
+// on two pages, as codex-cli 0.172.0 lists them. `review/start` says what it reviewed and found nothing;
+// `thread/compact/start` compacts in a turn of its own. FAKE_CODEX_ARGS names a file to write its arguments to.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -301,6 +302,24 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       (all[params.threadId] ??= []).push({ text, turn: turnId });
       keep(all);
       void turn(params.threadId, turnId, skills.length ? `${text} (skills: ${skills.join(", ")})` : text, pictures);
+      return;
+    }
+    // A review runs inline as a turn of the thread and says what it found; a compaction is a turn the answer doesn't name.
+    case "review/start": {
+      const turnId = randomUUID();
+      reply({ turn: { id: turnId, status: "inProgress", items: [] }, reviewThreadId: params.threadId });
+      notify("turn/started", { threadId: params.threadId, turn: { id: turnId } });
+      notify("item/started", { threadId: params.threadId, turnId, item: { type: "enteredReviewMode", id: `${turnId}-in`, review: "current changes" } });
+      notify("item/completed", { threadId: params.threadId, turnId, item: { type: "exitedReviewMode", id: `${turnId}-out`, review: `Reviewed ${params.target?.type === "custom" ? `"${params.target.instructions}"` : params.target?.type}: no bugs found.` } });
+      notify("turn/completed", { threadId: params.threadId, turn: { id: turnId, status: "completed", error: null, items: [] } });
+      return;
+    }
+    case "thread/compact/start": {
+      const turnId = randomUUID();
+      reply({});
+      notify("turn/started", { threadId: params.threadId, turn: { id: turnId } });
+      notify("item/completed", { threadId: params.threadId, turnId, item: { type: "contextCompaction", id: `${turnId}-compact` } });
+      notify("turn/completed", { threadId: params.threadId, turn: { id: turnId, status: "completed", error: null, items: [] } });
       return;
     }
     case "skills/extraRoots/set":

@@ -176,10 +176,11 @@ function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills">): string[] {
 }
 
 /**
- * Built-in commands that work in `claude -p` and mean something in a chat (tried with Claude Code 2.1.336): the
- * rest are for its terminal (`/color`, `/config`) or ours to do elsewhere (`/model`, `/clear`).
+ * Built-in commands that work in `claude -p` and mean something in a chat (each tried with Claude Code 2.1.337): the
+ * rest are for its terminal (`/color`, `/config`), ours to do elsewhere (`/model`, `/clear`, `/rename`, `/mcp`), need
+ * a Git remote (`/security-review`) or read every project's sessions (`/insights`).
  */
-const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage"]);
+const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage", "init", "code-review", "simplify", "verify", "goal"]);
 
 /** Claude Code's models, from its answer to `initialize`: no model request is made. */
 async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {

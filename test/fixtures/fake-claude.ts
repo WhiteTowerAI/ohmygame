@@ -71,6 +71,8 @@ const COMMANDS = [
   { name: "wave", description: "Waves back. Use when the person waves.", argumentHint: "" },
   { name: "compact", description: "Free up context by summarizing the conversation so far", argumentHint: "<optional custom summarization instructions>", builtin: true, hostLineRunsOwn: true },
   { name: "color", description: "Set the prompt bar color for this session", argumentHint: "[red|blue]", builtin: true },
+  { name: "init", description: "Initialize a new CLAUDE.md file with codebase documentation", argumentHint: "", builtin: true },
+  { name: "security-review", description: "Complete a security review of the pending changes on the current branch", argumentHint: "", builtin: true },
   { name: "debug", description: "Enable debug logging for this session and help diagnose issues", argumentHint: "[issue description]", builtin: true },
   { name: "usage", description: "Show session cost, plan usage, and what's contributing to your limits", argumentHint: "", builtin: true, menuDescription: "Show plan usage" },
 ];

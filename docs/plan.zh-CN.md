@@ -817,7 +817,10 @@ H1 里所有 Agent 都想试玩，所以先做试玩。
 - [x] **2. 对话中换 Agent**：模型菜单在对话里也列别的 Agent 的模型（本 Agent 的在前）；选了别的 Agent，下一条消息起换过去：对话记下每个 Agent 的会话和它看到哪一条，第一次去带交接（说过的话、`omg chat show` 能看全部），换回来接着它自己的会话，补上离开后说的和改了的文件；时间线上一条「换成 …」；思考强度、计划模式跟着各自的 Agent；`omg chat send --agent`。测试：假 Agent 来回换只开两个会话、换回来接的是原会话、补的内容对；真机 Claude Code → Codex → Claude Code 一遍。
   - 做了：对话元数据 `others` 记下离开的 Agent 的会话、看到的最后一条、模型和思考强度；`chat_send --chat --agent` 换过去，时间线一条 `switched`（「换成 …」）；第一次去带整段对话（别的 Agent 的回复标它的名字），回来接自己的会话，只补离开后说的和改过的文件；回到某条消息时那一点不是当前 Agent 的会话就走交接，并清掉 `others`（别的 Agent 再来时重新带整段）；对一个要换 Agent 的消息不插话。模型菜单在对话里也列别的已就绪 Agent 的模型（本 Agent 的在前），选了就随下一条换。测试：两个假 ACP Agent 来回换只开两个会话、回来接原会话、补的内容和改过的文件对、回退后重来。截图（深色、浅色、手机）在 `experiments/web-shots.ts` 的示例对话里（先 Claude Code 后换假 Agent），截图里的 OpenCode 是假 ACP Agent。
   - 留给验收：真机 Claude Code → Codex → Claude Code（要用维护者的登录，会进他们的会话历史）。
-- [ ] **3. 原生的 `/` 命令**：Claude Code、Codex 的内置命令里在对话里有意义的，一个个在真 CLI 上试，能用的进 `/` 菜单（Codex 的 `/review`、`/compact`、`/init` 走 App Server 对应的方法）；`/model`、`/clear` 这类界面已经有的不列。
+- [x] **3. 原生的 `/` 命令**：Claude Code、Codex 的内置命令里在对话里有意义的，一个个在真 CLI 上试，能用的进 `/` 菜单（Codex 的 `/review`、`/compact`、`/init` 走 App Server 对应的方法）；`/model`、`/clear` 这类界面已经有的不列。
+  - Claude Code（2.1.337，临时 Git 项目里用 haiku 每个跑一次，记录目录和 `/insights` 写的 `~/.claude/usage-data` 都删了）：能用、进菜单的加了 `/init`、`/code-review`、`/simplify`、`/verify`、`/goal`（原有 `/compact`、`/context`、`/usage`）；`/security-review` 要 Git 远端，`/insights` 读所有项目的会话，`/recap`、`/mcp`、`/rename` 界面已有，都不列。注意这台电脑的环境里有 `ANTHROPIC_API_KEY`，这几次花的是它。
+  - Codex：`/review`（`review/start`，带话就按话看，没有就看未提交的改动，不是 Git 项目就看代码）、`/compact`（`thread/compact/start`，自己一轮，轮 id 从 `turn/started` 来）、`/init`（照它自己的做法发一段请求写 AGENTS.md）；接口照 codex-cli 0.172.0 生成的类型写，假 Codex 测过。在真 Codex 上跑一轮被权限拦下了，留给验收。
+  - ACP Agent 的命令本来就是它自己报的（任务 1），Pi 照旧。
 - [ ] **4. 启动引导和添加 Agent**：推荐 Claude Code、Codex、Gemini CLI、OpenCode、agy，自带 Pi；检测本机已装的 CLI，装了的直接能用，没装的给装法和登录命令；设置 › Agent 能加别的 ACP Agent（插件）。网页流程加一步（深色、浅色、手机）。
 - [ ] **5. 验收和回顾**：网页流程全过，重新打包装上，交给维护者；写回顾和下一个里程碑。
 

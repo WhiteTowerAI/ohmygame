@@ -6,6 +6,7 @@
 import type { McpForAgent } from "../mcp-servers.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
 import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -148,14 +149,30 @@ async function enabledSkills(request: (method: string, params: Message) => Promi
   return entries.flatMap((entry) => (Array.isArray(entry.skills) ? (entry.skills as Message[]) : [])).filter((skill) => skill.enabled !== false && typeof skill.name === "string" && typeof skill.path === "string");
 }
 
-/** Codex's `/` commands: its Skills (codex-cli 0.172.0's app-server has no others a client can run). */
+/**
+ * The commands of Codex's own app a chat can use, as its app-server runs them (codex-cli 0.172.0): `/review` is
+ * `review/start`, `/compact` is `thread/compact/start`, and `/init` asks for AGENTS.md as its app does.
+ */
+const CODEX_BUILT_INS: ChatCommand[] = [
+  { name: "review", description: "Review the code for bugs: the uncommitted changes in a Git project, else the game's code", argument: "[what to look at]" },
+  { name: "compact", description: "Free up context by summarizing the conversation so far" },
+  { name: "init", description: "Write AGENTS.md: notes on this project for coding agents" },
+];
+
+const INIT_PROMPT =
+  "Write AGENTS.md in the project folder: short notes for coding agents working on this game. Say what the game is, how its code is laid out, how to run and check it (`omg play` playtests it), and the conventions to keep. Keep it under 60 lines. If AGENTS.md is there already, improve it instead.";
+
+/** Codex's `/` commands: its own that work here, then its Skills (one named as a built-in is left out). */
 function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
-  return asking(program, first, start, "Skills", async (request) =>
-    (await enabledSkills(request, start.cwd)).map((skill) => {
-      const description = [skill.interface?.shortDescription, skill.shortDescription, skill.description].find((text) => typeof text === "string" && text);
-      return { name: String(skill.name), ...(description ? { description: String(description) } : {}) };
-    }),
-  );
+  return asking(program, first, start, "Skills", async (request) => [
+    ...CODEX_BUILT_INS,
+    ...(await enabledSkills(request, start.cwd))
+      .filter((skill) => !CODEX_BUILT_INS.some((command) => command.name === skill.name))
+      .map((skill) => {
+        const description = [skill.interface?.shortDescription, skill.shortDescription, skill.description].find((text) => typeof text === "string" && text);
+        return { name: String(skill.name), ...(description ? { description: String(description) } : {}) };
+      }),
+  ]);
 }
 
 /** Codex's models for this person, from `model/list`. */
@@ -258,6 +275,8 @@ class CodexSession {
   readonly #ready: Promise<string>;
   #next = 0;
   #turn: string | undefined;
+  /** The turn that ended last: one whose answer comes after its end isn't running. */
+  #ended: string | undefined;
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
   #total: ChatUsage | undefined;
   #base: ChatUsage | undefined;
@@ -366,9 +385,11 @@ class CodexSession {
       try {
         const threadId = await this.#ready;
         // `/<skill> …` runs one of its Skills, as `$<skill> …` with the Skill attached does in Codex's own app.
-        const command = /^\/(\S+)/.exec(message.text);
-        const skill = command ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
-        const text = (skill ? `$${message.text.slice(1)}` : message.text) + attachedNote(message, this.#cwd);
+        const command = /^\/(\S+)\s*([\s\S]*)$/.exec(message.text);
+        const builtIn = command && CODEX_BUILT_INS.some((each) => each.name === command[1]) ? command[1] : undefined;
+        if (builtIn === "review" || builtIn === "compact") return await this.#runBuiltIn(threadId, builtIn, command![2]!.trim());
+        const skill = command && !builtIn ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
+        const text = (builtIn === "init" ? `${INIT_PROMPT}${command![2]!.trim() ? `\n\n${command![2]!.trim()}` : ""}` : skill ? `$${message.text.slice(1)}` : message.text) + attachedNote(message, this.#cwd);
         const input = [{ type: "text", text, text_elements: [] }, ...(skill ? [{ type: "skill", name: skill.name, path: skill.path }] : []), ...message.images.map((file) => ({ type: "localImage", path: file }))];
         this.#base = this.#total;
         // A model given for a turn stays the thread's from then on.
@@ -389,6 +410,22 @@ class CodexSession {
         this.#sink.ended({ error: `Codex couldn't take the message: ${cause instanceof Error ? cause.message : String(cause)}` });
       }
     })();
+  }
+
+  /**
+   * `/review` and `/compact`: each runs as a turn of the thread, whose id comes with `turn/started` when the answer
+   * has none. A review looks at what the person asks for, else the uncommitted changes (in a Git project) or the code.
+   */
+  async #runBuiltIn(threadId: string, name: "review" | "compact", argument: string): Promise<void> {
+    this.#base = this.#total;
+    this.#turn = undefined;
+    const target = argument ? { type: "custom", instructions: argument } : existsSync(path.join(this.#cwd, ".git")) ? { type: "uncommittedChanges" } : { type: "custom", instructions: "Review the game's code for bugs and risky spots; say what to fix first." };
+    const started = name === "review" ? await this.#request("review/start", { threadId, target, delivery: "inline" }) : await this.#request("thread/compact/start", { threadId });
+    if (started.turn?.id && !this.#turn && started.turn.id !== this.#ended) {
+      this.#turn = started.turn.id;
+      this.#sink.mark?.(this.#turn!);
+    }
+    if (this.#stopWanted) this.stop();
   }
 
   stop(): void {
@@ -460,6 +497,13 @@ class CodexSession {
       case "item/started":
       case "item/completed":
         return this.#item(params.item ?? {}, message.method === "item/completed");
+      case "turn/started":
+        // A turn the answer didn't name (a compaction's).
+        if (!this.#turn && typeof params.turn?.id === "string") {
+          this.#turn = params.turn.id;
+          this.#sink.mark?.(this.#turn!);
+        }
+        return;
       case "account/rateLimits/updated":
         return this.#sink.limits?.(codexLimits(params));
       case "thread/tokenUsage/updated": {
@@ -475,6 +519,7 @@ class CodexSession {
         const turn: Message = params.turn ?? {};
         if (turn.id && this.#turn && turn.id !== this.#turn) return;
         this.#turn = undefined;
+        this.#ended = turn.id;
         const usage = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
         this.#base = undefined;
         const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
@@ -492,6 +537,12 @@ class CodexSession {
       case "agentMessage":
         if (completed && item.text && !this.#streamed.has(item.id)) this.#sink.text(item.id, String(item.text));
         return;
+      // What a review found.
+      case "exitedReviewMode":
+        if (completed && typeof item.review === "string" && item.review.trim()) this.#sink.text(item.id, item.review);
+        return;
+      case "contextCompaction":
+        return this.#sink.tool(item.id, "Summarized the conversation to free up context", completed ? "done" : "running", undefined, { action: "other" });
       // The plan it proposes in plan mode.
       case "plan":
         if (completed && typeof item.text === "string") this.#sink.plan?.(item.id, item.text);

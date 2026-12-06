@@ -61,6 +61,7 @@ const AGENTS = [
     commands: [
       { name: "wave", description: "Waves back. Use when the person waves." },
       { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "<optional custom summarization instructions>" },
+      { name: "init", description: "Initialize a new CLAUDE.md file with codebase documentation" },
       { name: "usage", description: "Show plan usage" },
       // OhMyGame's own, in the chat's plugin.
       { name: "ohmygame:ohmygame", description: OHMYGAME_SKILL },
@@ -119,6 +120,10 @@ const AGENTS = [
     refusedSpend: "· Used OhMyGame: test_slow (failed)",
     models: ["gpt-6.2-sol", "gpt-6.2-astra"],
     commands: [
+      // Its own that work here, run through its app-server.
+      { name: "review", description: expect.stringContaining("Review the code"), argument: "[what to look at]" },
+      { name: "compact", description: "Free up context by summarizing the conversation so far" },
+      { name: "init", description: expect.stringContaining("AGENTS.md") },
       { name: "wave", description: "Waves back" },
       // OhMyGame's own, from the folder the chat adds.
       { name: "ohmygame", description: OHMYGAME_SKILL },
@@ -336,8 +341,18 @@ describe.each(AGENTS)("$title", (agent) => {
   test("lists its / commands, and a message starting with one runs it", async () => {
     const listed = await client.run("chat_commands", { agent: agent.name });
     expect((listed.data as { commands: unknown[] }).commands).toEqual(agent.commands);
-    expect(listed.text.split("\n")[0]).toMatch(/^\/wave +Waves back/);
+    expect(listed.text).toMatch(/^\/wave +Waves back/m);
     expect(texts((await send("/wave hi")).items).at(-1)).toBe(`agent:${agent.ranCommand(project)}`);
+    if (agent.name !== "codex") return;
+    // Codex's own: a review of what was asked, else the code (no Git here); a compaction in a turn of its own; /init a request.
+    expect(texts((await send("/review the jump")).items).at(-1)).toBe('agent:Reviewed "the jump": no bugs found.');
+    expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the game's code/);
+    expect(texts((await send("/compact")).items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
+    // (The fake asks to run a command when a message says "run", as /init's does.)
+    const init = await sendAndAsk("/init");
+    await client.run("chat_answer", { question: init.question.id, answer: "no" });
+    await init.finish();
+    expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Write AGENTS.md in the project folder');
   });
 
   test("gets OhMyGame's Skill, installed plugins' and the ones for every project, but not one the project turns off", async () => {
