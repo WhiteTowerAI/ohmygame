@@ -36,3 +36,4 @@ jobs:
         run: bun run bench
         env:
           RUNS: "20"
+          BENCH_SLACK: "2"

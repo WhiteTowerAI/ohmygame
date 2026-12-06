@@ -48,8 +48,11 @@ const rows = [
 stop();
 rmSync(home, { recursive: true, force: true });
 
-const targets: Record<string, number> = { [cold.name]: 1500 };
-const readTarget = 100;
+// The targets are for a person's computer; CI's shared runners are several times slower to start a process, so CI
+// scales them (BENCH_SLACK) and catches only a large regression.
+const slack = Number(process.env.BENCH_SLACK ?? 1);
+const targets: Record<string, number> = { [cold.name]: 1500 * slack };
+const readTarget = 100 * slack;
 const format = (ms: number) => ms.toFixed(1);
 console.log(`omg ${(statSync(binary).size / 1024).toFixed(0)} KB · ${os.platform()} ${os.arch()} · node ${process.versions.node} · runs ${runs}\n`);
 console.log("| Command | p50 ms | p95 ms | min ms | Target p50 |");
