@@ -20,11 +20,11 @@ const TIMEOUT_MS = 15_000;
 const PLUGIN_ID = /^[A-Za-z0-9-]{1,39}\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /**
- * The market's keys (public, Ed25519). None yet: the index job for Next's plugins doesn't run until a maintainer
- * sets it up, with a key of its own, `ohmygame-next-market-1`. `OMG_PLUGINS_KEYS` (`{"<id>": "<base64 SPKI>"}`)
- * replaces them, for tests.
+ * The market's keys (public, Ed25519): the OhMyGame plugin market's own, which signs Next's index once
+ * WhiteTowerAI/ohmygame-plugins builds it (docs/plugins.zh-CN.md, 换掉旧版的插件仓库). `OMG_PLUGINS_KEYS`
+ * (`{"<id>": "<base64 SPKI>"}`) replaces them, for tests.
  */
-const KEYS: Record<string, string> = {};
+const KEYS: Record<string, string> = { "ohmygame-market-1": "MCowBQYDK2VwAyEA8sWKJq/mIHK7kKptXzPMAvUfM8sbx3pqo7s7zrCXU7s=" };
 const keys = (): Record<string, string> => (process.env.OMG_PLUGINS_KEYS ? (JSON.parse(process.env.OMG_PLUGINS_KEYS) as Record<string, string>) : KEYS);
 
 export interface SignedRelease {

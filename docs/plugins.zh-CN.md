@@ -178,11 +178,29 @@ const call = (entry, input = {}) =>
 照旧版的插件市场：一份签过名的索引，列出 GitHub 上带 `ohmygame-next-plugin` topic 的公开仓库里通过检查的 Release，包镜像在索引旁边。
 
 - 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件。**默认关着**：Next 的索引还没在跑（要维护者在 `ohmygame-plugins` 里加一个用 Next 检查的任务）。
-- 索引的形状照旧版 v2：指针 `{latest, sha256}` 指向按摘要命名的索引，`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`。公钥是 Next 自己的一把（`ohmygame-next-market-1`），验不过的版本不列；每个 id 只列最新的签过名的版本。
+- 索引的形状照旧版 v2：指针 `{latest, sha256}` 指向按摘要命名的索引，`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`。公钥用旧版插件市场的那把（`ohmygame-market-1`，见下面「换掉旧版的插件仓库」），验不过的版本不列；每个 id 只列最新的签过名的版本。
 - `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame-next/plugins-index.json`，半小时内不重读；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
 - `omg plugin add <owner/name>`：索引里有这个 id 就从索引装（没有才当 GitHub 仓库，`owner/repo@tag` 总是 GitHub）。下载顺序看 `plugins.download`：`auto`（默认，中国大陆的时区先镜像，别处先 GitHub）、`mirror`、`github`；一处失败换另一处，核对大小和 sha256 都对才装，清单的 `name` 要和 id 的名字一样。`plugins.json` 记来源 `market:<id>`；`omg plugin update` 从索引取新版本。
 - 索引来的和别处来的同名插件不互相替换（设置和密钥属于一个来源）：先 `omg plugin remove <name>`。
 - 插件页「发现」把索引里没装的插件和自带的一起按组列出；点开看它的仓库、要的密钥和主机、调用的条目，再装。
+
+### 换掉旧版的插件仓库
+
+维护者 2026-12-06 定的：换过来时 Next 的插件直接换掉 `WhiteTowerAI/ohmygame-plugins` 里旧的。M39 任务 6 对照了 `origin/main`（只读，2026-12-06）：
+
+| | 插件 |
+| --- | --- |
+| 两边都有 | antigravity-cli、aseprite、blender、elevenlabs、fal、gemini-cli、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
+| 只有 Next | gemini、openai、openrouter（旧版里是应用自带的）、opencode |
+| 要写 | 语音：doubao-voice、fish-audio、gpt-sovits（本机服务）；图：pixellab、comfyui（本机服务）；面板：pixelfx、level-editor；引擎和平台：cocos-creator、wechat-minigame、douyin-minigame、taptap；Agent：codebuddy-code、command-code（先查有没有 ACP，有就像 opencode 那样） |
+| 不要了 | modelscope、siliconflow-cn（自定义服务商就是这个）、computer-use（Agent 自己有）、game-tests（`omg play` 和试玩记录；存下来的测试还没有，有人要再说）、feishu（手机配对代替，有人要再说） |
+
+换的时候（都在 `ohmygame-plugins` 里做，动之前问维护者）：
+
+1. 索引任务改用 Next 的检查（`omg plugin check` 的那套），清单是 `omg-plugin.json`；仓库里的 `plugins/` 换成 Next 的。
+2. 地址、topic、钥匙照旧：镜像 `https://plugins.ohmygame.ai/plugins`，topic `ohmygame-plugin`（`market.ts` 的 `TOPIC` 跟着改），签名钥匙 `ohmygame-market-1`（Next 已经认它的公钥）。
+3. 索引放在新路径（比如 `plugins/v3/index.json`），`plugins.url` 默认指过去；旧的 `v2/index.json` 停在最后一版，像当年的 npm 索引 v1，还没更新的旧版照样读得到。
+4. 旧版的官方插件 id 是 `ohmygame/<文件夹>`，Next 的照这个发，改了名的两个用新名字（旧版的用户换过来是新装，不迁插件）。
 
 ## 起程序
 
