@@ -1358,6 +1358,63 @@ try {
   await page.waitForSelector(".dock-tab");
   step("Code and canvas: a video trims in the code panel, and a video node's trim button puts the kept part beside it (light, phone)");
 
+  {
+    // A sprite sheet on the canvas: four colored quarters.
+    const data = new Uint8Array(96 * 64 * 4);
+    const colors = [[230, 80, 70], [80, 200, 120], [70, 120, 230], [240, 200, 60]];
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 96; x++) data.set([...colors[(y < 32 ? 0 : 2) + (x < 48 ? 0 : 1)]!, 255], (y * 96 + x) * 4);
+    await writePicture(path.join(work, "second/sheet.png"), { width: 96, height: 64, data });
+    omg(["canvas", "import", "sheet.png"], path.join(work, "second"));
+    await openPanel(page, "Canvas");
+    const sheetNode = page.locator(".canvas-media-node", { has: page.locator("img[src*='sheet.png']") });
+    await sheetNode.waitFor();
+    const pictures = async () => page.locator(".canvas-media-node img").count();
+    const before = await pictures();
+    const openSheet = async () => {
+      await sheetNode.locator("button[aria-label^='Open']").click();
+      await page.waitForSelector(".ui-dialog .image-viewer-size:has-text('96 × 64')");
+    };
+    await openSheet();
+    await page.getByRole("button", { name: "Crop", exact: true }).click();
+    const box = (await page.locator(".ui-dialog .image-crop").boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5, { steps: 4 });
+    await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.75, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForSelector(".ui-dialog .image-viewer-size:has-text('48 × 32')");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "image-crop.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "image-crop-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.getByRole("button", { name: "Apply crop" }).click();
+    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 1}`, undefined, { timeout: 30_000 });
+    const crop = readFileSync(path.join(work, "second/sheet-crop.png"));
+    if (crop.readUInt32BE(16) !== 48 || crop.readUInt32BE(20) !== 32) throw new Error(`The crop is ${crop.readUInt32BE(16)}×${crop.readUInt32BE(20)}, not 48×32`);
+
+    await openSheet();
+    await page.getByRole("button", { name: "Grid split" }).click();
+    await page.waitForSelector(".ui-dialog .image-grid-lines line", { state: "attached" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "image-grid.png") });
+    await page.getByRole("button", { name: "Split into 4" }).click();
+    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 5}`, undefined, { timeout: 30_000 });
+    for (const piece of [1, 2, 3, 4]) if (readFileSync(path.join(work, `second/sheet-${piece}.png`)).readUInt32BE(16) !== 48) throw new Error(`Piece ${piece} isn't 48 wide`);
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: path.join(out, "image-grid-canvas.png") });
+
+    // At a phone's width: the node is opened first, as the canvas fits the window again when it changes size.
+    await openSheet();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "image-viewer-phone.png") });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    step("Canvas: a picture opens full size, copies and downloads; a crop and a grid split are saved beside it as PNGs and nodes (light, dark, phone)");
+  }
+
   await openPanel(page, "Code");
   await page.fill(".file-filter input", "jump");
   await page.waitForSelector(".file-tree-node:has-text('jump.wav')");

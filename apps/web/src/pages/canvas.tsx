@@ -38,6 +38,7 @@ import { Markdown } from "../markdown.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { ModelView, viewable } from "./model-view.tsx";
+import { ImageDialog } from "../image-viewer.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { MediaPicker } from "./media-picker.tsx";
 
@@ -58,8 +59,8 @@ const Actions = createContext<{
   /** The models a kind of node can run on, once `loadModels` has asked the engine. */
   models(media: string): MediaModel[] | "loading" | "failed";
   loadModels(media: string): void;
-  /** Puts a video trimmed from node `from` (at `path` in the project) on the board beside it. */
-  placeTrimmed(from: string, path: string): Promise<void>;
+  /** Puts files made from node `from` (a trimmed video, a crop, a grid's pieces; paths in the project) on the board beside it. */
+  placeBeside(from: string, paths: string[]): Promise<void>;
 }>(null!);
 
 /** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
@@ -363,11 +364,11 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
   const carriesFiles = (event: React.DragEvent) => !phone && event.dataTransfer.types.includes("Files");
 
   // As OhMyGame's: the kept part of a video becomes a node of its own to the right of the one it came from.
-  const placeTrimmed = useCallback(
-    async (from: string, path: string) => {
+  const placeBeside = useCallback(
+    async (from: string, paths: string[]) => {
       const node = flow.getNode(from);
       const x = Math.round((node?.position.x ?? 0) + (node?.measured?.width ?? WIDTH) + 60);
-      const result = await client.run("canvas_import", { files: [path], x, y: Math.round(node?.position.y ?? 0), ...(current ? { board: current } : {}) });
+      const result = await client.run("canvas_import", { files: paths, x, y: Math.round(node?.position.y ?? 0), ...(current ? { board: current } : {}) });
       const added = (result.data as { added: string[] }).added;
       history.current.push(added.map((id) => ({ op: "remove", id })));
       setUndoable(history.current.length);
@@ -379,7 +380,7 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
     [flow, client, current, load, setNodes],
   );
 
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeTrimmed }), [current, root, phone, change, run, models, loadModels, placeTrimmed]);
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside }), [current, root, phone, change, run, models, loadModels, placeBeside]);
   // The board as its file has it, for working out how to undo a change.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
   const empty = data && !data.board?.nodes.length;
@@ -692,8 +693,9 @@ const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, a
 
 /** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
 const MediaNode = memo(function MediaNode({ data: { node, file, run, versions }, selected }: NodeProps<Shown>) {
-  const { readOnly, change, root, placeTrimmed } = useContext(Actions);
+  const { readOnly, change, root, placeBeside } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
+  const [viewing, setViewing] = useState(false);
   const filePath = file ? (new URL(file, location.href).searchParams.get("path") ?? undefined) : undefined;
   const shown = versions?.findIndex((version) => version.assetId === node.data.assetId) ?? -1;
   const show = (index: number) => {
@@ -729,15 +731,21 @@ const MediaNode = memo(function MediaNode({ data: { node, file, run, versions },
             </button>
           </div>
         )}
+        {node.type === "image" && filePath && (
+          <button type="button" className="canvas-node-open nodrag" aria-label={t("imageViewer.open", { name: label })} title={t("imageViewer.open", { name: label })} onClick={() => setViewing(true)}>
+            <Maximize size="xs" />
+          </button>
+        )}
         {node.type === "video" && filePath && !readOnly && (
           <button type="button" className="canvas-node-trim nodrag" aria-label={t("videoTrim.trim")} title={t("videoTrim.trim")} onClick={() => setTrimming(true)}>
             <Scissors size="xs" />
           </button>
         )}
       </header>
-      {trimming && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeTrimmed(node.id, saved))} />}
+      {trimming && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
+      {viewing && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
-        {file && node.type === "image" && <img src={file} alt="" draggable={false} />}
+        {file && node.type === "image" && <img src={file} alt="" draggable={false} onDoubleClick={filePath ? () => setViewing(true) : undefined} />}
         {file && node.type === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
         {file && node.type === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
         {file && tone === "model" && turnable && <ModelView url={file} label={label} interactive={selected} controls={selected} />}

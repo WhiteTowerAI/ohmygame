@@ -1,5 +1,5 @@
 // Image tools that run on this computer (packages/engine/src/image/).
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import jpeg from "../packages/engine/node_modules/jpeg-js/index.js";
@@ -103,5 +103,25 @@ describe("omg image cutout", () => {
     expect(fromJpeg.files).toEqual([path.join(game, "sprites", "rock.png")]);
 
     await expect(client().run("image_cutout", { file: "art/ship.png", out: "../outside.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  });
+
+  test("crops a part, and cuts a sheet into numbered pieces beside it, the original as it was", async () => {
+    await writePicture(path.join(game, "art", "ship.png"), scene());
+    const before = readFileSync(path.join(game, "art", "ship.png"));
+    const crop = await client().run("image_crop", { file: "art/ship.png", left: 3, top: 8, width: 20, height: 14 });
+    expect(crop.text).toBe("Cropped to 20×14: art/ship-crop.png.");
+    const part = await readPicture(path.join(game, "art", "ship-crop.png"));
+    expect([part.width, part.height, at(part, 7, 7), at(part, 0, 0)]).toEqual([20, 14, at(scene(), 10, 15), at(scene(), 3, 8)]);
+    // Again: a new name, not over the first.
+    expect((await client().run("image_crop", { file: "art/ship.png", left: 0, top: 0, width: 5, height: 5 })).text).toBe("Cropped to 5×5: art/ship-crop 2.png.");
+    await expect(client().run("image_crop", { file: "art/ship.png", left: 30, top: 0, width: 20, height: 5 })).rejects.toMatchObject({ body: { code: "invalid_input", message: "The area 20×5 at 30,0 isn't inside the 40×30 picture." } });
+
+    const grid = await client().run("image_grid", { file: "art/ship.png", columns: 3, rows: 2 });
+    expect(grid.text).toBe("Cut into 6 pieces of 13×15: art/ship-1.png to art/ship-6.png.");
+    // Leftover pixels go to the last column: 13, 13 and 14 wide.
+    const last = await readPicture(path.join(game, "art", "ship-6.png"));
+    expect([last.width, last.height, at(last, 4, 0)]).toEqual([14, 15, at(scene(), 30, 15)]);
+    expect(readFileSync(path.join(game, "art", "ship.png"))).toEqual(before);
+    await expect(client().run("image_grid", { file: "art/ship.png", columns: 10, rows: 10 })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 });

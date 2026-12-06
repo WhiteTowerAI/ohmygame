@@ -358,6 +358,8 @@ describe("with the engine", () => {
     expect(cut.stdout).toContain("ship-cutout.png, 8×8.");
     expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-cutout\.png {2}image/);
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
+    expect(run({ home, cwd: game }, ["image", "crop", "ship.png", "--left", "4", "--top", "4", "--width", "8", "--height", "8"]).stdout).toContain("Cropped to 8×8: ship-crop.png.");
+    expect(run({ home, cwd: game }, ["image", "grid", "ship.png", "--columns", "2", "--rows", "2"]).stdout).toContain("Cut into 4 pieces of 8×8: ship-1.png to ship-4.png.");
     // Files onto the canvas: several, by their paths.
     writeFileSync(path.join(game, "notes.md"), "# Ship");
     const imported = run({ home, cwd: game }, ["canvas", "import", "ship-cutout.png", "notes.md"]);

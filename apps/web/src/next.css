@@ -1809,8 +1809,9 @@ a.project-row-open {
   font-size: var(--text-xs);
 }
 
-/* A video node's trim button, beside its versions, as small as their arrows. */
-.canvas-node-trim {
+/* A video node's trim button and a picture's open button, beside its versions, as small as their arrows. */
+.canvas-node-trim,
+.canvas-node-open {
   display: grid;
   flex: 0 0 auto;
   place-items: center;
@@ -1824,7 +1825,8 @@ a.project-row-open {
   cursor: pointer;
 }
 
-.canvas-node-trim:hover { background: var(--color-hover); color: var(--color-text); }
+.canvas-node-trim:hover,
+.canvas-node-open:hover { background: var(--color-hover); color: var(--color-text); }
 
 
 /* The media picker (media-picker.tsx): kinds, project and search on one row, then the files. */
@@ -2101,4 +2103,113 @@ a.project-row-open {
 .proposed-plan-actions {
   display: flex;
   margin-top: var(--space-3);
+}
+
+/* The picture viewer (image-viewer.tsx): the picture as large as fits, the crop box and grid lines over it, as
+   OhMyGame's canvas crop (asset-inline-crop), and a row of actions under it. */
+.image-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.image-viewer-stage {
+  --image-viewer-height: min(56vh, 560px);
+  display: grid;
+  place-items: center;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: repeating-conic-gradient(var(--color-hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+  overflow: hidden;
+}
+.image-viewer-picture {
+  position: relative;
+  max-width: 100%;
+  max-height: var(--image-viewer-height);
+  line-height: 0;
+}
+.image-viewer-picture > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: var(--image-viewer-height);
+  object-fit: contain;
+  user-select: none;
+}
+.image-viewer-picture.is-pixelated > img {
+  image-rendering: pixelated;
+}
+.image-crop,
+.image-grid-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.image-crop {
+  cursor: crosshair;
+}
+.image-crop-shade {
+  fill: rgb(0 0 0 / 58%);
+}
+.image-crop-selection {
+  fill: transparent;
+  stroke: #fff;
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+  cursor: move;
+}
+.image-crop-guides,
+.image-grid-lines {
+  stroke: rgb(255 255 255 / 70%);
+  stroke-width: 1px;
+}
+.image-crop-guides line,
+.image-grid-lines line {
+  vector-effect: non-scaling-stroke;
+}
+.image-grid-lines line {
+  stroke-dasharray: 4 3;
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 80%));
+}
+.image-crop-handle {
+  fill: #fff;
+  stroke: rgb(0 0 0 / 25%);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+.image-crop-handle:is(.is-nw, .is-se) {
+  cursor: nwse-resize;
+}
+.image-crop-handle:is(.is-ne, .is-sw) {
+  cursor: nesw-resize;
+}
+.image-crop-handle:is(.is-n, .is-s) {
+  cursor: ns-resize;
+}
+.image-crop-handle:is(.is-e, .is-w) {
+  cursor: ew-resize;
+}
+.image-viewer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.image-viewer-size {
+  margin-right: auto;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.image-viewer-count {
+  width: 64px;
+}
+.image-viewer-error {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
 }
