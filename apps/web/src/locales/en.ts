@@ -1059,6 +1059,18 @@ export default {
     author: "Author",
     license: "License",
   },
+  gameRecording: {
+    start: "Record the game",
+    stop: "Stop recording",
+    saving: "Saving…",
+    recordingStatus: "Recording, {{time}}. Stop recording.",
+    saved: "Recording saved to the project's assets",
+    show: "Show",
+    failed: "Could not record the game",
+    nothing: "Nothing was recorded.",
+    noCanvas: "The game has no canvas to record.",
+    unsupported: "This browser can't record the game.",
+  },
   imageViewer: {
     open: "Open {{name}}",
     copy: "Copy image",

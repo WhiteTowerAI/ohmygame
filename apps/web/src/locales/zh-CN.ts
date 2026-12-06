@@ -1060,6 +1060,18 @@ const zhCN: typeof en = {
     author: "作者",
     license: "许可",
   },
+  gameRecording: {
+    start: "录制游戏",
+    stop: "停止录制",
+    saving: "正在保存…",
+    recordingStatus: "正在录制，{{time}}。停止录制。",
+    saved: "录像已保存到项目素材",
+    show: "查看",
+    failed: "无法录制游戏",
+    nothing: "没有录到内容。",
+    noCanvas: "这个游戏没有可录的画布。",
+    unsupported: "这个浏览器不能录制游戏。",
+  },
   imageViewer: {
     open: "打开 {{name}}",
     copy: "复制图片",

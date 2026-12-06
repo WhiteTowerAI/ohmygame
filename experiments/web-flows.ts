@@ -236,6 +236,32 @@ try {
   if (await page.locator(".composer-context:has-text('<canvas>')").count()) throw new Error("The picked element stayed for the next message");
   step("Pick an element: a click in the game puts it in the composer instead of reaching the game, and it goes with the next message");
 
+  {
+    // Recording while the person plays: a tone through Web Audio first, so the recording has the game's sound.
+    const game = await (await page.locator(".dock-area-center iframe.preview-frame").elementHandle())!.contentFrame();
+    await game!.evaluate(`(() => { const context = new AudioContext(); const tone = context.createOscillator(); const gain = context.createGain(); gain.gain.value = 0.05; tone.connect(gain).connect(context.destination); tone.start(); window.__testTone = context; })()`);
+    await page.click(".dock-area-center button[aria-label='More game actions']");
+    await page.getByRole("menuitem", { name: "Record the game" }).click();
+    await page.waitForSelector(".dock-area-center .preview-record-button.is-recording");
+    await page.waitForTimeout(2500);
+    await page.screenshot({ path: path.join(out, "record-game.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "record-game-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.click(".dock-area-center .preview-record-button.is-recording");
+    await page.waitForSelector("text=Recording saved to the project's assets", { timeout: 30_000 });
+    await game!.evaluate(`window.__testTone && window.__testTone.close()`);
+    const saved = execFileSync("find", [work, "-path", "*/.ohmygame/media/recordings/recording-*"], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
+    if (saved.length !== 1) throw new Error(`Expected one recording, found ${saved.length}`);
+    const video = readFileSync(saved[0]!);
+    const mp4 = saved[0]!.endsWith(".mp4");
+    if (mp4 ? video.subarray(4, 8).toString() !== "ftyp" : video.readUInt32BE(0) !== 0x1a45dfa3) throw new Error(`${path.basename(saved[0]!)} isn't a video`);
+    if (!video.includes(mp4 ? "mp4a" : "A_OPUS")) throw new Error("The recording has no sound track");
+    if (video.length < 10_000) throw new Error(`The recording is only ${video.length} bytes`);
+    step("Record the game: from the game's More menu, the time shows while it records and stops it; the game's canvas and its Web Audio are saved to the project's media (light, dark)");
+  }
+
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });
   const shots = await page.locator(".playtest-shots img").count();

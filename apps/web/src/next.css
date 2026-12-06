@@ -2213,3 +2213,10 @@ a.project-row-open {
   color: var(--color-danger);
   font-size: var(--text-sm);
 }
+
+/* The game's recording in its toolbar (game-recording.tsx): the time in red while it records, as OhMyGame's. */
+.preview-record-button.is-recording,
+.preview-record-button.is-recording:not(:disabled):hover {
+  color: var(--color-danger);
+  font-variant-numeric: tabular-nums;
+}

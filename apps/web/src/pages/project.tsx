@@ -7,6 +7,7 @@ import { type CSSProperties, lazy, type ReactNode, type RefObject, Suspense, use
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
+import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { HighlightedCode } from "../highlighted-code.tsx";
 import { ago, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -14,6 +15,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Circle,
   CircleCheck,
   FileCode2,
   FileDocument,
@@ -318,6 +320,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // the next click as a pick while asked to, and posts it back. Only a pick asked of the game shown here is taken;
   // picks go with the next message.
   const gameFrame = useRef<HTMLIFrameElement>(null);
+  const recording = useGameRecording(gameFrame, project.root, () => show("assets"));
   const [pickable, setPickable] = useState(false);
   const [picking, setPicking] = useState(false);
   const [picks, setPicks] = useState<PickedElement[]>([]);
@@ -410,6 +413,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       : {}),
     game: (
       <div className="preview-controls">
+        <GameRecordStatus recording={recording} />
         <IconButton size="sm" className="preview-pick-button" label={picking ? t("game.stopPicking") : t("game.pickElement")} active={picking} disabled={!pickable && !picking} onClick={() => setPicking((now) => !now)}>
           <MousePointer2 size="md" />
         </IconButton>
@@ -423,6 +427,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         <DropdownMenu
           placement="bottom-end"
           items={[
+            // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
+            ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="md" />, onSelect: recording.start }] : []),
             ...(tunable ? [{ label: t("gameTuning.title"), icon: <SlidersHorizontal size="md" />, checked: tuning, onSelect: () => setTuning((open) => !open) }] : []),
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
           ]}

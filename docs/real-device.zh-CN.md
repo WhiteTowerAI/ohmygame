@@ -230,8 +230,9 @@ omg open
 | 20 | 有 TapTap Maker 账号的话：打开搬过来的一个 Maker 项目，「游戏」标签点「打开 TapTap Maker」（没装插件时先在插件页加上），按面板三步：准备、登录、连接（或在一个新的通用项目里新建）；连上后「启动」「带上改动重启」「日志」「停止」；在对话里让 Agent 用 Maker 的工具生成一张图（`omg taptap-maker tools` 能列出），再说「提交一个 Maker 构建」 | 准备要几分钟（下载 Maker 的命令行，装 Lua 检查；没有 Python 3.8+ 时说去哪装）；登录在浏览器里完成；游戏在 Maker Runtime 自己的窗口里跑；生图存进项目；构建先问你，答出构建页地址；搬过来的项目 `.git/info/exclude` 里多了 `ohmygame.json` 那三行（M28） |
 | 21 | 用你的 OhMyGame 账号登录（账号里要有额度），「设置 › 服务商」看「OhMyGame」那一行；`omg gateway` 列出模型；新开一个对话选 Pi 和一个 `ohmygame/` 的模型，发一句话；再在终端里跑 `omg claude -p "say hi"` 和 `omg codex exec "say hi"`；最后到 account.ohmygame.ai 的用量里看这几次，再看「设置 › 账户」的「额度」和 `omg account usage` | 那一行说「已连接」和模型数；「额度」的余额和网页上的一样，几次请求都在；Pi、Claude Code、Codex 都答了话（中转得有 Claude 模型给 Claude Code、走 `/v1/messages`，有别的模型走 `/v1/responses` 给 Codex）；用量里有这次调用，扣的是这个账号的额度；Pi 的 `models.json`、日志、`omg` 的输出里都没有 `sk-` 开头的 key（M29） |
 | 22 | 桌面壳里开一个项目，让 Agent 做一件要一会儿的事，切到别的应用等它做完；再在素材面板里打开一段手机拍的 MP4，剪掉开头存下；有 Sketchfab 令牌的话（`omg plugin config sketchfab apiToken <令牌>`，或插件页里填），素材「来源」里搜一个模型点「添加」 | 做完时系统通知弹出，写着项目名，点了回到那个对话（M31 任务 3）；剪好的 MP4 在原视频旁边，能放、长度对（H.264 编码只能真机看，M31 任务 8）；模型下到 `.ohmygame/media/sources/sketchfab/`，要署名的许可写进 `CREDITS.md`（M31 任务 7） |
+| 23 | 桌面壳里打开一个有声音的游戏，「游戏」的「更多」点「录制游戏」，玩 10 秒点计时停下；配对的 iPhone 上（Safari）在「游戏」标签里同样录一段 | 两次都提示「录像已保存到项目素材」，素材面板里能放，画面是游戏、有游戏的声音，长度对（桌面壳的 WKWebView 和 iPhone 的 Safari 只能真机看，M34 任务 3；画布外面的 HTML 不在录像里是有意的） |
 
-2026-12-05：1–3 通过（`omg import` 复制了 19 个项目，1 个原地登记，3 个插件草稿没搬；3 个 TapTap Maker 项目 Next 还不能预览，见计划 M24 任务 16）。之后维护者定只留要人来做的：19（真云端、两台设备的多人发布）和手上有 key、有程序的 6、7、13–16；其余交给长期使用。20 是 M28 加的（TapTap Maker 插件，要 Maker 账号）；21 是 M29 加的（订阅，要有额度的 OhMyGame 账号，花真钱）。22 是 M31 加的（桌面壳的系统通知、真 MP4、Sketchfab 令牌）。
+2026-12-05：1–3 通过（`omg import` 复制了 19 个项目，1 个原地登记，3 个插件草稿没搬；3 个 TapTap Maker 项目 Next 还不能预览，见计划 M24 任务 16）。之后维护者定只留要人来做的：19（真云端、两台设备的多人发布）和手上有 key、有程序的 6、7、13–16；其余交给长期使用。20 是 M28 加的（TapTap Maker 插件，要 Maker 账号）；21 是 M29 加的（订阅，要有额度的 OhMyGame 账号，花真钱）。22 是 M31 加的（桌面壳的系统通知、真 MP4、Sketchfab 令牌）。23 是 M34 加的（桌面壳和 iPhone 上录人玩的游戏）。
 
 ### 记下来
 

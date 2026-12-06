@@ -24,7 +24,9 @@ export const TUNING_CONTRACT = `The file is public/tuning.json when the project 
 /**
  * In each page of the game: sets the values the engine sends, once (and whenever) the game takes them. In a page the
  * web UI shows, it also picks an element for the chat when asked, as OhMyGame's preview bridge (preview-proxy.ts):
- * the next click names an element instead of reaching the game, and goes to the page that asked by postMessage.
+ * the next click names an element instead of reaching the game, and goes to the page that asked by postMessage. And
+ * it records the game while the person plays, when asked (docs/research/gaps.zh-CN.md §1): the largest canvas and the
+ * game's Web Audio, a piece each second to the page, which saves them.
  */
 export const BRIDGE = `(() => {
   if (window.__omgTuningBridge || window.__omgPlaytest) return;
@@ -50,6 +52,68 @@ export const BRIDGE = `(() => {
   setInterval(apply, 500);
   if (window.parent === window) return;
   const tell = (message) => window.parent.postMessage({ ohmygame: message.type, ...message }, "*");
+  // Recording what the person plays, when the page asks: the largest canvas, and the sound the game sends to a Web
+  // Audio destination, which a tap beside each destination hears (set up before the game's own scripts run).
+  const taps = new Map();
+  if (window.AudioNode && AudioNode.prototype.connect) {
+    const connect = AudioNode.prototype.connect;
+    const disconnect = AudioNode.prototype.disconnect;
+    const tapOf = (context) => {
+      if (!taps.has(context)) {
+        try { taps.set(context, context.createMediaStreamDestination()); } catch { return undefined; }
+      }
+      return taps.get(context);
+    };
+    AudioNode.prototype.connect = function (target, ...rest) {
+      const result = connect.call(this, target, ...rest);
+      try {
+        const tap = target && target === this.context.destination ? tapOf(this.context) : undefined;
+        if (tap) connect.call(this, tap, rest[0] || 0);
+      } catch {}
+      return result;
+    };
+    AudioNode.prototype.disconnect = function (...rest) {
+      const result = disconnect.apply(this, rest);
+      try {
+        if (rest[0] && rest[0] === this.context.destination && taps.has(this.context)) disconnect.call(this, taps.get(this.context));
+      } catch {}
+      return result;
+    };
+  }
+  const RECORD_TYPES = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
+  let recorder;
+  const largestCanvas = () => {
+    let best, most = 0;
+    for (const canvas of document.querySelectorAll("canvas")) {
+      const box = canvas.getBoundingClientRect();
+      if (box.width * box.height > most) { most = box.width * box.height; best = canvas; }
+    }
+    return best;
+  };
+  const startRecording = () => {
+    if (recorder) return;
+    const canvas = largestCanvas();
+    if (!canvas) return tell({ type: "record-failed", reason: "no-canvas" });
+    if (!canvas.captureStream || !window.MediaRecorder) return tell({ type: "record-failed", reason: "unsupported" });
+    let own;
+    const stream = canvas.captureStream(30);
+    try {
+      for (const tap of taps.values()) for (const track of tap.stream.getAudioTracks()) stream.addTrack(track);
+      const mimeType = RECORD_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
+      own = recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: 4000000 });
+    } catch (error) {
+      for (const track of stream.getVideoTracks()) track.stop();
+      return tell({ type: "record-failed", reason: String((error && error.message) || error) });
+    }
+    own.ondataavailable = (event) => { if (event.data && event.data.size) tell({ type: "record-data", data: event.data }); };
+    own.onstop = () => {
+      if (recorder === own) recorder = undefined;
+      for (const track of stream.getVideoTracks()) track.stop();
+      tell({ type: "record-stopped", mimeType: own.mimeType });
+    };
+    own.start(1000);
+    tell({ type: "record-started", mimeType: own.mimeType });
+  };
   let picking = false;
   let outline;
   const targetOf = (event) => {
@@ -111,7 +175,12 @@ export const BRIDGE = `(() => {
     if (!active) showOutline(undefined);
   };
   window.addEventListener("message", (event) => {
-    if (event.source === window.parent && event.data && event.data.ohmygame === "pick") setPicking(event.data.active === true);
+    if (event.source !== window.parent || !event.data) return;
+    if (event.data.ohmygame === "pick") setPicking(event.data.active === true);
+    if (event.data.ohmygame === "record") {
+      if (event.data.action === "start") startRecording();
+      else if (recorder && recorder.state !== "inactive") recorder.stop();
+    }
   });
   tell({ type: "bridge" });
 })();
