@@ -2593,11 +2593,28 @@ try {
   }
 
   {
-    // Publish asks to sign in first, right there.
+    // Publish is a menu, as OhMyGame's: the web build downloads as a ZIP that plays from its index.html; to the
+    // community says it needs signing in, and its dialog asks right there.
     mkdirSync(path.join(work, "second", "assets"), { recursive: true });
     await writePicture(path.join(work, "second", "assets", "title.png"), { width: 64, height: 36, data: new Uint8Array(64 * 36 * 4).map((_, index) => [213, 120, 79, 255][index % 4]!) });
     await page.goto(new URL("/p/second", page.url()).href);
     await page.click("header button:has-text('Publish')");
+    await page.waitForSelector("[role=menuitem]:has-text('Publish to the OhMyGame community'):has-text('Sign in to publish')");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `publish-menu-${scheme}.png`) });
+    }
+    const [download] = await Promise.all([page.waitForEvent("download"), page.click("[role=menuitem]:has-text('Export web build')")]);
+    if (download.suggestedFilename() !== "second-web.zip") throw new Error(`The web build downloads as ${download.suggestedFilename()}`);
+    const webZip = path.join(work, "second-web.zip");
+    await download.saveAs(webZip);
+    const listed = execFileSync("unzip", ["-l", webZip], { encoding: "utf8" });
+    if (!/\sindex\.html\n/.test(listed) || listed.includes("ohmygame.json")) throw new Error(`The web build holds:\n${listed}`);
+    rmSync(webZip);
+    step("Publish is a menu: Export web build downloads the game as it goes online; to the community says to sign in first (dark, light)");
+    await page.click("header button:has-text('Publish')");
+    await page.click("[role=menuitem]:has-text('Publish to the OhMyGame community')");
     await page.waitForSelector("text=Sign in to publish games.");
     await page.fill("input[type=email]", "pat@example.com");
     await page.click("button:has-text('Send code')");
@@ -3001,6 +3018,7 @@ try {
       if (!(after > before + 40)) throw new Error(`Touch didn't move the player (x ${before} → ${after})`);
       await phone.screenshot({ path: path.join(out, `phone-project-${scheme}.png`), fullPage: true });
       await phone.tap("button:has-text('Publish')");
+      await phone.tap("[role=menuitem]:has-text('Publish to the OhMyGame community')");
       if (index === 0) {
         await phone.waitForSelector("text=Sign in to publish games.");
         if (await phone.isVisible("text=Continue with GitHub")) throw new Error("The phone offers a browser sign-in it can't finish");

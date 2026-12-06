@@ -2431,3 +2431,8 @@ a.project-row-open {
   outline: 2px solid var(--color-focus);
   outline-offset: -2px;
 }
+
+/* Publish and its menu sit in the title bar row as the button alone did. */
+.share-menu {
+  display: contents;
+}

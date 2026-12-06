@@ -72,6 +72,26 @@ fn open_in_browser(url: &str) {
     let _ = Command::new(opener).arg(url).spawn();
 }
 
+/// `name` in `folder`, or with " 2", " 3"… before its extension when that is taken.
+fn free_path(folder: &Path, name: &str) -> PathBuf {
+    let (stem, extension) = match name.rfind('.') {
+        Some(at) if at > 0 => (&name[..at], &name[at..]),
+        _ => (name, ""),
+    };
+    (1..)
+        .map(|number| folder.join(if number == 1 { name.to_owned() } else { format!("{stem} {number}{extension}") }))
+        .find(|path| !path.exists())
+        .expect("a free name")
+}
+
+fn reveal(path: &Path) {
+    if cfg!(target_os = "macos") {
+        let _ = Command::new("open").arg("-R").arg(path).spawn();
+    } else if let Some(folder) = path.parent() {
+        let _ = Command::new("xdg-open").arg(folder).spawn();
+    }
+}
+
 /// On this computer: the game's preview and other local pages the engine serves.
 fn loopback(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https") && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
@@ -165,6 +185,32 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 _ => true,
             }
         })
+        .on_download(|_, event| {
+            // A download (Export ZIP, Export web build) goes to Downloads under a name not taken yet, and the
+            // finished file shows in Finder, as a browser does; WebKit saves nowhere without being told where.
+            static SAVED: std::sync::Mutex<Vec<(Url, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+            match event {
+                tauri::webview::DownloadEvent::Requested { url, destination } => {
+                    let name = destination.file_name().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "download".to_owned());
+                    let Some(folder) = std::env::var_os("HOME").map(|home| Path::new(&home).join("Downloads")) else {
+                        return false;
+                    };
+                    *destination = free_path(&folder, &name);
+                    if let Ok(mut saved) = SAVED.lock() {
+                        saved.push((url, destination.clone()));
+                    }
+                    true
+                }
+                tauri::webview::DownloadEvent::Finished { url, success, .. } => {
+                    let path = SAVED.lock().ok().and_then(|mut saved| saved.iter().position(|(each, _)| *each == url).map(|at| saved.remove(at).1));
+                    if let (true, Some(path)) = (success, path) {
+                        reveal(&path);
+                    }
+                    true
+                }
+                _ => true,
+            }
+        })
         .on_new_window(move |url, features| match &engine {
             Some(engine) if same_origin(&url, engine) => {
                 let label = format!("page-{}", WINDOWS.fetch_add(1, Ordering::Relaxed));
@@ -199,15 +245,18 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     title_bar(builder)
 }
 
-/// On macOS, as OhMyGame's window: no title bar of its own; the page's top row is it, with the window's controls at
-/// 13, 13 over its left end. The page knows before it draws (desktop-macos), and marks where it drags the window
-/// (data-tauri-drag-region, which capabilities/main.json lets the engine's page ask for).
+/// On macOS, as OhMyGame's window: no title bar of its own; the page's top row (42px) is it, with the window's controls
+/// over its left end, centred on the row as the sidebar toggle is. Electron's `trafficLightPosition: { x: 13, y: 13 }`
+/// puts the buttons' top at 13; tao's y makes the buttons' strip y taller than a button and leaves each 6px up from its
+/// foot (AppKit's 16px button at y 6), so its 19 puts their middle at 21, where Electron's 13 does. The page knows
+/// before it draws (desktop-macos), and marks where it drags the window (data-tauri-drag-region, which
+/// capabilities/main.json lets the engine's page ask for).
 #[cfg(target_os = "macos")]
 fn title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
     builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(13.0, 13.0))
+        .traffic_light_position(tauri::LogicalPosition::new(13.0, 19.0))
         .initialization_script(
             "(function mark() { if (document.documentElement) document.documentElement.classList.add('desktop-macos'); else document.addEventListener('readystatechange', mark, { once: true }); })();",
         )

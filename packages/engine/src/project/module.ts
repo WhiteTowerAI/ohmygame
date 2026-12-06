@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectRenamedEvent } from "@omg/protocol";
 import { Type } from "typebox";
-import { defineEntry } from "../entry.ts";
+import { type CallContext, defineEntry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import { serveFile } from "../files.ts";
 import type { EngineModule } from "../module.ts";
@@ -24,6 +24,8 @@ import { PLUGIN_NAME } from "../plugins/manifest.ts";
 import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
 import { PROJECT_SKILLS } from "../skills/library.ts";
 import { ProjectRegistry } from "./registry.ts";
+import { ensureWebBuild } from "./web.ts";
+import { buildGame, gameContents, writeZip } from "../share/pack.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
@@ -97,6 +99,19 @@ export function projectModule(): EngineModule {
       }
       await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: true });
     });
+    /** The game's files as `omg share` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */
+    const exportWeb = async (root: string, out: string, context: CallContext) => {
+      const web = await ensureWebBuild(home, catalog, root, context);
+      let contents = await gameContents(root, web);
+      if (contents.build && !web) {
+        context.progress(`Building: ${contents.build}`);
+        await buildGame(root, context.signal, { install: true, progress: (message) => context.progress(message) });
+        contents = await gameContents(root);
+      }
+      if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
+      const { bytes } = await writeZip(contents.folder, contents.files, out, Number.MAX_SAFE_INTEGER, {}, "exporting");
+      return { files: contents.files.length, bytes };
+    };
     // GET /v1/project-export?root=<project>: the project as `omg export` packs it, for the page to download. Packed in
     // a temp folder first, so a half-written ZIP never reaches the browser; the folder goes once it's sent.
     route("project-export", async (url, response) => {
@@ -107,12 +122,15 @@ export function projectModule(): EngineModule {
         response.end("Not a known project");
         return;
       }
+      // web=1: the game as it goes online, to host anywhere (Publish › Export web build).
+      const web = url.searchParams.get("web") === "1";
       const folder = await mkdtemp(path.join(os.tmpdir(), "omg-export-"));
       const forget = () => void rm(folder, { recursive: true, force: true });
       try {
         const file = path.join(folder, "project.zip");
-        await exportProject(root, file);
-        const name = `${path.basename(root)}.zip`;
+        if (web) await exportWeb(root, file, { home, signal: AbortSignal.timeout(10 * 60_000), progress: () => {} });
+        else await exportProject(root, file);
+        const name = `${path.basename(root)}${web ? "-web" : ""}.zip`;
         const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
         response.writeHead(200, {
           "content-type": "application/zip",
@@ -284,13 +302,21 @@ export function projectModule(): EngineModule {
         scope: "project",
         positional: ["file"],
         input: Type.Object({
-          file: Type.Optional(Type.String({ minLength: 1, description: "The .zip to write; <project>.zip next to the project by default" })),
+          file: Type.Optional(Type.String({ minLength: 1, description: "The .zip to write; <project>.zip (with --web, <project>-web.zip) next to the project by default" })),
+          web: Type.Boolean({ default: false, description: "Only the game as it goes online with `omg share` (its build, for a game that builds), to host on any web server" }),
         }),
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const named = input.file ? input.file.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()) : path.join(path.dirname(root), `${path.basename(root)}.zip`);
+          const named = input.file ? input.file.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()) : path.join(path.dirname(root), `${path.basename(root)}${input.web ? "-web" : ""}.zip`);
           const out = path.resolve(context.cwd ?? process.cwd(), named.toLowerCase().endsWith(".zip") ? named : `${named}.zip`);
           context.progress(`Packing ${path.basename(root)}`);
+          if (input.web) {
+            const { files, bytes } = await exportWeb(root, out, context).catch((cause: NodeJS.ErrnoException) => {
+              if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
+              throw cause;
+            });
+            return { text: `Wrote ${out}: the game's ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}. Unzipped on any web server, its index.html plays it.`, data: { root, file: out, files, bytes, web: true }, files: [out] };
+          }
           const { files, bytes } = await exportProject(root, out).catch((cause: NodeJS.ErrnoException) => {
             if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
             throw cause;

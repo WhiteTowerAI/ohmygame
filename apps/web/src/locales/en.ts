@@ -1376,6 +1376,10 @@ export default {
     gitAdded: "Added since the last commit",
   },
   share: {
+    toCommunity: "Publish to the OhMyGame community",
+    signInFirst: "Sign in to publish",
+    exportWeb: "Export web build",
+    exportWebHint: "A ZIP to put on any website",
     button: "Publish",
     publishGame: "Publish game",
     publishedGame: "Published game",

@@ -1,4 +1,4 @@
-// "Publish" in the project's title bar, as OhMyGame's publish dialog: the cover, name and description, then `share`
+// "Publish" in the project's title bar, as OhMyGame's: a menu, then its publish dialog: the cover, name and description, then `share`
 // puts the game in the community; once it is there, its link (whose page name can change), a QR code for phones, and
 // Publish update. It reaches other people, so the engine previews it first (a public entry); the dialog's button is
 // the confirmation. Loaded after the first screen (H3), with the QR code.
@@ -8,8 +8,8 @@ import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 
 import { fileUrl } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
-import { Check, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, X } from "../icons.ts";
-import { Button, Dialog, Field, IconButton, Input, Switch, Textarea } from "../ui/index.ts";
+import { Check, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
+import { Button, Dialog, DropdownMenu, Field, IconButton, Input, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 
@@ -53,14 +53,41 @@ export function ShareButton({ onClick }: { onClick?: () => void }) {
   );
 }
 
-/** `openAtFirst`: clicked before this had loaded. */
+/**
+ * Publish's menu, as OhMyGame's: to the community (the dialog, which signs in first; signed out, the menu says so), or
+ * the web build to host anywhere (`omg export --web`, downloaded). `openAtFirst`: clicked before this had loaded.
+ */
 export function Share({ client, root, openAtFirst = false }: { client: EngineClient; root: string; openAtFirst?: boolean }) {
-  const [open, setOpen] = useState(openAtFirst);
+  const user = useUser();
+  const [open, setOpen] = useState(false);
+  // Clicked before this loaded: the menu opens now.
+  const holder = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (openAtFirst) holder.current?.querySelector("button")?.click();
+  }, [openAtFirst]);
+  const exportWeb = () => {
+    const link = document.createElement("a");
+    link.href = `/v1/project-export?${new URLSearchParams({ root, web: "1" })}`;
+    link.download = `${root.slice(root.lastIndexOf("/") + 1)}-web.zip`;
+    link.click();
+  };
   return (
-    <>
-      <ShareButton onClick={() => setOpen(true)} />
+    <span ref={holder} className="share-menu">
+      <DropdownMenu
+        placement="bottom-end"
+        items={[
+          { label: t("share.toCommunity"), icon: <UsersGroupRounded size="sm" />, ...(user ? {} : { description: t("share.signInFirst") }), onSelect: () => setOpen(true) },
+          "separator",
+          { label: t("share.exportWeb"), icon: <Upload size="sm" />, description: t("share.exportWebHint"), onSelect: exportWeb },
+        ]}
+        trigger={(props) => (
+          <Button {...props} variant="primary" size="sm" icon={<Share2 size="sm" />}>
+            {t("share.button")}
+          </Button>
+        )}
+      />
       {open && <PublishDialog client={client} root={root} onClose={() => setOpen(false)} />}
-    </>
+    </span>
   );
 }
 

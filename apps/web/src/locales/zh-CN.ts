@@ -1377,6 +1377,10 @@ const zhCN: typeof en = {
     gitAdded: "上次提交后新加",
   },
   share: {
+    toCommunity: "发布到 OhMyGame 社区",
+    signInFirst: "登录后才能发布",
+    exportWeb: "导出网页包",
+    exportWebHint: "放到任何网站上都能玩的 ZIP",
     button: "发布",
     publishGame: "发布游戏",
     publishedGame: "已发布的游戏",
