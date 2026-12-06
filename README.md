@@ -166,6 +166,16 @@ a yes. Sending a queued message now puts it into Pi's running turn instead of
 stopping it. Pi already has OhMyGame's Skill; it needs a key for a model
 provider. `OMG_PI` points at another `pi`.
 
+Other agents come from plugins that declare them and speak ACP (the Agent
+Client Protocol): Gemini CLI (`--agent gemini`), OpenCode (`--agent opencode`)
+and Antigravity (`--agent antigravity`) come with OhMyGame and run once their
+program is installed and signed in; `omg agents` says how. Each runs with your
+own settings and sign-in, gets `omg mcp` and your MCP servers for the chat, and
+asks in the chat before steps that change things. Their models, thinking
+levels and `/` commands are what the agent lists; plan mode uses the agent's
+own when it has one. `OMG_<ID>` (such as `OMG_GEMINI`) points at another copy
+of the program.
+
 Providers are the companies whose keys give OhMyGame its models: `omg
 providers` lists them, `omg provider key <provider> <key>` sets one (Settings →
 Providers does the same). A language model's key goes to Pi through its

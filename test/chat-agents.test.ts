@@ -12,6 +12,8 @@ import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp-servers.ts";
 import { CLAUDE_SIGNED_OUT, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexLimits } from "../packages/engine/src/chat/codex.ts";
+import { acpDriver } from "../packages/engine/src/chat/acp.ts";
+import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
 
@@ -972,6 +974,160 @@ describe("Pi", () => {
     await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });
     const failed = await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body);
     expect(failed).toMatchObject({ code: "failed", message: expect.stringMatching(/^Could not run Pi \(.*no-pi\): .*Set OMG_PI/) });
+  });
+});
+
+// An agent a plugin declares with driver "acp" (M38 task 1), against test/fixtures/fake-acp.ts.
+describe("ACP agent", () => {
+  const SPEC = { id: "fake", title: "Fake ACP", driver: "acp" as const, command: "fake-acp", args: [path.join(root, "test/fixtures/fake-acp.ts")], install: { command: "npm install -g fake-acp", url: "https://example.com/fake", signIn: "fake-acp --login" } };
+  let log: string;
+
+  async function start(drivers: Record<string, AgentDriver> = { fake: acpDriver(SPEC, { program: process.execPath }) }) {
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), providersModule(), chatModule({ drivers }), skillsModule()] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+  }
+  /** The requests the agent got, by method. */
+  const requests = (method: string) => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { method: string; params: Record<string, any> }) : []).filter((each) => each.method === method);
+
+  beforeEach(async () => {
+    temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-chat-acp-")));
+    project = path.join(temp, "game");
+    mkdirSync(project);
+    writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
+    log = path.join(temp, "acp.log");
+    process.env.FAKE_ACP_LOG = log;
+    process.env.FAKE_ACP_STATE = path.join(temp, "sessions");
+    await start();
+  });
+
+  afterEach(async () => {
+    await engine.close();
+    delete process.env.FAKE_ACP_SIGNED_OUT;
+    rmSync(temp, { recursive: true, force: true });
+  });
+  afterAll(() => {
+    delete process.env.FAKE_ACP_LOG;
+    delete process.env.FAKE_ACP_STATE;
+  });
+
+  test("lists its models, levels and / commands from a session it then deletes; switches model and level mid-chat", async () => {
+    const { models } = (await client.run("chat_models", { agent: "fake" })).data as { models: ChatModel[] };
+    expect(models).toEqual([
+      { id: "fake-fast", title: "Fake Fast", description: "Quick", default: true, efforts: ["low", "high"] },
+      { id: "fake-smart", title: "Fake Smart", efforts: ["low", "high"] },
+    ]);
+    expect(((await client.run("chat_commands", { agent: "fake" })).data as { commands: unknown[] }).commands).toEqual(
+      expect.arrayContaining([{ name: "init", description: "Make AGENTS.md" }, { name: "review", description: "Review the changes", argument: "what to review" }]),
+    );
+    // Asking made sessions with no servers, and deleted them.
+    expect(requests("session/new").every((each) => each.params.mcpServers.length === 0)).toBe(true);
+    expect(requests("session/delete").length).toBe(requests("session/new").length);
+
+    await client.run("chat_start", { agent: "fake", model: "fake-smart" });
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-smart");
+    expect(texts(((await client.run("chat_send", { text: "which model now", model: "fake-fast" })).data as Turn).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(texts(((await client.run("chat_send", { text: "what effort", effort: "high" })).data as Turn).items).at(-1)).toBe("agent:Effort: high");
+    expect(texts((await send("/review the art")).items).at(-1)).toBe("agent:You said: /review the art");
+  });
+
+  test("replies and tool calls stream in; the first message tells it OhMyGame's ways and servers; a new process resumes its session", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    const first = await send("told?");
+    expect(texts(first.items)).toEqual(["user:told?", "agent:Told."]);
+    const opened = requests("session/new").at(-1)!.params;
+    expect(opened.cwd).toBe(project);
+    expect(opened.mcpServers[0]).toMatchObject({ name: "ohmygame", command: omg, args: ["mcp"], env: expect.arrayContaining([{ name: "OMG_CHAT", value: first.chat.id }, { name: "OMG_WAIT", value: "540" }]) });
+    expect(texts((await send("told?")).items).at(-1)).toBe("agent:Not told.");
+    const session = sessionOf(first.chat.id);
+    expect(session).toBeTruthy();
+
+    const edited = texts((await send("edit the notes")).items);
+    expect(edited.slice(0, 3)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it."]);
+    expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
+
+    await engine.close();
+    await start();
+    expect(texts((await send("recall")).items).at(-1)).toBe("agent:Messages: 4");
+    expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
+    expect(sessionOf(first.chat.id)).toBe(session);
+  });
+
+  test("its permission requests become questions in the chat; always lasts the process", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    const refused = await sendAndAsk("run the cleanup");
+    expect(refused.question).toMatchObject({ title: "Run rm -rf build", always: true });
+    await client.run("chat_answer", { question: refused.question.id, answer: "no" });
+    expect(await refused.finish()).toMatch(/Fake ACP: Told: reject$/);
+
+    const allowed = await sendAndAsk("run it again");
+    await client.run("chat_answer", { question: allowed.question.id, answer: "always" });
+    expect(await allowed.finish()).toMatch(/Fake ACP: Told: always$/);
+    expect(texts((await send("run once more")).items).at(-1)).toBe("agent:Told: once");
+  });
+
+  test("plan mode uses the agent's own and goes back after; without one the turn is told; either way it changes nothing", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    const planned = (await client.run("chat_send", { text: "add notes", plan: true })).data as Turn;
+    expect(texts(planned.items)).toEqual(["user:add notes", "tool:Write notes.txt", "plan:## Plan (mode plan)\n\n1. Write notes (edit was reject)"]);
+    expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: build");
+
+    await engine.close();
+    process.env.FAKE_ACP_NO_MODES = "1";
+    try {
+      await start();
+      await client.run("chat_start", { agent: "fake" });
+      const told = (await client.run("chat_send", { text: "add notes", plan: true })).data as Turn;
+      expect(texts(told.items).at(-1)).toBe("plan:## Plan (mode build)\n\n1. Write notes (edit was reject)");
+    } finally {
+      delete process.env.FAKE_ACP_NO_MODES;
+    }
+  });
+
+  test("a turn reports the tokens the agent says it used and its share of the session's cost", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    expect(usages((await send("hello")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: 0.01 }]);
+    expect(usages((await send("hello again")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: expect.closeTo(0.01, 5) }]);
+  });
+
+  test("stopping cancels the turn; a crash is told in the chat and the next message starts it again", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    const response = await client.call("chat_send", { text: "slow please" }, { wait: 300 });
+    expect("job" in response).toBe(true);
+    await client.run("chat_stop");
+    const done = await client.job((response as { job: JobState }).job.id, 10_000);
+    expect("result" in done && withoutUsage(done.result.text)).toMatch(/^Fake ACP: 1\n.*\n {2}— Stopped\.$/s);
+    expect(requests("session/cancel").length).toBe(1);
+
+    const crashed = await client.run("chat_send", { text: "die now" }).catch((cause: EngineCallError) => cause.body);
+    expect(crashed).toMatchObject({ code: "failed", message: "Fake ACP quit (3): boom: the fake ran out of luck" });
+    expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
+  });
+
+  test("signed out, the chat says how to sign in; not installed, how to install", async () => {
+    process.env.FAKE_ACP_SIGNED_OUT = "1";
+    await client.run("chat_start", { agent: "fake" });
+    expect(await failure(client.run("chat_send", { text: "hi" }))).toMatchObject({ code: "failed", message: expect.stringContaining("Fake ACP isn't signed in: run `fake-acp --login` in a terminal") });
+
+    await engine.close();
+    await start({ fake: acpDriver(SPEC, { program: path.join(temp, "no-agent") }) });
+    expect(await failure(client.run("chat_send", { text: "hi" }))).toMatchObject({ code: "unavailable", message: "Fake ACP isn't installed on this computer. Install it with `npm install -g fake-acp` (https://example.com/fake), sign in with `fake-acp --login`, then try again." });
+  });
+
+  test("plugins add agents: the bundled ones always, an installed one's too; a bad list adds none", async () => {
+    await engine.close();
+    const home = path.join(temp, "home");
+    const plugin = (name: string, agents: unknown) => {
+      mkdirSync(path.join(home, "plugins", name), { recursive: true });
+      writeFileSync(path.join(home, "plugins", name, "omg-plugin.json"), JSON.stringify({ name, version: "1.0.0", description: "Agents", agents }));
+    };
+    plugin("mine", [{ id: "mine", title: "Mine", driver: "acp", command: "node", args: ["mine.js"] }]);
+    plugin("bad", [{ id: "Bad Id", title: "Bad", driver: "acp", command: "bad" }]);
+    writeFileSync(path.join(home, "plugins.json"), JSON.stringify({ plugins: { mine: {}, bad: {} } }));
+    engine = await startEngine({ home, modules: [projectModule(), chatModule({ drivers: { fake: acpDriver(SPEC, { program: process.execPath }) }, more: pluginAgents })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    const agents = ((await client.run("agents", {})).data as { agents: { name: string; title: string; installed: boolean }[] }).agents;
+    expect(agents.map((agent) => agent.name)).toEqual(["fake", "antigravity", "gemini", "opencode", "mine"]);
+    expect(agents.find((agent) => agent.name === "mine")).toMatchObject({ title: "Mine", installed: true });
   });
 });
 

@@ -643,3 +643,8 @@ M35 定的（[研究](research/first-run.zh-CN.md)）。Claude Code、Codex 登�
 ## 2026-12-06 桌面先用系统 WebView，游戏在壳的独立视图里；以后切 Tauri 3 的 CEF，不走 Electron
 
 M37 和维护者一起定的（[实验](../experiments/webview-vs-chromium/RESULT.md)）。WebKit 把没交互过的跨源 iframe 压到 30 帧，iframe 又和页面共用主线程（Chromium 的 iframe 也共用），所以桌面版的游戏是壳放在面板上的独立 WebView（`game_view.rs`），和旧版的 WebContentsView 一样；浏览器里照旧是 iframe。和 Electron 比，启动和内存差不多，Electron 多下载约 125 MB，好处是三个系统同一个 Chromium。维护者想把 OhMyGame 做成找游戏、玩游戏的平台，但 Linux 不急，Mac 上 WebKit 的毛病已经补上，Windows 的 WebView2 本来就是 Chromium，所以先不换。等 Tauri 3 的 CEF 运行时出正式版，或者「Chrome 里正常、Next 里不正常」反复出现又补不了，或者要做 Linux，Mac 和 Linux 换成 CEF，留着 Rust 壳和游戏视图的接口（放置、消息、截图）。不 fork 框架，遇到上游的问题用小补丁并报给上游。手机上的 OhMyGame 界面不再投入，手机扫码玩游戏留着；以后的手机端是玩游戏的原生应用，另做。替代 H8 里「壳里的游戏跑在 WebKit 上」的代价说明：现在它有自己的视图，不再在页面的 iframe 里。
+
+## 2026-12-06 Agent：主流三个用原生驱动，其他的走 ACP，都由插件清单声明
+
+M38 前和维护者定的（[调研](research/agents.zh-CN.md)）。Claude Code、Codex、Pi 保持原生驱动：官方的 ACP 转接程序底下也是 Agent SDK、App Server，换过去只少东西（订阅额度、按轮分叉、每轮费用）、多一层进程、多带一份 CLI，跟着第三方转接程序和还在 Preview 的 ACP v2 走。Gemini CLI、Antigravity（agy）、OpenCode 和更多的 Agent 走引擎里一个通用的 ACP 驱动：Gemini CLI、agy 的 ACP 就是它们最完整的接口，OpenCode 少的（撤回）不关键；以后哪家用的人多、ACP 缺的东西碰得到、原生接口又稳，再给它加原生驱动。解耦在引擎内部的 Agent 接口上，不在「全部讲 ACP」上：插件清单的 `agents` 声明一个 Agent 用哪种驱动（`claude`、`codex`、`pi` 或带命令的 `acp`），设置、模型菜单、启动引导只看清单；换 Agent、交接这类跨 Agent 的事对接口写一遍。推荐列表按用的人定，不按驱动定：Claude Code、Codex、Gemini CLI、OpenCode、agy 加上自带的 Pi；六个的清单都预装，本机装了 CLI 就能用，没装的在启动引导和「添加 Agent」里给装法，Pi 照旧随包带。对话中能换到别的 Agent：同一个对话里每个 Agent 一个会话，第一次换过去带上交接，换回来接着它自己的会话，补上离开后说的和改了的文件；回到某条消息、分支跨过换 Agent 的地方时，走新会话加交接。替代「Agent 写死在引擎里、一个对话只有一个 Agent」。
+

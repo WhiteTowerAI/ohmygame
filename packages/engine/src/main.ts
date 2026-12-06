@@ -8,6 +8,7 @@ import { EngineRunningError, startEngine } from "./engine.ts";
 import { claudeDriver } from "./chat/claude.ts";
 import { codexDriver } from "./chat/codex.ts";
 import { piDriver } from "./chat/pi.ts";
+import { pluginAgents } from "./chat/agents.ts";
 import { canvasModule } from "./canvas/module.ts";
 import { chatModule } from "./chat/module.ts";
 import { fakeDriver } from "./chat/fake.ts";
@@ -48,7 +49,7 @@ async function main(): Promise<void> {
       port: Number(values.port ?? 0),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
-      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver(), pi: piDriver() } })],
+      modules: [projectModule(), legacyModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver(), pi: piDriver() }, more: pluginAgents })],
     });
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());

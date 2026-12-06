@@ -156,7 +156,7 @@ const GROUPS = [
   { id: "models", categories: ["gateway"] },
   { id: "create", categories: ["art", "3d", "audio", "video", "design", "story", "templates"] },
   { id: "ship", categories: ["testing", "publishing", "online"] },
-  { id: "connect", categories: ["workflow", "integration"] },
+  { id: "connect", categories: ["agent", "workflow", "integration"] },
   { id: "more", categories: [] },
 ] as const;
 type Group = (typeof GROUPS)[number]["id"];

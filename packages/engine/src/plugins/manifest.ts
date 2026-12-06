@@ -49,9 +49,28 @@ export interface Manifest {
    * "Try it" on the plugins page puts one in a new chat's box in a project they pick. Optional; older manifests have none.
    */
   try?: Words[];
+  /** Coding agents it adds to chats (Settings › Agents, the model menu), each run by one of the engine's drivers. */
+  agents?: AgentSpec[];
 }
 
 export const MAX_TRIES = 3;
+
+/** The engine's drivers an agent can name: its own for Claude Code, Codex and Pi, and one for any agent speaking ACP. */
+export const AGENT_DRIVERS = ["acp", "claude", "codex", "pi"] as const;
+
+/** A coding agent a plugin adds. */
+export interface AgentSpec {
+  /** Its id in chats, settings and `omg chat send --agent`, such as "gemini". */
+  id: string;
+  /** The name people read, such as "Gemini CLI". */
+  title: string;
+  driver: (typeof AGENT_DRIVERS)[number];
+  /** For "acp": the program (a name looked up on the PATH and where installers put it) and its arguments for ACP over stdio. */
+  command?: string;
+  args?: string[];
+  /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
+  install?: { command: string; url: string; signIn: string };
+}
 
 /** A name in the person's language: text, or language → text with "en" among them. */
 export type Words = string | Record<string, string>;
@@ -175,7 +194,7 @@ function readSources(raw: unknown): Source[] {
 }
 
 /** OhMyGame's plugin categories, the same words its plugins use; others are left out, so newer ones don't break a plugin. */
-export const CATEGORIES = ["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "theme", "learning"];
+export const CATEGORIES = ["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"];
 
 export interface Program {
   about: string;
@@ -298,7 +317,37 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const tries = raw.try === undefined ? [] : Array.isArray(raw.try) && raw.try.length <= MAX_TRIES ? raw.try.map((each) => words(each, 200)) : [undefined];
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   if (sources.length && !entries) throw bad(`${MANIFEST} "sources" need "entries", the module with their search and fetch`);
-  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}) };
+  const agents = readAgents(raw.agents);
+  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+}
+
+const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;
+/** A program found by name on the PATH: no folders, no options. */
+const PROGRAM_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const MAX_AGENTS = 5;
+
+/** The manifest's `agents`, checked. */
+export function readAgents(value: unknown): AgentSpec[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_AGENTS) throw bad(`${MANIFEST} "agents" must list up to ${MAX_AGENTS} agents`);
+  const seen = new Set<string>();
+  return value.map((raw, index) => {
+    const at = `${MANIFEST} "agents"[${index}]`;
+    const spec = raw as Partial<AgentSpec> | null;
+    if (!spec || typeof spec !== "object") throw bad(`${at} must be { "id", "title", "driver", ... }`);
+    if (typeof spec.id !== "string" || !AGENT_ID.test(spec.id) || seen.has(spec.id)) throw bad(`${at} needs an "id" of its own: lowercase words joined by "-", such as "gemini"`);
+    seen.add(spec.id);
+    if (typeof spec.title !== "string" || !spec.title.trim() || spec.title.length > 40) throw bad(`${at} needs a "title" of up to 40 characters, such as "Gemini CLI"`);
+    if (!AGENT_DRIVERS.includes(spec.driver as never)) throw bad(`${at} "driver" must be one of ${AGENT_DRIVERS.join(", ")}`);
+    const acp = spec.driver === "acp";
+    if (acp && (typeof spec.command !== "string" || !PROGRAM_NAME.test(spec.command))) throw bad(`${at} needs "command": the program's name, such as "gemini"`);
+    const args = spec.args ?? [];
+    if (!Array.isArray(args) || args.length > 10 || !args.every((arg) => typeof arg === "string" && arg.length <= 100)) throw bad(`${at} "args" must list up to 10 arguments`);
+    const install = spec.install;
+    if (install !== undefined && (typeof install !== "object" || ![install.command, install.signIn].every((text) => typeof text === "string" && text.trim() && text.length <= 200) || typeof install.url !== "string" || !install.url.startsWith("https://")))
+      throw bad(`${at} "install" needs "command" (the official install command), "url" (an https page that explains it) and "signIn" (how to sign in after)`);
+    return { id: spec.id, title: spec.title.trim(), driver: spec.driver!, ...(acp ? { command: spec.command!, args: args as string[] } : {}), ...(install ? { install: { command: install.command.trim(), url: install.url, signIn: install.signIn.trim() } } : {}) };
+  });
 }
 
 /** The snake_case prefix of a plugin's entries. */

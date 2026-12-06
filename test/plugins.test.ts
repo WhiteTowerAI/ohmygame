@@ -164,6 +164,22 @@ describe("installing", () => {
     await expect(client().run("plugin_add", { source: path.join(home, "unsorted") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"categories"') } });
   });
 
+  test("agents a plugin declares must name a program on the PATH and how to install it", async () => {
+    await start();
+    const agent = { id: "gem", title: "Gem CLI", driver: "acp", command: "gem", args: ["--acp"], install: { command: "npm i -g gem", url: "https://example.com", signIn: "gem login" } };
+    for (const [name, agents, says] of [
+      ["pathed", [{ ...agent, command: "/usr/bin/gem" }], '"command"'],
+      ["unknown", [{ ...agent, driver: "rpc" }], '"driver"'],
+      ["twice", [agent, agent], '"id"'],
+      ["insecure", [{ ...agent, install: { ...agent.install, url: "http://example.com" } }], '"install"'],
+    ] as const) {
+      writePlugin(path.join(home, name), { ...manifest, name, agents });
+      await expect(client().run("plugin_add", { source: path.join(home, name) }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining(says) } });
+    }
+    writePlugin(path.join(home, "gem"), { ...manifest, name: "gem", agents: [agent] });
+    await client().run("plugin_add", { source: path.join(home, "gem") }, { yes: true });
+  });
+
   test("a plugin's icon comes with the list as a data: URL, and must be an image in its folder", async () => {
     await start();
     writePlugin(path.join(home, "pictured"), { ...manifest, name: "pictured", icon: "assets/icon.svg" });

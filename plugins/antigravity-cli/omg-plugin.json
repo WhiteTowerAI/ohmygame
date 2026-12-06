@@ -1,0 +1,27 @@
+{
+  "name": "antigravity-cli",
+  "displayName": "Antigravity CLI",
+  "version": "0.1.0",
+  "description": "Google's Antigravity CLI (agy) as a coding agent in chats, with your own Google account",
+  "icon": "assets/icon.svg",
+  "categories": [
+    "agent"
+  ],
+  "agents": [
+    {
+      "id": "antigravity",
+      "title": "Antigravity CLI",
+      "driver": "acp",
+      "command": "agy",
+      "args": [
+        "acp",
+        "--process-per-session"
+      ],
+      "install": {
+        "command": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        "url": "https://antigravity.google/docs/cli/install",
+        "signIn": "agy acp --login"
+      }
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "name": "gemini-cli",
+  "displayName": "Gemini CLI",
+  "version": "0.1.0",
+  "description": "Google's Gemini CLI as a coding agent in chats, with your Google account or a Gemini API key",
+  "icon": "assets/icon.svg",
+  "categories": [
+    "agent"
+  ],
+  "agents": [
+    {
+      "id": "gemini",
+      "title": "Gemini CLI",
+      "driver": "acp",
+      "command": "gemini",
+      "args": [
+        "--acp"
+      ],
+      "install": {
+        "command": "npm install -g @google/gemini-cli",
+        "url": "https://geminicli.com/docs/get-started/installation/",
+        "signIn": "gemini"
+      }
+    }
+  ]
+}

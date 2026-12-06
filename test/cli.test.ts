@@ -16,11 +16,14 @@ const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, "crates/omg/target/debug/omg");
 let home: string;
 
+/** The agents bundled plugins add, as not on this computer whatever it has. */
+const NO_PLUGIN_AGENTS = { OMG_ANTIGRAVITY: "/nonexistent/agy", OMG_GEMINI: "/nonexistent/gemini", OMG_OPENCODE: "/nonexistent/opencode" };
+
 function run(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]) {
   const result = spawnSync(binary, args, {
     cwd: options.cwd ?? options.home,
     encoding: "utf8",
-    env: { ...process.env, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
+    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
     timeout: 30_000,
   });
   return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
@@ -30,7 +33,7 @@ const omg = (...args: string[]) => run({ home }, args);
 
 /** As `run`, without blocking this process: for tests whose fakes answer from here. */
 function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
+  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -188,7 +191,7 @@ describe("before the engine runs", () => {
       expect(run({ home: other, env }, ["setup", "claude"]).stderr).toContain("Claude Code isn't on this computer yet; the Skill is ready for when it is. Install it with `curl -fsSL https://claude.ai/install.sh | bash`");
       const game = path.join(other, "game");
       expect(run({ home: other, env }, ["new", game]).code).toBe(0);
-      expect(run({ home: other, cwd: game, env }, ["chats"]).stdout).toContain("No coding agent is installed. Claude Code: curl -fsSL https://claude.ai/install.sh | bash; Codex: npm install -g @openai/codex.");
+      expect(run({ home: other, cwd: game, env }, ["chats"]).stdout).toContain("No coding agent is installed. Claude Code: curl -fsSL https://claude.ai/install.sh | bash; Codex: npm install -g @openai/codex; Antigravity CLI:");
       expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 3, stderr: expect.stringContaining("Claude Code isn't installed on this computer. Install it with `curl -fsSL https://claude.ai/install.sh | bash`") });
       // The person installs it; the engine that is already running finds it.
       mkdirSync(path.dirname(claude), { recursive: true });
@@ -638,17 +641,17 @@ describe("with the engine", () => {
   test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["aseprite", "blender", "elevenlabs", "fal", "gemini", "godot", "hyper3d", "meshy", "minimax", "openai", "openrouter", "pixel-sprites", "sketchfab", "taptap-maker", "tiled", "tripo", "unity", "unreal", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "aseprite", "blender", "elevenlabs", "fal", "gemini", "gemini-cli", "godot", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "pixel-sprites", "sketchfab", "taptap-maker", "tiled", "tripo", "unity", "unreal", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
     // What each is for groups them on the plugins page; one that says nothing has no categories.
     expect(available.find((plugin) => plugin.name === "godot")).toMatchObject({ displayName: "Godot", categories: ["engine"] });
     expect(available.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
-    // Each says what to try it with (Try it on the plugins page), in English and Chinese.
-    for (const plugin of available as { name: string; try?: { en: string; "zh-CN": string }[] }[]) expect(plugin.try?.[0], plugin.name).toMatchObject({ en: expect.any(String), "zh-CN": expect.any(String) });
+    // Each says what to try it with (Try it on the plugins page), in English and Chinese; one that adds an agent is tried in a chat with it.
+    for (const plugin of available as { name: string; categories?: string[]; try?: { en: string; "zh-CN": string }[] }[]) if (!plugin.categories?.includes("agent")) expect(plugin.try?.[0], plugin.name).toMatchObject({ en: expect.any(String), "zh-CN": expect.any(String) });
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }], skills: ["tiled-maps"] });
     expect(available.filter((plugin) => plugin.skills.length).map((plugin) => `${plugin.name}:${plugin.skills.join(",")}`)).toEqual(["aseprite:aseprite-assets", "blender:blender-assets", "taptap-maker:taptap-maker,taptap-release", "tiled:tiled-maps"]);
-    expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with Next \(omg plugin add <name>\):\n {2}aseprite {2}/);
+    expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with Next \(omg plugin add <name>\):\n {2}antigravity-cli {2}/);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "pixel-sprites"));
     expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.2.0, which comes with Next: Search") });
@@ -1349,6 +1352,9 @@ describe("with the engine", () => {
         "✗ Agents: none is on this computer, so chats can't start",
         expect.stringMatching(/^  Claude Code: .+$/),
         expect.stringMatching(/^  Codex: .+$/),
+        expect.stringMatching(/^  Antigravity CLI: .+$/),
+        expect.stringMatching(/^  Gemini CLI: .+$/),
+        expect.stringMatching(/^  OpenCode: .+$/),
         `✗ Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
         "  Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
         "! Plugin needs-tool: 0.1.0; omg-nothere isn't on this computer, so the entries that start it fail",
@@ -1371,8 +1377,15 @@ describe("with the engine", () => {
         ["Updates", "updates.source"],
       ]);
       expect(checks.find((check) => check.code === "plugin.missing")?.values).toEqual({ version: "0.1.0", programs: "omg-nothere" });
-      // omg agents: the same three, with how to get each; Pi comes with OhMyGame, so it has no command.
-      expect(there("agents").stdout.split("\n")).toEqual([expect.stringMatching(/^claude  Claude Code  not installed: .+install/), expect.stringMatching(/^codex   Codex  not installed: .+codex/), "pi      Pi  not installed"]);
+      // omg agents: the same, with how to get each; Pi comes with OhMyGame, so it has no command.
+      expect(there("agents").stdout.split("\n")).toEqual([
+        expect.stringMatching(/^claude {7}Claude Code  not installed: .+install/),
+        expect.stringMatching(/^codex {8}Codex  not installed: .+codex/),
+        "pi           Pi  not installed",
+        expect.stringMatching(/^antigravity  Antigravity CLI  not installed: .+install/),
+        expect.stringMatching(/^gemini {7}Gemini CLI  not installed: npm install -g @google\/gemini-cli$/),
+        expect.stringMatching(/^opencode {5}OpenCode  not installed: .+install/),
+      ]);
       // The bundle: the report, the log and the settings, with the engine's token and anything like a key taken out.
       const token = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")).token as string;
       writeFileSync(path.join(doctorHome, "run/engine.log"), `started with ${token}\nfetch failed: Authorization: Bearer abcdefghijklmnopqrstuv\nhttps://x.test/a?token=secretvalue123&page=2\n`, { flag: "a" });
@@ -1405,7 +1418,7 @@ describe("with the engine", () => {
         "  Claude Code: claude auth login",
         "  omg login",
       ]);
-      expect(signedOut("agents").stdout.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
+      expect(signedOut("agents").stdout.split("\n")[0]).toBe("claude       Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
     } finally {
       there("stop", "--no-start");
     }

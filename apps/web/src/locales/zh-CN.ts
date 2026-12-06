@@ -690,7 +690,7 @@ const zhCN: typeof en = {
     categoriesLabel: "分类",
     showAll: "全部 {{count}} 个",
     groups: { all: "全部", engine: "引擎与平台", models: "AI 模型", create: "创作工具", ship: "测试与发布", connect: "工作流与集成", more: "其他" },
-    categories: { engine: "引擎与平台", gateway: "模型网关", art: "美术", "3d": "3D", audio: "音频", video: "视频", design: "玩法与关卡", story: "剧情与文本", templates: "模板", testing: "测试", publishing: "发布", online: "联机和运营", workflow: "工作流", integration: "服务集成", theme: "外观", learning: "教学" },
+    categories: { engine: "引擎与平台", gateway: "模型网关", art: "美术", "3d": "3D", audio: "音频", video: "视频", design: "玩法与关卡", story: "剧情与文本", templates: "模板", testing: "测试", publishing: "发布", online: "联机和运营", workflow: "工作流", integration: "服务集成", agent: "Agent", theme: "外观", learning: "教学" },
     modelsCategory: "AI 模型",
     about: "简介",
     settings: "设置",

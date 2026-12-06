@@ -137,7 +137,7 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 - \`name\`: lowercase words joined by \`-\`; the first word of its commands. Name it for what it does.
 - \`displayName\`, \`version\`, \`description\` (one sentence), \`icon\` (an .svg, .png or .webp in the folder, up to 64 KB),
   \`categories\` (engine, gateway, art, 3d, audio, video, design, story, templates, testing, publishing, online,
-  workflow, integration, theme, learning).
+  workflow, integration, agent, theme, learning).
 - \`secrets\`: \`{ "apiKey": { "about": "What it is and where to get it", "hosts": ["api.example.com"] } }\`. The person
   sets it with \`omg plugin config <name> apiKey <value>\`; the plugin never sees it.
 - \`entries\`: the entries module. \`pages\`: \`[{ "id", "place": "project" | "sidebar" | "settings" | "home", "file", "title"? }]\`.

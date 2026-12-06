@@ -29,8 +29,9 @@
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
 - `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
-- `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`，和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
+- `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
 - `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字，和素材来源的 `title` 一样是一句英文或 `{"en": …, "zh-CN": …}`（没有的语言显示英文）。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
+- `agents`：插件带来的 Agent（M38），最多 5 个，每个 `{ "id", "title", "driver", "command", "args", "install": { "command", "url", "signIn" } }`。`driver` 现在插件只用 `acp`：`command` 是说 ACP 的程序的名字（在 PATH 里找，不带路径，`OMG_<ID>` 能指到别处），`args` 是让它走 ACP 的参数（比如 `["--acp"]`）；`install` 是官方的安装命令、说明安装的 https 页面、装好后怎么登录。对话、`omg agents`、设置 › Agent 里和自带的 Agent 一样列出来，没装时给 `install`。`claude`、`codex`、`pi` 是引擎自己的，插件写同样的 id 不算。随包的 `antigravity-cli`、`gemini-cli`、`opencode` 就是这样的插件，不用装插件，装了程序就能用。分类写 `agent`。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
 ## 条目模块

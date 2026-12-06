@@ -1,0 +1,26 @@
+{
+  "name": "opencode",
+  "displayName": "OpenCode",
+  "version": "0.1.0",
+  "description": "OpenCode as a coding agent in chats, with its own free models or the providers you sign in to",
+  "icon": "assets/icon.svg",
+  "categories": [
+    "agent"
+  ],
+  "agents": [
+    {
+      "id": "opencode",
+      "title": "OpenCode",
+      "driver": "acp",
+      "command": "opencode",
+      "args": [
+        "acp"
+      ],
+      "install": {
+        "command": "curl -fsSL https://opencode.ai/install | bash",
+        "url": "https://opencode.ai/docs/",
+        "signIn": "opencode auth login"
+      }
+    }
+  ]
+}

@@ -55,6 +55,8 @@ const COMMANDS_TTL_MS = 30_000;
 export interface ChatOptions {
   /** The agents chats can use, by name; the first is the default. */
   drivers: Record<string, AgentDriver>;
+  /** More agents, as installed and bundled plugins declare them now (chat/agents.ts); the ones in `drivers` win. */
+  more?: (home: string) => Record<string, AgentDriver>;
   idleMs?: number;
   /** How often scheduled messages are looked at; 30 s. */
   laterTickMs?: number;
@@ -163,7 +165,8 @@ class Chat {
 }
 
 export class Chats {
-  readonly #drivers: Record<string, AgentDriver>;
+  readonly #builtIn: Record<string, AgentDriver>;
+  readonly #more: ((home: string) => Record<string, AgentDriver>) | undefined;
   readonly #idleMs: number;
   readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">;
   readonly #chats = new Map<string, Chat>();
@@ -182,7 +185,8 @@ export class Chats {
   readonly #clearing = new Map<string, Promise<unknown>>();
 
   constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
-    this.#drivers = options.drivers;
+    this.#builtIn = options.drivers;
+    this.#more = options.more;
     this.#idleMs = options.idleMs ?? IDLE_MS;
     this.#context = context;
     this.#awake = new KeepAwake(() => context.config.get("power.keepAwake").value !== "off");
@@ -217,6 +221,16 @@ export class Chats {
       if (chat.turn) chat.restart = true;
       else void this.#closeAgent(chat);
     }
+  }
+
+  /** Every agent chats can use now: the engine's own, then the ones plugins declare. */
+  get drivers(): Record<string, AgentDriver> {
+    return this.#drivers;
+  }
+
+  get #drivers(): Record<string, AgentDriver> {
+    const more = Object.entries(this.#more?.(this.#context.home) ?? {}).filter(([id]) => !(id in this.#builtIn));
+    return { ...this.#builtIn, ...Object.fromEntries(more) };
   }
 
   get agents(): string[] {
@@ -1574,7 +1588,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     for (const agent of chats.agents) void chats.signedIn(agent);
     // omg doctor: which agents are here, asked fresh as the chat page does.
     context.check(async () => {
-      const agents = await Promise.all(Object.entries(options.drivers).map(async ([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true, signedIn: await chats.signedIn(id) })));
+      const agents = await Promise.all(Object.entries(chats.drivers).map(async ([id, driver]) => ({ id, driver, here: driver.installed?.() ?? true, signedIn: await chats.signedIn(id) })));
       const here = agents.filter((agent) => agent.here).map((agent) => agent.driver.title);
       const missing = agents.filter((agent) => !agent.here);
       // Signed out ones run only OhMyGame's models; said with how to sign in.
@@ -1607,7 +1621,7 @@ export function chatModule(options: ChatOptions): EngineModule {
      */
     const needsOf = async (name: string): Promise<"signIn" | "key" | undefined> => {
       if (!chats.installed(name)) return undefined;
-      if (options.drivers[name]?.providerKeys) return piHasKey(context.home) ? undefined : "key";
+      if (chats.drivers[name]?.providerKeys) return piHasKey(context.home) ? undefined : "key";
       return (await chats.signedIn(name)) === false ? "signIn" : undefined;
     };
     // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for
@@ -1626,7 +1640,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       return chat;
     };
     const agentInput = Type.Optional(Type.String({ description: `Which agent: ${chats.agents.join(", ") || "none yet"}; the first installed one by default` }));
-    const titleOf = (agent: string) => options.drivers[agent]?.title ?? agent;
+    const titleOf = (agent: string) => chats.drivers[agent]?.title ?? agent;
     const modelInput = Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The agent's model, by its id (see `omg chat models`); kept for the chat's later messages" }));
 
     context.catalog.register(
@@ -1655,7 +1669,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             input.timeZone,
           );
           const names = Object.fromEntries(projects.map((project) => [project.root, project.name]));
-          const agents = Object.fromEntries(Object.entries(options.drivers).map(([id, driver]) => [id, driver.title]));
+          const agents = Object.fromEntries(Object.entries(chats.drivers).map(([id, driver]) => [id, driver.title]));
           return { text: describeUsageRows(rows, input.days, today, names, agents), data: { rows, today, projects: projects.map((project) => ({ root: project.root, name: project.name })), agents } };
         },
       }),
@@ -1676,9 +1690,9 @@ export function chatModule(options: ChatOptions): EngineModule {
               : 'No chats yet. Start one with omg chat send "<message>".';
           const agents = await Promise.all(
             chats.agents.map(async (name) => {
-              const install: AgentInstall | undefined = options.drivers[name]?.install;
+              const install: AgentInstall | undefined = chats.drivers[name]?.install;
               const needs = await needsOf(name);
-              return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(options.drivers[name]?.steers ? { steers: true } : {}), ...(options.drivers[name]?.plans ? { plans: true } : {}), ...(needs ? { needs } : {}) };
+              return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(chats.drivers[name]?.steers ? { steers: true } : {}), ...(chats.drivers[name]?.plans ? { plans: true } : {}), ...(needs ? { needs } : {}) };
             }),
           );
           const missing = agents.filter((agent) => !agent.installed);
@@ -1697,7 +1711,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         async run() {
           const agents = await Promise.all(
             chats.agents.map(async (name) => {
-              const driver = options.drivers[name];
+              const driver = chats.drivers[name];
               const installed = chats.installed(name);
               const version = installed ? await driver?.version?.().catch(() => undefined) : undefined;
               const needs = await needsOf(name);
@@ -1832,7 +1846,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const root = await project(call.cwd);
           const found = input.chat === undefined && input.agent !== undefined ? undefined : chats.find(root, input.chat);
           const named = found?.meta.agent ?? input.agent ?? chats.defaultAgent;
-          if (input.plan && !(named && options.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
+          if (input.plan && !(named && chats.drivers[named]?.plans)) throw new EngineError("invalid_input", `${named ? titleOf(named) : "This agent"} has no plan mode; Claude Code and Codex do.`);
           if (named && input.effort && input.effort !== "default") {
             // Checked against the model's own levels when the agent lists them; when it can't, the agent itself says.
             const model = input.model ?? found?.meta.model;

@@ -689,7 +689,7 @@ export default {
     categoriesLabel: "Categories",
     showAll: "All {{count}}",
     groups: { all: "All", engine: "Engines & platforms", models: "AI models", create: "Creation", ship: "Testing & publishing", connect: "Workflow & integrations", more: "Other" },
-    categories: { engine: "Engines & platforms", gateway: "Model gateways", art: "Art", "3d": "3D", audio: "Audio", video: "Video", design: "Game design", story: "Story & text", templates: "Templates", testing: "Testing", publishing: "Publishing", online: "Online & live ops", workflow: "Workflow", integration: "Services", theme: "Appearance", learning: "Learning" },
+    categories: { engine: "Engines & platforms", gateway: "Model gateways", art: "Art", "3d": "3D", audio: "Audio", video: "Video", design: "Game design", story: "Story & text", templates: "Templates", testing: "Testing", publishing: "Publishing", online: "Online & live ops", workflow: "Workflow", integration: "Services", agent: "Agents", theme: "Appearance", learning: "Learning" },
     modelsCategory: "AI models",
     about: "About",
     settings: "Settings",
