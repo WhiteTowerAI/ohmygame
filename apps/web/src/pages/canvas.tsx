@@ -31,8 +31,8 @@ import {
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, Trash2, Type, Undo2, Upload } from "../icons.ts";
-import { DropdownMenu, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, Skill, Star, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Markdown } from "../markdown.tsx";
 import { filesInEntry } from "../pick.ts";
@@ -61,6 +61,9 @@ const Actions = createContext<{
   loadModels(media: string): void;
   /** Puts files made from node `from` (a trimmed video, a crop, a grid's pieces; paths in the project) on the board beside it. */
   placeBeside(from: string, paths: string[]): Promise<void>;
+  /** The game's main design document (OhMyGame's `mainDocumentId`), and making another one it. */
+  mainDocument?: string;
+  setMain(document: string): Promise<void>;
 }>(null!);
 
 /** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
@@ -159,15 +162,16 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
 /** The board shown and the nodes selected on it, for the chat to tell the agent; undefined once the canvas closes. */
 export type CanvasFocus = { board: string; name: string; nodes: string[] } | undefined;
 
-export function Canvas({ client, root, phone, onFocus }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void }) {
+/** `onSaveStyle`: "Save style as Skill" was picked for the selected pictures, which the chat then carries. */
+export function Canvas({ client, root, phone, onFocus, onSaveStyle }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void }) {
   return (
     <ReactFlowProvider>
-      <Board client={client} root={root} phone={phone} onFocus={onFocus} />
+      <Board client={client} root={root} phone={phone} onFocus={onFocus} onSaveStyle={onSaveStyle} />
     </ReactFlowProvider>
   );
 }
 
-function Board({ client, root, phone, onFocus }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void }) {
+function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineClient; root: string; phone: boolean; onFocus?: (focus: CanvasFocus) => void; onSaveStyle?: () => void }) {
   const [data, setData] = useState<CanvasBoardData>();
   const [boardId, setBoardId] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -380,7 +384,20 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
     [flow, client, current, load, setNodes],
   );
 
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside }), [current, root, phone, change, run, models, loadModels, placeBeside]);
+  const mainDocument = data?.mainDocument;
+  const setMain = useCallback(
+    async (document: string) => {
+      try {
+        await client.run("canvas_document", { document, main: true });
+      } catch (cause) {
+        say(cause);
+      }
+    },
+    [client, say],
+  );
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, mainDocument, setMain]);
+  // As OhMyGame's: right-click on a picture offers to save the selected pictures' style as a Skill.
+  const [styleMenu, setStyleMenu] = useState<{ x: number; y: number }>();
   // The board as its file has it, for working out how to undo a change.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
   const empty = data && !data.board?.nodes.length;
@@ -437,6 +454,12 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
               }),
             )
           }
+          onNodeContextMenu={(event, node) => {
+            if (!onSaveStyle || phone || node.data.node.type !== "image" || !node.data.file) return;
+            event.preventDefault();
+            if (!node.selected) setNodes((list) => list.map((each) => (each.selected === (each.id === node.id) ? each : { ...each, selected: each.id === node.id })));
+            setStyleMenu({ x: event.clientX, y: event.clientY });
+          }}
           onConnect={(connection: Connection) => void change([{ op: "connect", from: connection.source, to: connection.target }], [{ op: "disconnect", from: connection.source, to: connection.target }])}
           onNodesDelete={(gone) => {
             const ids = new Set(gone.map((node) => node.id));
@@ -538,6 +561,7 @@ function Board({ client, root, phone, onFocus }: { client: EngineClient; root: s
             <BoardMenu client={client} boards={data.boards} current={current} onPick={setBoardId} onFailed={say} />
           </div>
         )}
+        <MenuAtPoint point={styleMenu} items={[{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle?.() }]} onClose={() => setStyleMenu(undefined)} />
         {picking && (
           <MediaPicker
             title={t("mediaPicker.fromAssets")}
@@ -910,7 +934,9 @@ const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<
  * writes meanwhile shows unless the person is writing there.
  */
 const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
-  const { change, readOnly } = useContext(Actions);
+  const { change, readOnly, mainDocument, setMain } = useContext(Actions);
+  const documentId = typeof node.data.documentId === "string" ? node.data.documentId : undefined;
+  const main = documentId !== undefined && documentId === mainDocument;
   const title = node.title || document?.title || t("canvas.kind.document");
   const saved = document?.markdown ?? "";
   // A very long document comes cut short, so it is only read here.
@@ -961,6 +987,16 @@ const DocumentNode = memo(function DocumentNode({ data: { node, document }, sele
           ) : (
             <span title={title}>{title}</span>
           )}
+          {/* As OhMyGame's: the main design document is marked; a selected other one can become it. */}
+          {main ? (
+            <span className="canvas-document-main" role="img" aria-label={t("canvasDoc.main")} title={t("canvasDoc.main")}>
+              <Star size="xs" />
+            </span>
+          ) : documentId && document && selected && !readOnly ? (
+            <button type="button" className="canvas-node-open nodrag" aria-label={t("canvasDoc.setMain")} title={t("canvasDoc.setMain")} onClick={() => void setMain(documentId)}>
+              <Star size="xs" />
+            </button>
+          ) : null}
         </header>
         {editing ? (
           <textarea

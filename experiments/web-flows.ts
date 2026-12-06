@@ -1441,6 +1441,81 @@ try {
     step("Canvas: a picture opens full size, copies and downloads; a crop and a grid split are saved beside it as PNGs and nodes (light, dark, phone)");
   }
 
+  {
+    // The Design panel: the canvas's documents, read with an outline, made the main design, quoted, sent and edited.
+    const second = path.join(work, "second");
+    const waitUntil = async (done: () => boolean | Promise<boolean>, message: string) => {
+      for (let tries = 0; tries < 50; tries++) {
+        if (await done()) return;
+        await page.waitForTimeout(100);
+      }
+      throw new Error(message);
+    };
+    omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "document", title: "Meteor Run", markdown: "# Meteor Run\n\n## Goal\n\nDodge the rocks.\n\n## Controls\n\nArrows move the ship.\n\n### Power-ups\n\nStars give a shield." }] })], second);
+    const meteor = (JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")) as { documents: { id: string; title: string }[] }).documents.find((each) => each.title === "Meteor Run")!.id;
+    await openPanel(page, "Design");
+    await page.click(".design-doc-picker");
+    await page.click("[role^=menuitem]:has-text('Meteor Run')");
+    await page.waitForSelector(".design-doc-outline-item:has-text('Power-ups')");
+    const outline = await page.locator(".design-doc-outline-item").allInnerTexts();
+    if (outline.join() !== "Goal,Controls,Power-ups") throw new Error(`The outline is ${outline.join(", ")}, not the document's three sections`);
+    await page.click("button[aria-label='Document options'] >> visible=true");
+    await page.click("[role^=menuitem]:has-text('Set as main design document')");
+    await waitUntil(() => JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")).mainDocumentId === meteor, "Meteor Run didn't become the main design document");
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `design-read-${scheme}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    // Text picked in it goes into the box as a quote; the whole document goes with the message as a chip.
+    await page.evaluate(`(() => {
+      const paragraph = [...document.querySelectorAll(".design-doc-text p")].find((each) => each.textContent === "Dodge the rocks.");
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    })()`);
+    await page.click(".design-doc-pick");
+    const box = page.locator(".dock-area-left textarea[aria-label=Message]");
+    await waitUntil(async () => (await box.inputValue()).startsWith("> Dodge the rocks.\n\n"), "The picked text wasn't quoted in the box");
+    await page.click("button[aria-label='Document options'] >> visible=true");
+    await page.click("[role^=menuitem]:has-text('Reference in chat')");
+    await page.locator(".dock-area-left .composer-context:has-text('Meteor Run')").waitFor();
+    await box.press("End");
+    await box.pressSequentially("tighten this");
+    await box.press("Enter");
+    await page.locator(".user-message-context:has-text('Meteor Run')").waitFor();
+    await page.locator(".assistant-message:has-text('The person sent the canvas document \"Meteor Run\"')").waitFor();
+    await page.locator(".assistant-message:has-text('main design document is \"Meteor Run\"')").waitFor();
+    if (await page.locator(".composer-context:has-text('Meteor Run')").count()) throw new Error("The document stayed for the next message");
+    // Edited as Markdown, beside the page; saved to the canvas's file once typing pauses.
+    await page.click("[role=radio]:has-text('Split') >> visible=true");
+    await page.fill(".design-doc-source", "# Meteor Run\n\n## Goal\n\nDodge the rocks. Grab the stars.");
+    await waitUntil(() => readFileSync(path.join(second, `canvas/documents/${meteor}.md`), "utf8").endsWith("Grab the stars."), "The edit wasn't saved");
+    await page.waitForSelector(".design-doc-text p:has-text('Grab the stars.')");
+    await page.screenshot({ path: path.join(out, "design-split.png") });
+    await page.click("[role=radio]:has-text('Read') >> visible=true");
+    // On the canvas: the main design document is marked; a picture's right-click asks for a style Skill.
+    await openPanel(page, "Canvas");
+    await page.locator(".canvas-document-node:has-text('Meteor Run') .canvas-document-main").waitFor();
+    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sheet.png']") }).first().locator("img").click({ button: "right" });
+    await page.click("[role=menuitem]:has-text('Save style as Skill')");
+    await page.locator(".dock-area-left .composer-context:has-text('Save style as Skill')").waitFor();
+    await page.locator(".dock-area-left .composer-context:has-text('(1 selected)')").waitFor();
+    await page.screenshot({ path: path.join(out, "canvas-style-skill.png") });
+    await page.click(".dock-area-left button[aria-label^='Remove Save style as Skill']");
+    await openPanel(page, "Design");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('.dock-tab-label:text-is("Design") >> visible=true');
+    await page.waitForSelector(".design-doc-text p:has-text('Grab the stars.') >> visible=true");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "design-phone.png") });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    step("Design: the canvas's documents read with an outline, one made the main design (marked on the canvas), quoted and sent whole, edited beside the page; a picture's style asked for as a Skill (light, dark, phone)");
+  }
+
   await openPanel(page, "Code");
   await page.fill(".file-filter input", "jump");
   await page.waitForSelector(".file-tree-node:has-text('jump.wav')");

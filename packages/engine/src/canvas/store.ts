@@ -182,10 +182,36 @@ function withTitles(index: CanvasIndex, key: "documents" | "tables", entries: { 
  * one's what changed.
  */
 export async function writeDocuments(root: string, index: CanvasIndex, documents: { id: string; title?: string; markdown?: string }[], tables: CanvasTable[] = []): Promise<void> {
-  for (const document of documents) if (document.markdown !== undefined) await writeAtomic(path.join(root, "canvas", "documents", `${document.id}.md`), document.markdown);
+  for (const document of documents) if (document.markdown !== undefined) await writeAtomic(documentFile(root, document.id), document.markdown);
   for (const table of tables) await writeJson(tableFile(root, table.id), table);
-  const next = withTitles(withTitles(index, "documents", documents), "tables", tables);
+  let next = withTitles(withTitles(index, "documents", documents), "tables", tables);
+  // As OhMyGame does when it adds a document: the first one is the game's design until another is chosen.
+  if (next !== index && next.documents.length && !namedMain(next)) next = { ...next, mainDocumentId: next.documents[0]!.id };
   if (next !== index) await writeJson(indexFile(root), next);
+}
+
+const documentFile = (root: string, id: string) => path.join(root, "canvas", "documents", `${id}.md`);
+const namedMain = (index: CanvasIndex) => (typeof index.mainDocumentId === "string" && index.documents.some((document) => document.id === index.mainDocumentId) ? index.mainDocumentId : undefined);
+
+/**
+ * The game's main design document, OhMyGame's `mainDocumentId` in the index (both apps read and write it): the one it
+ * names, or the first document when it names none.
+ */
+export const mainDocument = (index: CanvasIndex): string | undefined => namedMain(index) ?? index.documents[0]?.id;
+
+/** Makes `id` the main design document. Call inside the canvas lock. */
+export async function setMainDocument(root: string, id: string): Promise<CanvasIndex> {
+  const index = await ensureIndex(root);
+  if (!index.documents.some((document) => document.id === id)) throw new EngineError("not_found", `There is no document ${id}.`, { next: "omg canvas documents" });
+  const next = { ...index, mainDocumentId: id };
+  await writeJson(indexFile(root), next);
+  return next;
+}
+
+/** Document `id`'s Markdown; undefined when its file is gone. */
+export async function readDocument(root: string, id: string): Promise<string | undefined> {
+  if (!/^[\w-]{1,100}$/.test(id)) return undefined;
+  return readFile(documentFile(root, id), "utf8").catch(() => undefined);
 }
 
 const tableFile = (root: string, id: string) => path.join(root, "canvas", "tables", `${id}.json`);

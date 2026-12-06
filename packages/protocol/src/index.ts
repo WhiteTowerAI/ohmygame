@@ -261,7 +261,7 @@ export type ChatItem = { id: string; at: string } & (
    * told where they are. `skill`: the person asked for what the chat worked out to be saved as a Skill. `plan`: sent
    * in plan mode: the agent plans and changes nothing (`chat_send --plan`).
    */
-  | { kind: "user"; text: string; images?: string[]; files?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; plan?: true }
+  | { kind: "user"; text: string; images?: string[]; files?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; style?: true; document?: string; plan?: true }
   | { kind: "agent"; text: string }
   | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
@@ -377,6 +377,8 @@ export interface CanvasBoardData {
   versions: Record<string, { assetId: string; at: string }[]>;
   /** The board's document nodes' documents, by document id: the title and the Markdown (absent when the file is gone; cut short, and `truncated`, when very long). */
   documents: Record<string, { title: string; markdown?: string; truncated?: boolean }>;
+  /** The game's main design document's id (OhMyGame's `mainDocumentId`; the first document when none is chosen), on whichever board it is. */
+  mainDocument?: string;
   /** The board's table nodes' tables, by table id (canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
   tables: Record<string, CanvasTable>;
   /** The board's file nodes' files and folders, by project path: a file's bytes, how many things a folder holds, or missing. */

@@ -4,7 +4,7 @@
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
 import { Fragment, type ReactNode } from "react";
 
-type Block = { kind: "p" | "h"; lines: string[] } | { kind: "ul" | "ol"; items: string[] } | { kind: "code"; lines: string[] };
+type Block = { kind: "p"; lines: string[] } | { kind: "h"; lines: string[]; level: number } | { kind: "ul" | "ol"; items: string[] } | { kind: "code"; lines: string[] };
 
 function blocks(text: string): Block[] {
   const list: Block[] = [];
@@ -23,14 +23,14 @@ function blocks(text: string): Block[] {
     const last = list.at(-1);
     const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
     const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
+    const heading = /^\s*(#{1,6})\s+(.*)$/.exec(line);
     if (!line.trim()) list.push({ kind: "p", lines: [] });
     else if (bullet || numbered) {
       const kind = bullet ? "ul" : "ol";
       const item = (bullet ?? numbered)![1]!;
       if (last?.kind === kind) last.items.push(item);
       else list.push({ kind, items: [item] });
-    } else if (heading) list.push({ kind: "h", lines: [heading[1]!] });
+    } else if (heading) list.push({ kind: "h", lines: [heading[2]!], level: heading[1]!.length });
     // A line under a list item continues it.
     else if ((last?.kind === "ul" || last?.kind === "ol") && /^\s+\S/.test(line)) last.items[last.items.length - 1] += ` ${line.trim()}`;
     else if (last?.kind === "p") last.lines.push(line);
@@ -114,8 +114,11 @@ const lines = (list: string[], files: Files) =>
     </Fragment>
   ));
 
-/** `root` and `onFile`: links to the project's files open them; without, they stay text. */
-export function Markdown({ text, root, onFile }: { text: string; root?: string; onFile?: (file: string) => void }) {
+/**
+ * `root` and `onFile`: links to the project's files open them; without, they stay text. `levels`: headings keep their
+ * level (h1 to h3), for a document read whole; otherwise each is a plain h3, as a chat reply's.
+ */
+export function Markdown({ text, root, onFile, levels }: { text: string; root?: string; onFile?: (file: string) => void; levels?: boolean }) {
   const files: Files = { root, open: onFile };
   return (
     // OhMyGame's markdown-content styles the plain elements.
@@ -137,7 +140,10 @@ export function Markdown({ text, root, onFile }: { text: string; root?: string; 
             );
           })()
         ) : block.kind === "h" ? (
-          <h3 key={index}>{lines(block.lines, files)}</h3>
+          (() => {
+            const Heading = levels ? (`h${Math.min(block.level, 3)}` as "h1" | "h2" | "h3") : "h3";
+            return <Heading key={index}>{lines(block.lines, files)}</Heading>;
+          })()
         ) : (
           <p key={index}>{lines((block as { lines: string[] }).lines, files)}</p>
         ),

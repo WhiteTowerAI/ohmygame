@@ -371,6 +371,9 @@ describe("with the engine", () => {
     const index = JSON.parse(readFileSync(path.join(game, "canvas/index.json"), "utf8"));
     expect(index.documents).toEqual([{ id: expect.any(String), title: "Ship notes" }]);
     expect(readFileSync(path.join(game, "canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
+    // The only document is the game's main design, which agents read by its id or as --main.
+    expect(run({ home, cwd: game }, ["canvas", "documents", "--main"]).stdout).toBe("# Ship notes\n\n# Ship\n\nThree lives.");
+    expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nFour lives."]).stdout).toBe(`Document ${index.documents[0].id} "Ship notes": saved.`);
     // A CSV as a table, which an agent reads by its node.
     writeFileSync(path.join(game, "waves.csv"), "Wave,Rocks\n1,5\n2,9\n");
     const table = run({ home, cwd: game }, ["canvas", "import", "waves.csv"]);

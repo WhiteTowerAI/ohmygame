@@ -26,7 +26,7 @@ import { applyCheckpoint, checkpointDiff, clearHistory, diff, type FileDiff, his
 import { unified } from "../line-diff.ts";
 import { type AgentDriver, type AgentInstall, type AgentLimit, type DriverSession, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, LIMIT_MARGIN_MS, Later, laterTime } from "./later.ts";
-import { readBoard, readIndex } from "../canvas/store.ts";
+import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, usageRows } from "./usage.ts";
@@ -78,6 +78,10 @@ interface Outgoing {
   elements?: string[];
   /** Asks for what the chat worked out to be saved as a Skill; the turn then notes the Skills it wrote. */
   skill?: boolean;
+  /** With `skill`: the Skill keeps the art style of the selected canvas pictures. */
+  style?: boolean;
+  /** The title of the canvas document the message carries a copy of. */
+  document?: string;
   /** A turn in plan mode: the agent plans and changes nothing. */
   plan?: boolean;
 }
@@ -134,6 +138,8 @@ class Chat {
   handoff = false;
   /** A provider key changed during the turn: the agent starts again once it ends. */
   restart = false;
+  /** The main design document as the agent was last told of it (id, title and text's hash); "" for none. */
+  designTold?: string;
 
   constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string, turns = new Map<string, TurnPoint>()) {
     this.project = project;
@@ -458,7 +464,7 @@ export class Chats {
     const images = message.images ?? [];
     const files = message.files ?? [];
     const agent = chat.agent!;
-    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.plan ? { plan: true as const } : {}) });
+    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.skill && message.style ? { style: true as const } : {}), ...(message.document ? { document: message.document } : {}), ...(message.plan ? { plan: true as const } : {}) });
     this.#status(chat, "working");
     if (chat.turn) chat.turn.user = user.id;
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
@@ -605,7 +611,7 @@ export class Chats {
       const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }).catch(() => false);
       if (steered) {
         this.#flush(chat);
-        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}) });
+        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}) });
         waiting!.release(turn.whole);
         return { queued: queuedOf(waiting!), steered: true };
       }
@@ -1156,6 +1162,38 @@ async function canvasContext(root: string, board: string, selected: string[]): P
   };
 }
 
+/**
+ * The game's main design document, told when it is new to the agent or has changed since (renamed, rewritten or another
+ * chosen), not every turn: the agent reads it when the work needs it (docs/research/gaps.zh-CN.md §3).
+ */
+async function designContext(chat: Chat): Promise<string> {
+  const index = await readIndex(chat.project).catch(() => undefined);
+  const id = index ? mainDocument(index) : undefined;
+  const document = id ? index!.documents.find((each) => each.id === id) : undefined;
+  const markdown = id ? await readDocument(chat.project, id) : undefined;
+  const now = document && markdown !== undefined ? `${document.id}:${document.title}:${createHash("sha256").update(markdown).digest("hex")}` : "";
+  const before = chat.designTold;
+  if (now === (before ?? "")) return "";
+  chat.designTold = now;
+  if (!now) return "\n\n(This project has no main game design document now.)";
+  const told = before ? "changed since you were last told; " : "";
+  return `\n\n(The game's main design document is "${oneLine(document!.title, 80)}", canvas/documents/${document!.id}.md (${told}\`omg canvas documents --main\` reads it). Follow it where the work touches the game's design.)`;
+}
+
+/** A copy of a canvas document the person sent with the message, as it was when sent. */
+async function documentContext(root: string, id: string): Promise<{ context: string; title: string }> {
+  const index = await readIndex(root).catch(() => undefined);
+  const document = index?.documents.find((each) => each.id === id);
+  const markdown = document ? await readDocument(root, id) : undefined;
+  if (!document || markdown === undefined) throw new EngineError("not_found", `There is no document ${id}.`, { next: "omg canvas documents" });
+  const title = oneLine(document.title, 80);
+  return {
+    title,
+    context: `\n\n(The person sent the canvas document "${title}" (canvas/documents/${id}.md) with this message; here it is as it was when sent. Their request comes first; leave the document as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
+  };
+}
+const MAX_DOCUMENT_CONTEXT = 100_000;
+
 /** "Later [l1a2b3c] at 2026-12-06 03:00: Continue…", or missed. */
 function describeLater(item: ChatLater): string {
   return `Later [${item.id}] ${item.missed ? "missed, was due" : "at"} ${localTime(item.at)}${item.afterLimit ? " (when the usage limit resets)" : ""}: ${oneLine(item.text, TITLE_LENGTH)}`;
@@ -1184,6 +1222,8 @@ const MAX_ELEMENTS = 6;
  * What the agent is told when the person asks for a chat to be saved as a Skill (OhMyGame's skill request). The agent
  * writes it in the project; the Skills page or `omg skill move` makes it every project's.
  */
+/** With SAVE_SKILL when the Skill is the style of the selected canvas pictures, as OhMyGame's "Save as style Skill". */
+const SAVE_STYLE = `\n\n(This Skill is the art style of the pictures selected on the canvas, so agents can make new pictures in the same style: read the picture files (\`omg canvas read --nodes\` gives their paths) and describe the style exactly: the palette as hex values, line and outline, shading and lighting, proportions, texture, perspective, detail or pixel density, and what to avoid. Copy the pictures into the Skill's folder as style references and tell agents to pass them as reference pictures when generating. Add the prompts and models that made them if .ohmygame/assets.json records them.)`;
 const SAVE_SKILL = `\n\n(Save what this chat worked out as a Skill, so an agent can do it the same way next time: a folder .agents/skills/<name>/ in the project, where <name> is lowercase letters, digits and hyphens, at most 64. It holds SKILL.md, starting with front matter: name: <name>, and description: one or two sentences, under 300 characters, on what it does and when to use it (agents read every Skill's description on every turn, the rest only when they use it); then the steps, rules and values that made it work, in plain Markdown, written for an agent. Put files it needs (palettes, reference pictures, scripts) beside SKILL.md in that folder and refer to them by relative path. No keys, secrets or absolute paths. If a Skill there is about the same thing, update it instead. When done, say the Skill's name.)`;
 
 /** Each of the project's own Skills by folder name, with its SKILL.md, to tell which a turn wrote. */
@@ -1224,7 +1264,7 @@ export function describeItem(item: ChatItem, agent: string): string {
   switch (item.kind) {
     case "user":
       // Numbered, as `omg chat edit` and `branch` take it.
-      return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.files?.length ? ` [${item.files.length === 1 ? "a file" : `${item.files.length} files`}: ${item.files.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.skill ? " [save as a Skill]" : ""}${item.plan ? " [plan mode]" : ""}`;
+      return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.files?.length ? ` [${item.files.length === 1 ? "a file" : `${item.files.length} files`}: ${item.files.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.document ? ` [document "${item.document}"]` : ""}${item.skill ? (item.style ? " [save the style as a Skill]" : " [save as a Skill]") : ""}${item.plan ? " [plan mode]" : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":
@@ -1653,6 +1693,8 @@ export function chatModule(options: ChatOptions): EngineModule {
           nodes: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { maxItems: 500, description: "The nodes selected on that board, which the message is about" })),
           elements: Type.Optional(Type.Array(PickedElement, { maxItems: MAX_ELEMENTS, description: "Elements the person picked in the game preview, which the message is about" })),
           skill: Type.Optional(Type.Boolean({ description: "Save what the chat worked out as a Skill in the project's .agents/skills; the reply lists the Skills written" })),
+          style: Type.Optional(Type.Boolean({ description: "With --skill and --nodes: the Skill keeps the art style of the selected pictures" })),
+          document: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "A canvas document (see `omg canvas documents`) to send a copy of with the message" })),
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
           effort: Type.Optional(Type.String({ pattern: "^[a-z]{1,20}$", description: "How hard the model thinks: one of its levels (see `omg chat models`), or `default` for the agent's own; kept for the chat's later messages until the model changes" })),
         }),
@@ -1673,8 +1715,10 @@ export function chatModule(options: ChatOptions): EngineModule {
           const files = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : [];
           const canvas = input.board ? await canvasContext(root, input.board, input.nodes ?? []) : undefined;
           const picked = input.elements?.length ? elementContext(input.elements) : undefined;
-          const context = (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL : "");
-          const outgoing: Outgoing = { text: input.text, images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.plan ? { plan: true } : {}) };
+          if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
+          const sent = input.document ? await documentContext(root, input.document) : undefined;
+          const context = (await designContext(chat)) + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
+          const outgoing: Outgoing = { text: input.text, images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
           const turn = await chats.send(chat, outgoing, (message) => call.progress(message), call.signal);
           const agent = titleOf(chat.meta.agent);
           const said = turn.items.filter((item) => item.kind !== "user").map((item) => describeItem(item, agent));

@@ -176,8 +176,9 @@ The canvas (experimental) is OhMyGame's own: the same `canvas/` files, so a
 project opens in both. While generation comes from the OhMyGame app's daemon,
 that daemon writes them: `omg canvas read` summarizes the canvas, `omg canvas
 edit` changes boards, `omg canvas boards` adds, renames, moves and removes
-them, `omg canvas gen` runs nodes, and `omg gen image` puts
-what it makes on a board. `omg canvas board` gives a frontend one board whole
+them, `omg canvas gen` runs nodes, `omg canvas documents` and `omg canvas
+document` read and change its documents and the main design document agents
+follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gives a frontend one board whole
 (nodes, lines, the files they made, each node's latest run), and from then on
 `canvas.changed` says when the project's canvas files change, whoever changed
 them.

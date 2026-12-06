@@ -128,6 +128,24 @@ test("a board's document nodes come with their documents' Markdown", async () =>
   const long = (await board()).data.documents.design!;
   expect(long.truncated).toBe(true);
   expect(long.markdown!.length).toBeLessThan(250_000);
+
+  // The main design document (OhMyGame's mainDocumentId): the first until another is chosen; read and changed by id.
+  expect(file("canvas/index.json").mainDocumentId).toBe("design");
+  expect((await board()).data.mainDocument).toBe("design");
+  const listed = await client.run("canvas_documents", {});
+  expect(listed.text).toBe(`Documents (3):\n  design  "Design"  (main design) on board ${BOARD}\n  gone  "Back" on board ${BOARD}\n  ${planId}  "Levels" on board ${BOARD}`);
+  const changed = await client.run("canvas_document", { document: planId, title: "Game design", markdown: "# Levels\n\nThree.", main: true });
+  expect(changed.text).toBe(`Document ${planId} "Game design": renamed, saved, made the main design document.`);
+  expect(file("canvas/index.json")).toMatchObject({ mainDocumentId: planId, documents: [{ id: "design" }, { id: "gone" }, { id: planId, title: "Game design" }] });
+  expect((await board()).data.mainDocument).toBe(planId);
+  const main = await client.run("canvas_documents", { main: true });
+  expect(main.text).toBe("# Game design\n\n# Levels\n\nThree.");
+  expect(main.data).toMatchObject({ main: planId, document: { id: planId, main: true, board: BOARD, node: "d4" } });
+  await expect(client.run("canvas_document", { document: "nope", main: true })).rejects.toMatchObject({ body: { code: "not_found" } });
+  await expect(client.run("canvas_document", { document: "design" })).rejects.toMatchObject({ body: { message: "Give --title, --markdown or --main." } });
+  // A main that names a document no longer there falls back to the first.
+  write("canvas/index.json", { ...file("canvas/index.json"), mainDocumentId: "removed" });
+  expect((await client.run("canvas_documents", {})).data).toMatchObject({ main: "design" });
 });
 
 test("tables: made from columns and rows, changed whole or in part, imported from CSV, read by agents", async () => {

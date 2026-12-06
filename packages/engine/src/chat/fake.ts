@@ -115,7 +115,7 @@ export const fakeDriver: AgentDriver = {
       if (text.includes("Save what this chat worked out as a Skill")) {
         mkdirSync(path.join(options.cwd, ".agents/skills/level-tips"), { recursive: true });
         writeFileSync(path.join(options.cwd, ".agents/skills/level-tips/SKILL.md"), "---\nname: level-tips\ndescription: How this game's levels get harder\n---\n\nEach level adds one enemy.\n");
-        sink.text(id, "Saved it as level-tips.");
+        sink.text(id, text.includes("This Skill is the art style of the pictures selected") ? "Saved the style as level-tips." : "Saved it as level-tips.");
         return sink.ended({});
       }
       const write = /\bwrite (\S+) (.+)$/.exec(text);

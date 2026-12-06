@@ -58,6 +58,8 @@
 | `omg canvas gen` | `canvas_gen` | paid | Next（M8） | 跑节点 |
 | `omg canvas board` | `canvas_board` | read | **Next（任务 8）** | 界面读整块画板 |
 | `omg canvas boards` | `canvas_boards` | write | Next（M24 任务 21） | 新建、改名、移动、删除画板 |
+| `omg canvas documents` | `canvas_documents` | read | Next（M34 任务 4） | 列出文档和主设计文档（旧版的 `mainDocumentId`，没有时第一份），读一份 |
+| `omg canvas document` | `canvas_document` | write | Next（M34 任务 4） | 改一份文档的标题、Markdown，设为主设计文档 |
 | 事件 `canvas.changed` | | | **Next（任务 8）** | 画布文件变了 |
 
 `canvas check`、`canvas init` 在旧版的 PR 7b 里会并进 `read`、`edit`。旧 daemon 删掉它们时，桥接会自己跟着少两个条目，Next 不用改。

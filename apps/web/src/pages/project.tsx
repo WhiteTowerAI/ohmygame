@@ -51,6 +51,7 @@ import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
 import { FloatingChat } from "./floating-chat.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
+import { type DesignReference, useDesign } from "./design.tsx";
 import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
@@ -355,6 +356,31 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setPicking(false);
   }, [preview, reloads]);
 
+  // The Design panel, as OhMyGame's: a document the next message carries whole, text picked in it quoted into the box,
+  // and "Save style as Skill" asked from the canvas, which the box puts on the next message.
+  const toast = useToast();
+  const [designReference, setDesignReference] = useState<DesignReference>();
+  const [quote, setQuote] = useState<{ text: string; at: number }>();
+  const [styleAsked, setStyleAsked] = useState(0);
+  const design = useDesign({
+    client,
+    root: project.root,
+    referenced: designReference?.id,
+    onReference: (document) => {
+      setDesignReference(document);
+      if (document && narrow) show("chat");
+    },
+    onQuote: (text) => {
+      setQuote({ text, at: Date.now() });
+      if (narrow) show("chat");
+    },
+    onAskAgent: (text) => {
+      void chat.send(text);
+      if (narrow) show("chat");
+    },
+    onFailed: (message) => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" }),
+  });
+
   // The question waiting for an answer and the composer: in the chat panel, or in the floating bar over the area in
   // front while the chat panel is out of sight (not on a phone, where the chat is a tab like the rest).
   const [chatInput] = useState(() => Object.assign(document.createElement("div"), { className: "chat-input" }));
@@ -381,15 +407,26 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     canvas: () => (
       <Suspense fallback={<Spinner size="md" />}>
-        <Canvas client={client} root={project.root} phone={narrow} onFocus={setCanvasFocus} />
+        <Canvas
+          client={client}
+          root={project.root}
+          phone={narrow}
+          onFocus={setCanvasFocus}
+          onSaveStyle={() => {
+            setStyleAsked((count) => count + 1);
+            if (narrow) show("chat");
+          }}
+        />
       </Suspense>
     ),
+    design: () => design.content,
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
     assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
     files: () => <CodePanel root={project.root} files={files} folders={folders} git={git} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
     chat: <ChatActions state={chat} />,
+    design: design.toolbar,
     // As OhMyGame's code panel: the file opens in its default app, an editor or its folder on this computer; a page
     // anywhere can open it in a tab of its own.
     ...(codeFile && files?.some((file) => file.path === codeFile)
@@ -529,6 +566,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             placeholder={chatKind && kindPlaceholder(chatKind)}
             focus={canvasShown ? canvasFocus : undefined}
             picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
+            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked }}
           />,
           chatInput,
         )}

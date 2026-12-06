@@ -9,7 +9,7 @@ import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
 import { defineEntry } from "../entry.ts";
 import { applyEdits, openSpot, RESIZABLE, sourceIds, type Edit } from "./edit.ts";
-import { type BoardChange, changeBoards, chooseBoard, ensureIndex, MAX_BOARDS, readAssets, readBoard, readIndex, readJobs, readTable, registerAsset, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
+import { type BoardChange, changeBoards, chooseBoard, ensureIndex, mainDocument, MAX_BOARDS, readAssets, readBoard, readDocument, readIndex, readJobs, readTable, registerAsset, setMainDocument, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../errors.ts";
 import type { EngineModule } from "../module.ts";
@@ -113,6 +113,8 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
 
   // The documents the board's document nodes show, with their Markdown (canvas/documents/<id>.md).
   const titles = new Map((Array.isArray(index.documents) ? index.documents : []).filter((document): document is Json => isObject(document) && typeof document.id === "string").map((document) => [document.id as string, typeof document.title === "string" ? document.title : ""]));
+  const named = typeof index.mainDocumentId === "string" && titles.has(index.mainDocumentId) ? index.mainDocumentId : titles.keys().next().value;
+  if (named) data.mainDocument = named;
   for (const node of data.board.nodes) {
     const id = node.type === "document" ? node.data.documentId : undefined;
     if (typeof id !== "string" || id in data.documents || !/^[\w-]+$/.test(id)) continue;
@@ -468,6 +470,77 @@ export function canvasModule(): EngineModule {
             : "move" in change ? `Moved board ${id} "${named}" to ${index.boards.findIndex((option) => option.id === id) + 1} of ${index.boards.length}.`
             : `Removed board ${id} "${named}".`;
           return { text, data: { board: id, boards: index.boards } };
+        },
+      }),
+      defineEntry({
+        name: "canvas_documents",
+        command: ["canvas", "documents"],
+        summary: "List the canvas's documents and which is the game's main design; or read one",
+        description:
+          "Lists every document on the canvas's boards: its id, title, where it is, and the main design document, which agents read as the game's design (OhMyGame's `mainDocumentId` in canvas/index.json; the first document when none is chosen). --document or --main gives that document's Markdown. `omg canvas document` changes one.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({
+          document: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Read this document" })),
+          main: Type.Optional(Type.Boolean({ description: "Read the main design document" })),
+        }),
+        async run(input, call) {
+          const root = await projectRoot(call.cwd ?? process.cwd());
+          const index = await readIndex(root);
+          const main = index ? mainDocument(index) : undefined;
+          // Where each document's node is, by the boards' order.
+          const placed = new Map<string, { board: string; node: string }>();
+          for (const board of index?.boards ?? []) {
+            for (const node of (await readBoard(root, board.id).catch(() => undefined))?.nodes ?? []) {
+              const id = (node.data as { documentId?: unknown } | undefined)?.documentId;
+              if (node.type === "document" && typeof id === "string" && !placed.has(id)) placed.set(id, { board: board.id, node: String(node.id) });
+            }
+          }
+          const documents = (index?.documents ?? []).map((document) => ({ ...document, ...(document.id === main ? { main: true } : {}), ...placed.get(document.id) }));
+          watching.watch(root);
+          const wanted = input.document ?? (input.main ? main : undefined);
+          if (input.document !== undefined || input.main) {
+            const found = documents.find((document) => document.id === wanted);
+            if (!found) throw new EngineError("not_found", input.main ? "This project has no documents yet." : `There is no document ${input.document}.`, { next: "omg canvas documents" });
+            const markdown = (await readDocument(root, found.id)) ?? "";
+            return { text: `# ${found.title}\n\n${markdown}`.trimEnd(), data: { documents, ...(main ? { main } : {}), document: { ...found, markdown } } };
+          }
+          if (!documents.length) return { text: "No documents on the canvas yet.", data: { documents } };
+          const lines = documents.map((document) => `  ${document.id}  "${document.title}"${document.main ? "  (main design)" : ""}${document.board ? ` on board ${document.board}` : ""}`);
+          return { text: [`Documents (${documents.length}):`, ...lines].join("\n"), data: { documents, ...(main ? { main } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "canvas_document",
+        command: ["canvas", "document"],
+        summary: "Change a canvas document: its title, its Markdown, or make it the game's main design",
+        description:
+          "Changes the document --document names (see `omg canvas documents`): --title renames it, --markdown replaces its text, --main makes it the main design document agents read as the game's design. To add a document, add a document node with `omg canvas edit`.",
+        risk: "write",
+        scope: "project",
+        positional: ["document"],
+        input: Type.Object({
+          document: Type.String({ minLength: 1, maxLength: 100, description: "Which document" }),
+          title: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Its new title" })),
+          markdown: Type.Optional(Type.String({ maxLength: 1024 * 1024, description: "Its new text, Markdown" })),
+          main: Type.Optional(Type.Literal(true, { description: "Make it the main design document" })),
+        }),
+        async run(input, call) {
+          const root = await projectRoot(call.cwd ?? process.cwd());
+          if (input.title === undefined && input.markdown === undefined && !input.main) throw new EngineError("invalid_input", "Give --title, --markdown or --main.");
+          const title = input.title?.trim();
+          if (input.title !== undefined && !title) throw new EngineError("invalid_input", "A document's title can't be blank.");
+          const named = await withCanvasLock(root, async () => {
+            const index = await ensureIndex(root);
+            const found = index.documents.find((document) => document.id === input.document);
+            if (!found) throw new EngineError("not_found", `There is no document ${input.document}.`, { next: "omg canvas documents" });
+            if (title !== undefined || input.markdown !== undefined) await writeDocuments(root, index, [{ id: found.id, ...(title !== undefined ? { title } : {}), ...(input.markdown !== undefined ? { markdown: input.markdown } : {}) }]);
+            if (input.main) await setMainDocument(root, found.id);
+            return title ?? found.title;
+          });
+          watching.watch(root);
+          const changes = [title !== undefined && "renamed", input.markdown !== undefined && "saved", input.main && "made the main design document"].filter(Boolean);
+          return { text: `Document ${input.document} "${named}": ${changes.join(", ")}.`, data: { document: input.document, title: named } };
         },
       }),
       defineEntry({

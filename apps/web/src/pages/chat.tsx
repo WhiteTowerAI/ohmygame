@@ -233,7 +233,8 @@ export function useChat(client: EngineClient, root: string) {
     return started.id;
   };
   /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
-  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = []) => {
+  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole. */
+  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = [], extra: { style?: boolean; document?: string } = {}) => {
     setFailed(undefined);
     try {
       const id = await ensureChat();
@@ -241,7 +242,7 @@ export function useChat(client: EngineClient, root: string) {
       const change = model && model !== chats?.find((candidate) => candidate.id === id)?.model ? model : undefined;
       const level = mine?.effort;
       // Its reply comes through the event stream; the job runs until the turn ends.
-      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
+      await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
       if (change || level) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }) } : candidate)));
       setPicked(undefined);
     } catch (cause) {
@@ -419,7 +420,7 @@ export function ChatPane({ state, input, floating, start, onOpenFile }: { state:
 }
 
 /** The question waiting for an answer and the composer, which the chat panel and the floating bar take turns to hold. */
-export function ChatInput({ state, placeholder, focus, picks }: { state: ChatState; placeholder?: string; focus?: CanvasFocus; picks?: Picks }) {
+export function ChatInput({ state, placeholder, focus, picks, asks }: { state: ChatState; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   const { items, status, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
   const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
@@ -427,7 +428,7 @@ export function ChatInput({ state, placeholder, focus, picks }: { state: ChatSta
   return (
     <>
       {waiting ? <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} /> : asking ? <Questions key={asking.id} item={asking} onAnswer={state.answerQuestions} /> : null}
-      <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} />
+      <Composer state={state} busy={busy} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
     </>
   );
 }
@@ -562,12 +563,18 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
           </Button>
         </div>
       )}
-      {item.canvas || item.elements?.length || item.skill ? (
+      {item.canvas || item.elements?.length || item.skill || item.document ? (
         <div className="user-message-contexts" aria-label={t("chat.context")}>
           {item.skill ? (
             <div className="user-message-context">
               <SkillMark size={12} />
-              <span>{t("chat.saveSkill")}</span>
+              <span>{t(item.style ? "chat.saveStyleSkill" : "chat.saveSkill")}</span>
+            </div>
+          ) : null}
+          {item.document ? (
+            <div className="user-message-context" title={item.document}>
+              <FileText size={12} />
+              <span>{item.document}</span>
             </div>
           ) : null}
           {item.canvas ? (
@@ -1338,13 +1345,24 @@ const dataUrl = (file: File) =>
 const focusLabel = (name: string, selected: number) => `${name}${selected ? t("chat.selectedCount", { count: selected }) : ""}`;
 
 /** Elements picked in the game, which go with the next message and leave with it. */
+/** What other panels put on the next message: the Design panel's document and quotes, the canvas's style Skill. */
+export interface Asks {
+  /** A canvas document the message carries whole. */
+  document?: { id: string; title: string };
+  dropDocument: () => void;
+  /** Text picked in a document, quoted into the box; a new `at` quotes again. */
+  quote?: { text: string; at: number };
+  /** Counts up each time "Save style as Skill" is asked for. */
+  style: number;
+}
+
 export interface Picks {
   list: PickedElement[];
   remove: (index: number) => void;
   sent: (sent: PickedElement[]) => void;
 }
 
-function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState; busy: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks }) {
+function Composer({ state, busy, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   // As OhMyGame's: the open board goes with each message until taken off; a new board or selection brings it back.
   const focusKey = focus ? `${focus.board}:${focus.nodes.join(",")}` : undefined;
   const [dismissed, setDismissed] = useState<string>();
@@ -1356,12 +1374,27 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
   const [dropping, setDropping] = useState(false);
   const [sending, setSending] = useState(false);
   // "Save as Skill" picked from the / menu: the next message asks for it.
-  const [savingSkill, setSavingSkill] = useState(false);
+  // "Save as Skill" picked from the / menu, or "Save style as Skill" from the canvas's pictures: the next message asks for it.
+  const [savingSkill, setSavingSkill] = useState<false | "skill" | "style">(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState(false);
   const depth = useRef(0);
   const slash = useSlashMenu(text, state);
+  // As OhMyGame's: the canvas asks for a style Skill; picked text from the Design panel is quoted into the box.
+  const styleAsked = asks?.style ?? 0;
+  useEffect(() => {
+    if (!styleAsked) return;
+    setSavingSkill("style");
+    field.current?.focus();
+  }, [styleAsked]);
+  const quoted = asks?.quote;
+  useEffect(() => {
+    if (!quoted) return;
+    const block = `${quoted.text.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
+    setText((written) => (written.trim() ? `${written.trimEnd()}\n\n${block}` : block));
+    field.current?.focus();
+  }, [quoted]);
   // Grows with what is written; the editor's own max-height caps it.
   useLayoutEffect(() => {
     const element = field.current;
@@ -1396,14 +1429,14 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     // Asking for a Skill needs no words of its own; what's written adds to it.
-    const message = text.trim() || (savingSkill ? SAVE_SKILL_TEXT : "");
+    const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill ? SAVE_SKILL_TEXT : "");
     // While the agent works the message waits in the chat's queue, above the box.
     if (!message || sending) return;
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
     const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
     if (later) {
       if (!later[1]) return setNotice(t("chat.laterInvalid"));
-      if (pictures.length || attached.length || carried || picks?.list.length || savingSkill) return setNotice(t("chat.laterTextOnly"));
+      if (pictures.length || attached.length || carried || picks?.list.length || savingSkill || asks?.document) return setNotice(t("chat.laterTextOnly"));
       setSending(true);
       try {
         await state.schedule(later[1], later[2]?.trim() || undefined);
@@ -1415,13 +1448,16 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
       setSending(false);
       return;
     }
+    // A style is read from the pictures selected on the open canvas.
+    if (savingSkill === "style" && !carried?.nodes.length) return setNotice(t("chat.stylePictures"));
     setSending(true);
     try {
       const elements = picks?.list ?? [];
       // Files go up first (PUT /v1/uploads); the message takes them from there.
       const files = await Promise.all(attached.map(async (each) => ({ path: await upload(each.file, each.file.name), name: each.file.name })));
-      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, savingSkill, state.planning, files);
+      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill), state.planning, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.id } : {}) });
       picks?.sent(elements);
+      if (asks?.document) asks.dropDocument();
       setSavingSkill(false);
       setText("");
       pictures.forEach((picture) => URL.revokeObjectURL(picture.url));
@@ -1436,7 +1472,7 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
   };
   const pick = (item: MenuCommand) => {
     if (item.builtin === "skill") {
-      setSavingSkill(true);
+      setSavingSkill("skill");
       setText("");
     } else if (item.builtin === "later") setText("/later ");
     else if (item.builtin === "plan") {
@@ -1514,13 +1550,22 @@ function Composer({ state, busy, placeholder, focus, picks }: { state: ChatState
       />
       <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropFiles")}</div> : null}
-        {carried || picks?.list.length || savingSkill ? (
+        {carried || picks?.list.length || savingSkill || asks?.document ? (
           <div className="composer-contexts" aria-label={t("chat.contexts")}>
             {savingSkill ? (
               <div className="composer-context">
                 <SkillMark size={12} />
-                <span>{t("chat.saveSkill")}</span>
-                <button type="button" onClick={() => setSavingSkill(false)} aria-label={t("chat.removeContext", { label: t("chat.saveSkill") })}>
+                <span>{t(savingSkill === "style" ? "chat.saveStyleSkill" : "chat.saveSkill")}</span>
+                <button type="button" onClick={() => setSavingSkill(false)} aria-label={t("chat.removeContext", { label: t(savingSkill === "style" ? "chat.saveStyleSkill" : "chat.saveSkill") })}>
+                  <X size="xs" />
+                </button>
+              </div>
+            ) : null}
+            {asks?.document ? (
+              <div className="composer-context" title={asks.document.title}>
+                <FileText size={12} />
+                <span>{asks.document.title}</span>
+                <button type="button" onClick={asks.dropDocument} aria-label={t("chat.removeContext", { label: asks.document.title })}>
                   <X size="xs" />
                 </button>
               </div>
@@ -1673,6 +1718,7 @@ const CARRY_OUT_PLAN = "Go ahead with the plan.";
 
 /** What the person's message says when they ask for a Skill and write nothing more; it goes to the agent, so in English. */
 const SAVE_SKILL_TEXT = "Save this as a Skill.";
+const SAVE_STYLE_TEXT = "Save this style as a Skill.";
 
 /** A row of the / menu: one of the agent's commands, or Next's own (Save as Skill). */
 /** Next's own entries: Save as Skill, Send later. */
