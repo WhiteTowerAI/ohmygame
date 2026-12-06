@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, windows]
   pull_request:
 
 permissions:
@@ -42,7 +42,7 @@ jobs:
           RUNS: "20"
           BENCH_SLACK: "2"
 
-  # What a person on Windows does: the package from this commit, installed with install.ps1 in Windows PowerShell (what
+  # What a person on Windows does: the package from this commit (with the desktop shell, as a release has it), installed with install.ps1 in Windows PowerShell (what
   # `irm … | iex` runs in), then `omg doctor`, a game and the web UI (scripts/installed-shots.ts), then uninstalled.
   install-windows:
     runs-on: windows-latest
@@ -56,14 +56,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/omg
+          workspaces: |
+            crates/omg
+            apps/desktop
       - run: bun install --frozen-lockfile
       - name: Browser for omg play
         working-directory: packages/engine
         run: bunx playwright-core install chromium-headless-shell
       - name: Package
         shell: bash
-        run: bun run package --out "$RUNNER_TEMP/package"
+        run: bun run package --desktop --out "$RUNNER_TEMP/package"
       - name: Install, use, uninstall
         shell: powershell
         env:
@@ -73,7 +75,7 @@ jobs:
           $env:OMG_INSTALL_DIR = "$env:RUNNER_TEMP\omg"
           $env:OMG_HOME = "$env:RUNNER_TEMP\omg-home"
           & ([scriptblock]::Create((Get-Content -Raw .\install.ps1)))
-          if (-not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg.exe")) { throw "install.ps1 installed nothing" }
+          if (-not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg.exe") -or -not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg-desktop.exe")) { throw "install.ps1 installed no omg.exe or omg-desktop.exe" }
           node scripts/installed-shots.ts "$env:OMG_INSTALL_DIR\bin\omg.exe" "$env:RUNNER_TEMP\shots"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) -Uninstall

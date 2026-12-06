@@ -1,6 +1,6 @@
 # 真机验证清单（交给维护者）
 
-四份：[M4 手机和账号](#m4手机和账号)、[M5 干净电脑上安装](#m5干净电脑上安装)、[M6 对话和画布](#m6对话和画布)、[M7 自己用 Next 做一个游戏](#m7自己用-next-做一个游戏)。界面里的名字照中文界面写。
+五份：[M4 手机和账号](#m4手机和账号)、[M5 干净电脑上安装](#m5干净电脑上安装)、[M6 对话和画布](#m6对话和画布)、[M7 自己用 Next 做一个游戏](#m7自己用-next-做一个游戏)、[M40 Windows 电脑](#m40windows-电脑)。界面里的名字照中文界面写。
 
 2026-12-05 和维护者走过一轮（M24 任务 18 标上）：每份下面写了哪些通过、哪些留到下次。
 
@@ -239,3 +239,25 @@ omg open
 每次卡住就记一行：在做什么、想要什么、Next 做了什么（或者找不到在哪）。出错时在设置页「这台电脑」点「诊断」（或跑 `omg doctor --bundle 某个名字.zip`），把这个包和记录一起给 Claude：里面是检查结果、引擎日志的最后一段和设置，令牌和 key 已经去掉（文件路径还在）。比「哪一步不对」更要紧的是「哪里比旧应用慢、绕、少了东西」。记完在 [计划](plan.zh-CN.md) 里勾上 M7 任务 11，把记录交给 Claude 排下一个里程碑。
 
 不想用了：`rm -rf ~/.ohmygame-next`，`~/Games` 里复制出来的项目照你的意思留或删；旧应用的数据从头到尾没动过。
+
+## M40：Windows 电脑
+
+CI 的 Windows Server 上检查、安装、桌面壳都过了（`.github/workflows/ci.yml`），这里是只有真的 Windows 电脑、真 Agent 才能看的。大约 20 分钟。
+
+### 准备
+
+有 Release 时在 PowerShell 里 `irm <Release 的地址>/install.ps1 | iex`；还没有时在这台电脑上装 Node 24、Bun、Rust，在仓库里 `bun run package --desktop --out dist`，再 `$env:OMG_DOWNLOAD_URL = "$PWD\dist"; .\install.ps1`。装完开一个新终端。
+
+### 要试的
+
+1. `omg --version`、`omg doctor`：说的对不对，缺的东西给的装法能不能照着装上。
+2. 装了 Claude Code 或 Codex（npm 装的）：`omg open` 在默认浏览器里登录，新建网页游戏，让 Agent 改一处，看对话、文件、游戏面板跟着变；中途按停止能停下。
+3. 桌面壳 `%LOCALAPPDATA%\omg\bin\omg-desktop.exe`：开得起来；任务栏右下角的托盘图标在深色、浅色任务栏上都看得见；关窗后托盘「Open OhMyGame」能回来，「Quit」退出；导出 ZIP 落在「下载」并在资源管理器里选中；网页里的外部链接在默认浏览器打开；系统是中文时菜单是中文。
+4. 在桌面壳里玩一会儿游戏：键盘、声音、帧率（这里游戏还在页面的 iframe 里，独立视图只做了 macOS）。
+5. 装了 Unity 或 Unreal 的话：在项目里 `omg unity status`、`omg unreal status` 找得到对的版本。
+6. `& ([scriptblock]::Create((irm <地址>/install.ps1))) -Uninstall`（或本地 `.\install.ps1 -Uninstall`）：`%LOCALAPPDATA%\omg` 没了、用户 PATH 里那一项去掉了，`~\.ohmygame-next` 和游戏还在。
+
+### 记下来
+
+哪一步不对、截图；SmartScreen 或杀毒软件拦了什么（exe 还没签名）。
+

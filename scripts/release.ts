@@ -3,7 +3,7 @@
 //
 //   release package --tag v0.2.0 [--out dir]
 //       Checks that the tag names this version of the engine and the CLI, then packages this platform with
-//       `bun run package` (with the desktop app on macOS) into --out (dist/ by default).
+//       `bun run package` (with the desktop app on macOS and Windows) into --out (dist/ by default).
 //   release collect <folder> --tag v0.2.0 [--platforms darwin-arm64,linux-x64]
 //       <folder> holds each platform's omg-<os>-<arch>.tar.gz, .tar.gz.sha256 and .version. Checks each archive
 //       against its SHA-256 and version, adds install.sh, and writes SHA256SUMS: the folder is then what the
@@ -62,7 +62,7 @@ function collect(folder: string, version: string, platforms: string[]) {
   const [command, folder] = positionals;
   if (command === "package") {
     const version = versionOf(values.tag);
-    const args = ["scripts/package.ts", "--version", version, ...(values.out ? ["--out", values.out] : []), ...(process.platform === "darwin" ? ["--desktop"] : [])];
+    const args = ["scripts/package.ts", "--version", version, ...(values.out ? ["--out", values.out] : []), ...(process.platform === "darwin" || process.platform === "win32" ? ["--desktop"] : [])];
     const result = spawnSync(process.execPath, args, { cwd: repo, stdio: "inherit" });
     process.exit(result.status ?? 1);
   } else if (command === "collect" && folder) {

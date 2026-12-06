@@ -228,7 +228,8 @@ async function smoke() {
     FAKE_MODEL_KEY: "smoke-key",
   };
   const omg = (args: string[], cwd = path.join(temp, "games")) => run(omgPath, args, { cwd, env });
-  const webkitData = ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.next"));
+  // The desktop shell's browser data: WebKit's on macOS, WebView2's on Windows.
+  const webkitData = windows ? (process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "ai.ohmygame.next")] : []) : ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.next"));
   const existed = new Set(webkitData.filter((folder) => existsSync(folder)));
   try {
     const status = JSON.parse(omg(["status", "--json"])) as { result: { data: { pid: number } } };
@@ -262,9 +263,10 @@ async function smoke() {
     const chunks = path.join(engine, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/x.js");
     run(path.join(root, `lib/omg/node${exe}`), ["--input-type=module", "-e", `import { createRequire } from "node:module"; import { pathToFileURL } from "node:url"; await import(pathToFileURL(createRequire(${JSON.stringify(chunks)}).resolve("@silvia-odwyer/photon-node")).href);`]);
     step("  Pi: ok");
-    if (existsSync(app)) {
+    const desktopShell = existsSync(app) ? path.join(app, "Contents/MacOS/ohmygame-desktop") : path.join(root, `bin/omg-desktop${exe}`);
+    if (existsSync(desktopShell)) {
       // Found from inside the package, with nothing on the PATH; WebKit's data for it is removed below.
-      const shell = spawnSync(path.join(app, "Contents/MacOS/ohmygame-desktop"), [], { env: { ...env, OMG_DESKTOP_SMOKE: "1" }, encoding: "utf8", timeout: 60_000 });
+      const shell = spawnSync(desktopShell, [], { env: { ...env, OMG_DESKTOP_SMOKE: "1" }, encoding: "utf8", timeout: 60_000 });
       const page = shell.stdout.split("\n").find((line) => line.startsWith("loaded "));
       if (!page || !page.includes(`${endpoint.url}/login`)) throw new Error(`The desktop shell didn't open the web UI:\n${shell.stdout}${shell.stderr}`);
       step("  desktop shell: ok");
@@ -274,6 +276,6 @@ async function smoke() {
     spawnSync(omgPath, ["stop", "--no-start"], { env });
     for (let tries = 0; tries < 100 && existsSync(path.join(env.OMG_HOME!, "run/endpoint.json")); tries++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     rmSync(temp, { recursive: true, force: true });
-    for (const folder of webkitData) if (!existed.has(folder)) rmSync(folder, { recursive: true, force: true });
+    for (const folder of webkitData) if (!existed.has(folder)) rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
   }
 }

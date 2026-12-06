@@ -49,9 +49,10 @@ nothing else installed. It then tries the result in a temp home. Set
 while building to give the package defaults for the three settings below.
 
 `bun run package --desktop` adds the desktop shell (`apps/desktop`, Tauri):
-`OhMyGame Next.app` on macOS. It runs `omg open` and shows the web UI in a
-window, with a menu bar icon; closing the window keeps the icon, and the
-engine keeps running for agents and phones. `bun run check:desktop` lints and
+`OhMyGame Next.app` on macOS, `bin\omg-desktop.exe` on Windows (a release
+has it on both). It runs `omg open` and shows the web UI in a window, with a
+menu bar or tray icon; closing the window keeps the icon, and the engine keeps
+running for agents and phones. `bun run check:desktop` lints and
 builds it and tries it in a temp home (not part of `bun run check`: Tauri's
 first build takes minutes).
 
