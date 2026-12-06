@@ -603,6 +603,29 @@ textarea.prompt-editor {
   height: 240px;
 }
 
+/* Home's new-project cards stay one row of three while each keeps room for its name (the cards' own rules shorten the
+   hint as they narrow); in a narrow window they are short rows, one under another, so the projects stay on the first
+   screen. OhMyGame's auto-fit wrapped them two and one, then made each a card as tall as half the window. */
+.home-new-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@container project-shelf (max-width: 600px) {
+  .home-new-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  .home-new-grid .new-game-card {
+    aspect-ratio: auto;
+  }
+
+  .home-new-grid .new-game-card-hint {
+    min-height: 1lh;
+    line-clamp: 1;
+    -webkit-line-clamp: 1;
+  }
+}
+
 /* A plugin project's Plugin panel: the plugin page's layout, padded on the panel's surface, as a container so its
    side column drops under the rest when the panel is narrow. */
 .plugin-builder {
