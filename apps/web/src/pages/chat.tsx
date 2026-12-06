@@ -490,10 +490,17 @@ function foldedItems(items: ChatItem[]): Set<string> {
 export const turnCount = (state: ChatState) => chatTurns(state.items).length;
 
 /** The chat's turns from `since` on, as the chat panel and the floating bar show them. */
-export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatState; since?: number; onOpenFile?: (file: string) => void }) {
+/** Turns a thread draws at first, and how many more each "Show earlier" adds: a long chat opens as fast as a short one. */
+const TURNS_SHOWN = 60;
+
+export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; since?: number; onOpenFile?: (file: string) => void }) {
   const { items, status } = state;
   const busy = status === "working" || status === "waiting";
   const turns = useMemo(() => chatTurns(items), [items]);
+  // How many of the latest turns show, for this chat; another chat starts again from the latest.
+  const [shown, setShown] = useState({ chat: state.current, turns: TURNS_SHOWN });
+  const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
+  const from = Math.max(since, turns.length - showing);
   const waiting = items.some(waitsForAnswer);
   // The chat's latest plan, while nothing the person said came after it.
   const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
@@ -669,6 +676,13 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
 
   return (
     <>
+      {from > since && (
+        <div className="chat-show-earlier">
+          <Button size="sm" variant="ghost" onClick={() => setShown({ chat: state.current, turns: showing + TURNS_SHOWN })}>
+            {t("chat.showEarlier", { count: from - since })}
+          </Button>
+        </div>
+      )}
       {turns.slice(from).map((turn, index) => {
               const last = from + index === turns.length - 1;
               if (turn.rewound) return <Earlier key={turn.rewound.id} rewound={turn.rewound} items={items} root={state.root} />;

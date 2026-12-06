@@ -4,6 +4,8 @@ import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 
 const KEEP_FINISHED_MS = 6 * 60 * 60_000;
+/** Finished jobs kept at most, newest first: each holds its result, and reads like `chat show` return a whole chat. */
+export const KEEP_FINISHED = 200;
 
 interface Job {
   state: JobState;
@@ -58,7 +60,7 @@ export class Jobs {
 
   get(id: string): JobState {
     const job = this.#jobs.get(id);
-    if (!job) throw new EngineError("not_found", `No job ${id}. Finished jobs are kept for six hours, and none survive an engine restart.`, { next: "omg jobs" });
+    if (!job) throw new EngineError("not_found", `No job ${id}. Finished jobs are kept for six hours (the last 200), and none survive an engine restart.`, { next: "omg jobs" });
     return job.state;
   }
 
@@ -96,7 +98,15 @@ export class Jobs {
 
   #prune(): void {
     const cutoff = this.now() - KEEP_FINISHED_MS;
-    for (const [id, job] of this.#jobs)
-      if (job.state.finishedAt && Date.parse(job.state.finishedAt) < cutoff) this.#jobs.delete(id);
+    const finished: [string, number][] = [];
+    for (const [id, job] of this.#jobs) {
+      if (!job.state.finishedAt) continue;
+      const at = Date.parse(job.state.finishedAt);
+      if (at < cutoff) this.#jobs.delete(id);
+      else finished.push([id, at]);
+    }
+    if (finished.length <= KEEP_FINISHED) return;
+    finished.sort((a, b) => b[1] - a[1]);
+    for (const [id] of finished.slice(KEEP_FINISHED)) this.#jobs.delete(id);
   }
 }

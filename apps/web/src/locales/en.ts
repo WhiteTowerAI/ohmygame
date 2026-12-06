@@ -885,6 +885,7 @@ export default {
     keepMine: "Keep my edits",
     overwrite: "Overwrite",
     earlier: "Earlier version",
+    showEarlier: "Show earlier messages ({{count}})",
     branch: "Branch in new chat",
     contexts: "Context for the next message",
     removeContext: "Remove {{label}} from the message",

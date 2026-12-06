@@ -8,6 +8,7 @@ import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update.ts";
+import { KEEP_FINISHED } from "../packages/engine/src/jobs.ts";
 import { fakeProxy } from "./fakes.ts";
 
 let home: string;
@@ -119,6 +120,19 @@ describe("jobs", () => {
     if (!started.body.ok || !("job" in started.body)) throw new Error("expected a job");
     const cancelled = await request(`/v1/jobs/${started.body.job.id}/cancel`, { method: "POST" });
     expect(cancelled).toMatchObject({ status: 409, body: { ok: false, error: { code: "cancelled" } } });
+  });
+
+  test("only the last finished jobs are kept, running ones always", async () => {
+    const slow = await call("test_slow", { ms: 5_000 }, "?wait=0");
+    if (!slow.body.ok || !("job" in slow.body)) throw new Error("expected a job");
+    const running = slow.body.job.id;
+    for (let index = 0; index <= KEEP_FINISHED; index++) await call("test_echo", { message: `m${index}` });
+    await call("test_echo", { message: "last" });
+    const { jobs } = (await request("/v1/jobs")).body as unknown as { jobs: { id: string; subject?: string }[] };
+    expect(jobs.some((job) => job.id === running)).toBe(true);
+    expect(jobs.some((job) => job.subject === "m0")).toBe(false);
+    expect(jobs.length).toBeLessThanOrEqual(KEEP_FINISHED + 2);
+    await request(`/v1/jobs/${running}/cancel`, { method: "POST" });
   });
 
   test("jobs list through the catalog", async () => {

@@ -1723,6 +1723,12 @@ a.project-row-open {
 }
 
 /* What a chat went back from, folded where it went back; its messages read quieter than the conversation's. */
+.chat-show-earlier {
+  display: flex;
+  justify-content: center;
+  padding-bottom: var(--space-4);
+}
+
 .chat-earlier-items {
   display: flex;
   flex-direction: column;

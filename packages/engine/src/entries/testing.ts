@@ -1,4 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
@@ -62,6 +64,26 @@ export function testEntries(): Entry[] {
       },
       async run(input) {
         return { text: `Published “${input.title}”.`, links: ["https://example.invalid/games/test"] };
+      },
+    }),
+    defineEntry({
+      name: "test_vitals",
+      command: ["test", "vitals"],
+      summary: "The engine's memory after a full garbage collection, and its live handles and timers by kind",
+      risk: "read",
+      scope: "global",
+      input: Type.Object({}),
+      async run() {
+        v8.setFlagsFromString("--expose-gc");
+        (vm.runInNewContext("gc") as () => void)();
+        const memory = process.memoryUsage();
+        const resources: Record<string, number> = {};
+        for (const kind of process.getActiveResourcesInfo()) resources[kind] = (resources[kind] ?? 0) + 1;
+        const mb = (bytes: number) => Math.round(bytes / 1024 / 102.4) / 10;
+        return {
+          text: `heap ${mb(memory.heapUsed)} MB, rss ${mb(memory.rss)} MB, ${Object.entries(resources).map(([kind, count]) => `${kind} ${count}`).join(", ")}`,
+          data: { pid: process.pid, heapUsed: memory.heapUsed, heapTotal: memory.heapTotal, malloced: v8.getHeapStatistics().malloced_memory, rss: memory.rss, external: memory.external, arrayBuffers: memory.arrayBuffers, resources },
+        };
       },
     }),
     defineEntry({

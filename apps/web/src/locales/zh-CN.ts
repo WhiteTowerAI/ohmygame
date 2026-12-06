@@ -886,6 +886,7 @@ const zhCN: typeof en = {
     keepMine: "保留我的修改",
     overwrite: "覆盖",
     earlier: "之前的版本",
+    showEarlier: "显示更早的消息（{{count}}）",
     branch: "分支到新对话",
     contexts: "下一条消息的上下文",
     removeContext: "从消息中移除 {{label}}",
