@@ -3625,6 +3625,23 @@
   color: var(--color-danger);
   font-size: var(--text-sm);
 }
+.settings-agent-row .agent-usage-inline {
+  display: grid;
+  grid-template-columns: max-content 64px 32px;
+  gap: 4px 8px;
+  align-items: center;
+  width: 160px;
+}
+.settings-agent-row .agent-usage-inline > span {
+  display: contents;
+}
+.settings-agent-row .agent-usage-inline .agent-usage-meter {
+  width: 64px;
+  height: 4px;
+}
+.settings-agent-row .agent-usage-inline small:last-child {
+  text-align: right;
+}
 .settings-body a.ui-button {
   text-decoration: none;
 }
@@ -7924,6 +7941,14 @@ summary.work-summary:hover {
 }
 .preview-frame[data-native-game-preview] {
   position: relative;
+}
+.preview-frame-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
 }
 .preview-record-button.is-recording, .preview-record-button.is-recording:not(:disabled):hover { color: var(--color-danger); font-variant-numeric: tabular-nums; }
 .code-view {

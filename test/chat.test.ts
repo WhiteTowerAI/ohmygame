@@ -361,9 +361,10 @@ describe("chats", () => {
     const file = path.join(project, "src/game.js");
     expect((await send("hello")).items.some((item) => item.kind === "changes")).toBe(false);
     const first = (await send("write src/game.js one")).items.at(-1)!;
-    expect(first).toMatchObject({ kind: "changes", count: 1, files: [{ path: "src/game.js", change: "added" }] });
+    // With its lines, for the summary's +1 −0.
+    expect(first).toMatchObject({ kind: "changes", count: 1, files: [{ path: "src/game.js", change: "added" }], added: 1, removed: 0 });
     const second = (await send("write src/game.js two")).items.at(-1)!;
-    expect(second).toMatchObject({ kind: "changes", files: [{ path: "src/game.js", change: "modified" }] });
+    expect(second).toMatchObject({ kind: "changes", files: [{ path: "src/game.js", change: "modified" }], added: 1, removed: 1 });
 
     expect((await client.run("chat_undo", { item: second.id })).text).toBe("Put back 1 file: src/game.js");
     expect(readFileSync(file, "utf8")).toBe("one");

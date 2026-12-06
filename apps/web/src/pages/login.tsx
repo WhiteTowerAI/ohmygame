@@ -1,4 +1,4 @@
-// /login#<code>: trade the one-time code for the session cookie, then drop it from the address.
+// /login#<code>: trade the one-time code for the session cookie, then drop it from the address (?then= stays, app.tsx).
 import { useEffect, useState } from "react";
 import { t } from "../i18n.ts";
 import { Gate, WithCommand } from "./parts.tsx";
@@ -8,7 +8,7 @@ export function Login({ onDone }: { onDone: () => void }) {
 
   useEffect(() => {
     const code = location.hash.slice(1);
-    history.replaceState(null, "", "/login");
+    history.replaceState(null, "", `/login${location.search}`);
     fetch("/v1/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) })
       .then(async (response) => {
         if (response.ok) return onDone();

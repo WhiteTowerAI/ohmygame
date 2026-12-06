@@ -274,6 +274,63 @@ try {
     step("Record the game: from the game's More menu, the time shows while it records and stops it; the game's canvas and its Web Audio are saved to the project's media (light, dark)");
   }
 
+  {
+    // The desktop shell on macOS (native-game.tsx): the game is the shell's own view over the panel, not a frame. A
+    // stand-in shell here records what the page asks of it and answers a still; the bridge's messages come as omg-game.
+    const shell = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await shell.addCookies(await page.context().cookies());
+    const desktop = await shell.newPage();
+    desktop.on("pageerror", (error) => console.error(`page error: ${error.message}`));
+    await desktop.addInitScript(`(() => {
+      const calls = [];
+      window.__shellCalls = calls;
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (command, args = {}) => {
+          calls.push([command, JSON.parse(JSON.stringify(args))]);
+          if (command !== "game_capture") return null;
+          const canvas = Object.assign(document.createElement("canvas"), { width: 8, height: 8 });
+          return await (await new Promise((done) => canvas.toBlob(done, "image/jpeg"))).arrayBuffer();
+        },
+      };
+      (function mark() {
+        if (document.documentElement) document.documentElement.classList.add("desktop-macos");
+        else document.addEventListener("readystatechange", mark, { once: true });
+      })();
+    })()`);
+    await desktop.goto(page.url());
+    const box = desktop.locator(".dock-area-center [data-native-game-preview]");
+    await box.waitFor();
+    if (await desktop.locator(".dock-area-center iframe.preview-frame").count()) throw new Error("The desktop page still has the game's frame");
+    type Call = [string, { url?: string; x?: number; y?: number; width?: number; height?: number; visible?: boolean; message?: Record<string, unknown> }];
+    const calls = () => desktop.evaluate("window.__shellCalls") as Promise<Call[]>;
+    const placed = async () => (await calls()).filter(([command]) => command === "game_place").at(-1)?.[1];
+    await desktop.waitForFunction(`window.__shellCalls.some(([command]) => command === "game_place")`);
+    const bounds = (await box.boundingBox())!;
+    const first = (await placed())!;
+    if (!first.visible || !first.url?.startsWith("http://127.0.0.1:") || Math.abs(first.x! - bounds.x) > 1 || Math.abs(first.y! - bounds.y) > 1 || Math.abs(first.width! - bounds.width) > 1 || Math.abs(first.height! - bounds.height) > 1)
+      throw new Error(`The game's view went to ${JSON.stringify(first)}, not over its panel at ${JSON.stringify(bounds)}`);
+    // A menu over the game hides the view, with a still of it standing in; closing the menu shows it again.
+    await desktop.evaluate(`dispatchEvent(new CustomEvent("omg-game", { detail: { ohmygame: "bridge" } }))`);
+    await desktop.click(".dock-area-center button[aria-label='More game actions']");
+    await desktop.getByRole("menuitem", { name: "Record the game" }).waitFor();
+    await desktop.locator(".dock-area-center .preview-frame-still").waitFor();
+    await desktop.waitForFunction(`window.__shellCalls.filter(([command]) => command === "game_place").at(-1)?.[1].visible === false`);
+    if (!(await calls()).some(([command]) => command === "game_capture")) throw new Error("The still wasn't asked of the shell");
+    await desktop.keyboard.press("Escape");
+    await desktop.locator(".dock-area-center .preview-frame-still").waitFor({ state: "detached" });
+    if (!(await placed())!.visible) throw new Error("The game's view stayed hidden after the menu closed");
+    // Picking goes to the view through the shell, and the pick comes back from it.
+    await desktop.click(".dock-area-center button[aria-label='Pick an element in the game']");
+    await desktop.waitForFunction(`window.__shellCalls.some(([command, args]) => command === "game_post" && args.message?.ohmygame === "pick" && args.message.active === true)`);
+    await desktop.evaluate(`dispatchEvent(new CustomEvent("omg-game", { detail: { ohmygame: "picked", pick: { tag: "canvas", selector: "#game", box: { x: 0, y: 0, width: 10, height: 10 }, page: "/" } } }))`);
+    await desktop.locator(".dock-area-left .composer-context:has-text('<canvas>')").waitFor();
+    // Leaving the project takes the view away.
+    await desktop.click("a.sidebar-brand");
+    await desktop.waitForFunction(`window.__shellCalls.some(([command]) => command === "game_remove")`);
+    await shell.close();
+    step("Desktop shell: the game is the shell's own view over its panel; a menu over it hides it with a still standing in, picking goes through the shell, and leaving the project takes it away");
+  }
+
   await page.click("button[aria-label=Playtest]");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });
   const shots = await page.locator(".playtest-shots img").count();

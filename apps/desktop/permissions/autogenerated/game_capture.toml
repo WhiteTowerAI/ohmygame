@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-game-capture"
+description = "Enables the game_capture command without any pre-configured scope."
+commands.allow = ["game_capture"]
+
+[[permission]]
+identifier = "deny-game-capture"
+description = "Denies the game_capture command without any pre-configured scope."
+commands.deny = ["game_capture"]

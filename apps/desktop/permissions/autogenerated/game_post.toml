@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-game-post"
+description = "Enables the game_post command without any pre-configured scope."
+commands.allow = ["game_post"]
+
+[[permission]]
+identifier = "deny-game-post"
+description = "Denies the game_post command without any pre-configured scope."
+commands.deny = ["game_post"]

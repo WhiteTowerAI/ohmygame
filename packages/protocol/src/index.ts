@@ -281,7 +281,8 @@ export type ChatItem = { id: string; at: string } & (
    * puts them back and sets `undone`; `chat_redo` puts the turn's versions again. `kept`: files edited since that the
    * last undo or redo left as they were.
    */
-  | { kind: "changes"; checkpoint: string; files: { path: string; change: "added" | "modified" | "removed" }[]; count: number; undone?: boolean; kept?: number }
+  /** `added`, `removed`: the turn's lines, over its text files; absent in chats from before they were counted. */
+  | { kind: "changes"; checkpoint: string; files: { path: string; change: "added" | "modified" | "removed" }[]; count: number; added?: number; removed?: number; undone?: boolean; kept?: number }
   /**
    * What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none.
    * `model`: the model the chat had picked, by the agent's id; absent for the agent's default and in older chats.

@@ -57,7 +57,8 @@ export function App() {
   // A run's end alerts wherever the page is, once signed in (the event stream needs it).
   useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);
 
-  if (path === "/login") return <Login onDone={() => navigate("/")} />;
+  // ?then=/p/<project> goes on to a page of this site once signed in (the desktop shell's OMG_DESKTOP_DEV_URL).
+  if (path === "/login") return <Login onDone={() => navigate(afterLogin())} />;
   if (path === "/pair") return <Pair onDone={() => navigate("/")} />;
   // Pages load their data while the check runs: waiting for it first costs a round trip, which a phone feels.
   if (signedIn === false) return <SignedOut />;
@@ -100,4 +101,9 @@ export function App() {
       <NewGameHost />
     </>
   );
+}
+
+function afterLogin(): string {
+  const then = new URLSearchParams(location.search).get("then");
+  return then && /^\/(?!\/)/.test(then) ? then : "/";
 }

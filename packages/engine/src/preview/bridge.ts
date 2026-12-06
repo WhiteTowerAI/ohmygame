@@ -2,11 +2,13 @@
 // web UI showing it: as OhMyGame's preview bridge (preview-proxy.ts), the next click picks an element for the chat
 // when asked, instead of reaching the game, and goes to the page that asked by postMessage. And it records the game
 // while the person plays, when asked (docs/research/gaps.zh-CN.md §1): the largest canvas and the game's Web Audio, a
-// piece each second to the page, which saves them.
+// piece each second to the page, which saves them. In the desktop shell the game is a view of its own, not a frame
+// (apps/desktop/src/game_view.rs): the shell gives it __omgHost to tell the page, and passes the page's asks as omg-host.
 export const BRIDGE = `(() => {
-  if (window.__omgBridge || window.__omgPlaytest || window.parent === window) return;
+  const host = window.__omgHost;
+  if (window.__omgBridge || window.__omgPlaytest || (window.parent === window && !host)) return;
   window.__omgBridge = true;
-  const tell = (message) => window.parent.postMessage({ ohmygame: message.type, ...message }, "*");
+  const tell = (message) => (host ? host.post({ ohmygame: message.type, ...message }) : window.parent.postMessage({ ohmygame: message.type, ...message }, "*"));
   // Recording what the person plays, when the page asks: the largest canvas, and the sound the game sends to a Web
   // Audio destination, which a tap beside each destination hears (set up before the game's own scripts run).
   const taps = new Map();
@@ -129,14 +131,16 @@ export const BRIDGE = `(() => {
     document.documentElement.style.cursor = active ? "crosshair" : "";
     if (!active) showOutline(undefined);
   };
-  window.addEventListener("message", (event) => {
-    if (event.source !== window.parent || !event.data) return;
-    if (event.data.ohmygame === "pick") setPicking(event.data.active === true);
-    if (event.data.ohmygame === "record") {
-      if (event.data.action === "start") startRecording();
+  const asked = (data) => {
+    if (!data) return;
+    if (data.ohmygame === "pick") setPicking(data.active === true);
+    if (data.ohmygame === "record") {
+      if (data.action === "start") startRecording();
       else if (recorder && recorder.state !== "inactive") recorder.stop();
     }
-  });
+  };
+  if (host) window.addEventListener("omg-host", (event) => asked(event.detail));
+  else window.addEventListener("message", (event) => event.source === window.parent && asked(event.data));
   tell({ type: "bridge" });
 })();
 `;

@@ -8,13 +8,15 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod game_view;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, RunEvent, Theme, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -54,7 +56,7 @@ fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
 
 /// A one-time address that signs a window in to the engine; `omg` starts the engine first if it isn't running.
 /// For working on the page, `OMG_DESKTOP_DEV_URL` (the web UI's `bun run dev`, which passes /v1 to the engine) takes
-/// the engine's place, so the window reloads as the page's files change.
+/// the engine's place, so the window reloads as the page's files change; a path on it (`/p/<project>`) opens that page.
 fn sign_in_address() -> Result<Url, String> {
     let data = run_omg(&["open", "--no-browser"])?;
     let mut url: Url = data["url"].as_str().and_then(|url| url.parse().ok()).ok_or_else(|| "The engine gave no address.".to_owned())?;
@@ -63,6 +65,10 @@ fn sign_in_address() -> Result<Url, String> {
         url.set_scheme(dev.scheme()).ok();
         url.set_host(dev.host_str()).map_err(|cause| cause.to_string())?;
         url.set_port(dev.port()).ok();
+        // A path on it is where the page goes once signed in, for trying one page in the window.
+        if dev.path() != "/" {
+            url.query_pairs_mut().append_pair("then", dev.path());
+        }
     }
     Ok(url)
 }
@@ -229,6 +235,10 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
             }
         })
         .on_page_load(|window, payload| {
+            // A page loading anew starts without a game: the one the last page placed goes.
+            if matches!(payload.event(), PageLoadEvent::Started) {
+                game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
+            }
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 // The page tells the shell its appearance once it knows the shell is there (appearance.ts).
                 let _ = window.eval("document.documentElement.dataset.shell = 'desktop'; dispatchEvent(new Event('omg-shell'));");
@@ -294,9 +304,123 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The page zoom the View menu sets, in percent, as OhMyGame's (Electron's) steps; for this run of the app.
+static ZOOM: AtomicU32 = AtomicU32::new(100);
+const ZOOMS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+
+/// Chinese when the Mac's first language is: the menu is the system's, so it follows the system, as OhMyGame's did.
+fn chinese() -> bool {
+    Command::new("defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .output()
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).split('"').nth(1).is_some_and(|first| first.starts_with("zh")))
+}
+
+/// OhMyGame's application menu: the usual App, File, Edit and Window, and View with Reload (⌘R), the developer
+/// tools, zoom and full screen.
+fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let zh = chinese();
+    let say = |en: &'static str, cn: &'static str| if zh { cn } else { en };
+    let item = |id: &str, en: &'static str, cn: &'static str, keys: &str| MenuItem::with_id(app, id, say(en, cn), true, Some(keys));
+    let separator = || PredefinedMenuItem::separator(app);
+    let application = Submenu::with_items(
+        app,
+        "OhMyGame Next",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, Some(say("About OhMyGame Next", "关于 OhMyGame Next")), None)?,
+            &separator()?,
+            &PredefinedMenuItem::services(app, Some(say("Services", "服务")))?,
+            &separator()?,
+            &PredefinedMenuItem::hide(app, Some(say("Hide OhMyGame Next", "隐藏 OhMyGame Next")))?,
+            &PredefinedMenuItem::hide_others(app, Some(say("Hide Others", "隐藏其他")))?,
+            &PredefinedMenuItem::show_all(app, Some(say("Show All", "全部显示")))?,
+            &separator()?,
+            &PredefinedMenuItem::quit(app, Some(say("Quit OhMyGame Next", "退出 OhMyGame Next")))?,
+        ],
+    )?;
+    let file = Submenu::with_items(app, say("File", "文件"), true, &[&PredefinedMenuItem::close_window(app, Some(say("Close Window", "关闭窗口")))?])?;
+    let edit = Submenu::with_items(
+        app,
+        say("Edit", "编辑"),
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, Some(say("Undo", "撤销")))?,
+            &PredefinedMenuItem::redo(app, Some(say("Redo", "重做")))?,
+            &separator()?,
+            &PredefinedMenuItem::cut(app, Some(say("Cut", "剪切")))?,
+            &PredefinedMenuItem::copy(app, Some(say("Copy", "拷贝")))?,
+            &PredefinedMenuItem::paste(app, Some(say("Paste", "粘贴")))?,
+            &PredefinedMenuItem::select_all(app, Some(say("Select All", "全选")))?,
+        ],
+    )?;
+    let view = Submenu::with_items(
+        app,
+        say("View", "显示"),
+        true,
+        &[
+            &item("reload", "Reload", "重新加载", "CmdOrCtrl+R")?,
+            &item("devtools", "Toggle Developer Tools", "切换开发者工具", "Alt+CmdOrCtrl+I")?,
+            &separator()?,
+            &item("zoom-reset", "Actual Size", "实际大小", "CmdOrCtrl+0")?,
+            &item("zoom-in", "Zoom In", "放大", "CmdOrCtrl+=")?,
+            &item("zoom-out", "Zoom Out", "缩小", "CmdOrCtrl+-")?,
+            &separator()?,
+            &PredefinedMenuItem::fullscreen(app, Some(say("Toggle Full Screen", "切换全屏幕")))?,
+        ],
+    )?;
+    let window = Submenu::with_items(
+        app,
+        say("Window", "窗口"),
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, Some(say("Minimize", "最小化")))?,
+            &PredefinedMenuItem::maximize(app, Some(say("Zoom", "缩放")))?,
+        ],
+    )?;
+    Menu::with_items(app, &[&application, &file, &edit, &view, &window])
+}
+
+/// What the View menu does, to the window in front (or the main one).
+fn on_app_menu(app: &AppHandle, event: MenuEvent) {
+    let windows = app.webview_windows();
+    let Some(window) = windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)) else {
+        return;
+    };
+    let zoom = |percent: u32| {
+        ZOOM.store(percent, Ordering::Relaxed);
+        for each in app.webview_windows().values() {
+            let _ = each.set_zoom(f64::from(percent) / 100.0);
+            // The page places the game's view again (native-game.ts), in the new zoom's points.
+            let _ = each.eval("dispatchEvent(new Event('omg-zoom'))");
+        }
+    };
+    let now = ZOOM.load(Ordering::Relaxed);
+    match event.id().as_ref() {
+        "reload" => {
+            let _ = window.eval("location.reload()");
+        }
+        "devtools" => {
+            if window.is_devtools_open() {
+                window.close_devtools();
+            } else {
+                window.open_devtools();
+            }
+        }
+        "zoom-reset" => zoom(100),
+        "zoom-in" => zoom(ZOOMS.into_iter().find(|step| *step > now).unwrap_or(now)),
+        "zoom-out" => zoom(ZOOMS.into_iter().rev().find(|step| *step < now).unwrap_or(now)),
+        _ => {}
+    }
+}
+
 fn main() {
     let app = tauri::Builder::default()
+        .menu(app_menu)
+        .on_menu_event(on_app_menu)
+        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture])
         .setup(|app| {
+            game_view::keep_pointer();
             tray(app.handle())?;
             show(app.handle());
             Ok(())

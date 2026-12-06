@@ -682,7 +682,9 @@ export class Chats {
       const files = diff(before, after);
       if (!files.length) return undefined;
       const checkpoint = await saveCheckpoint(chat.project, before, after);
-      return this.#add(chat, { kind: "changes", checkpoint, files: files.slice(0, 200), count: files.length });
+      // The lines, as OhMyGame's summary shows them (+36 −1).
+      const lines = (await checkpointDiff(chat.project, checkpoint)).reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
+      return this.#add(chat, { kind: "changes", checkpoint, files: files.slice(0, 200), count: files.length, ...lines });
     } catch (cause) {
       this.#context.log(`chat ${chat.meta.id}: changes not noted: ${cause instanceof Error ? cause.message : String(cause)}`);
       return undefined;

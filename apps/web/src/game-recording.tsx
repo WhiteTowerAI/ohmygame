@@ -2,8 +2,9 @@
 // More menu, the time while it records (which stops it), then the recording saved to the project's media. The game's
 // page records itself (the preview bridge, preview/bridge.ts: its largest canvas and its Web Audio) and sends a piece
 // each second; this page keeps them and saves the file in .ohmygame/media/recordings/ (docs/research/gaps.zh-CN.md §1).
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { projectClient, upload } from "./engine.ts";
+import type { GameLink } from "./native-game.tsx";
 import { Spinner, Stop } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { Button, useToast } from "./ui/index.ts";
@@ -22,8 +23,8 @@ export interface GameRecording {
   stop(): void;
 }
 
-/** The recording of the game in `frame`; `onSaved` gets the saved file's path in the project. */
-export function useGameRecording(frame: RefObject<HTMLIFrameElement | null>, root: string, onSaved?: (path: string) => void): GameRecording {
+/** The recording of the game `game` links to; `onSaved` gets the saved file's path in the project. */
+export function useGameRecording(game: GameLink, root: string, onSaved?: (path: string) => void): GameRecording {
   const toast = useToast();
   const [status, setStatus] = useState<Status>("idle");
   const [startedAt, setStartedAt] = useState<number>();
@@ -35,7 +36,7 @@ export function useGameRecording(frame: RefObject<HTMLIFrameElement | null>, roo
   const saved = useRef(onSaved);
   saved.current = onSaved;
 
-  const ask = useCallback((action: "start" | "stop") => frame.current?.contentWindow?.postMessage({ ohmygame: "record", action }, "*"), [frame]);
+  const ask = useCallback((action: "start" | "stop") => game.post({ ohmygame: "record", action }), [game]);
   const failed = useCallback((description?: string) => toast({ title: t("gameRecording.failed"), ...(description ? { description } : {}), tone: "danger" }), [toast]);
 
   const save = useCallback(async () => {
@@ -63,10 +64,10 @@ export function useGameRecording(frame: RefObject<HTMLIFrameElement | null>, roo
     }
   }, [failed, root, toast]);
 
-  useEffect(() => {
-    const heard = (event: MessageEvent) => {
-      const data = event.data as { ohmygame?: string; data?: unknown; mimeType?: unknown; reason?: unknown } | null;
-      if (!data || typeof data !== "object" || event.source !== frame.current?.contentWindow) return;
+  useEffect(() =>
+    game.listen((said) => {
+      const data = said as { ohmygame?: string; data?: unknown; mimeType?: unknown; reason?: unknown } | null;
+      if (!data || typeof data !== "object") return;
       const now = statusNow.current;
       if (data.ohmygame === "record-started" && now === "starting") {
         if (typeof data.mimeType === "string" && data.mimeType) type.current = data.mimeType;
@@ -85,10 +86,8 @@ export function useGameRecording(frame: RefObject<HTMLIFrameElement | null>, roo
         // The game's page loaded again: its recorder is gone; what came before is kept.
         void save();
       }
-    };
-    window.addEventListener("message", heard);
-    return () => window.removeEventListener("message", heard);
-  }, [ask, failed, frame, save]);
+    }),
+  [ask, failed, game, save]);
 
   useEffect(() => {
     if (status !== "recording" || startedAt === undefined) return;

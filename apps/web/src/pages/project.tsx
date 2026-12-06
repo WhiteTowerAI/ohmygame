@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
+import { gameLink, nativeGame, useNativeGame } from "../native-game.tsx";
 import { HighlightedCode } from "../highlighted-code.tsx";
 import { ago, engine, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -361,17 +362,17 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // the next click as a pick while asked to, and posts it back. Only a pick asked of the game shown here is taken;
   // picks go with the next message.
   const gameFrame = useRef<HTMLIFrameElement>(null);
-  const recording = useGameRecording(gameFrame, project.root, () => show("assets"));
+  const game = useMemo(() => gameLink(gameFrame), []);
+  const recording = useGameRecording(game, project.root, () => show("assets"));
   const [pickable, setPickable] = useState(false);
   const [picking, setPicking] = useState(false);
   const [picks, setPicks] = useState<PickedElement[]>([]);
   const pickingNow = useRef(picking);
   pickingNow.current = picking;
-  useEffect(() => {
-    const heard = (event: MessageEvent) => {
-      const frame = gameFrame.current?.contentWindow;
-      const data = event.data as { ohmygame?: string; pick?: unknown } | null;
-      if (!frame || event.source !== frame || !data || typeof data !== "object") return;
+  useEffect(() =>
+    game.listen((said) => {
+      const data = said as { ohmygame?: string; pick?: unknown } | null;
+      if (!data || typeof data !== "object") return;
       if (data.ohmygame === "bridge") setPickable(true);
       if (data.ohmygame !== "picked" || !pickingNow.current) return;
       setPicking(false);
@@ -379,12 +380,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       if (!pick) return;
       setPicks((list) => (list.some((each) => each.page === pick.page && each.selector === pick.selector) ? list : [...list, pick].slice(-MAX_PICKS)));
       if (narrow) show("chat");
-    };
-    window.addEventListener("message", heard);
-    return () => window.removeEventListener("message", heard);
-  });
+    }),
+  );
   useEffect(() => {
-    gameFrame.current?.contentWindow?.postMessage({ ohmygame: "pick", active: picking }, "*");
+    game.post({ ohmygame: "pick", active: picking });
     if (!picking) return;
     const escape = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setPicking(false);
     window.addEventListener("keydown", escape);
@@ -709,7 +708,7 @@ function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, pick
       <div className="coding-workspace-preview-panel">
         <div className="viewer-stage viewer-stage-fit">
           <div className="preview-frame-wrap">
-            {preview && <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad" />}
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad" />)}
           </div>
         </div>
         {picking ? (
@@ -719,6 +718,17 @@ function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, pick
         ) : null}
       </div>
     </section>
+  );
+}
+
+/** The game in the desktop shell: its own view over this box (native-game.tsx), a still of it while a menu covers it. */
+function NativeGamePreview({ url, reload, title }: { url: string; reload: number; title: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const still = useNativeGame(box, url, reload);
+  return (
+    <div ref={box} className="preview-frame" data-native-game-preview="" role="region" aria-label={title}>
+      {still ? <img className="preview-frame-still" src={still} alt="" /> : null}
+    </div>
   );
 }
 

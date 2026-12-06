@@ -925,6 +925,7 @@ function TurnChanges({ item, busy, onUndo, onDiff }: { item: Changes; busy: bool
     <div className="turn-changes">
       <button className="turn-changes-summary turn-changes-toggle" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span>{one("files", item.count)}</span>
+        {item.added !== undefined && (item.added || item.removed) ? <ChangeCounts added={item.added} removed={item.removed ?? 0} /> : null}
         {item.undone ? <span>{item.kept ? t("chat.changes.partlyUndone") : t("chat.changes.undone")}</span> : null}
         <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="sm" aria-hidden="true" />
       </button>
