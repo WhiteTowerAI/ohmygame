@@ -28,6 +28,7 @@ import { composeGif, withMediaTask } from "./media-tools.js";
 import { PluginMediaModelChoiceError, PluginMediaModelChoices, type PluginMediaModelChoice } from "./plugin-media-models.js";
 import { runMediaAdapter, type MediaFetchRequest, type MediaFetchResponse } from "./plugin-media-sandbox.js";
 import { pluginModelProviderId } from "./plugin-model-providers.js";
+import { publicHostProblem, resolveHost, type ResolveHost } from "./public-host.js";
 import type { PluginServices } from "./plugin-services.js";
 import { VideoGenerationError, type GeneratedVideo, type VideoGenerationInput } from "./video-generation.js";
 
@@ -161,6 +162,7 @@ export class PluginMediaProviders {
     private readonly log: (pluginId: string, message: string) => void = () => {},
     private readonly choices = new PluginMediaModelChoices(),
     dataDirectory?: string,
+    private readonly resolve: ResolveHost = resolveHost,
   ) {
     this.#dataDirectory = dataDirectory;
     this.#reuse = dataDirectory ? new MediaTaskReuse(path.join(dataDirectory, "plugin-media-reuse")) : undefined;
@@ -1278,9 +1280,12 @@ export class PluginMediaProviders {
     if ((request.decode !== undefined || request.requestIdHeader !== undefined) && (request.responseType !== "file" || !saveFile))
       throw new Error("Audio decoding and request IDs require a recoverable file response");
     const encoding = request.decode !== undefined ? audioResponseEncoding(request.decode) : undefined;
-    const url = this.#allowed(item, request?.url);
     const method = typeof request.method === "string" ? request.method.toUpperCase() : "GET";
     if (!METHODS.has(method)) throw new Error(`host.fetch can't send ${method}`);
+    // Only a plain read, without the key or anything of the person's in a body, may go past the declared hosts.
+    const download = (method === "GET" || method === "HEAD") && request.auth !== true
+      && request.json === undefined && request.body === undefined && request.multipart === undefined;
+    const url = await this.#allowed(item, request?.url, Error, download);
     const headers = new Headers();
     for (const [name, value] of Object.entries(request.headers && typeof request.headers === "object" ? request.headers : {}))
       if (typeof value === "string") headers.set(name, value);
@@ -1380,7 +1385,7 @@ export class PluginMediaProviders {
       if (bytes.length > maxBytes) throw new Failure("The host-owned output is too large");
       return bytes;
     }
-    const url = this.#allowed(item, output.url, Failure);
+    const url = await this.#allowed(item, output.url, Failure, output.auth !== true);
     const headers = new Headers();
     // API 2.30: a result behind the vendor's key, sent only to the plugin's approved hosts.
     if (output.auth === true) {
@@ -1403,8 +1408,13 @@ export class PluginMediaProviders {
     });
   }
 
-  /** HTTPS, or local HTTP with an explicit host:port network grant. */
-  #allowed(item: PluginMediaProvider, value: unknown, Failure: Failure = Error): URL {
+  /**
+   * HTTPS, or local HTTP with an explicit host:port network grant, to a host
+   * in `capabilities.network`; a `download` (API 2.40: no key, no body) may
+   * also go to any public HTTPS host, so a vendor moving its results to a new
+   * address doesn't break the plugin.
+   */
+  async #allowed(item: PluginMediaProvider, value: unknown, Failure: Failure = Error, download = false): Promise<URL> {
     let url: URL;
     try {
       url = new URL(String(value));
@@ -1415,7 +1425,10 @@ export class PluginMediaProviders {
       && item.entry.manifest.capabilities?.network?.includes(`${url.hostname}:${url.port || "80"}`);
     if ((!localHttp && url.protocol !== "https:") || url.username || url.password)
       throw new Failure("host.fetch needs HTTPS or an approved local HTTP port, without a user name");
-    if (!networkCovers(item.entry.manifest.capabilities?.network, url)) throw new Failure(`${url.host} isn't in the plugin's capabilities.network`);
+    if (networkCovers(item.entry.manifest.capabilities?.network, url)) return url;
+    if (!download || url.protocol !== "https:") throw new Failure(`${url.host} isn't in the plugin's capabilities.network`);
+    const problem = await publicHostProblem(url.hostname, this.resolve);
+    if (problem) throw new Failure(`${url.host} ${problem}`);
     return url;
   }
 

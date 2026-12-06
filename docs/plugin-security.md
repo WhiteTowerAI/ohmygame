@@ -81,7 +81,7 @@ something not yet allowed waits for **Allow** in the project's Plugins sheet:
 | `composer` | Its pages filling the message box |
 | `agent` | Reserved for plugins that work with the agent |
 | `secrets` | Its native code and MCP servers getting the secret settings the person saves |
-| `network:<host>` | Its HTTP MCP servers and its pages (`net.fetch`) reaching that host |
+| `network:<host>` | Its HTTP MCP servers, its pages (`net.fetch`) and its media adapter reaching that host; a media adapter sends the key or a body only there, and from API 2.40 may download without either from any public HTTPS host |
 | `process:<command>` | Its local MCP servers starting that command |
 
 A plugin a project carries in `.ohmygame/plugins/`

