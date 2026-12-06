@@ -2,6 +2,23 @@
 
 每个里程碑做完时按 [evolution](evolution.zh-CN.md) 第 2 节回顾一次，最新的在上面。
 
+## M40（2026-12-07）
+
+- **做成的**：Windows 上能装、能开、能用，CI 每次推送都在 `windows-latest` 上验：`bun run check` 全过；`install-windows` 打包、用 Windows PowerShell 跑 `install.ps1` 装上、`omg doctor`、做一个游戏试玩、网页深色浅色截图、卸载；`desktop-windows` 编 Tauri 桌面壳（WebView2），用它起引擎、开网页，截深色浅色。为此：找程序按 PATHEXT、`.cmd` 经 cross-spawn 起、停程序用 `taskkill /T`；`omg` 起引擎不把自己的句柄传下去；项目里的路径一律 `/`（引擎、命令行、网页）；`install.ps1` 和 `omg update` 用 System32 的 tar；桌面壳找 `install.ps1` 装的 `omg.exe`、不弹控制台、Windows 的菜单和托盘；Unity、Unreal 找 Windows 的安装位置。
+- **自己的失误**：
+  - 新脚本只跑了 lint 就推上去，类型检查在 CI 上挂了一轮。推给 CI 的提交也走那条先跑 `bun run check` 的提交命令。
+  - 桌面壳只在 Windows 编译的代码，Mac 上的 clippy 看不到没用的导入，又挂一轮。Windows 专用的 Rust 先 `cargo clippy --target x86_64-pc-windows-msvc`（桌面壳要 Windows 的资源编译器，只能靠 CI）。
+  - Ubuntu 上 Codex 的测试 20 秒超时，第一次当成机器慢、加了超时；第二次换了个测试超时才去查，加压复现出是 Codex 驱动卡死。测试超时先当 bug：加压跑几遍复现，再谈加时间。
+  - 任务 1 的大面积超时，前几轮一个个加等待，第七轮才查到是句柄继承。一类测试同时超时，先找共同原因。
+- **好的发现**：
+  - Windows 默认把能继承的句柄全给子进程：`omg` 起的引擎拿着调用方的管道，调用方一直等到引擎退出。
+  - Windows 上文件夹是进程的工作目录、被监视、或有文件开着时，改不了名也删不了；`kill()` 停不了 `.cmd` 起的程序。
+  - `path.join("C:", "x")` 是「C 盘当前目录下的 x」；Git 带的 tar 把 `C:` 当远程主机；从 PowerShell 7 起的 Windows PowerShell 载不了 `Get-FileHash`；临时目录可能是 8.3 短名。
+  - 只在慢机器上露出的三个竞态：几个引擎同时抢本机多人服务的首选端口；ACP 的 Agent 还在启动时按停止被丢掉；Codex 一轮的开始、结束和回复同一次读到时，下一轮永远等不到结束。后两个都是真用户会撞到的。
+- **没验证的**：真的 Windows 电脑（CI 是 Windows Server）、ARM64、真 Claude Code 和 Codex 在 Windows 上做游戏、真 Unity 和 Unreal；桌面壳里游戏还在页面的 iframe 里（独立视图只做了 macOS）；没签名的 exe 会被 SmartScreen 拦；没做开始菜单快捷方式、单实例、窗口比屏幕大时缩小。
+- **决定**：已记进 [decisions](decisions.md)（Windows：包还是 `.tar.gz`、路径用 `/`、系统的标题栏、钥匙串用文件）。
+- **下一步**：不另排里程碑。剩下的都要维护者：有 Windows 电脑时照[真机清单](real-device.zh-CN.md)走一遍、签名、插件仓库换过去的四步（动 `ohmygame-plugins` 前先问）；自用有记录时插队。
+
 ## M39（2026-12-06）
 
 - **做成的**：[兼容规则](compatibility.zh-CN.md)和更短的 `AGENTS.md`，`compat:` 标记过期由 `bun run check` 查；存下的数据都过 `stored.ts`，读不懂的不再覆盖（原来九处会当空的写掉，分享会把游戏重新上架）。旧版桥接删了。`omg import` 成了到期删的兼容代码，真把服务商的 key、自定义服务商、代理搬进 Next（原来那份「设置」只拷给旧版用，Next 一个 key 都没拿到）；首页说一句、设置里能再搬；旧版 v1 的画布和素材记录读的时候迁移。随包文字的对照实验跑完（[结果](../experiments/M39-text/RESULT.md)）：分数到顶分不出，记录里看出说明挡住了 Codex 在沙箱里乱起引擎、让人多点 5–11 张卡，说明留下；那个错改成了检查（对话里连不上引擎立刻说，不起野引擎）。插件换仓库的对照和四步写好，Next 认旧市场的公钥。仓库公开、开了 CI。

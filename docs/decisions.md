@@ -659,3 +659,7 @@ M38 前和维护者定的（[调研](research/agents.zh-CN.md)）。Claude Code�
 ## 2026-12-06 换过来：先放 `next` 分支；插件直接换掉旧的；导入到期删；去背景不留；Windows 要做
 
 和维护者定的。仓库先推到公开的 `WhiteTowerAI/ohmygame` 的 `next` 分支，`main`、`dev` 不动，替换的方案定了再说；名字还是 OhMyGame。插件少，替换时 Next 的直接换掉 `ohmygame-plugins` 里旧的，不留旧格式的兼容。从旧版搬数据本来就是兼容代码，照旧版的规则写成 [兼容](compatibility.zh-CN.md)：替换的那一版起往后两个系列、并且 90 天后删（比旧版的 30 天长，因为旧版最后一次更新带人过来，很久不开的人也要能搬）。旧版的「去除背景」是服务商的付费抠图，Next 只是桥接，旧版一停就没了；本机的 `cutout` 和生成时 `--transparent` 够做游戏素材，不再单独做。Windows 版要做，在 GitHub Actions 的 Windows 机器上测（不装虚拟机，CrossOver 是 Wine 不算）。见计划的 M39、M40。
+
+## 2026-12-07 Windows：包还是 `.tar.gz`；路径用 `/`；系统的标题栏；钥匙串用文件
+
+M40 定的。Windows 的包和别的系统一样是 `.tar.gz`：Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的 tar 把 `C:` 当远程主机），不另做 zip。项目里的相对路径不管在哪个系统都用 `/` 写、存、显示（`relative.ts`，网页的 `paths.ts`），Windows 的绝对路径照它自己的写法。桌面壳在 Windows 上用系统的标题栏，窗口里一个只有「文件」「显示」的菜单；旧版把窗口按钮画进页面，要的时候再做。Windows 上秘密存在用户目录下的文件里（Windows 默认只有本人能读），不接凭据管理器，等有人要。测试都在 GitHub Actions 的 Windows 机器上跑，真机走一遍等维护者有 Windows 电脑。
