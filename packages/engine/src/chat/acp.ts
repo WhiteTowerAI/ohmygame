@@ -11,6 +11,7 @@ import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@o
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, withInstructions } from "./driver.ts";
+import { relativePath } from "../relative.ts";
 
 type Message = Record<string, any>;
 
@@ -481,7 +482,7 @@ class AcpSession {
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
 function describe(call: Message, cwd: string): { title: string; step: ChatStep } {
   const title = typeof call.title === "string" && call.title.trim() ? call.title.trim().slice(0, 200) : "Used a tool";
-  const where = Array.isArray(call.locations) && typeof call.locations[0]?.path === "string" ? path.relative(cwd, call.locations[0].path) || "." : undefined;
+  const where = Array.isArray(call.locations) && typeof call.locations[0]?.path === "string" ? relativePath(cwd, call.locations[0].path) || "." : undefined;
   const mcp = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title) || (typeof call.name === "string" && /ohmygame/.test(call.name));
   if (mcp) return { title, step: { action: "mcp", server: "ohmygame", name: title.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
   const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";

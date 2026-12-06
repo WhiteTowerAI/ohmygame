@@ -25,7 +25,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
   if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
   else process.env.OMG_WEB_DIR = previousWebDir;
 });

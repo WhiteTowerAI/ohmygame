@@ -28,7 +28,7 @@ function layout(folder: string, version: string) {
 /** Publishes `version` to the release folder: archive, .sha256 and .version. */
 function publish(version: string, damage = false) {
   const staging = path.join(temp, "staging");
-  rmSync(staging, { recursive: true, force: true });
+  rmSync(staging, { recursive: true, force: true, maxRetries: 20 });
   layout(path.join(staging, packageName()), version);
   const archive = path.join(release, `${packageName()}.tar.gz`);
   execFileSync(TAR, ["-czf", archive, "-C", staging, packageName()], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
@@ -45,7 +45,7 @@ beforeEach(() => {
   layout(root, "0.1.0");
 });
 
-afterEach(() => rmSync(temp, { recursive: true, force: true }));
+afterEach(() => rmSync(temp, { recursive: true, force: true, maxRetries: 20 }));
 
 test("versions compare by their numbers, and a pre-release comes before its release", () => {
   expect(newer("0.2.0", "0.1.9")).toBe(true);

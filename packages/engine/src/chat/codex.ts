@@ -14,6 +14,7 @@ import { createInterface } from "node:readline";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { relativePath } from "../relative.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
@@ -112,7 +113,7 @@ function command(text: unknown): string {
  */
 function commandStep(text: unknown, actions?: unknown, cwd?: string): ChatStep {
   const only = Array.isArray(actions) && actions.length === 1 ? (actions[0] as Message) : undefined;
-  const file = (value: unknown) => (typeof value === "string" && value ? (cwd && path.isAbsolute(value) ? path.relative(cwd, value) || "." : value) : undefined);
+  const file = (value: unknown) => (typeof value === "string" && value ? (cwd && path.isAbsolute(value) ? relativePath(cwd, value) || "." : value) : undefined);
   const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
   if (only?.type === "read") return step("read", file(only.path) ?? file(only.name));
   if (only?.type === "search") return step("search", typeof only.query === "string" && only.query ? only.query.slice(0, 300) : undefined);
@@ -555,7 +556,7 @@ class CodexSession {
         return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined, commandStep(item.command, item.commandActions, this.#cwd));
       }
       case "fileChange": {
-        const files = (Array.isArray(item.changes) ? item.changes : []).map((change: Message) => (path.isAbsolute(change.path) ? path.relative(this.#cwd, change.path) : String(change.path)));
+        const files = (Array.isArray(item.changes) ? item.changes : []).map((change: Message) => (path.isAbsolute(change.path) ? relativePath(this.#cwd, change.path) : String(change.path)));
         return this.#sink.tool(item.id, `Edited ${files.length ? files.join(", ") : "files"}`, status(item.status), undefined, files.length ? { action: "edit", target: files.join(", ") } : { action: "edit" });
       }
       case "mcpToolCall":

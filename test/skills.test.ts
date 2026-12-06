@@ -35,7 +35,7 @@ afterEach(async () => {
   server?.close();
   server = undefined;
   for (const name of ["OMG_SKILLS_URL", "OMG_SKILLS_KEYS", "OMG_GITHUB_API", "OMG_GITHUB_LOGIN"]) delete process.env[name];
-  rmSync(temp, { recursive: true, force: true });
+  rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
 });
 
 let server: Server | undefined;

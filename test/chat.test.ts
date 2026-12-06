@@ -31,7 +31,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
-  rmSync(temp, { recursive: true, force: true });
+  rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
 });
 
 type Turn = { chat: ChatSummary; items: ChatItem[] };

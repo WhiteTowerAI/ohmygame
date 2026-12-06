@@ -3,3 +3,11 @@
 // ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN: a fake agent once sent a real request with them (M29).
 const PROVIDER = /^(ANTHROPIC|OPENAI|CODEX|GEMINI|GOOGLE|GROQ|MISTRAL|MOONSHOT|DEEPSEEK|XAI|OPENROUTER|MINIMAX|AZURE_OPENAI|AWS_BEARER_TOKEN)_|^(CLAUDECODE|CLAUDE_CODE_.+)$/;
 for (const name of Object.keys(process.env)) if (PROVIDER.test(name)) delete process.env[name];
+
+// Windows may name the temp folder by its short 8.3 name (C:\Users\RUNNER~1\…), which programs then report by its
+// long one: the tests, and what they start, use the long name.
+if (process.platform === "win32") {
+  const { realpathSync } = await import("node:fs");
+  const { default: os } = await import("node:os");
+  process.env.TEMP = process.env.TMP = realpathSync.native(os.tmpdir());
+}

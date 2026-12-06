@@ -20,7 +20,7 @@ import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
 const root = path.resolve(import.meta.dirname, "..");
 /** A one-pixel PNG. */
 const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-const omg = path.join(root, "crates/omg/target/debug/omg");
+const omg = path.join(root, `crates/omg/target/debug/omg${process.platform === "win32" ? ".exe" : ""}`);
 
 const OHMYGAME_SKILL = /description: (.*)/.exec(readFileSync(path.join(root, "skills/ohmygame/SKILL.md"), "utf8"))![1]!;
 
@@ -238,7 +238,7 @@ describe.each(AGENTS)("$title", (agent) => {
       console.error(`${agent.title} trace:\n${existsSync(trace) ? readFileSync(trace, "utf8") : "(none)"}\nchats:\n${records.join("\n")}`);
     }
     await engine.close();
-    rmSync(temp, { recursive: true, force: true });
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   });
 
   test("lists its models, starts on one, switches mid-chat, and takes pictures", async () => {
@@ -699,7 +699,7 @@ describe("Pi", () => {
 
   afterEach(async () => {
     await engine.close();
-    rmSync(temp, { recursive: true, force: true });
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   });
 
   test("lists its models, starts on one, switches mid-chat, and takes pictures", async () => {
@@ -1018,7 +1018,7 @@ describe("ACP agent", () => {
   afterEach(async () => {
     await engine.close();
     delete process.env.FAKE_ACP_SIGNED_OUT;
-    rmSync(temp, { recursive: true, force: true });
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   });
   afterAll(() => {
     delete process.env.FAKE_ACP_LOG;
@@ -1249,7 +1249,7 @@ test("omg agents says which agents are here and their versions; chat.agent picks
     expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("claude");
   } finally {
     await running.close();
-    rmSync(temp, { recursive: true, force: true });
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }
 });
 
@@ -1284,6 +1284,6 @@ test("an agent that isn't signed in: the doctor, omg agents and the chat say how
   } finally {
     delete process.env.FAKE_CLAUDE_SIGNED_OUT;
     await running.close();
-    rmSync(temp, { recursive: true, force: true });
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }
 });

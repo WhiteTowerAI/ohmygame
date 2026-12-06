@@ -21,7 +21,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
 });
 
 async function request(pathname: string, init: RequestInit & { cwd?: string } = {}) {

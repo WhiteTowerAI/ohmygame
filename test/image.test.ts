@@ -88,7 +88,7 @@ describe("omg image cutout", () => {
 
   afterEach(async () => {
     await engine.close();
-    rmSync(home, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20 });
   });
 
   test("writes a PNG next to the picture, reads JPEG too, and stays in the project", async () => {

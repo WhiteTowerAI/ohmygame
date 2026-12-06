@@ -41,7 +41,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await engine.close();
   await auth.close();
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
   for (const [name, value] of [["OMG_AUTH_URL", previous.url], ["OMG_AUTH_KEY", previous.key], ["OMG_NO_BROWSER", previous.browser], ["OMG_KEYCHAIN", previous.keychain], ["PATH", previous.path]] as const)
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;

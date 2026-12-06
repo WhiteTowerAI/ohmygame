@@ -8,6 +8,7 @@ import type { EngineModule } from "../module.ts";
 import { projectRoot } from "../project/module.ts";
 import { cropPicture, freeName, gridPieces, MAX_PIECES, writePictures } from "./crop.ts";
 import { cutout, readPicture, writePicture, type CutoutOptions } from "./cutout.ts";
+import { relativePath } from "../relative.ts";
 
 /** Added to a prompt for a sprite whose background `cutoutFile` then removes. */
 export const ON_MAGENTA =
@@ -36,7 +37,7 @@ export async function cutoutFile(source: string, target: string, options: Cutout
 
 /** One line about a cutout, for command output. */
 export function describeCutout(done: CutoutDone, cwd: string): string {
-  const where = path.relative(cwd, done.file) || path.basename(done.file);
+  const where = relativePath(cwd, done.file) || path.basename(done.file);
   if (done.trimmedOnly) return `Its edges were already transparent, so it was only cropped: ${where}, ${done.width}×${done.height}${done.renamed ? ", saved as PNG" : ""}.`;
   const share = Math.round(done.removed * 100);
   const lines = [`Removed the ${done.background} background (${share}% of the picture): ${where}, ${done.width}×${done.height}${done.renamed ? ", saved as PNG" : ""}.`];
@@ -99,7 +100,7 @@ export function imageModule(): EngineModule {
           if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--out must be inside the project (${root}).`);
           const picture = cropPicture(await readPicture(source), input);
           await writePictures([{ file: target, picture }]);
-          const where = path.relative(cwd, target) || path.basename(target);
+          const where = relativePath(cwd, target) || path.basename(target);
           return { text: `Cropped to ${picture.width}×${picture.height}: ${where}.`, data: { file: target, width: picture.width, height: picture.height }, files: [target] };
         },
       }),
@@ -131,7 +132,7 @@ export function imageModule(): EngineModule {
           });
           await writePictures(files);
           const first = files[0]!;
-          const where = (file: string) => path.relative(cwd, file) || path.basename(file);
+          const where = (file: string) => relativePath(cwd, file) || path.basename(file);
           return {
             text: `Cut into ${files.length} pieces of ${first.picture.width}×${first.picture.height}: ${where(first.file)}${files.length > 1 ? ` to ${where(files.at(-1)!.file)}` : ""}.`,
             data: { files: files.map(({ file }) => file), width: first.picture.width, height: first.picture.height },

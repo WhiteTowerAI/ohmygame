@@ -58,7 +58,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await engine.close();
-  rmSync(temp, { recursive: true, force: true });
+  rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
 });
 
 const board = async (input: Record<string, unknown> = {}) => {

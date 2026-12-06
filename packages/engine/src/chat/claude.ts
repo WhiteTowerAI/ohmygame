@@ -14,6 +14,7 @@ import { createInterface } from "node:readline";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { relativePath } from "../relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
 const INSTRUCTIONS =
@@ -36,7 +37,7 @@ export const claudePath = (env: NodeJS.ProcessEnv = process.env) => findProgram(
 
 /** One line a person reads for a tool call, e.g. "Ran omg play" or "Edited game.js". */
 export function describeTool(name: string, input: Message, cwd: string): string {
-  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? path.relative(cwd, value) || "." : value) : "a file");
+  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? relativePath(cwd, value) || "." : value) : "a file");
   const line = (value: unknown, length = 80) => {
     const text = String(value ?? "").split("\n")[0]!.trim();
     return text.length > length ? `${text.slice(0, length - 1)}…` : text;
@@ -79,7 +80,7 @@ function mcpName(name: string): { server: string; name: string } | undefined {
 
 /** What the call does, for a page to word (`ChatStep`). */
 export function toolStep(name: string, input: Message, cwd: string): ChatStep {
-  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? path.relative(cwd, value) || "." : value) : undefined);
+  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? relativePath(cwd, value) || "." : value) : undefined);
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.replace(/\\\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) : undefined);
   const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
   switch (name) {

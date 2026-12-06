@@ -17,6 +17,7 @@ import { CODEX_INSTALL } from "../chat/codex.ts";
 import { findProject, projectRoot } from "../project/module.ts";
 import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import type { Board, Json } from "../canvas/edit.ts";
+import { relativePath } from "../relative.ts";
 
 export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
 export type GenMedia = (typeof GEN_MEDIA)[number];
@@ -153,7 +154,7 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
 /** Copies `source` to `saveAs` in the project, keeping its real extension. */
 async function copyInto(source: string, saveAs: string, cwd: string, root: string): Promise<string> {
   let target = path.resolve(cwd, saveAs);
-  if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${path.relative(cwd, source)}.`);
+  if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${relativePath(cwd, source)}.`);
   const extension = path.extname(source);
   const named = path.extname(target);
   if (named.toLowerCase() !== extension.toLowerCase()) target = `${target.slice(0, target.length - named.length)}${extension}`;
@@ -176,7 +177,7 @@ async function finish(result: CallResult, value: GenInput, context: CallContext)
   const files = [...(result.files ?? [])];
   if (value.transparent) {
     const target = value.saveAs ? path.resolve(cwd, value.saveAs) : path.join(path.dirname(made), `${path.basename(made, path.extname(made))}-cutout.png`);
-    if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${path.relative(cwd, made)}.`);
+    if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${relativePath(cwd, made)}.`);
     try {
       const done = await cutoutFile(made, target);
       lines.push(describeCutout(done, cwd));
@@ -189,7 +190,7 @@ async function finish(result: CallResult, value: GenInput, context: CallContext)
   }
   const copy = await copyInto(made, value.saveAs!, cwd, root);
   const note = path.extname(copy) !== path.extname(path.resolve(cwd, value.saveAs!)) ? ` (the file is ${path.extname(made)})` : "";
-  lines.push(`Copied to ${path.relative(cwd, copy)}${note}.`);
+  lines.push(`Copied to ${relativePath(cwd, copy)}${note}.`);
   files.push(copy);
   return { ...result, text: lines.join("\n"), files, file: made };
 }
@@ -243,7 +244,7 @@ async function describePicture(file: string | undefined, cwd: string): Promise<s
       }
     }
     const kind = path.extname(file).slice(1).toUpperCase() || "picture";
-    return `\n${path.relative(cwd, file)}: ${picture.width} × ${picture.height} ${kind}, ${transparent ? "transparent background" : "no transparency"}.`;
+    return `\n${relativePath(cwd, file)}: ${picture.width} × ${picture.height} ${kind}, ${transparent ? "transparent background" : "no transparency"}.`;
   } catch {
     return "";
   }
@@ -471,7 +472,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 const call = entryInput(choice, asked);
                 catalog.validate(choice.entry, call);
                 const done = await onCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
-                return (done.files ?? []).map((file) => path.relative(root, file)).join(", ") || done.text;
+                return (done.files ?? []).map((file) => relativePath(root, file)).join(", ") || done.text;
               });
             })();
             runs.set(id, work);

@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { execProgram, programIn } from "../process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
+import { relativePath } from "../relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -249,7 +250,7 @@ export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file
 
 /** Said after the person's text, so the agent knows where the pictures are kept and can use them as files. */
 export function attachedNote(message: Pick<UserMessage, "images" | "files">, cwd: string): string {
-  const where = (files: string[]) => files.map((file) => path.relative(cwd, file)).join(", ");
+  const where = (files: string[]) => files.map((file) => relativePath(cwd, file)).join(", ");
   const files = message.files ?? [];
   return (
     (message.images.length ? `\n\n(${message.images.length === 1 ? "A picture is" : `${message.images.length} pictures are`} attached, saved in the project at ${where(message.images)}.)` : "") +

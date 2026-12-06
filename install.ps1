@@ -9,6 +9,7 @@
 #
 # OMG_DOWNLOAD_URL  where omg-win32-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer
 # OMG_INSTALL_DIR   instead of %LOCALAPPDATA%\omg
+# OMG_KEEP_PATH     set to leave your PATH as it is (the tests do)
 param([switch]$Uninstall)
 $ErrorActionPreference = "Stop"
 
@@ -41,11 +42,12 @@ function Stop-Engine {
 function Get-UserPath { [Environment]::GetEnvironmentVariable("Path", "User") }
 function Set-UserPath($value) { [Environment]::SetEnvironmentVariable("Path", $value, "User") }
 function Test-OnPath($path) { (Get-UserPath) -split ";" -contains $path }
+$KeepPath = [bool]$env:OMG_KEEP_PATH
 
 if ($Uninstall) {
   if (-not (Test-Path $Data)) { Write-Output "omg is not installed in $Data."; exit 0 }
   Stop-Engine
-  if (Test-OnPath $Bin) { Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_ -ne $Bin }) -join ";") }
+  if (-not $KeepPath -and (Test-OnPath $Bin)) { Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_ -ne $Bin }) -join ";") }
   Remove-Item -Recurse -Force $Data
   Write-Output "Removed omg. Your games, and its settings and sign-in in ~\.ohmygame-next, are still there."
   exit 0
@@ -74,7 +76,7 @@ try {
   # `ohmygame` is `omg` by its other name.
   Set-Content -Encoding ascii (Join-Path $Bin "ohmygame.cmd") "@`"%~dp0omg.exe`" %*"
 
-  if (-not (Test-OnPath $Bin)) {
+  if (-not $KeepPath -and -not (Test-OnPath $Bin)) {
     $current = Get-UserPath
     Set-UserPath ((@($current -split ";" | Where-Object { $_ }) + $Bin) -join ";")
     Write-Output "Added $Bin to your PATH; open a new terminal to use it."

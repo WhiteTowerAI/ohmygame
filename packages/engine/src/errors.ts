@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ErrorBody, ErrorCode, InputIssue } from "@omg/protocol";
 import { proxyInUse, shownProxy } from "./network.ts";
+import { relativePath } from "./relative.ts";
 
 /** An error an entry or the engine reports to the caller as it is. */
 export class EngineError extends Error {
@@ -66,7 +67,7 @@ export function fileProblem(cause: unknown): string | undefined {
 /** A path inside a project relative to it; anything else from the home folder (~) on. */
 function shown(file: string): string {
   for (let folder = path.dirname(file); folder !== path.dirname(folder); folder = path.dirname(folder))
-    if (existsSync(path.join(folder, "ohmygame.json"))) return path.relative(folder, file);
+    if (existsSync(path.join(folder, "ohmygame.json"))) return relativePath(folder, file);
   const home = os.homedir();
   return file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file;
 }

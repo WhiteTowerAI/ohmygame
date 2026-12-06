@@ -30,7 +30,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await engine?.close();
   await cloud.close();
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
   for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -183,7 +183,7 @@ describe("omg gen on the account: the relay's pictures and the cloud's free 3D",
     const drawn = await inGame.run("gen_image", { prompt: "a ship", aspectRatio: "3:2" }, { yes: true });
     expect(drawn.text).toContain("Drew it with gpt-image-1, from your OhMyGame credits:");
     const drawnFile = (drawn as { files?: string[] }).files?.[0] ?? "";
-    expect(drawnFile).toMatch(/\.ohmygame\/media\/ohmygame\/image-\d{4}-\d{2}-\d{2}-[0-9a-f]{10}\.png$/);
+    expect(drawnFile).toMatch(/\.ohmygame[\\/]media[\\/]ohmygame[\\/]image-\d{4}-\d{2}-\d{2}-[0-9a-f]{10}\.png$/);
     expect(readFileSync(drawnFile)).toEqual(PNG);
     // With a reference: the edits API, as a form.
     await inGame.run("gen_image", { prompt: "the ship, red", images: ["ship.png"] }, { yes: true });

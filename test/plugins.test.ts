@@ -115,7 +115,7 @@ afterEach(async () => {
   engine = undefined;
   server.close();
   delete process.env.OMG_GITHUB_API;
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
 });
 
 const start = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] }));
@@ -413,7 +413,9 @@ describe("running", () => {
   test("entries run in a process without the engine's environment or other files", async () => {
     expect((await client().run("demo_echo", { text: "ha", times: 2 })).text).toBe("echo haha");
     const echo = await client().run("demo_echo", { text: "hello" });
-    expect(echo).toMatchObject({ text: "echo hello", data: { env: [] } });
+    expect(echo).toMatchObject({ text: "echo hello" });
+    // Windows gives every process a PATH of its own.
+    expect((echo.data as { env: string[] }).env.filter((key) => process.platform !== "win32" || key !== "PATH")).toEqual([]);
     writeFileSync(path.join(home, "private.txt"), "private");
     await expect(client().run("demo_peek", { file: path.join(home, "private.txt") })).rejects.toMatchObject({ body: { message: expect.stringContaining("Access to this API has been restricted") } });
   });

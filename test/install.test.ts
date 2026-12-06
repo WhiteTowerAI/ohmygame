@@ -1,11 +1,12 @@
 // install.sh against a small stand-in package in a fake HOME: installing, reinstalling over a running copy,
 // a damaged download, someone else's `omg`, and uninstalling. The real package: see docs/plan.zh-CN.md M5 task 3.
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { TAR } from "../packages/engine/src/update.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
 import { type Ran, signMac } from "../scripts/sign.ts";
 
@@ -19,7 +20,7 @@ let log: string;
 /** A package whose `omg` only writes down how it was called. */
 function makePackage(version: string, options: { app?: boolean } = {}) {
   const folder = path.join(temp, "build", name);
-  rmSync(folder, { recursive: true, force: true });
+  rmSync(folder, { recursive: true, force: true, maxRetries: 20 });
   mkdirSync(path.join(folder, "bin"), { recursive: true });
   if (options.app) mkdirSync(path.join(folder, "OhMyGame Next.app/Contents/MacOS"), { recursive: true });
   writeFileSync(path.join(folder, "bin/omg"), `#!/bin/sh\necho "${version} $*" >> "${log}"\n[ "$1" = --version ] && echo "omg ${version} (protocol 1)"\nexit 0\n`);
@@ -55,7 +56,7 @@ beforeEach(() => {
   mkdirSync(downloads);
 });
 
-afterEach(() => rmSync(temp, { recursive: true, force: true }));
+afterEach(() => rmSync(temp, { recursive: true, force: true, maxRetries: 20 }));
 
 // Windows has install.ps1.
 describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (which) => {
@@ -141,6 +142,41 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
   });
 });
 
+describe.runIf(process.platform === "win32")("install.ps1", () => {
+  const omg = path.resolve(import.meta.dirname, "../crates/omg/target/debug/omg.exe");
+  const place = () => path.join(temp, "omg");
+  beforeAll(() => execFileSync("cargo", ["build", "-q", "--manifest-path", path.resolve(import.meta.dirname, "../crates/omg/Cargo.toml")], { stdio: "inherit" }), 300_000);
+
+  /** The package as `bun run package` makes it on Windows, with the real omg.exe. */
+  function pack(damage = false) {
+    const folder = path.join(temp, "build", name);
+    rmSync(folder, { recursive: true, force: true, maxRetries: 20 });
+    mkdirSync(path.join(folder, "bin"), { recursive: true });
+    copyFileSync(omg, path.join(folder, "bin", "omg.exe"));
+    const archive = path.join(downloads, `${name}.tar.gz`);
+    execFileSync(TAR, ["-czf", archive, "-C", path.join(temp, "build"), name]);
+    writeFileSync(`${archive}.sha256`, `${damage ? "0".repeat(64) : createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
+  }
+
+  // From a folder, into the temp folder, with the user's PATH left alone.
+  const install = (...args: string[]) =>
+    spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.resolve(import.meta.dirname, "../install.ps1"), ...args], {
+      encoding: "utf8",
+      env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: place(), OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame-next") },
+    });
+
+  test("installs omg and ohmygame, keeps the install when the download is damaged, and uninstalls", () => {
+    pack();
+    expect(install()).toMatchObject({ status: 0, stdout: expect.stringMatching(/Installed omg \S+ \(protocol 1\) in /) });
+    expect(spawnSync(`"${path.join(place(), "bin", "ohmygame.cmd")}" --version`, { shell: true, encoding: "utf8" }).stdout).toMatch(/^omg \S+ \(protocol 1\)/);
+    pack(true);
+    expect(install()).toMatchObject({ status: 1, stderr: expect.stringContaining("The download is damaged") });
+    expect(existsSync(path.join(place(), "bin", "omg.exe"))).toBe(true);
+    expect(install("-Uninstall")).toMatchObject({ status: 0, stdout: expect.stringContaining("Removed omg.") });
+    expect(existsSync(place())).toBe(false);
+  }, 120_000);
+});
+
 describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what the Release workflow puts on a Release", () => {
   const release = (...args: string[]) => spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../scripts/release.ts"), "collect", downloads, ...args], { encoding: "utf8" });
   const tag = `v${ENGINE_VERSION}`;
@@ -169,7 +205,8 @@ describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what 
   });
 });
 
-describe("scripts/sign.ts, the release's macOS signing", () => {
+// It runs on macOS only, with macOS paths.
+describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's macOS signing", () => {
   const root = "/build/omg-darwin-arm64";
   const app = `${root}/OhMyGame Next.app`;
   /** Answers as codesign, ditto and notarytool do; `node` is what codesign says about lib/omg/node. */

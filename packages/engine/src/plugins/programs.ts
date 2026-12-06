@@ -31,7 +31,7 @@ const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric
 
 /** The folders and files a path with `*` in some of its parts names, newest first in each such part. */
 function expand(pattern: string): string[] {
-  const [first, ...parts] = pattern.split("/");
+  const [first, ...parts] = pattern.split(process.platform === "win32" ? /[\\/]/ : "/");
   let found = [first === "" ? "/" : first!];
   for (const part of parts) {
     if (!part.includes("*")) {
@@ -59,6 +59,8 @@ function expand(pattern: string): string[] {
  */
 export function findPrograms(program: Program, data?: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const folders = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  // On Windows `…/bin/editor` names editor.exe or editor.cmd.
+  const named = (file: string) => programIn(path.dirname(file), path.basename(file), env) ?? file;
   const found: string[] = [];
   for (const place of program.find) {
     if (place === NODE) {
@@ -66,7 +68,7 @@ export function findPrograms(program: Program, data?: string, env: NodeJS.Proces
       continue;
     }
     if (place.startsWith(DATA)) {
-      const file = data && path.join(data, place.slice(DATA.length));
+      const file = data && named(path.join(data, place.slice(DATA.length)));
       if (file?.startsWith(`${data}${path.sep}`) && runnable(file)) found.push(file);
       continue;
     }
@@ -76,7 +78,7 @@ export function findPrograms(program: Program, data?: string, env: NodeJS.Proces
       continue;
     }
     const file = place.startsWith("~/") ? path.join(os.homedir(), place.slice(2)) : place;
-    if (path.isAbsolute(file)) found.push(...(file.includes("*") ? expand(file) : [file]).filter(runnable));
+    if (path.isAbsolute(file)) found.push(...(file.includes("*") ? expand(file) : [file]).map(named).filter(runnable));
   }
   return [...new Set(found)];
 }

@@ -13,7 +13,7 @@ import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, pause, writeProgram } fr
 import { writeAppSettings, writeClaudeChat } from "./old-app.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
-const binary = path.join(root, "crates/omg/target/debug/omg");
+const binary = path.join(root, `crates/omg/target/debug/omg${process.platform === "win32" ? ".exe" : ""}`);
 let home: string;
 
 /** The agents bundled plugins add, as not on this computer whatever it has. */
@@ -48,7 +48,7 @@ beforeAll(() => {
 
 afterAll(() => {
   if (home) omg("stop", "--no-start");
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
 });
 
 describe("before the engine runs", () => {
@@ -94,7 +94,7 @@ describe("before the engine runs", () => {
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await examples.close();
-      rmSync(other, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true, maxRetries: 20 });
     }
   }, 60_000);
 
@@ -129,7 +129,7 @@ describe("before the engine runs", () => {
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();
-      rmSync(other, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true, maxRetries: 20 });
     }
   }, 60_000);
 
@@ -179,7 +179,7 @@ describe("before the engine runs", () => {
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();
-      rmSync(other, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true, maxRetries: 20 });
     }
   }, 60_000);
 
@@ -200,7 +200,7 @@ describe("before the engine runs", () => {
       expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: hi") });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
-      rmSync(other, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true, maxRetries: 20 });
     }
   });
 
@@ -254,7 +254,7 @@ describe("before the engine runs", () => {
       expect(run({ home: other, cwd: game, env }, ["chat", "send", "thanks", "--chat", chat]).stdout).not.toContain("brought over");
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
-      rmSync(other, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true, maxRetries: 20 });
     }
   }, 60_000);
 
@@ -628,7 +628,7 @@ describe("with the engine", () => {
   });
 
   test("omg config set projects.folder takes ~ and relative folders; power.keepAwake is on or off", () => {
-    expect(omg("config", "set", "projects.folder", "~/Made/games")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^projects\.folder = \/.+\/Made\/games$/) });
+    expect(omg("config", "set", "projects.folder", "~/Made/games")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^projects\.folder = .+[\\/]Made[\\/]games$/) });
     expect(omg("config", "get", "projects.folder").stdout).not.toContain("~");
     expect(omg("config", "set", "power.keepAwake", "sometimes")).toMatchObject({ code: 2, stderr: expect.stringContaining("power.keepAwake is on or off") });
     expect(omg("config", "set", "power.keepAwake", "off")).toMatchObject({ code: 0, stdout: "power.keepAwake = off" });
@@ -847,7 +847,7 @@ describe("with the engine", () => {
       await expect(unpack(tgz, MAKER_INTEGRITY, path.join(work, "other"))).rejects.toThrow("its hash differs");
       expect(existsSync(path.join(work, "other"))).toBe(false);
     } finally {
-      rmSync(work, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true, maxRetries: 20 });
     }
   });
 
@@ -1529,7 +1529,7 @@ describe("generating", () => {
 
   afterAll(() => {
     withCodex("stop", "--no-start");
-    rmSync(genHome, { recursive: true, force: true });
+    rmSync(genHome, { recursive: true, force: true, maxRetries: 20 });
   });
 
   test("models lists Next's own; --model picks one; the canvas runs its nodes", () => {

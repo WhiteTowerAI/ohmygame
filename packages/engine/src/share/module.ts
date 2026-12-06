@@ -21,6 +21,7 @@ import { COVER_PATH, coverWebp, shareCover } from "./cover.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
 import { gameSdkSetup, gameService, localMultiplayer, registerDeployment, sharedManifest } from "./sdk.ts";
+import { relativePath } from "../relative.ts";
 
 const LISTED = 20;
 
@@ -73,9 +74,9 @@ async function gameTitle(root: string): Promise<string> {
 
 export function describeContents(contents: GameContents, root: string): string {
   if (contents.source === "unbuilt")
-    return `The game hasn't been built yet. Sharing runs \`${contents.build}\` first, then shares what it puts in ${contents.plugin ? `${path.relative(root, contents.folder)}/` : "dist/, build/ or out/"}.`;
+    return `The game hasn't been built yet. Sharing runs \`${contents.build}\` first, then shares what it puts in ${contents.plugin ? `${relativePath(root, contents.folder)}/` : "dist/, build/ or out/"}.`;
   const again = contents.plugin ? `sharing runs \`${contents.build}\` again first if the game changed` : `sharing runs \`${contents.build}\` again first`;
-  const from = contents.source === "build" ? `the last build in ${path.relative(root, contents.folder)}/ (${again})` : "the game's folder";
+  const from = contents.source === "build" ? `the last build in ${relativePath(root, contents.folder)}/ (${again})` : "the game's folder";
   const lines = [`${contents.files.length} file${contents.files.length === 1 ? "" : "s"}, ${formatBytes(contents.bytes)}, from ${from}:`];
   const width = Math.max(...contents.files.slice(0, LISTED).map((file) => file.path.length));
   for (const file of contents.files.slice(0, LISTED)) lines.push(`  ${file.path.padEnd(width)}  ${formatBytes(file.bytes)}`);

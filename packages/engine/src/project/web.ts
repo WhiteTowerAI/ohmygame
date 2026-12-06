@@ -10,6 +10,7 @@ import { EngineError } from "../errors.ts";
 import { entryPrefix, readManifest } from "../plugins/manifest.ts";
 import { builtFolder, buildGame } from "../share/pack.ts";
 import { projectFiles } from "./contents.ts";
+import { relativePath } from "../relative.ts";
 
 export interface WebBuild {
   plugin: string;
@@ -52,7 +53,7 @@ export async function ensureWebBuild(home: string, catalog: EntryCatalog, root: 
   if (!entry) throw new EngineError("unavailable", `This game is built by the ${build.plugin} plugin, which didn't load. omg plugin list says why.`);
   context.progress(`Building: ${build.command}`);
   await entry.run({}, { ...context, cwd: root });
-  if (!existsSync(path.join(build.folder, "index.html"))) throw new EngineError("failed", `${build.command} finished without ${path.relative(root, build.folder)}/index.html.`);
+  if (!existsSync(path.join(build.folder, "index.html"))) throw new EngineError("failed", `${build.command} finished without ${relativePath(root, build.folder)}/index.html.`);
   return build;
 }
 

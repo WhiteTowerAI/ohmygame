@@ -202,9 +202,10 @@ export class PluginProcess {
     this.#stderr = "";
     const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
     const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, ...project, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
-      cwd: this.#folder,
-      // Nothing of the engine's environment: no tokens, no keys.
-      env: {},
+      // Its data folder, not its own: Windows won't replace a folder a running program works in, as an update does.
+      cwd: this.#data,
+      // Nothing of the engine's environment: no tokens, no keys. Windows' own folder, which Node needs there.
+      env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       serialization: "advanced",
     });

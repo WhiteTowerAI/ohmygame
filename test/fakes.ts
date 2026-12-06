@@ -628,7 +628,7 @@ export async function fakeSkillsMarket(): Promise<FakeSkillsMarket> {
       release: { id, version, url: `${origin}/skills/packages/${name}.zip`, size: bytes.length, sha256, key: "fake-1", signature },
     });
   }
-  rmSync(work, { recursive: true, force: true });
+  rmSync(work, { recursive: true, force: true, maxRetries: 20 });
   const index = Buffer.from(JSON.stringify({
     schemaVersion: 2,
     categories: [{ id: "feel", name: { en: "Game feel", "zh-CN": "手感" } }],
@@ -726,7 +726,7 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
       write();
     },
     close: async () => {
-      rmSync(work, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true, maxRetries: 20 });
       await closing(server)();
     },
   };
