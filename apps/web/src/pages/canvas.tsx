@@ -23,6 +23,7 @@ import {
   useNodesState,
   useNodesInitialized,
   useReactFlow,
+  useNodeId,
   useNodesStore,
   useViewport,
   useViewportStore,
@@ -61,6 +62,8 @@ const Actions = createContext<{
   loadModels(media: string): void;
   /** Puts files made from node `from` (a trimmed video, a crop, a grid's pieces; paths in the project) on the board beside it. */
   placeBeside(from: string, paths: string[]): Promise<void>;
+  /** A port of node `node` was clicked at `x`, `y`: offers the nodes that can be added connected to it. */
+  openPort(menu: PortMenu): void;
   /** The game's main design document (OhMyGame's `mainDocumentId`), and making another one it. */
   mainDocument?: string;
   setMain(document: string): Promise<void>;
@@ -136,6 +139,38 @@ const sizeOf = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 **
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
 const WIDTH = 240;
 const kind = (type: string) => (MEDIA.has(type) ? "media" : type === "text" || type === "group" || type === "document" || type === "table" || type === "file" ? type : "other");
+/** What Add, a double-click on the board and a node's ports make, as OhMyGame's; Next has no 3D animation or plugin nodes. */
+type AddType = "text" | "document" | "table" | "image" | "video" | "audio" | "model-3d";
+const ADDABLE: { type: AddType; icon: IconComponent; label: string }[] = [
+  { type: "text", icon: Type, label: "canvas.kind.text" },
+  { type: "document", icon: FileText, label: "canvas.kind.document" },
+  { type: "table", icon: Columns2, label: "canvas.kind.table" },
+  { type: "image", icon: Image, label: "canvas.kind.image" },
+  { type: "video", icon: Film, label: "canvas.kind.video" },
+  { type: "audio", icon: Music2, label: "canvas.kind.audio" },
+  { type: "model-3d", icon: Box, label: "canvas.kind.model" },
+];
+/** Whether a `to` node can read a node of type `from` (an asset by its media), as the engine's `connect` allows (`readsAs`). */
+function canRead(from: string, to: string): boolean {
+  const text = from === "text" || from === "document";
+  const image = from === "image";
+  const model = from === "model" || from === "model-3d" || from === "animate-3d";
+  if (to === "text" || to === "document") return text || image;
+  if (text && ["image", "video", "audio", "model-3d"].includes(to)) return true;
+  if (to === "image") return image;
+  if (to === "model-3d") return image || model;
+  if (to === "video") return image || from === "video";
+  return false;
+}
+const readType = (node: CanvasNode) => (node.type === "asset" ? String(node.data.mediaType ?? "") : node.type);
+/** A node's port that was clicked: the menu of nodes to add already connected to it. */
+interface PortMenu {
+  node: string;
+  port: "source" | "target";
+  x: number;
+  y: number;
+}
+
 /** Sizes of the nodes people size, when the board doesn't say (the engine's RESIZABLE). */
 const SIZED: Record<string, { width: number; height: number }> = { text: { width: WIDTH, height: 120 }, group: { width: 480, height: 320 }, document: { width: 320, height: 360 }, table: { width: 640, height: 360 } };
 
@@ -317,12 +352,44 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     }
   };
 
-  const add = async (type: "image" | "text" | "table") => {
-    const box = surface.current?.getBoundingClientRect();
-    const center = flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
-    const [id] = (await change([{ op: "add", type, title: type === "image" ? t("canvas.newImage") : type === "table" ? t("canvas.kind.table") : undefined, position: { x: Math.round(center.x - (SIZED[type]?.width ?? WIDTH) / 2), y: Math.round(center.y) } }], [])) ?? [];
-    if (id) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
+  // A new node: in the middle of the view, where the board was double-clicked, or beside a node and connected to it.
+  const add = async (type: AddType, at?: { x: number; y: number }, from?: PortMenu) => {
+    const width = SIZED[type]?.width ?? WIDTH;
+    const anchor = from && flow.getNode(from.node);
+    let position: { x: number; y: number };
+    if (anchor) {
+      // As OhMyGame's: what reads the node to its right, what it reads to its left, moved down past nodes in the way.
+      const x = from.port === "source" ? anchor.position.x + (anchor.measured?.width ?? WIDTH) + 120 : anchor.position.x - width - 120;
+      const taken = flow.getNodes().filter((node) => node.parentId === anchor.parentId);
+      let y = anchor.position.y;
+      const height = SIZED[type]?.height ?? WIDTH + 40;
+      const blocking = () => taken.find((node) => x < node.position.x + (node.measured?.width ?? WIDTH) && node.position.x < x + width && y < node.position.y + (node.measured?.height ?? WIDTH) + 40 && node.position.y < y + height);
+      for (let block = blocking(), tries = 0; block && tries < 50; block = blocking(), tries++) y = block.position.y + (block.measured?.height ?? WIDTH) + 40;
+      position = { x, y };
+    } else if (at) position = at;
+    else {
+      const box = surface.current?.getBoundingClientRect();
+      const center = flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
+      position = { x: center.x - width / 2, y: center.y };
+    }
+    const id = `${type}-${crypto.randomUUID().slice(0, 8)}`;
+    const title = type === "image" ? t("canvas.newImage") : type === "table" || type === "document" ? t(`canvas.kind.${type}`) : undefined;
+    const edits: unknown[] = [{ op: "add", id, type, ...(title ? { title } : {}), position: { x: Math.round(position.x), y: Math.round(position.y) }, ...(anchor?.parentId ? { parentId: anchor.parentId } : {}) }];
+    if (from) edits.push(from.port === "source" ? { op: "connect", from: from.node, to: id } : { op: "connect", from: id, to: from.node });
+    const added = await change(edits, []);
+    if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
   };
+  const addItems = (at?: { x: number; y: number }, from?: PortMenu): MenuEntry[] => {
+    const anchor = from && saved(from.node);
+    return ADDABLE.filter(({ type }) => !anchor || (from.port === "source" ? canRead(readType(anchor), type) : canRead(type, anchor.type))).map(({ type, icon: Icon, label }) => ({
+      label: t(label),
+      icon: <Icon size="sm" />,
+      onSelect: () => void add(type, at, from),
+    }));
+  };
+  // As OhMyGame's: a double-click on the empty board offers a node there; a click on a node's port, one connected to it.
+  const [addMenu, setAddMenu] = useState<{ x: number; y: number; at: { x: number; y: number } }>();
+  const [portMenu, setPortMenu] = useState<PortMenu>();
 
   // Files dropped on the board or picked from Add: uploaded, then `canvas import` copies them into the project and adds
   // their nodes from where they were dropped. Undo takes the nodes off; the files stay in the project.
@@ -395,7 +462,8 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     },
     [client, say],
   );
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, mainDocument, setMain]);
+  const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain]);
   // As OhMyGame's: right-click on a picture offers to save the selected pictures' style as a Skill.
   const [styleMenu, setStyleMenu] = useState<{ x: number; y: number }>();
   // The board as its file has it, for working out how to undo a change.
@@ -496,6 +564,12 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
           zoomOnScroll={phone}
           zoomOnPinch
           zoomOnDoubleClick={false}
+          connectOnClick={false}
+          onDoubleClick={(event) => {
+            if (phone || panning || !(event.target as Element).classList.contains("react-flow__pane")) return;
+            setAddMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
+          }}
+          onMoveStart={() => (setAddMenu(undefined), setPortMenu(undefined))}
           deleteKeyCode={phone ? null : ["Backspace", "Delete"]}
           minZoom={0.1}
           maxZoom={2}
@@ -525,9 +599,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
                 <DropdownMenu
                   placement="top-start"
                   items={[
-                    { label: t("canvas.image"), icon: <Image size="sm" />, onSelect: () => void add("image") },
-                    { label: t("canvas.text"), icon: <Type size="sm" />, onSelect: () => void add("text") },
-                    { label: t("canvas.kind.table"), icon: <Columns2 size="sm" />, onSelect: () => void add("table") },
+                    ...addItems(),
                     "separator",
                     { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
                     { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
@@ -561,6 +633,12 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
             <BoardMenu client={client} boards={data.boards} current={current} onPick={setBoardId} onFailed={say} />
           </div>
         )}
+        <MenuAtPoint point={addMenu} items={[{ heading: t("canvas.addNode") }, ...(addMenu ? addItems(addMenu.at) : [])]} onClose={() => setAddMenu(undefined)} />
+        <MenuAtPoint
+          point={portMenu}
+          items={portMenu ? [{ heading: t(portMenu.port === "source" ? "canvas.continueFromNode" : "canvas.addContext") }, ...addItems(undefined, portMenu)] : []}
+          onClose={() => setPortMenu(undefined)}
+        />
         <MenuAtPoint point={styleMenu} items={[{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle?.() }]} onClose={() => setStyleMenu(undefined)} />
         {picking && (
           <MediaPicker
@@ -699,11 +777,58 @@ function ZoomMenu() {
   );
 }
 
-// A picture's handles sit at the middle of the picture, below its label; other nodes' at their middle.
+/** A node's connection point, as OhMyGame's: drag it onto another node to connect them, or click it for a node to add connected. */
+function Port({ type, className = "" }: { type: "source" | "target"; className?: string }) {
+  const node = useNodeId();
+  const { readOnly, openPort } = useContext(Actions);
+  const down = useRef<{ x: number; y: number }>(undefined);
+  const label = t(type === "target" ? "canvas.addContext" : "canvas.continueFromNode");
+  const open = (x: number, y: number) => node && !readOnly && openPort({ node, port: type, x, y });
+  return (
+    <Handle
+      type={type}
+      position={type === "target" ? Position.Left : Position.Right}
+      className={`canvas-port ${className}`}
+      isConnectable={!readOnly}
+      role="button"
+      tabIndex={readOnly ? -1 : 0}
+      aria-label={label}
+      aria-disabled={readOnly}
+      data-tooltip={label}
+      onPointerDown={(event) => (down.current = { x: event.clientX, y: event.clientY })}
+      onClick={(event) => {
+        event.stopPropagation();
+        // A drag to connect ends in a click too; only one that stayed put opens the menu.
+        const start = down.current;
+        if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+        open(event.clientX, event.clientY);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        const box = event.currentTarget.getBoundingClientRect();
+        open(box.x + box.width / 2, box.y + box.height / 2);
+      }}
+    >
+      <span className="canvas-port-icon">
+        <Plus size="sm" />
+      </span>
+    </Handle>
+  );
+}
+
+// A picture's ports sit at the middle of the picture, below its label; other nodes' at their middle.
 const mediaHandles = (
   <>
-    <Handle type="target" position={Position.Left} className="canvas-media-input-handle" />
-    <Handle type="source" position={Position.Right} className="canvas-media-output-handle" />
+    <Port type="target" className="canvas-media-input-handle" />
+    <Port type="source" className="canvas-media-output-handle" />
+  </>
+);
+const ports = (
+  <>
+    <Port type="target" />
+    <Port type="source" />
   </>
 );
 const handles = (
@@ -923,7 +1048,7 @@ const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<
           />
         )}
       </div>
-      {handles}
+      {ports}
     </div>
   );
 });
@@ -1033,7 +1158,7 @@ const DocumentNode = memo(function DocumentNode({ data: { node, document }, sele
           </footer>
         )}
       </div>
-      {handles}
+      {ports}
     </div>
   );
 });

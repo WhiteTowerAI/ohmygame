@@ -9,8 +9,8 @@ import { t } from "../i18n.ts";
 import { CirclePlus, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Dialog, Field, IconButton, Input, Select, Tabs } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
-import { failure, Group, KeyControl, money, Row, type Usage, useConfig } from "./settings.tsx";
-import { PROVIDER_ICONS as ICONS } from "../providers/icons.ts";
+import { failure, Group, KeyControl, money, Row, SettingsMark, type Usage, useConfig } from "./settings.tsx";
+import { ProviderMark } from "./model-picker.tsx";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
 const KINDS = ["language", "image", "video", "3d", "audio"] as const;
@@ -94,27 +94,28 @@ export function Providers() {
     ...(added.length ? [{ value: "added" as const, label: `${t("settings.providerFilter.added")} ${added.length}` }] : []),
     ...KINDS.map((each) => ({ value: each, label: t(`settings.providerKinds.${each}`) })),
   ];
-  // Nothing connected yet: connecting one comes first, the defaults it fills after.
-  const started = Boolean(added.length || own?.models.length);
+  // As OhMyGame's: the default for each kind first, each model with its provider's mark; Automatic names the one it takes.
+  const mark = (model: Listed) => {
+    const provider = model.name.split("/")[0]!;
+    return <ProviderMark provider={provider} name={providers?.find((each) => each.id === provider)?.title ?? provider} />;
+  };
   const defaults = hasModels ? (
-      <Group title={t("settings.models")} description={t("settings.modelsHint")}>
-        {MEDIA.map((media) => {
+      <Group title={t("settings.models")}>
+        {/* As OhMyGame's, a kind shows once some model makes it. */}
+        {MEDIA.filter((media) => models?.[media]?.length || config.value(`gen.${media}`)).map((media) => {
           const list = models?.[media] ?? [];
           const current = config.value(`gen.${media}`);
           const automatic = list.find((model) => model.default);
           const options = [
-            { value: "", label: t("settings.automatic") },
-            ...list.map((model) => ({ value: model.name, label: model.label ?? model.name })),
+            automatic
+              ? { value: "", label: t("settings.automaticModel", { model: automatic.label ?? automatic.name }), icon: mark(automatic) }
+              : { value: "", label: t("settings.automatic") },
+            ...list.map((model) => ({ value: model.name, label: model.label ?? model.name, description: providers?.find((each) => each.id === model.name.split("/")[0])?.title, icon: mark(model) })),
             // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
             ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
           ];
           return (
-            <Row
-              key={media}
-              compact
-              title={t(`settings.media.${media}`)}
-              description={current ? undefined : automatic ? t("settings.automaticIs", { model: automatic.label ?? automatic.name }) : list.length ? t("settings.appDefault") : t("settings.noModels")}
-            >
+            <Row key={media} compact title={t(`settings.media.${media}`)}>
               <Select size="sm" label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
             </Row>
           );
@@ -143,13 +144,12 @@ export function Providers() {
           }}
         />
       ) : null}
-      {started ? defaults : null}
+      {defaults}
       {providers ? (
         <section className="settings-catalogue" aria-label={t("settings.providers")}>
           <header className="settings-catalogue-head">
             <div>
               <h2>{added.length || own?.models.length ? t("settings.providers") : t("settings.providersStart")}</h2>
-              {added.length || own?.models.length ? null : <p>{t("settings.providersHint")}</p>}
             </div>
             {local ? (
               <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
@@ -176,7 +176,6 @@ export function Providers() {
           ) : null}
         </section>
       ) : null}
-      {started ? null : defaults}
     </>
   );
 }
@@ -252,14 +251,11 @@ function ProviderGroup({ title, providers, local, onOpen }: { title: string; pro
 
 /** OhMyGame's provider row: its mark, name and what it makes; a click connects it, or manages its key once set. */
 function ProviderRow({ provider, local, onOpen }: { provider: ModelProvider; local: boolean; onOpen: (provider: ModelProvider) => void }) {
-  const icon = ICONS[provider.id];
   const open = local ? () => onOpen(provider) : undefined;
   return (
     <div className={`settings-row settings-provider-row${open ? " is-link" : ""}`} onClick={open}>
       <span className="settings-row-icon">
-        <span className={`settings-mark${!icon ? " is-initial" : icon.tone === "monochrome" ? " is-monochrome" : " is-color"}`} aria-hidden="true">
-          {icon ? <img src={icon.src} alt="" /> : provider.title.charAt(0)}
-        </span>
+        <SettingsMark id={provider.id} name={provider.title} />
       </span>
       <div className="settings-row-text">
         <strong>

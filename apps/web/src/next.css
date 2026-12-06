@@ -1031,29 +1031,6 @@ a.settings-nav-item {
   gap: var(--space-2);
 }
 
-/* A turn's token usage under its answer, and the chat's total in its toolbar: small, quiet, there when asked for. */
-.turn-usage {
-  margin: var(--space-1) 0 var(--chat-turn-gap);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.chat-usage {
-  margin-right: var(--space-2);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-/* A phone's panel bar has no room for the total; each turn's line still says it. */
-@media (max-width: 720px) {
-  .chat-usage {
-    display: none;
-  }
-}
-
 /* A project's "…" on its card, over the meta's right end: shown on hover, always where there's no hover. */
 .project-card-actions {
   position: absolute;
@@ -1075,25 +1052,6 @@ a.settings-nav-item {
 }
 
 /* The project's name in its page's top bar opens the project's menu. */
-button.project-name {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 2px var(--space-2);
-  margin-left: calc(-1 * var(--space-2));
-  border: 0;
-  border-radius: var(--radius-md);
-  background: none;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-button.project-name:hover,
-button.project-name[aria-expanded="true"] {
-  background: var(--color-hover);
-}
-
 button.project-name:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: -2px;
@@ -1573,6 +1531,31 @@ button.project-name > svg {
 /* A group lets clicks through to what it holds; its sizing handles still take them. */
 .canvas-group .react-flow__resize-control {
   pointer-events: auto;
+}
+
+/* A node's ports, from OhMyGame's game-design.css: the copy script skips rules keyed on React Flow's side classes.
+   The + keeps about the same size on screen at any zoom. */
+.canvas-node .react-flow__handle.canvas-port {
+  --canvas-port-size: clamp(28px, calc(44px / var(--canvas-zoom, 1)), 72px);
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: crosshair;
+  z-index: 5;
+}
+.canvas-node .canvas-port.react-flow__handle-left {
+  left: 8px;
+  --canvas-port-offset: calc(var(--canvas-port-size) / -2);
+}
+.canvas-node .canvas-port.react-flow__handle-right {
+  right: 8px;
+  --canvas-port-offset: calc(var(--canvas-port-size) / 2);
+}
+.react-flow__node.selected .canvas-port-icon {
+  opacity: 1;
+  scale: 1;
 }
 
 /* A file node: OhMyGame's empty media stage holding the file's path, size and a way to it. */

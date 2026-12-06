@@ -388,14 +388,8 @@ export function chatTitle(state: ChatState): string {
 
 /** The chat panel's toolbar, as OhMyGame's: the history and a new conversation. */
 export function ChatActions({ state }: { state: ChatState }) {
-  const total = useMemo(() => chatTotal(state.items), [state.items]);
   return (
     <div className="chat-header-actions">
-      {total.turns > 0 && (
-        <span className="chat-usage" title={t("chat.usageDetail", { input: tokenCount(total.read), cached: tokenCount(total.cached), output: tokenCount(total.output), turns: total.turns })}>
-          {t("chat.usageTotal", { total: tokenCount(total.read + total.output) })}
-        </span>
-      )}
       {/* As OhMyGame's: history is always there, empty while there is none. */}
       {state.chats && <ChatHistory state={state} />}
       <IconButton size="sm" label={t("chat.newConversation")} onClick={state.startNew} disabled={!state.current}>
@@ -665,10 +659,6 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
       <TurnChanges key={item.id} item={item} busy={busy} onUndo={state.undo} onDiff={state.diff} />
     ) : item.kind === "skill" ? (
       <SkillSaved key={item.id} item={item} root={state.root} />
-    ) : item.kind === "usage" ? (
-      <p key={item.id} className="turn-usage">
-        {t("chat.usageTurn", { input: tokenCount(item.usage.input + item.usage.cacheRead + item.usage.cacheWrite), output: tokenCount(item.usage.output) })}
-      </p>
     ) : null;
 
   return (
@@ -712,7 +702,7 @@ export function Thread({ state, since: from = 0, onOpenFile }: { state: ChatStat
                     </details>
                   )}
                   {final.length > 0 ? (
-                    <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} other={entry} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
+                    <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} usage={turnUsage(footer)} other={entry} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
                       {footer.map(entry)}
                     </FinalResponse>
                   ) : (
@@ -751,9 +741,15 @@ function Earlier({ rewound, items, root }: { rewound: ChatItem & { kind: "rewoun
   );
 }
 
+/** What a turn's agent read and wrote, for its time's tip: kept off the transcript, as OhMyGame shows none. */
+function turnUsage(entries: Entry[]): string | undefined {
+  const usage = entries.find((entry): entry is ChatItem & { kind: "usage" } => !Array.isArray(entry) && entry.kind === "usage")?.usage;
+  return usage && t("chat.usageTurn", { input: tokenCount(usage.input + usage.cacheRead + usage.cacheWrite), output: tokenCount(usage.output) });
+}
+
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
 /** `other` draws what isn't a reply: the plan a turn proposed. */
-function FinalResponse({ items, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
+function FinalResponse({ items, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const text = items.map((item) => item.text).join("\n\n");
   const at = items.at(-1)!.at;
@@ -787,7 +783,7 @@ function FinalResponse({ items, other, root, onFile, onBranch, children }: { ite
         <button type="button" aria-label={t("chat.branch")} title={t("chat.branch")} disabled={!onBranch} onClick={onBranch}>
           <GitBranch size="sm" />
         </button>
-        <time dateTime={at}>{new Intl.DateTimeFormat(language(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(Date.parse(at))}</time>
+        <time dateTime={at} title={usage}>{new Intl.DateTimeFormat(language(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(Date.parse(at))}</time>
       </div>
     </div>
   );
@@ -835,19 +831,6 @@ function duration(since: string | undefined, until?: string | number): string {
 /** 950, 12.3k, 1.2M. */
 function tokenCount(count: number): string {
   return count < 1000 ? String(count) : count < 1_000_000 ? `${Number((count / 1000).toFixed(1))}k` : `${Number((count / 1_000_000).toFixed(1))}M`;
-}
-
-/** What the chat's turns spent together, by the usage lines their agents reported. */
-function chatTotal(items: ChatItem[]) {
-  const total = { read: 0, cached: 0, output: 0, turns: 0 };
-  for (const item of items)
-    if (item.kind === "usage") {
-      total.read += item.usage.input + item.usage.cacheRead + item.usage.cacheWrite;
-      total.cached += item.usage.cacheRead;
-      total.output += item.usage.output;
-      total.turns++;
-    }
-  return total;
 }
 
 /** One line in the conversation: an answered question, a note from the engine, an error; `wrap`: said whole, over lines. */

@@ -1076,6 +1076,42 @@ try {
   if (boardOf().board!.nodes.length !== 3 || !reads()) throw new Error("Undo didn't bring the note and its line back");
   step("Canvas: removing a node removes it and its line from the file; Undo puts both back");
 
+  // As OhMyGame's: a port's + offers the nodes that can read the image, added beside it and connected; a double-click on
+  // the empty board offers every kind of node there.
+  const imageId = boardOf().board!.nodes.find((node) => node.data.assetId)!.id;
+  const imageNode = page.locator(`.react-flow__node[data-id="${imageId}"]`);
+  await imageNode.hover();
+  await imageNode.locator(".canvas-port.source").click();
+  const portMenu = page.locator(".ui-popover-menu:has-text('Use this node to create')");
+  await portMenu.waitFor();
+  const offered = (await portMenu.locator("[role=menuitem]").allInnerTexts()).join(", ");
+  if (offered !== "Text, Document, Image, Video, 3D model") throw new Error(`The image's port offers ${offered}`);
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `canvas-port-${scheme}.png`) });
+  }
+  await portMenu.locator("[role=menuitem]:has-text('Video')").click();
+  const video = () => boardOf().board!.nodes.find((node) => node.id.startsWith("video-"));
+  for (let tries = 0; tries < 50 && !video(); tries++) await page.waitForTimeout(100);
+  const references = video()?.data.references as { nodeId: string }[] | undefined;
+  if (references?.[0]?.nodeId !== imageId) throw new Error("The video from the port doesn't read the image");
+  await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
+  for (let tries = 0; tries < 50 && video(); tries++) await page.waitForTimeout(100);
+  const board = (await page.locator(".react-flow__pane").boundingBox())!;
+  await page.mouse.dblclick(board.x + board.width - 200, board.y + board.height - 220);
+  const addMenu = page.locator(".ui-popover-menu:has-text('Add node')");
+  if ((await addMenu.locator("[role=menuitem]").allInnerTexts()).join(", ") !== "Text, Document, Table, Image, Video, Audio, 3D model") throw new Error("Double-click doesn't offer every kind of node");
+  await page.screenshot({ path: path.join(out, "canvas-add-node.png") });
+  await addMenu.locator("[role=menuitem]:has-text('Audio')").click();
+  const audio = () => boardOf().board!.nodes.find((node) => node.id.startsWith("audio-"));
+  for (let tries = 0; tries < 50 && !audio(); tries++) await page.waitForTimeout(100);
+  if (!audio()) throw new Error("The double-click menu added no audio node");
+  await page.locator(".canvas-toolbar button[aria-label=Undo]").click();
+  for (let tries = 0; tries < 50 && audio(); tries++) await page.waitForTimeout(100);
+  if (boardOf().board!.nodes.length !== 3) throw new Error("Undo didn't take the added nodes off");
+  step("Canvas: a port's + adds a node connected to it, a double-click on the board adds any kind of node there, and Undo takes them off (dark, light)");
+
   // Run selected: a second image reads the first; picked together, the first runs, then the second with its picture.
   const slime = boardOf().board!.nodes.find((node) => node.data.assetId)!;
   omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "image", id: "squashed", title: "Squashed", position: { x: slime.position.x + 320, y: slime.position.y }, data: { prompt: "the slime, squashed", model: { provider: "codex-cli", id: "codex-image" } } }, { op: "connect", from: slime.id, to: "squashed" }] })], second);
@@ -2234,7 +2270,9 @@ try {
   await page.click(".settings-nav-item:has-text('Providers')");
   await page.waitForURL(/\/settings\/providers$/);
   await page.click("[role=combobox][aria-label=Image]");
-  await page.click("[role=option]:has-text('Codex Image')");
+  // Each model with its provider's mark, as OhMyGame's.
+  await page.locator("[role=option]:has-text('Codex Image'):not(:has-text('Automatic')) img.provider-mark").waitFor();
+  await page.click("[role=option]:has-text('Codex Image'):not(:has-text('Automatic'))");
   for (let tries = 0; tries < 50 && !omg(["config", "get", "gen.image"]).includes("codex/codex-image"); tries++) await page.waitForTimeout(100);
   if (omg(["config", "get", "gen.image"]) !== "codex/codex-image") throw new Error("The default image model wasn't saved");
   await page.screenshot({ path: path.join(out, "settings.png") });
@@ -2245,7 +2283,7 @@ try {
   // Providers: one list; connecting one only takes its key, which never shows again; it moves to Added and back.
   // OhMyGame's own models lead it, waiting for a sign-in.
   await page.waitForSelector(".settings-catalogue .settings-provider-row:has-text('DeepSeek')");
-  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('Sign in to use OhMyGame') button:has-text('Sign in')");
+  await page.waitForSelector("section[aria-label=OhMyGame] .settings-provider-row:has-text('no key needed') button:has-text('Sign in')");
   for (const scheme of ["dark", "light"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);
@@ -2906,9 +2944,9 @@ try {
   {
     // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
     const codexRow = page.locator(".settings-body .settings-row:has-text('Codex')");
-    await codexRow.locator("text=codex-cli 0.130.0").waitFor();
+    await codexRow.locator("text=Installed · v0.130.0").waitFor();
     // With its subscription's windows, read from it (account/rateLimits/read).
-    await codexRow.locator(".agent-usage-inline small:has-text('31% used')").waitFor();
+    await codexRow.locator(".agent-usage-inline small:has-text('31%')").waitFor();
     await page.screenshot({ path: path.join(out, "settings-agents-usage.png") });
     await page.emulateMedia({ colorScheme: "dark" });
     await page.waitForTimeout(300);

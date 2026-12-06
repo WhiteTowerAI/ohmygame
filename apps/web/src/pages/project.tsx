@@ -543,7 +543,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 trigger={(props) => (
                   <button {...props} type="button" className="project-name" title={project.root}>
                     <span>{project.name}</span>
-                    <ChevronDown size="sm" aria-hidden="true" />
+                    <ChevronDown size="xs" aria-hidden="true" />
                   </button>
                 )}
               />

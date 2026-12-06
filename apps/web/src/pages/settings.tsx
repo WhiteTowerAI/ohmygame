@@ -17,8 +17,8 @@ import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice,
 import { copyText } from "../clipboard.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
-import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, Search, Server, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
-import { Alert, Avatar, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
+import { ArrowLeft, ChevronLeft, CircleCheck, CircleX, Copy, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, RefreshCw, Routing, Search, Server, SettingsMinimal, TriangleAlert, User, type IconComponent } from "../icons.ts";
+import { Alert, Avatar, Badge, Button, Empty, IconButton, Input, SegmentedControl, Select, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, notificationsAvailable } from "../run-alerts.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
@@ -28,6 +28,7 @@ import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { openSignIn, signOut, useUser } from "./account.tsx";
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline } from "./agent-usage.tsx";
+import { PROVIDER_ICONS } from "../providers/icons.ts";
 import type { AgentLimit } from "@omg/protocol";
 import { Providers } from "./providers.tsx";
 import { McpConnections } from "./mcp-settings.tsx";
@@ -38,10 +39,11 @@ import { TokenUsage } from "./usage.tsx";
 
 export const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
-/** One setting: what it is on the left, its control on the right (OhMyGame's SettingsRow). */
-export function Row({ title, description, compact = false, children }: { title: ReactNode; description?: ReactNode; compact?: boolean; children?: ReactNode }) {
+/** One setting: what it is on the left, its control on the right (OhMyGame's SettingsRow), maybe after a mark. */
+export function Row({ title, description, icon, compact = false, className = "", children }: { title: ReactNode; description?: ReactNode; icon?: ReactNode; compact?: boolean; className?: string; children?: ReactNode }) {
   return (
-    <div className={`settings-row${compact ? " is-compact" : ""}`}>
+    <div className={`settings-row${compact ? " is-compact" : ""}${className ? ` ${className}` : ""}`}>
+      {icon ? <span className="settings-row-icon">{icon}</span> : null}
       <div className="settings-row-text">
         <strong>{title}</strong>
         {description ? <span>{description}</span> : null}
@@ -66,6 +68,16 @@ export function Group({ title, description, actions, bare = false, label, childr
       ) : null}
       {bare ? children : <div className="settings-card">{children}</div>}
     </section>
+  );
+}
+
+/** A provider's or agent's logo in a settings row, as OhMyGame's settings-mark; its initial when there is none. */
+export function SettingsMark({ id, name }: { id: string; name: string }) {
+  const icon = PROVIDER_ICONS[id];
+  return (
+    <span className={`settings-mark${!icon ? " is-initial" : icon.tone === "monochrome" ? " is-monochrome" : " is-color"}`} aria-hidden="true">
+      {icon ? <img src={icon.src} alt="" /> : name.charAt(0)}
+    </span>
   );
 }
 
@@ -749,6 +761,12 @@ interface AgentRow {
   needs?: "signIn" | "key";
 }
 
+/** "2.1.337 (Claude Code)" or "codex-cli 0.172.0" as OhMyGame shows them: v2.1.337. */
+const shortVersion = (version?: string) => {
+  const number = version?.match(/\d+(?:\.\d+)+/)?.[0];
+  return number ? `v${number}` : version;
+};
+
 /** The coding agents chats use (`omg agents`): which are here, their versions, and the one new chats start with. */
 function Agents() {
   const [agents, setAgents] = useState<AgentRow[]>();
@@ -782,38 +800,49 @@ function Agents() {
     }
   };
   if (!agents && !failed) return null;
+  // As OhMyGame's: each agent's mark, name and state, the default marked; what it still needs under its name.
   return (
     <>
-    <Group description={t("settings.agentsHint")}>
+    <Group
+      title={t("settings.agentsHere")}
+      actions={
+        <IconButton size="sm" label={t("settings.agentsRescan")} onClick={() => void load()}>
+          <RefreshCw size="sm" />
+        </IconButton>
+      }
+    >
       {failed ? <Row title={failed} /> : null}
       {agents?.map((agent) => (
         <Row
           key={agent.name}
-          compact={agent.installed}
-          title={agent.title}
+          className="settings-agent-row"
+          icon={<SettingsMark id={agent.name} name={agent.title} />}
+          title={
+            <>
+              {agent.title}
+              {agent.installed && agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
+            </>
+          }
           description={
             agent.installed ? (
               <>
-                {[t("settings.agentInstalled"), agent.version, agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ")}
+                {[t("settings.agentInstalled"), shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ")}
                 {agent.needs === "signIn" && agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
-                {limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} /> : null}
               </>
-            ) : agent.install ? (
-              <CopyCommand command={agent.install.command} />
             ) : (
-              t("settings.agentMissing")
+              <>
+                {t("settings.agentMissing")}
+                {agent.install ? <CopyCommand command={agent.install.command} /> : null}
+              </>
             )
           }
         >
-          {!agent.installed ? (
-            <span className="settings-agent-state">{t("settings.agentMissing")}</span>
-          ) : agent.default ? (
-            <span className="settings-agent-state">{t("settings.agentDefault")}</span>
-          ) : (
+          {limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} compact /> : null}
+          {agent.installed && !agent.default ? (
             <Button size="sm" onClick={() => void choose(agent.name)}>
               {t("settings.agentUse")}
             </Button>
-          )}
+          ) : null}
         </Row>
       ))}
     </Group>

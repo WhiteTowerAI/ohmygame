@@ -5677,6 +5677,9 @@ button {
   cursor: default;
   opacity: 0.45;
 }
+.canvas-flow .react-flow__pane.dragging {
+  cursor: grabbing;
+}
 .canvas-flow-empty {
   position: absolute;
   inset: 0;
@@ -8626,3 +8629,13 @@ summary.work-summary:hover {
 .canvas-table-scroll tbody tr:hover th button, .canvas-table-scroll tbody th button:focus-visible { opacity: 1; }
 .canvas-table-scroll small { color: color-mix(in srgb, var(--color-danger) 85%, var(--color-text)); }
 .canvas-table-scroll small { display: block; padding: 3px 8px; font-size: var(--text-xs); }
+.canvas-node .canvas-port::before { content: ""; position: absolute; left: calc(50% + var(--canvas-port-offset)); top: 50%; width: var(--canvas-port-size); height: var(--canvas-port-size); transform: translate(-50%, -50%); border-radius: 50%; }
+.canvas-port-icon { position: absolute; left: calc(50% + var(--canvas-port-offset)); top: 50%; display: grid; place-items: center; width: calc(var(--canvas-port-size) / 2); height: calc(var(--canvas-port-size) / 2); translate: -50% -50%; scale: 0.6; border: 1px solid var(--color-border); border-radius: 50%; background: var(--color-surface-raised); color: var(--color-text-secondary); box-shadow: var(--shadow-float); opacity: 0; pointer-events: none; transition: opacity var(--duration-fast), scale var(--duration-fast), background-color var(--duration-fast), color var(--duration-fast); }
+:is(.react-flow__node:hover, .has-single-selection .react-flow__node.selected) .canvas-port-icon { opacity: 1; scale: 1; }
+.canvas-port:is(:hover, :active, :focus-visible, .connectingfrom, .connectingto) .canvas-port-icon { opacity: 1; scale: 1.1; border-color: var(--color-accent); background: var(--color-accent); color: var(--color-on-accent); }
+.canvas-port-icon > svg { width: 64%; height: 64%; }
+.canvas-port[aria-disabled="true"] { pointer-events: none; }
+.canvas-port[aria-disabled="true"] .canvas-port-icon { display: none; }
+.canvas-port:focus-visible { outline: none; }
+.canvas-port:focus-visible .canvas-port-icon { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .canvas-port-icon { transition: none; } }
