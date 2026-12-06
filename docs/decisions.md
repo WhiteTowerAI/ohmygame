@@ -627,3 +627,7 @@ M31 定的（[研究](research/settings-assets.zh-CN.md)）。照旧版，打开
 ## 2026-12-06 对话的细节：照各 Agent 自己的机制，只在变了时说
 
 M32 任务 4 定的（[研究](research/replacement.zh-CN.md)）。提问卡、计划模式、思考强度、额度都不在引擎里模拟，用每个 Agent 自己的：Claude Code 的 `AskUserQuestion` 和 `ExitPlanMode` 经 `can_use_tool` 回答或拒掉，`set_permission_mode`、`apply_flag_settings`、`get_usage` 是控制请求；Codex 的 `requestUserInput`、`collaborationMode`、`turn/start.effort`、`account/rateLimits/read`；Pi 没有提问和计划，用 RPC 的 `set_thinking_level`。模式和档位记在对话上，驱动只在变了时发给 Agent，回到默认就交还 Agent 自己的设置。附件进对话自己的文件夹 `.ohmygame/chats/<id>/files/`，告诉 Agent 路径，不塞进消息；那里的文件引擎只当图片给网页看，别的类型不在引擎的地址上打开（会执行）。额度引擎一分钟最多问一次，此外用 Agent 自己报的；用 API key 的没有额度，不显示。
+
+## 2026-12-06 旧版的对话照当前那条枝搬，交给新会话；Windows 等；Claude Code 的费用按每轮多出来的算
+
+M33 定的（[研究](research/chat-import.zh-CN.md)）。`omg import` 把旧版每个项目的对话搬成 Next 的对话，只搬旧版显示的那条枝；思考、文件改动和撤销、别的枝不搬，模型不带（旧版的名字 Next 未必认），OpenCode 的换成 Pi。不接旧版的 Claude Code 会话和 Codex 线程：它们是旧应用的进程、旧版的系统提示建的；照 M30 把之前的对话交给新会话，三个 Agent 一样走。搬过的不再搬，旧版里后来又聊的留在旧版。Windows 等有 Windows 用户要换、有一台能长期用的 Windows 电脑再排（[研究](research/windows.zh-CN.md)：约两个里程碑，大多只能真机验）。Claude Code 的 `total_cost_usd` 是会话的累计（`--resume` 也接着算），一轮的费用是累计长了多少；不知道之前是多少时（引擎重启后接回的会话的第一轮）不写，不乱写。
