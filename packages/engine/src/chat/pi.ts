@@ -318,8 +318,6 @@ class PiSession {
   /** Ids this process gives items: unique in the chat across processes. */
   readonly #prefix = randomBytes(3).toString("hex");
   readonly #tools = new Map<string, { title: string; step: ChatStep }>();
-  /** Questions answered "always" in this process, by tool and what it acts on. */
-  readonly #allowed = new Set<string>();
   #next = 0;
   #message = 0;
   /** The model Pi is on, as `provider/id`, once it said; the one the chat wants, when that differs. */
@@ -504,13 +502,10 @@ class PiSession {
       const answer = await this.#sink.confirm({ title: String(record.title ?? "Allow this?"), ...(record.message ? { detail: String(record.message) } : {}), always: false });
       return reply(answer !== "no");
     }
-    const key = `${question.tool}\0${question.command ?? question.path ?? ""}`;
-    if (this.#allowed.has(key)) return reply(true);
     const { title, step } = describe(question.tool, question, this.#cwd);
     const asked = title.replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Used /, "Use ");
-    const answer = await this.#sink.confirm({ title: asked, always: true, step });
-    if (answer === "always") this.#allowed.add(key);
-    reply(answer !== "no");
+    // "Always" is the chat's to keep (`Chats.ask`): Pi is told yes for this once.
+    reply((await this.#sink.confirm({ title: asked, always: true, step })) !== "no");
   }
 
   /** A tool call's item id: providers' call ids needn't differ between turns. */

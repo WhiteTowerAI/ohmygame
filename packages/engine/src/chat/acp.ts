@@ -110,8 +110,6 @@ class AcpSession {
   /** Text items are split by tool calls, as the agent's reply goes on after each. */
   #segment = 0;
   #tools = new Map<string, { title: string; step: ChatStep }>();
-  /** Tool kinds answered "always" in this process. */
-  readonly #allowed = new Set<string>();
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
 
@@ -352,8 +350,6 @@ class AcpSession {
     if (this.#planning && CHANGES.has(String(call.kind))) return select(pick("reject_once", "reject_always"));
     // OhMyGame's own tools ask the person themselves about anything that spends or publishes.
     if (step.action === "mcp" && step.server === "ohmygame") return select(allow);
-    const key = `${call.kind ?? ""}\0${step.target ?? title}`;
-    if (this.#allowed.has(key)) return select(allow);
     const always = Boolean(pick("allow_always"));
     let answer: ChatAnswer;
     try {
@@ -363,8 +359,8 @@ class AcpSession {
     }
     if (this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     if (answer === "no") return select(pick("reject_once", "reject_always"));
-    if (answer === "always") this.#allowed.add(key);
-    select(answer === "always" ? pick("allow_always", "allow_once") : allow);
+    // "Always" is the chat's to keep (`Chats.ask`): the agent is told yes for this once.
+    select(allow);
   }
 
   #update(params: Message): void {

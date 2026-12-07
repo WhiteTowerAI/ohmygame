@@ -280,7 +280,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       const known = chats.find(await project(request.cwd), request.chat);
       if (!known) return false;
       const paid = request.entry.risk === "paid";
-      const answer = await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: paid, ...(paid ? { group: request.entry.name } : {}), publishes: request.entry.risk === "public" }, request.signal);
+      const answer = await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: paid, ...(paid ? { key: `omg ${request.entry.name}` } : {}), publishes: request.entry.risk === "public" }, request.signal);
       return answer !== "no";
     });
     const named = async (cwd: string | undefined, id: string | undefined) => {

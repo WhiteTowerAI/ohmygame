@@ -506,12 +506,12 @@ class ClaudeSession {
       if (!answers) return reply({ behavior: "deny", message: "The person skipped these questions, or the turn ended. No answer was given." });
       return reply({ behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(questions.map((question) => [question.question, answers[question.id]!.join(", ")])) } });
     }
-    const suggestions: unknown[] = Array.isArray(request.permission_suggestions) ? request.permission_suggestions : [];
     const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
     const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;
-    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: suggestions.length > 0, step: toolStep(request.tool_name, input, this.#cwd) });
+    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, step: toolStep(request.tool_name, input, this.#cwd) });
     if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
-    reply({ behavior: "allow", updatedInput: input, ...(answer === "always" ? { updatedPermissions: suggestions } : {}) });
+    // "Always" is the chat's to keep (`Chats.ask`): Claude Code is told yes for this once, and keeps no rule of its own.
+    reply({ behavior: "allow", updatedInput: input });
   }
 }
 

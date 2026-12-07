@@ -499,10 +499,11 @@ class CodexSession {
     const params: Message = message.params ?? {};
     const reply = (result: Message) => this.#process.write({ id: message.id, result });
     const decisions: unknown[] = Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline"];
-    const always = decisions.includes("acceptForSession");
+    // "Always" is the chat's to keep (`Chats.ask`) and Codex is told yes for this once, so it needs only "accept".
+    const always = decisions.includes("accept");
     const ask = async (title: string, step?: ChatStep) => {
       const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always, ...(step ? { step } : {}) });
-      return answer === "no" ? "decline" : answer === "always" ? "acceptForSession" : "accept";
+      return answer === "no" ? "decline" : "accept";
     };
     switch (message.method) {
       case "item/commandExecution/requestApproval":

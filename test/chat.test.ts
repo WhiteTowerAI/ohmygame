@@ -192,6 +192,17 @@ describe("chats", () => {
     expect(done.text).toBe("  · Ran omg status\n  ? [3] Write notes.txt (notes.txt in the project): always\nFake agent: Got always.\nFake agent: You said: use a tool, then ask");
     expect(await failure(client.run("chat_answer", { question: question.id, answer: "no" }))).toMatchObject({ code: "conflict", message: `Question ${question.id} was already answered always.` });
     expect(await failure(client.run("chat_answer", { question: "99", answer: "yes" }))).toMatchObject({ code: "not_found" });
+
+    // "Always" lasts the chat, after the engine restarts too: the same question is answered without asking.
+    for (const restart of [false, true]) {
+      if (restart) {
+        await engine.close();
+        await start();
+      }
+      const again = await send("use a tool, then ask");
+      expect(again.items.filter((item) => item.kind === "confirm")).toEqual([]);
+      expect(texts(again.items)).toContain("agent:Got always.");
+    }
   });
 
   test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
