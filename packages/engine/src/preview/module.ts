@@ -344,6 +344,6 @@ function describeReport(report: PlayReport): string[] {
     ...section("Console", report.console),
     ...(report.rooms ? [`Rooms: ${report.rooms}`] : []),
     ...(report.state === undefined ? [] : report.players ? (report.state as unknown[]).map((state, at) => `Player ${at + 1}'s state: ${clip(JSON.stringify(state) ?? "none")}`) : [`Game state: ${JSON.stringify(report.state)}`]),
-    ...(report.video ? [`Recording: ${report.video}`] : []),
+    ...(report.video ? [`Recording: ${report.video}`] : report.noVideo ? [`No recording: ${report.noVideo}.`] : []),
   ];
 }

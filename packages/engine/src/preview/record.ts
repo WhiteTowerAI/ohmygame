@@ -35,6 +35,7 @@ const RECORDER = `(() => {
   recorder.start(1000);
   const began = performance.now();
   let drawing = Promise.resolve();
+  let drawn = 0;
   window.__frame = (data) => {
     drawing = drawing.then(async () => {
       const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
@@ -42,6 +43,7 @@ const RECORDER = `(() => {
       context.drawImage(picture, 0, 0, canvas.width, canvas.height);
       picture.close();
       track.requestFrame();
+      drawn++;
     }).catch(() => {});
     return drawing;
   };
@@ -55,13 +57,13 @@ const RECORDER = `(() => {
     const buffer = new Uint8Array(await blob.arrayBuffer());
     let text = "";
     for (let at = 0; at < buffer.length; at += 0x8000) text += String.fromCharCode(...buffer.subarray(at, at + 0x8000));
-    return { video: btoa(text), duration };
+    return { video: btoa(text), duration, drawn };
   };
 })()`;
 
 export interface Recording {
-  /** Stops and writes the video to `file`; false when it has no frames. */
-  finish(file: string): Promise<boolean>;
+  /** Stops and writes the video to `file`; why there is none when it isn't written. */
+  finish(file: string): Promise<{ saved: true } | { saved: false; why: string }>;
 }
 
 /** Starts recording `page`, a `width`×`height` game; the recorder page is closed by `finish` or with the browser. */
@@ -89,10 +91,13 @@ export async function record(browser: Browser, page: Page, width: number, height
       await session.send("Page.stopScreencast").catch(() => {});
       await sending;
       try {
-        if (!frames) return false;
-        const { video, duration } = await recorder.evaluate(() => (globalThis as unknown as { __finish(): Promise<{ video: string; duration: number }> }).__finish());
-        await writeFile(file, withDuration(Buffer.from(video, "base64"), duration));
-        return true;
+        if (!frames) return { saved: false, why: "the game showed no frames" };
+        const { video, duration, drawn } = await recorder.evaluate(() => (globalThis as unknown as { __finish(): Promise<{ video: string; duration: number; drawn: number }> }).__finish());
+        const bytes = Buffer.from(video, "base64");
+        // The browser can encode nothing at all; an empty file isn't a video. The counts say where it stopped.
+        if (!bytes.length) return { saved: false, why: `the browser encoded none of its ${frames} frames (${drawn} drawn)` };
+        await writeFile(file, withDuration(bytes, duration));
+        return { saved: true };
       } finally {
         await session.detach().catch(() => {});
         await recorder.close().catch(() => {});
