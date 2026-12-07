@@ -14,7 +14,7 @@ import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
-import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
+import { CANVAS_FOLDER, chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import type { Board, Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -300,7 +300,7 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
   if (source?.type === "node") {
     const from = byId.get(source.nodeId);
     if (from?.type === "text") linked = String(from.data?.text ?? "");
-    else if (from?.type === "document") linked = await readFile(path.join(root, "canvas", "documents", `${String(from.data?.documentId)}.md`), "utf8").catch(() => undefined);
+    else if (from?.type === "document") linked = await readFile(path.join(root, CANVAS_FOLDER, "documents", `${String(from.data?.documentId)}.md`), "utf8").catch(() => undefined);
   }
   const prompt = [linked, typeof data.prompt === "string" ? data.prompt : ""].map((part) => part?.trim()).filter(Boolean).join("\n\n");
   const references = (node.type === "video" ? data.references : data.images) as Json[] | undefined;

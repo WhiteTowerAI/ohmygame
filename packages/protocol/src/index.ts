@@ -391,7 +391,7 @@ export interface CanvasBoardData {
   documents: Record<string, { title: string; markdown?: string; truncated?: boolean }>;
   /** The game's main design document's id (OhMyGame's `mainDocumentId`; the first document when none is chosen), on whichever board it is. */
   mainDocument?: string;
-  /** The board's table nodes' tables, by table id (canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
+  /** The board's table nodes' tables, by table id (.ohmygame/canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
   tables: Record<string, CanvasTable>;
   /** The board's file nodes' files and folders, by project path: a file's bytes, how many things a folder holds, or missing. */
   files: Record<string, { bytes?: number; items?: number; missing?: true }>;

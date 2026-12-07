@@ -19,7 +19,8 @@ const MAKER_TARBALL = `https://registry.npmjs.org/@taptap/maker/-/maker-${MAKER_
 export const MAKER_INTEGRITY = "sha512-T91tiu63hKFeQBCk75Weaef1KHrtQLqVeWDvZF4C3q74+9fOV1t9wcrCE+5HuQNnlEUDeYTrYRxNzYa1Co+uNw==";
 const LUA_CHECKS = ["maker-lua-lsp==0.22.2", "watchdog==4.0.2"];
 /** What Next keeps in a project, which Maker's builds (it commits what Git doesn't ignore) must leave out. */
-const APP_FILES = ["/ohmygame.json", "/.ohmygame/", "/canvas/"];
+const APP_FILES = ["/ohmygame.json", "/.ohmygame/"];
+const HEADER = "# OhMyGame's own files, kept out of Maker builds";
 /** Maker's tools that put the game or a test of it in front of people: `publish`, which asks first. */
 export const PUBLIC_TOOLS = ["maker_build_current_directory", "generate_test_qrcode", "add_test_whitelist"];
 const PREVIEW_ACTIONS = ["status", "install", "start", "refresh", "stop", "logs"];
@@ -231,11 +232,30 @@ async function excludeFile(project) {
 async function excludeAppFiles(project) {
   const file = await excludeFile(project);
   if (!file) return;
-  const current = await readFile(file, "utf8").catch((cause) => {
+  let current = await readFile(file, "utf8").catch((cause) => {
     if (cause.code === "ENOENT") return "";
     throw cause;
   });
-  const lines = current.split(/\r?\n/).map((line) => line.replace(/(?<!\\) +$/, ""));
+  // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-03-07. The canvas was OhMyGame's `canvas/` and was
+  // excluded under the header; it is in .ohmygame now, and a `canvas/` there is the game's own, which Maker must build.
+  // An old canvas the engine hasn't moved yet (it moves on the first read) stays excluded until then.
+  let raw = current.split(/\r?\n/);
+  const oldCanvas = existsSync(path.join(project, "canvas", "index.json")) && existsSync(path.join(project, "canvas", "boards"));
+  if (!oldCanvas) {
+    let block = false;
+    const kept = raw.filter((line) => {
+      if (line === HEADER) return (block = true);
+      if (block && line === "/canvas/") return false;
+      if (!APP_FILES.includes(line)) block = false;
+      return true;
+    });
+    if (kept.length !== raw.length) {
+      raw = kept;
+      current = raw.join("\n");
+      await writeFile(file, current);
+    }
+  }
+  const lines = raw.map((line) => line.replace(/(?<!\\) +$/, ""));
   // An entry holds when no negation follows it: Git's last matching rule wins.
   const missing = APP_FILES.filter((entry) => {
     const at = lines.lastIndexOf(entry);
@@ -243,7 +263,7 @@ async function excludeAppFiles(project) {
   });
   if (!missing.length) return;
   await mkdir(path.dirname(file), { recursive: true });
-  await appendFile(file, `${current && !current.endsWith("\n") ? "\n" : ""}# OhMyGame's own files, kept out of Maker builds\n${missing.join("\n")}\n`);
+  await appendFile(file, `${current && !current.endsWith("\n") ? "\n" : ""}${HEADER}\n${missing.join("\n")}\n`);
 }
 
 /** Maker makes the folder its project's repository, replacing a remote and branch: a folder that is one already is left alone. */

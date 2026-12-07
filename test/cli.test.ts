@@ -383,9 +383,9 @@ describe("with the engine", () => {
     const documentNode = /Added (document-\w+)/.exec(imported.stdout)![1]!;
     const edited = run({ home, cwd: game }, ["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "document", id: documentNode, title: "Ship notes", markdown: "# Ship\n\nThree lives." }] })]);
     expect(edited).toMatchObject({ code: 0, stdout: expect.stringContaining("1 edit applied.") });
-    const index = JSON.parse(readFileSync(path.join(game, "canvas/index.json"), "utf8"));
+    const index = JSON.parse(readFileSync(path.join(game, ".ohmygame/canvas/index.json"), "utf8"));
     expect(index.documents).toEqual([{ id: expect.any(String), title: "Ship notes" }]);
-    expect(readFileSync(path.join(game, "canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
+    expect(readFileSync(path.join(game, ".ohmygame/canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
     // The only document is the game's main design, which agents read by its id or as --main.
     expect(run({ home, cwd: game }, ["canvas", "documents", "--main"]).stdout).toBe("# Ship notes\n\n# Ship\n\nThree lives.");
     expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nFour lives."]).stdout).toBe(`Document ${index.documents[0].id} "Ship notes": saved.`);
@@ -481,14 +481,14 @@ describe("with the engine", () => {
       writeFileSync(path.join(game, file), text);
     };
     // Travels: the game, its canvas, chats and generated media. Stays: dependencies, history, keys, running state.
-    for (const file of ["canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", ".ohmygame/assets.json", ".env.example"]) put(file);
+    for (const file of [".ohmygame/canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", ".ohmygame/assets.json", ".env.example"]) put(file);
     for (const file of ["node_modules/lib/index.js", ".git/HEAD", ".env", ".env.local", ".ohmygame/jobs/j1.json", ".ohmygame/playtest/1/shot.png", ".ohmygame/share.json", "assets/.DS_Store"]) put(file);
     const exported = run({ home, cwd: game }, ["export", "--json"]);
     expect(exported.code).toBe(0);
     expect(JSON.parse(exported.stdout).result.data).toMatchObject({ file: path.join(home, "packed.zip"), files: 9 });
     const unpacked = path.join(home, "packed-unzipped");
     expect((await unzip(readFileSync(path.join(home, "packed.zip")), unpacked, { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual([
-      ".env.example", ".gitignore", ".ohmygame/assets.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", "canvas/index.json", "game.js", "index.html", "ohmygame.json",
+      ".env.example", ".gitignore", ".ohmygame/assets.json", ".ohmygame/canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", "game.js", "index.html", "ohmygame.json",
     ]);
     expect(run({ home, cwd: game }, ["export"])).toMatchObject({ code: 1, stderr: expect.stringContaining("packed.zip is already there; give another name.") });
 
@@ -807,7 +807,14 @@ describe("with the engine", () => {
       expect(inGame("taptap-maker", "connect", "app-9").stderr).toContain("Your Maker account has no project app-9");
 
       expect(inGame("taptap-maker", "connect", "app-1").stdout).toBe('Maker is ready. This project is the Maker project "Lantern" (app-1).');
-      expect(readFileSync(path.join(game, ".git/info/exclude"), "utf8")).toContain("/ohmygame.json\n/.ohmygame/\n/canvas/\n");
+      const exclude = path.join(game, ".git/info/exclude");
+      expect(readFileSync(exclude, "utf8")).toContain("# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n");
+      // An earlier version also excluded the canvas's old folder, where a game's own canvas/ now goes.
+      // It wrote its block again after a person's rule; every block loses the line.
+      const block = "# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n";
+      writeFileSync(exclude, `${block}/canvas/\n!scripts/main.lua\n${block}/canvas/\n`);
+      inGame("taptap-maker", "status");
+      expect(readFileSync(exclude, "utf8")).toBe(`${block}!scripts/main.lua\n${block}`);
       expect(existsSync(path.join(game, "scripts/main.lua"))).toBe(true);
       expect(inGame("preview").stdout).toContain("a TapTap Maker game, which runs in Maker Runtime's window: omg taptap-maker preview start");
 
@@ -1123,6 +1130,20 @@ describe("with the engine", () => {
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
     expect(run({ home, cwd: game }, ["chat", "redo", item]).stdout).toBe("Redid 1 file: notes.txt");
     expect(readFileSync(path.join(game, "notes.txt"), "utf8")).toBe("hi");
+    // A turn from before the canvas moved into .ohmygame: undo leaves the old folder's files and starts no stray canvas/.
+    const drew = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "write canvas/index.json {}"]).stdout)![1]!;
+    expect(existsSync(path.join(game, ".ohmygame/canvas"))).toBe(false);
+    renameSync(path.join(game, "canvas"), path.join(game, ".ohmygame/canvas"));
+    expect(run({ home, cwd: game }, ["chat", "undo", drew]).stdout).toBe("Nothing to change: the files are already that way.\nKept as they are: canvas/index.json");
+    expect(existsSync(path.join(game, "canvas"))).toBe(false);
+    // A game's own canvas/ file the turn deleted comes back, canvas or not.
+    const gone = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "write canvas/level.lua x"]).stdout)![1]!;
+    const deleted = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "delete canvas/level.lua"]).stdout)![1]!;
+    rmSync(path.join(game, "canvas"), { recursive: true });
+    expect(run({ home, cwd: game }, ["chat", "undo", deleted]).stdout).toBe("Put back 1 file: canvas/level.lua");
+    expect(run({ home, cwd: game }, ["chat", "undo", gone]).stdout).toBe("Put back 1 file: canvas/level.lua");
+    rmSync(path.join(game, "canvas"), { recursive: true, force: true });
+    rmSync(path.join(game, ".ohmygame/canvas"), { recursive: true });
     // What the turn did, line by line: the chat's latest changes by default.
     expect(run({ home, cwd: game }, ["chat", "send", "write notes.txt one\\ntwo\\n"]).code).toBe(0);
     expect(run({ home, cwd: game }, ["chat", "diff"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Changes \[\d+\]: 2 lines added, 1 removed in 1 file\n\n--- a\/notes\.txt\n\+\+\+ b\/notes\.txt\n@@ -1,1 \+1,2 @@\n-hi\n\+one\n\+two$/) });

@@ -1146,7 +1146,7 @@ try {
   // Written in place: the Pencil opens its Markdown, leaving saves the file, an agent's change waits while it is
   // being written, Undo takes it back, and the title is renamed in its label.
   const designId = () => boardOf().board!.nodes.find((node) => node.data.documentId !== undefined)!.data.documentId as string;
-  const designFile = () => path.join(second, "canvas/documents", `${designId()}.md`);
+  const designFile = () => path.join(second, ".ohmygame/canvas/documents", `${designId()}.md`);
   const designText = () => readFileSync(designFile(), "utf8");
   const until = async (done: () => boolean, message: string) => {
     for (let tries = 0; tries < 50 && !done(); tries++) await page.waitForTimeout(100);
@@ -1173,7 +1173,7 @@ try {
   await design.locator(".canvas-node-label").click();
   await design.locator("input[aria-label='Document title']").fill("Slime Hop design");
   await page.keyboard.press("Enter");
-  const designTitle = () => JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")).documents[0].title as string;
+  const designTitle = () => JSON.parse(readFileSync(path.join(second, ".ohmygame/canvas/index.json"), "utf8")).documents[0].title as string;
   await until(() => designTitle() === "Slime Hop design", "The document's title wasn't saved");
   await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await design.locator(".canvas-node-label span:has-text('Slime Hop design')").waitFor();
@@ -1184,7 +1184,7 @@ try {
   const tableNode = page.locator(".react-flow__node-table");
   await tableNode.locator("td:has-text('Slime')").waitFor();
   const tableId = () => boardOf().board!.nodes.find((node) => node.data.tableId !== undefined)!.data.tableId as string;
-  const tableFile = () => JSON.parse(readFileSync(path.join(second, "canvas/tables", `${tableId()}.json`), "utf8")) as { columns: { id: string; title: string }[]; rows: { cells: Record<string, unknown> }[] };
+  const tableFile = () => JSON.parse(readFileSync(path.join(second, ".ohmygame/canvas/tables", `${tableId()}.json`), "utf8")) as { columns: { id: string; title: string }[]; rows: { cells: Record<string, unknown> }[] };
   const cells = () => {
     const table = tableFile();
     return table.rows.map((row) => table.columns.map((column) => row.cells[column.id] ?? ""));
@@ -1357,7 +1357,7 @@ try {
   step("Canvas: another kind of file becomes a file node with its kind and size, and Show in Finder shows it");
 
   // Boards from the board menu, as OhMyGame's: a new one opens empty, is renamed and moved up, then deleted.
-  const boardNames = () => (JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")).boards as { name: string }[]).map((board) => board.name);
+  const boardNames = () => (JSON.parse(readFileSync(path.join(second, ".ohmygame/canvas/index.json"), "utf8")).boards as { name: string }[]).map((board) => board.name);
   const options = async (name: string, item: string) => {
     await page.click(".canvas-board-button");
     await page.click(`[aria-label='Board options: ${name}']`);
@@ -1620,7 +1620,7 @@ try {
       throw new Error(message);
     };
     omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "add", type: "document", title: "Meteor Run", markdown: "# Meteor Run\n\n## Goal\n\nDodge the rocks.\n\n## Controls\n\nArrows move the ship.\n\n### Power-ups\n\nStars give a shield." }] })], second);
-    const meteor = (JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")) as { documents: { id: string; title: string }[] }).documents.find((each) => each.title === "Meteor Run")!.id;
+    const meteor = (JSON.parse(readFileSync(path.join(second, ".ohmygame/canvas/index.json"), "utf8")) as { documents: { id: string; title: string }[] }).documents.find((each) => each.title === "Meteor Run")!.id;
     await openPanel(page, "Design");
     await page.click(".design-doc-picker");
     await page.click("[role^=menuitem]:has-text('Meteor Run')");
@@ -1629,7 +1629,7 @@ try {
     if (outline.join() !== "Goal,Controls,Power-ups") throw new Error(`The outline is ${outline.join(", ")}, not the document's three sections`);
     await page.click("button[aria-label='Document options'] >> visible=true");
     await page.click("[role^=menuitem]:has-text('Set as main design document')");
-    await waitUntil(() => JSON.parse(readFileSync(path.join(second, "canvas/index.json"), "utf8")).mainDocumentId === meteor, "Meteor Run didn't become the main design document");
+    await waitUntil(() => JSON.parse(readFileSync(path.join(second, ".ohmygame/canvas/index.json"), "utf8")).mainDocumentId === meteor, "Meteor Run didn't become the main design document");
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
@@ -1661,7 +1661,7 @@ try {
     // Edited as Markdown, beside the page; saved to the canvas's file once typing pauses.
     await page.click("[role=radio]:has-text('Split') >> visible=true");
     await page.fill(".design-doc-source", "# Meteor Run\n\n## Goal\n\nDodge the rocks. Grab the stars.");
-    await waitUntil(() => readFileSync(path.join(second, `canvas/documents/${meteor}.md`), "utf8").endsWith("Grab the stars."), "The edit wasn't saved");
+    await waitUntil(() => readFileSync(path.join(second, `.ohmygame/canvas/documents/${meteor}.md`), "utf8").endsWith("Grab the stars."), "The edit wasn't saved");
     await page.waitForSelector(".design-doc-text p:has-text('Grab the stars.')");
     await page.screenshot({ path: path.join(out, "design-split.png") });
     await page.click("[role=radio]:has-text('Read') >> visible=true");
