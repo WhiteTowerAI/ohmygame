@@ -101,7 +101,7 @@ the PR description so they can be summarized for the next release.
 | --- | --- |
 | Documentation only | Check links and examples; run `git diff --check`. |
 | Engine, CLI, dependencies, or CI | Run `bun run check`. Add or extend tests for new behavior and bug fixes; a new or changed capability needs a case in `test/cli.test.ts`, where the Rust CLI and the engine meet. `bun run bench` when the CLI, engine startup, or the protocol changes. |
-| Web UI | Run `bun run check`, then `bun run build:web && node scripts/web-shots.ts <out>` and look at the pages in light, dark, and phone width. `node scripts/web-flows.ts <out>` clicks through the main flows. Include screenshots in the PR. |
+| Web UI | Run `bun run check`, then `bun run build:web && node scripts/web-shots.ts <out>` and look at the pages in light and dark, and at phone width when a page's layout changes. `node scripts/web-flows.ts <out>` clicks through the main flows. Include screenshots in the PR. |
 | Desktop shell | `bun run check:desktop` lints, builds, and tries it in a temp home. |
 | `sdk/` | `cd sdk && bun install && bun run check`. |
 | Plugins and Skills | `omg plugin check <folder>` runs a plugin's examples; try the workflow in a project. See [plugins](docs/plugins.zh-CN.md) and [Skills](docs/skills.zh-CN.md). |
