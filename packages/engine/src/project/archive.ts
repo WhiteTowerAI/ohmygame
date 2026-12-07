@@ -2,7 +2,8 @@
 // the folder, `omg new <folder> --from <zip or folder>` starts a project from one. What is only this computer's stays
 // out both ways: dependencies, version control, environment files (they usually hold keys), a game's rebuildable
 // build, and Next's own running state (jobs, playtests, the share link, history checkpoints). The rest of
-// .ohmygame/ travels: the canvas, the chats and the generated media with what describes them.
+// .ohmygame/ travels: the canvas and the generated media with what describes them, and the chats when asked for
+// (they may hold what was said in private); or only the game, without any of OhMyGame's files.
 //
 // Also reads what the old app exported: a ZIP of the folder, or its first format (ohmygame-project.json and the
 // files in workspace/).
@@ -11,6 +12,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "no
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { PROJECT_FILE } from "./paths.ts";
 import { type PackFile, writeZip } from "../share/pack.ts";
 import { unzip } from "../core/zip.ts";
 
@@ -45,12 +47,24 @@ export async function projectArchiveFiles(folder: string): Promise<{ files: Pack
   return { files, bytes: files.reduce((total, file) => total + file.bytes, 0) };
 }
 
+/** What an export leaves out besides what never moves: the chats unless asked for, or all of OhMyGame's files for the game alone. */
+export interface ExportChoice {
+  chats?: boolean;
+  gameOnly?: boolean;
+}
+
 /** Packs the project at `root` into a new zip at `out`. */
-export async function exportProject(root: string, out: string): Promise<{ files: number; bytes: number }> {
+export async function exportProject(root: string, out: string, choice: ExportChoice = {}): Promise<{ files: number; bytes: number }> {
   const relativeOut = path.relative(root, out).split(path.sep).join("/");
   const { files } = await projectArchiveFiles(root);
-  const packed = files.filter((file) => file.path !== relativeOut);
-  const { bytes } = await writeZip(root, packed, out, MAX_ARCHIVE_BYTES, {}, "an export");
+  // Names compared as Windows and macOS see them: .OhMyGame/Chats is the same folder there.
+  const left = (file: string, name = file.toLowerCase()) =>
+    file === relativeOut || (choice.gameOnly ? name === PROJECT_FILE || name.startsWith(".ohmygame/") : !choice.chats && name.startsWith(".ohmygame/chats/"));
+  const packed = files.filter((file) => !left(file.path));
+  // The game alone goes in a folder named for the project, so starting from it keeps a game that is one folder (src/) as it is.
+  const { bytes } = choice.gameOnly
+    ? await writeZip(path.dirname(root), packed.map((file) => ({ ...file, path: `${path.basename(root)}/${file.path}` })), out, MAX_ARCHIVE_BYTES, {}, "an export")
+    : await writeZip(root, packed, out, MAX_ARCHIVE_BYTES, {}, "an export");
   return { files: packed.length, bytes };
 }
 

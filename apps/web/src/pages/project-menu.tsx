@@ -12,7 +12,7 @@ import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 import { projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
-import { Alert, Button, Dialog, Input, type MenuEntry, Select, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Input, type MenuEntry, Select, useConfirm, useToast } from "../ui/index.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { Group, Row } from "./settings.tsx";
 
@@ -29,6 +29,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const [history, setHistory] = useState(false);
   const [choosingIcon, setChoosingIcon] = useState(false);
   const [choosingModels, setChoosingModels] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const here = () => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
@@ -59,13 +60,6 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
     }
   };
 
-  const exportZip = () => {
-    const link = document.createElement("a");
-    link.href = `/v1/project-export?${new URLSearchParams({ root: project.root })}`;
-    link.download = `${project.name}.zip`;
-    link.click();
-  };
-
   const openFolder = async () => {
     try {
       await projectClient(project.root).run("project_reveal", { file: "." });
@@ -90,7 +84,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
     isLocal()
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
-    { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: exportZip },
+    { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) },
     { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
     { label: t("projectMenu.models"), icon: <Sparkles size="sm" />, onSelect: () => setChoosingModels(true) },
     { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
@@ -114,6 +108,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
       {choosingIcon ? <IconDialog project={project} onClose={() => setChoosingIcon(false)} /> : null}
       {choosingModels ? <ModelsDialog project={project} onClose={() => setChoosingModels(false)} /> : null}
+      {exporting ? <ExportDialog project={project} onClose={() => setExporting(false)} /> : null}
       {confirmDialog}
     </>
   );
@@ -207,6 +202,42 @@ interface MediaModels {
 }
 
 /** The models `omg gen` uses in this project (`omg project models`), each kind following this computer's until chosen. */
+/** Export as a ZIP: OhMyGame's files (canvas, media records) by default, the chats only when asked, or the game alone. */
+function ExportDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [ours, setOurs] = useState(true);
+  const [chats, setChats] = useState(false);
+  const download = () => {
+    const link = document.createElement("a");
+    link.href = `/v1/project-export?${new URLSearchParams({ root: project.root, ...(ours ? (chats ? { chats: "1" } : {}) : { game: "1" }) })}`;
+    link.download = `${project.name}.zip`;
+    link.click();
+    onClose();
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="sm"
+      title={t("projectMenu.export")}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="primary" icon={<Download size="sm" />} onClick={download}>
+            {t("projectMenu.exportZip")}
+          </Button>
+        </>
+      }
+    >
+      <div className="project-export">
+        <Checkbox checked={ours} onChange={setOurs} label={t("projectMenu.exportOurs")} description={t("projectMenu.exportOursHint")} />
+        <Checkbox checked={ours && chats} disabled={!ours} onChange={setChats} label={t("projectMenu.exportChats")} description={t("projectMenu.exportChatsHint")} />
+      </div>
+    </Dialog>
+  );
+}
+
 function ModelsDialog({ project, onClose }: { project: Project; onClose: () => void }) {
   const [lists, setLists] = useState<MediaModels[]>();
   const [failed, setFailed] = useState<string>();
