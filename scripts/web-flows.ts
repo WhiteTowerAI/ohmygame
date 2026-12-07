@@ -75,8 +75,11 @@ type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>["newPag
 /** Brings a panel forward: its tab where it is open, else the middle area's + menu. */
 const openPanel = async (page: Page, name: string) => {
   const tab = page.getByRole("tab", { name, exact: true });
+  const add = page.locator(".dock-area-center button[aria-label='Add panel']");
+  // After a reload the tabs come with the dock: looked for before it shows, an open panel seems closed.
+  await tab.or(add).first().waitFor();
   if (await tab.count()) return tab.click();
-  await page.click(".dock-area-center button[aria-label='Add panel']");
+  await add.click();
   await page.click(`[role=menuitem]:has-text('${name}')`);
 };
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
