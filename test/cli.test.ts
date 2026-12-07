@@ -492,8 +492,10 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["export"])).toMatchObject({ code: 1, stderr: expect.stringContaining("packed.zip is already there; give another name.") });
     expect(run({ home, cwd: game }, ["export", "../with-chats.zip", "--chats"]).code).toBe(0);
     expect(await zipped("with-chats.zip")).toContain(".ohmygame/chats/c1.jsonl");
+    // The game alone, in a folder of the project's name: starting from it keeps the game's own folders where they were.
     expect(run({ home, cwd: game }, ["export", "../game-only.zip", "--game-only"]).code).toBe(0);
-    expect(await zipped("game-only.zip")).toEqual(shared);
+    expect(await zipped("game-only.zip")).toEqual(shared.map((file) => `packed/${file}`));
+    expect(omg("new", "game-copy", "--from", "game-only.zip")).toMatchObject({ code: 0, stdout: expect.stringContaining("4 files, and ohmygame.json.") });
     expect(run({ home, cwd: game }, ["export", "../both.zip", "--chats", "--game-only"])).toMatchObject({ code: 2, stderr: expect.stringContaining("give one of --chats and --game-only") });
 
     expect(omg("new", "moved", "--from", "with-chats.zip")).toMatchObject({ code: 0, stdout: "Made moved from with-chats.zip: 9 files.\nNext: cd moved && omg play" });
@@ -535,7 +537,7 @@ describe("with the engine", () => {
       await zipped("packed.zip"),
     );
     const gameOnly = await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ root, game: "1" })}`, { headers: { authorization: `Bearer ${endpoint.token}` } });
-    expect((await unzip(Buffer.from(await gameOnly.arrayBuffer()), path.join(home, "page-game"), { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual(shared);
+    expect((await unzip(Buffer.from(await gameOnly.arrayBuffer()), path.join(home, "page-game"), { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual(shared.map((file) => `packed/${file}`));
     const exports = () => readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-export-")).length;
     for (let tries = 0; exports() > before && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
     expect(exports()).toBe(before);

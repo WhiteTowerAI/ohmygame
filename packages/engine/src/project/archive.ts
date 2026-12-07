@@ -57,10 +57,14 @@ export interface ExportChoice {
 export async function exportProject(root: string, out: string, choice: ExportChoice = {}): Promise<{ files: number; bytes: number }> {
   const relativeOut = path.relative(root, out).split(path.sep).join("/");
   const { files } = await projectArchiveFiles(root);
-  const left = (file: string) =>
-    file === relativeOut || (choice.gameOnly ? file === PROJECT_FILE || file.startsWith(".ohmygame/") : !choice.chats && file.startsWith(".ohmygame/chats/"));
+  // Names compared as Windows and macOS see them: .OhMyGame/Chats is the same folder there.
+  const left = (file: string, name = file.toLowerCase()) =>
+    file === relativeOut || (choice.gameOnly ? name === PROJECT_FILE || name.startsWith(".ohmygame/") : !choice.chats && name.startsWith(".ohmygame/chats/"));
   const packed = files.filter((file) => !left(file.path));
-  const { bytes } = await writeZip(root, packed, out, MAX_ARCHIVE_BYTES, {}, "an export");
+  // The game alone goes in a folder named for the project, so starting from it keeps a game that is one folder (src/) as it is.
+  const { bytes } = choice.gameOnly
+    ? await writeZip(path.dirname(root), packed.map((file) => ({ ...file, path: `${path.basename(root)}/${file.path}` })), out, MAX_ARCHIVE_BYTES, {}, "an export")
+    : await writeZip(root, packed, out, MAX_ARCHIVE_BYTES, {}, "an export");
   return { files: packed.length, bytes };
 }
 
