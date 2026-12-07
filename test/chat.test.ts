@@ -1,0 +1,590 @@
+// Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { chatModule, fakeDriver, previewModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
+import { laterTime } from "../packages/engine/src/chat/later.ts";
+import { appendItem, createChat } from "../packages/engine/src/chat/store.ts";
+import { usageRows } from "../packages/engine/src/chat/usage.ts";
+import type { ChatItem, ChatSummary, EngineEvent, JobState } from "../packages/protocol/src/index.ts";
+
+let temp: string;
+let project: string;
+let engine: RunningEngine;
+let client: EngineClient;
+
+async function start(idleMs = 60_000) {
+  engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), previewModule(), chatModule({ drivers: { fake: fakeDriver }, idleMs, laterTickMs: 50 })] });
+  client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+}
+
+beforeEach(async () => {
+  temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-chat-")));
+  project = path.join(temp, "game");
+  mkdirSync(project);
+  writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
+  await start();
+});
+
+afterEach(async () => {
+  await engine.close();
+  rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+});
+
+type Turn = { chat: ChatSummary; items: ChatItem[] };
+const send = async (text: string, extra: Record<string, unknown> = {}) => (await client.run("chat_send", { text, ...extra })).data as Turn;
+const sendLater = async (text: string, extra: Record<string, unknown> = {}) => {
+  const response = await client.call("chat_send", { text, ...extra }, { wait: 0 });
+  if (!("job" in response)) throw new Error(`Expected a running job, got ${JSON.stringify(response)}`);
+  return response.job;
+};
+/** How a turn sent with `sendLater` ended. */
+const finished = async (job: JobState): Promise<{ status: string; text?: string }> => {
+  const response = await client.job(job.id, 10_000);
+  if ("result" in response) return { status: "succeeded", text: response.result.text };
+  if ("error" in response) return { status: response.error.code, text: response.error.message };
+  if ("job" in response && response.job.status !== "running") return { status: response.job.status };
+  throw new Error("The turn didn't end");
+};
+const failure = (work: Promise<unknown>) =>
+  work.then(
+    () => {
+      throw new Error("Expected it to fail");
+    },
+    (cause: unknown) => {
+      if (!(cause instanceof EngineCallError)) throw cause;
+      return cause.body;
+    },
+  );
+const texts = (items: ChatItem[]) => items.map((item) => `${item.kind}:${"text" in item ? item.text : "title" in item ? item.title : ""}`);
+
+/** Engine events from the start, until `until` matches one. */
+async function eventsUntil(until: (event: EngineEvent) => boolean): Promise<EngineEvent[]> {
+  const controller = new AbortController();
+  const seen: EngineEvent[] = [];
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  for await (const event of client.events({ signal: controller.signal })) {
+    seen.push(event);
+    if (until(event)) break;
+  }
+  clearTimeout(timer);
+  controller.abort();
+  return seen.filter((event) => event.type.startsWith("chat."));
+}
+/** Waits until the fake's "slow please" reply has written its first line; the stream replays from the start, so any delta could be an earlier reply's. */
+const slowReplying = () => eventsUntil((event) => event.type === "chat.delta" && (event.data as { text: string }).text.startsWith("1\n"));
+/** Waits until the project's latest chat is idle again. */
+async function idle(): Promise<void> {
+  for (let tries = 0; tries < 200; tries++) {
+    const { chats } = (await client.run("chats")).data as { chats: ChatSummary[] };
+    if (chats[0]?.status === "idle") return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("The chat never went idle");
+}
+const status = (value: string) => (event: EngineEvent) => event.type === "chat.status" && (event.data as { status: string }).status === value;
+const itemOf = (kind: string) => (event: EngineEvent) => event.type === "chat.item" && (event.data as { item: ChatItem }).item.kind === kind;
+
+describe("chats", () => {
+  test("a message gets the agent's reply as a result, as events and in the project's record", async () => {
+    const turn = await send("hello there");
+    expect(turn.chat).toMatchObject({ agent: "fake", title: "hello there", status: "idle", project });
+    expect(texts(turn.items)).toEqual(["user:hello there", "agent:You said: hello there"]);
+
+    // Everything a frontend needs to follow along: the item appears, its text streams in, then it is complete.
+    let replied = false;
+    const events = await eventsUntil((event) => (replied ||= itemOf("agent")(event)) && status("idle")(event));
+    const shapes = events.map((event) => {
+      const data = event.data as { item?: ChatItem | string; text?: string; status?: string };
+      if (event.type === "chat.delta") return `delta:${data.text}`;
+      if (event.type === "chat.status") return `status:${data.status}`;
+      const item = data.item as ChatItem;
+      return `item:${texts([item])[0]}`;
+    });
+    expect(shapes).toEqual([
+      "status:idle", // the agent started
+      "item:user:hello there",
+      "status:working",
+      "item:agent:",
+      "delta:You said: ",
+      "delta:hello there",
+      "item:agent:You said: hello there",
+      "status:idle",
+    ]);
+
+    const file = path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`);
+    const lines = readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(lines[0].meta).toMatchObject({ version: 1, id: turn.chat.id, agent: "fake" });
+    expect(lines.filter((line) => line.item).map((line) => texts([line.item])[0])).toEqual(["user:hello there", "agent:You said: hello there"]);
+
+    const list = (await client.run("chats")).data as { chats: ChatSummary[]; agents: { name: string }[] };
+    expect(list.chats.map((chat) => chat.id)).toEqual([turn.chat.id]);
+    expect(list.agents.map((agent) => agent.name)).toEqual(["fake"]);
+    expect((await client.run("chat_show")).text).toBe(`Chat ${turn.chat.id} with Fake agent (idle): hello there\nYou [1]: hello there\nFake agent: You said: hello there`);
+
+    // The next message goes to the same chat; --agent starts another.
+    expect((await send("again")).chat.id).toBe(turn.chat.id);
+    expect((await send("new one", { agent: "fake" })).chat.id).not.toBe(turn.chat.id);
+  });
+
+  test("a message about the open canvas board tells the agent the board and the selected nodes", async () => {
+    mkdirSync(path.join(project, "canvas/boards"), { recursive: true });
+    writeFileSync(path.join(project, "canvas/index.json"), JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels" }], documents: [] }));
+    writeFileSync(path.join(project, "canvas/boards/b1.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes: [{ id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} }, { id: "note", type: "text", position: { x: 0, y: 0 }, data: {} }], edges: [] }));
+    const turn = await send("make it bigger", { board: "b1", nodes: ["hero", "gone"] });
+    expect(turn.items[0]).toMatchObject({ kind: "user", text: "make it bigger", canvas: { name: "Levels", selected: 1 } });
+    expect(texts(turn.items)[1]).toBe('agent:You said: make it bigger\n\n(The person has canvas board "Levels" (b1) open, with this node selected: hero "Hero" (image). The selection shows what the message is about; it doesn\'t limit the work. canvas_read (`omg canvas read --board b1`) reads it.)');
+    // A board removed meanwhile: the message goes without it.
+    const gone = await send("and now?", { board: "nope" });
+    expect(gone.items[0]).not.toHaveProperty("canvas");
+    expect(texts(gone.items)[1]).toBe("agent:You said: and now?");
+
+    // The main design document: told when new to the agent and when it changes, not every turn.
+    mkdirSync(path.join(project, "canvas/documents"), { recursive: true });
+    writeFileSync(path.join(project, "canvas/index.json"), JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels" }], documents: [{ id: "gdd", title: "Meteor Run" }, { id: "notes", title: "Notes" }] }));
+    writeFileSync(path.join(project, "canvas/documents/gdd.md"), "# Meteor Run\n\nDodge the rocks.");
+    writeFileSync(path.join(project, "canvas/documents/notes.md"), "Faster rocks.");
+    const told = '\n\n(The game\'s main design document is "Meteor Run", canvas/documents/gdd.md (`omg canvas documents --main` reads it). Follow it where the work touches the game\'s design.)';
+    expect(texts((await send("one")).items)[1]).toBe(`agent:You said: one${told}`);
+    expect(texts((await send("two")).items)[1]).toBe("agent:You said: two");
+    writeFileSync(path.join(project, "canvas/documents/gdd.md"), "# Meteor Run\n\nDodge the rocks. Grab the stars.");
+    expect(texts((await send("three")).items)[1]).toContain("canvas/documents/gdd.md (changed since you were last told; ");
+    // A document sent with the message: a copy as it was, and the chat names it.
+    const sent = await send("tighten these", { document: "notes" });
+    expect(sent.items[0]).toMatchObject({ document: "Notes" });
+    expect(texts(sent.items)[1]).toContain('(The person sent the canvas document "Notes" (canvas/documents/notes.md) with this message; here it is as it was when sent.');
+    expect(texts(sent.items)[1]).toMatch(/\n\nFaster rocks\.\)$/);
+    await expect(send("and this", { document: "nope" })).rejects.toThrow("There is no document nope.");
+    // Saving the selected pictures' style as a Skill.
+    const style = await send("keep this look", { board: "b1", nodes: ["hero"], skill: true, style: true });
+    expect(style.items[0]).toMatchObject({ skill: true, style: true });
+    expect(texts(style.items)[1]).toBe("agent:Saved the style as level-tips.");
+    await expect(send("no pictures", { skill: true, style: true })).rejects.toThrow("--style goes with --skill");
+  });
+
+  test("elements picked in the game go with a message: the agent is told where they are, the chat names them", async () => {
+    const start = { tag: "button", text: "  Start ", selector: "#menu > button.start", box: { x: 10.4, y: 20, width: 120, height: 32.6 }, page: "/" };
+    const turn = await send("make this bigger", { elements: [start, { tag: "canvas", selector: "canvas", box: { x: 0, y: 0, width: 800, height: 600 }, page: "/level.html" }] });
+    expect(turn.items[0]).toMatchObject({ kind: "user", text: "make this bigger", elements: ['<button> "Start"', "<canvas>"] });
+    expect(texts(turn.items)[1]).toBe(
+      'agent:You said: make this bigger\n\n(The person picked these elements in the game preview:\n- <button> "Start" on page /; CSS path: #menu > button.start; box in page pixels: x 10, y 20, 120×33\n- <canvas> on page /level.html; CSS path: canvas; box in page pixels: x 0, y 0, 800×600\nFind them in the project\'s source from the text, classes and structure; elements a script creates have no markup of their own.)',
+    );
+    expect((await client.run("chat_show")).text).toContain(']: make this bigger [picked in the game: <button> "Start", <canvas>]');
+    // What a page can't have made: a tag that isn't one.
+    await expect(send("and this", { elements: [{ ...start, tag: "<script>" }] })).rejects.toThrow();
+  });
+
+  test("tool calls show as items, and a question waits for whoever answers first", async () => {
+    const { data } = await client.run("chat_start", {});
+    const chat = (data as ChatSummary).id;
+    const job = await sendLater("use a tool, then ask");
+    const events = await eventsUntil(status("waiting"));
+    const question = (events.find(itemOf("confirm"))!.data as { item: ChatItem }).item;
+    expect(question).toMatchObject({ kind: "confirm", title: "Write notes.txt", always: true });
+    const waiting = await client.job(job.id);
+    expect("job" in waiting && waiting.job.progress?.message).toContain(`omg chat answer ${question.id} yes --chat ${chat}`);
+
+    expect((await client.run("chat_answer", { question: question.id, answer: "always" })).text).toBe("Answered always: Write notes.txt");
+    const done = await finished(job);
+    expect(done.text).toBe("  · Ran omg status\n  ? [3] Write notes.txt (notes.txt in the project): always\nFake agent: Got always.\nFake agent: You said: use a tool, then ask");
+    expect(await failure(client.run("chat_answer", { question: question.id, answer: "no" }))).toMatchObject({ code: "conflict", message: `Question ${question.id} was already answered always.` });
+    expect(await failure(client.run("chat_answer", { question: "99", answer: "yes" }))).toMatchObject({ code: "not_found" });
+  });
+
+  test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
+    const slow = await sendLater("slow please");
+    await slowReplying();
+    expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
+    const stopped = await finished(slow);
+    expect(stopped.status).toBe("succeeded");
+    expect(stopped.text).toMatch(/^Fake agent: 1\n.*\n {2}— Stopped\.$/s);
+
+    const cancelled = await sendLater("slow again");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await client.cancel(cancelled.id);
+    expect((await finished(cancelled)).status).toBe("cancelled");
+    await idle();
+
+    const asking = await sendLater("ask me");
+    await eventsUntil(itemOf("confirm"));
+    await client.run("chat_stop");
+    expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
+    expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
+
+    // Stopped straight away, while the files are noted and the agent hasn't the message yet: it stops once it has it.
+    const early = await sendLater("slow from the start");
+    expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
+    expect((await finished(early)).text).toMatch(/— Stopped\.$/);
+  });
+
+  test("renaming, archiving and deleting a chat are told as events; a working chat can't be archived, nor one in use deleted", async () => {
+    const { chat } = await send("hello");
+    await client.run("chat_rename", { title: "  A   greeting  " });
+    const slow = await sendLater("slow please");
+    await slowReplying();
+    expect(await failure(client.run("chat_archive", { chat: chat.id }))).toMatchObject({ code: "conflict", message: expect.stringContaining("stop it before archiving") });
+    await client.run("chat_stop");
+    await finished(slow);
+    expect(await failure(client.run("chat_delete", { chat: chat.id }, { yes: true }))).toMatchObject({ code: "conflict" });
+    await client.run("chat_archive", { chat: chat.id });
+    // The latest chat is one in use: none is left.
+    expect(await failure(client.run("chat_show"))).toMatchObject({ code: "not_found" });
+    await client.run("chat_delete", { chat: chat.id }, { yes: true });
+    const changes = (await eventsUntil((event) => event.type === "chat.changed" && !!(event.data as { deleted?: true }).deleted)).filter((event) => event.type === "chat.changed").map((event) => event.data);
+    expect(changes).toEqual([
+      { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting" }) },
+      { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting", archivedAt: expect.any(String) }) },
+      { chat: chat.id, project, deleted: true },
+    ]);
+    expect(await failure(client.run("chat_show", { chat: chat.id }))).toMatchObject({ code: "not_found" });
+  });
+
+  // On Windows nothing keeps it awake yet (keep-awake.ts), and a killed program can't say it stopped.
+  test.skipIf(process.platform === "win32")("while an agent works the computer is kept awake, unless power.keepAwake is off", async () => {
+    const log = path.join(temp, "awake.log");
+    const fake = path.join(temp, "caffeinate");
+    writeFileSync(fake, `#!/bin/sh\ntrap 'echo stopped >> "${log}"; exit 0' TERM\necho "$@" >> "${log}"\nwhile :; do sleep 0.05; done\n`, { mode: 0o755 });
+    process.env.OMG_CAFFEINATE = fake;
+    const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+    const until = async (count: number) => {
+      for (let tries = 0; tries < 500 && lines().length < count; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+      return lines();
+    };
+    try {
+      const slow = await sendLater("slow please");
+      // Once the reply begins the turn has started, and with it caffeinate: in a busy suite that takes over 2 s.
+      await slowReplying();
+      expect(await until(1)).toEqual([`-i -w ${process.pid}`]);
+      await client.run("chat_stop");
+      await finished(slow);
+      expect(await until(2)).toEqual([`-i -w ${process.pid}`, "stopped"]);
+      await client.run("config_set", { key: "power.keepAwake", value: "off" });
+      const again = await sendLater("slow again");
+      // Events come again from the start: the second reply's first delta is the second that starts a reply.
+      let starts = 0;
+      await eventsUntil((event) => event.type === "chat.delta" && (event.data as { offset: number }).offset === 0 && ++starts > 1);
+      await client.run("chat_stop");
+      await finished(again);
+      expect(lines()).toHaveLength(2);
+    } finally {
+      delete process.env.OMG_CAFFEINATE;
+    }
+  });
+
+  test("a message sent while the agent works waits in the queue, goes after the turn, and can be taken out or sent now", async () => {
+    const slow = await sendLater("slow please");
+    await slowReplying();
+    const first = await sendLater("first in line");
+    const second = await sendLater("second in line");
+    const third = await sendLater("third in line");
+    const queued = async () => ((await client.run("chat_show")).data as Turn).chat.queued?.map((waiting) => `${waiting.id} ${waiting.text}`);
+    for (let tries = 0; tries < 500 && (await queued())?.length !== 3; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await queued()).toEqual(["q1 first in line", "q2 second in line", "q3 third in line"]);
+    expect((await client.run("chat_show")).text).toContain("Queued [q1]: first in line\nQueued [q2]: second in line");
+
+    expect((await client.run("chat_unqueue", { id: "q2" })).text).toBe("Took q2 out of the queue: second in line");
+    expect(await finished(second)).toEqual({ status: "failed", text: "Taken out of the queue before it was sent." });
+    expect(await failure(client.run("chat_unqueue", { id: "q2" }))).toMatchObject({ code: "not_found" });
+
+    // Send now: the slow turn stops, the third goes, then the first.
+    expect((await client.run("chat_send_now", { id: "q3" })).text).toBe("Stopping the turn; q3 goes next.");
+    expect((await finished(slow)).text).toMatch(/— Stopped\.$/);
+    expect((await finished(third)).text).toBe("Fake agent: You said: third in line");
+    expect((await finished(first)).text).toBe("Fake agent: You said: first in line");
+    const { items, chat } = (await client.run("chat_show")).data as Turn;
+    expect(items.filter((item) => item.kind === "user").map((item) => "text" in item && item.text)).toEqual(["slow please", "third in line", "first in line"]);
+    expect(chat.queued).toBeUndefined();
+
+    // Cancelling a queued message's job takes it out too.
+    const again = await sendLater("slow again");
+    await eventsUntil((event) => event.type === "chat.delta");
+    const dropped = await sendLater("never mind");
+    for (let tries = 0; tries < 100 && (await queued())?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client.cancel(dropped.id);
+    expect((await finished(dropped)).status).toBe("cancelled");
+    expect(await queued()).toBeUndefined();
+    await client.run("chat_stop");
+    await finished(again);
+  });
+
+  test("a project can't be renamed while its agent works; after, its chats go with it", async () => {
+    const asking = await sendLater("ask me");
+    await eventsUntil(itemOf("confirm"));
+    expect(await failure(client.run("project_rename", { name: "renamed" }))).toMatchObject({ code: "conflict", message: "game is in use: an agent is working in it; stop its chat first." });
+    await client.run("chat_stop");
+    await finished(asking);
+    await idle();
+    expect((await client.run("project_rename", { name: "renamed" })).data).toMatchObject({ root: path.join(temp, "renamed") });
+    // Its chat is read from the new folder, with its agent closed (it started in the old one).
+    const moved = new EngineClient({ url: engine.url, token: engine.token, cwd: path.join(temp, "renamed") });
+    const { chats } = (await moved.run("chats")).data as { chats: ChatSummary[] };
+    expect(chats).toMatchObject([{ project: path.join(temp, "renamed"), status: "off" }]);
+    expect(texts(((await moved.run("chat_send", { text: "still here?" })).data as Turn).items).at(-1)).toBe("agent:You said: still here?");
+  });
+
+  test("an agent that quits is started again on the next message, resuming its session", async () => {
+    const first = await send("hi");
+    expect(await failure(send("crash now"))).toMatchObject({ code: "failed", message: "The fake agent crashed." });
+    expect((await client.run("chats")).data).toMatchObject({ chats: [{ id: first.chat.id, status: "off" }] });
+    const again = await send("back?");
+    expect(texts(again.items)).toEqual(["user:back?", expect.stringMatching(/^agent:Resumed fake-\d+\.$/), "agent:You said: back?"]);
+  });
+
+  test("a chat file that can't be written ends the turn with what to do, and the chat carries on once it can", async () => {
+    const first = await send("hi");
+    const file = path.join(project, ".ohmygame/chats", `${first.chat.id}.jsonl`);
+    const cant = `Can't write .ohmygame/chats/${first.chat.id}.jsonl: there's no permission. Check that the folder isn't read-only, then try again.`;
+    chmodSync(file, 0o444);
+    expect(await failure(send("kept?"))).toMatchObject({ code: "failed", message: cant });
+    // Mid-reply: the reply still shows and ends, with a note that it isn't kept.
+    chmodSync(file, 0o644);
+    const slow = await sendLater("slow please");
+    await slowReplying();
+    chmodSync(file, 0o444);
+    await client.run("chat_stop");
+    expect((await finished(slow)).text).toContain(`${cant} This reply isn't kept.`);
+    await idle();
+    chmodSync(file, 0o644);
+    expect(texts((await send("back?")).items)).toEqual(["user:back?", "agent:You said: back?"]);
+  });
+
+  test("an idle agent stops, and the next message resumes it", async () => {
+    await engine.close();
+    await start(50);
+    await send("hi");
+    await eventsUntil(status("off"));
+    expect(texts((await send("still there?")).items)[1]).toMatch(/^agent:Resumed fake-\d+\.$/);
+  });
+
+  test("a turn that changes files ends with its changes, which undo and redo put back unless edited since", async () => {
+    const file = path.join(project, "src/game.js");
+    expect((await send("hello")).items.some((item) => item.kind === "changes")).toBe(false);
+    const first = (await send("write src/game.js one")).items.at(-1)!;
+    // With its lines, for the summary's +1 −0.
+    expect(first).toMatchObject({ kind: "changes", count: 1, files: [{ path: "src/game.js", change: "added" }], added: 1, removed: 0 });
+    const second = (await send("write src/game.js two")).items.at(-1)!;
+    expect(second).toMatchObject({ kind: "changes", files: [{ path: "src/game.js", change: "modified" }], added: 1, removed: 1 });
+
+    expect((await client.run("chat_undo", { item: second.id })).text).toBe("Put back 1 file: src/game.js");
+    expect(readFileSync(file, "utf8")).toBe("one");
+    expect((await client.run("chat_show", {})).text).toContain(`~ [${second.id}] 1 file changed: ~src/game.js; undone`);
+    expect((await client.run("chat_redo", { item: second.id })).text).toBe("Redid 1 file: src/game.js");
+    expect(readFileSync(file, "utf8")).toBe("two");
+
+    // Edited since: nothing changes until the person chooses.
+    writeFileSync(file, "mine");
+    expect(await failure(client.run("chat_undo", { item: second.id }))).toMatchObject({ code: "conflict", message: expect.stringContaining("This file was changed after the turn: src/game.js") });
+    expect(readFileSync(file, "utf8")).toBe("mine");
+    expect((await client.run("chat_undo", { item: second.id, conflicts: "keep" })).data).toMatchObject({ changed: [], kept: ["src/game.js"], item: { undone: true, kept: 1 } });
+    expect(readFileSync(file, "utf8")).toBe("mine");
+    await client.run("chat_undo", { item: second.id, conflicts: "overwrite" });
+    expect(readFileSync(file, "utf8")).toBe("one");
+    // The first turn added it, so undoing that removes it.
+    await client.run("chat_undo", { item: first.id });
+    expect(existsSync(file)).toBe(false);
+    expect(await failure(client.run("chat_undo", { item: "1" }))).toMatchObject({ code: "not_found" });
+    const removed = (await send("write src/game.js again delete ohmygame.json")).items.at(-1)!;
+    expect(removed).toMatchObject({ files: [{ path: "ohmygame.json", change: "removed" }, { path: "src/game.js", change: "added" }] });
+  });
+
+  test("the file history keeps every turn until cleared: cleared turns can't be undone, later ones can; files.historyDays clears it after a turn", async () => {
+    const turn = async (text: string) => (await send(text)).items.at(-1) as ChatItem & { kind: "changes"; checkpoint: string };
+    const checkpoint = (item: { checkpoint: string }) => path.join(project, ".ohmygame/checkpoints", `${item.checkpoint}.json`);
+    /** Makes a turn's history as old as `days`. */
+    const age = (item: { checkpoint: string }, days: number) => {
+      const stored = JSON.parse(readFileSync(checkpoint(item), "utf8"));
+      writeFileSync(checkpoint(item), JSON.stringify({ ...stored, createdAt: new Date(Date.now() - days * 86_400_000).toISOString() }));
+    };
+    const first = await turn("write a.txt one");
+    const second = await turn("write b.txt two");
+    const third = await turn("write a.txt three");
+    age(first, 40);
+    age(second, 35);
+    expect((await client.run("file_history")).data).toMatchObject({ turns: 3, bytes: expect.any(Number), oldest: expect.any(String) });
+    const preview = (await client.run("file_history", { before: "30" })).data as { clearable: { turns: number; bytes: number } };
+    expect(preview.clearable).toMatchObject({ turns: 2 });
+    // b.txt's "two" is only in the second turn: clearing frees it; a.txt's "one" is still the third turn's before.
+    const confirm = await client.call("file_history_clear", { before: "30" });
+    expect(confirm).toMatchObject({ ok: false, confirm: { text: expect.stringContaining("2 turns can no longer be undone") } });
+    expect((await client.run("file_history_clear", { before: "30d" }, { yes: true })).data).toMatchObject({ turns: 2, bytes: preview.clearable.bytes });
+    expect(existsSync(checkpoint(first))).toBe(false);
+    expect(await failure(client.run("chat_undo", { item: second.id }))).toMatchObject({ code: "not_found", message: expect.stringContaining("no longer kept") });
+    expect((await client.run("chat_undo", { item: third.id })).text).toBe("Put back 1 file: a.txt");
+    expect(readFileSync(path.join(project, "a.txt"), "utf8")).toBe("one");
+    expect((await client.run("chat_redo", { item: third.id })).text).toBe("Redid 1 file: a.txt");
+    expect(await failure(client.run("file_history_clear", { before: "2999-01-01" }, { yes: true }))).toMatchObject({ code: "invalid_input" });
+    // Not while an agent works in the project.
+    const slow = await sendLater("slow please");
+    // Once its reply has started: stopped before, the agent would get the message after.
+    const replying = async () => ((await client.run("chat_show")).data as { items: ChatItem[] }).items.at(-1)?.kind === "agent";
+    for (let tries = 0; tries < 200 && !(await replying()); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await failure(client.run("file_history_clear", { before: "1" }, { yes: true }))).toMatchObject({ code: "conflict" });
+    await client.run("chat_stop");
+    await finished(slow);
+    // Automatically, after a turn: once a day.
+    await client.run("config_set", { key: "files.historyDays", value: "30" }, { yes: true });
+    age(third, 31);
+    await send("hello");
+    for (let tries = 0; tries < 100 && existsSync(checkpoint(third)); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(existsSync(checkpoint(third))).toBe(false);
+    const fourth = await turn("write c.txt four");
+    age(fourth, 31);
+    await send("hello again");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(existsSync(checkpoint(fourth))).toBe(true);
+    expect(await failure(client.run("config_set", { key: "files.historyDays", value: "3" }, { yes: true }))).toMatchObject({ code: "invalid_input" });
+  });
+
+  test("going back to a message folds what came after, puts its files back and carries on from there; a branch is a new chat", async () => {
+    const file = path.join(project, "src/a.txt");
+    const hello = (await send("hello")).items[0]!;
+    const one = (await send("write src/a.txt one")).items[0]!;
+    await send("write src/a.txt two");
+    expect(readFileSync(file, "utf8")).toBe("two");
+
+    // Edited since the turn: nothing goes until the person chooses, and the message isn't sent.
+    writeFileSync(file, "mine");
+    expect(await failure(client.run("chat_edit", { item: one.id, text: "recall now" }))).toMatchObject({ code: "conflict", message: expect.stringContaining("src/a.txt") });
+    expect(readFileSync(file, "utf8")).toBe("mine");
+    const edited = (await client.run("chat_edit", { item: one.id, text: "recall now", conflicts: "overwrite" })).data as Turn;
+    // Both turns' files are put back, newest first; the agent forgot them and remembers the first message.
+    expect(existsSync(file)).toBe(false);
+    expect(texts(edited.items)).toEqual(["rewound:", "user:recall now", "agent:I remember: hello | recall now"]);
+    expect(edited.items[0]).toMatchObject({ kind: "rewound", from: one.id, edited: true });
+    const shown = await client.run("chat_show");
+    expect(shown.text.split("\n").slice(1)).toEqual([`You [${hello.id}]: hello`, "Fake agent: You said: hello", `  ↺ Went back to before [${one.id}] and sent the message changed; what came after is folded above`, `You [${edited.items[1]!.id}]: recall now`, "Fake agent: I remember: hello | recall now"]);
+    expect((shown.data as { folded: string[] }).folded).toHaveLength(Number(edited.items[0]!.id) - Number(one.id));
+    // A folded message can't be gone back to again.
+    expect(await failure(client.run("chat_edit", { item: one.id }))).toMatchObject({ code: "not_found" });
+
+    // Sent again as it was, from the first message: a new session.
+    const again = (await client.run("chat_edit", { item: hello.id })).data as Turn;
+    expect(again.items[0]).toMatchObject({ kind: "rewound", from: hello.id, edited: false });
+    expect(texts(again.items).at(-1)).toBe("agent:You said: hello");
+    const recalled = await send("recall");
+    expect(texts(recalled.items).at(-1)).toBe("agent:I remember: hello | recall");
+
+    // A branch after the first turn: a new chat whose agent has that much; this one stays.
+    const branched = (await client.run("chat_branch", { item: again.items[1]!.id })).data as { chat: ChatSummary };
+    expect(branched.chat).toMatchObject({ title: "hello (branch)", status: "off" });
+    expect(texts((await send("recall branch", { chat: branched.chat.id })).items).at(-1)).toBe("agent:I remember: hello | recall branch");
+    expect((await client.run("chat_show", { chat: recalled.chat.id })).text.split("\n").at(-1)).toBe("Fake agent: I remember: hello | recall");
+
+    // A chat with nothing noted about its turns starts a new session told what was said.
+    await engine.close();
+    const record = path.join(project, ".ohmygame/chats", `${branched.chat.id}.jsonl`);
+    writeFileSync(record, readFileSync(record, "utf8").split("\n").filter((line) => !line.startsWith('{"turn"')).join("\n"));
+    await start();
+    const told = (await client.run("chat_edit", { item: "3", text: "recall told", chat: branched.chat.id })).data as Turn;
+    expect(texts(told.items).at(-1)).toBe("agent:I remember: recall told (told what was said)");
+  });
+
+  test("a message set for later goes when due, waits as missed when the engine was stopped, and can be taken out", async () => {
+    type Later = { id: string; text: string; at: string; missed?: boolean; afterLimit?: boolean };
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const shown = async () => (await client.run("chat_show")).data as { items: ChatItem[]; later: Later[] };
+    await send("hello");
+    const set = await client.run("chat_later", { when: "1s", text: "later on" });
+    expect(set.text).toMatch(/^Later \[l[0-9a-f]+\] at \d{4}-\d\d-\d\d \d\d:\d\d: later on \(omg chat unschedule l[0-9a-f]+ takes it out\)$/);
+    expect((await client.run("chat_show")).text).toContain(`Later [${(set.data as { later: Later }).later.id}] at `);
+    for (let tries = 0; tries < 100 && !texts((await shown()).items).includes("agent:You said: later on"); tries++) await sleep(50);
+    expect(texts((await shown()).items).slice(-2)).toEqual(["user:later on", "agent:You said: later on"]);
+    expect((await shown()).later).toEqual([]);
+
+    // Without words it asks to carry on; taken out, it doesn't go.
+    const out = ((await client.run("chat_later", { when: "2h" })).data as { later: Later }).later;
+    expect(out).toMatchObject({ text: "Continue where you left off." });
+    expect(Date.parse(out.at) - Date.now()).toBeGreaterThan(2 * 3600_000 - 5000);
+    await client.run("chat_unschedule", { id: out.id });
+    expect((await shown()).later).toEqual([]);
+    expect(await failure(client.run("chat_unschedule", { id: out.id }))).toMatchObject({ code: "not_found" });
+
+    // Due while the engine was stopped: missed, and not sent by itself.
+    const away = ((await client.run("chat_later", { when: "1s", text: "while away" })).data as { later: Later }).later;
+    await engine.close();
+    await sleep(1200);
+    await start();
+    expect((await shown()).later).toEqual([{ ...away, missed: true }]);
+    expect((await client.run("chat_show")).text).toContain(`Later [${away.id}] missed, was due`);
+    await sleep(200);
+    expect(texts((await shown()).items)).not.toContain("user:while away");
+
+    // Once the usage limit resets: only when the agent said it is at one.
+    expect(await failure(client.run("chat_later", { when: "limit" }))).toMatchObject({ code: "invalid_input", message: expect.stringContaining("hasn't said it is at a usage limit") });
+    expect(await failure(client.run("chat_later", { when: "soon" }))).toMatchObject({ code: "invalid_input" });
+    await client.run("chat_send", { text: "exhausted" }).catch(() => undefined);
+    const limited = ((await client.run("chat_later", { when: "limit" })).data as { later: Later }).later;
+    expect(limited).toMatchObject({ afterLimit: true, text: "Continue where you left off." });
+    expect(Date.parse(limited.at) - Date.now()).toBeGreaterThan(3600_000);
+    expect(Date.parse(limited.at) - Date.now()).toBeLessThan(3600_000 + 60_000);
+  });
+
+  test("a time to send at: a duration (a plain number is hours), or a clock time's next turn", () => {
+    const now = new Date(2026, 11, 6, 1, 0).getTime();
+    const none = () => undefined;
+    expect(laterTime("02:30", now, none).at).toBe(new Date(2026, 11, 6, 2, 30).getTime());
+    expect(laterTime("00:30", now, none).at).toBe(new Date(2026, 11, 7, 0, 30).getTime());
+    expect(laterTime("1.5", now, none).at).toBe(now + 90 * 60_000);
+    expect(laterTime("30m", now, none).at).toBe(now + 30 * 60_000);
+    expect(laterTime("1d", now, none).at).toBe(now + 24 * 3600_000);
+    for (const wrong of ["0m", "400d", "25:00", "tomorrow"]) expect(() => laterTime(wrong, now, none)).toThrow(/isn't a time to send at/);
+  });
+
+  test("usage adds up by day in the asked time zone, model and project; a turn's time leaves out waiting for an answer", () => {
+    createChat(project, { id: "u1", agent: "fake", title: "Usage", createdAt: "2026-12-05T15:00:00Z", model: "big" });
+    const spent = { input: 100, output: 10, cacheRead: 50, cacheWrite: 0 };
+    const items: ChatItem[] = [
+      { id: "a", at: "2026-12-05T15:00:00Z", kind: "user", text: "one" },
+      { id: "b", at: "2026-12-05T15:01:00Z", kind: "confirm", title: "Pay?", always: true, answer: "yes" },
+      { id: "c", at: "2026-12-05T15:31:00Z", kind: "agent", text: "done" },
+      { id: "d", at: "2026-12-05T15:32:00Z", kind: "usage", usage: spent },
+      { id: "e", at: "2026-12-05T17:00:00Z", kind: "user", text: "two" },
+      { id: "f", at: "2026-12-05T17:05:00Z", kind: "usage", usage: { ...spent, costUsd: 0.5 }, model: "small" },
+    ];
+    for (const item of items) appendItem(project, "u1", item);
+    // 15:32Z and 17:05Z are the 5th in London and the 6th in Shanghai; the older turn counts under the chat's model.
+    expect(usageRows([project], "Europe/London").map((row) => [row.date, row.model, row.turns, row.durationMs, row.costUsd])).toEqual([
+      ["2026-12-05", "big", 1, 2 * 60_000, 0],
+      ["2026-12-05", "small", 1, 5 * 60_000, 0.5],
+    ]);
+    expect(usageRows([project], "Asia/Shanghai").map((row) => [row.date, row.project, row.agent, row.input])).toEqual([
+      ["2026-12-05", project, "fake", 100],
+      ["2026-12-06", project, "fake", 100],
+    ]);
+  });
+
+  test("chats outlive the engine, a reply it cut short and messages left waiting are noted; the record skips a line cut short", async () => {
+    const turn = await send("remember me");
+    await sendLater("slow please");
+    await slowReplying();
+    await sendLater("then this");
+    for (let tries = 0; tries < 100 && !((await client.run("chat_show")).data as Turn).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await engine.close();
+    appendFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), '{"item": {"id": "9", "ki');
+    await start();
+    expect((await client.run("chats")).data).toMatchObject({ chats: [{ id: turn.chat.id, status: "off", title: "remember me" }] });
+    const { items } = (await client.run("chat_show")).data as Turn;
+    expect(texts(items).slice(-2)).toEqual([expect.stringMatching(/^agent:1\n/), 'note:OhMyGame closed during this reply; send again to carry on. Not sent before OhMyGame closed: "then this".']);
+    expect(texts((await send("and now?")).items)[1]).toMatch(/^agent:Resumed fake-\d+\.$/);
+  });
+
+  test("without chats or agents it says what to do; previews don't serve the record", async () => {
+    expect(await failure(client.run("chat_show"))).toMatchObject({ code: "not_found", next: 'omg chat send "<message>"' });
+    expect(await failure(client.run("chat_start", { agent: "nobody" }))).toMatchObject({ code: "invalid_input", message: "No agent nobody; choose fake." });
+    expect((await client.run("chats")).text).toBe('No chats yet. Start one with omg chat send "<message>".');
+
+    const turn = await send("secret");
+    const pictured = (await client.run("chat_send", { text: "a picture", images: [`data:image/png;base64,${Buffer.from("png").toString("base64")}`] })).data as { items: ChatItem[] };
+    const picture = pictured.items.find((item) => item.kind === "user");
+    const { data } = await client.run("preview");
+    const url = (data as { url: string }).url;
+    expect((await fetch(new URL(`.ohmygame/chats/${turn.chat.id}.jsonl`, url))).status).toBe(404);
+    // Pictures sent in a chat are for the engine's pages only.
+    expect(picture?.kind === "user" && picture.images?.length).toBe(1);
+    expect((await fetch(new URL(picture?.kind === "user" ? picture.images![0]! : "", url))).status).toBe(404);
+    expect((await fetch(new URL("ohmygame.json", url))).status).toBe(200);
+  });
+});

@@ -1,0 +1,657 @@
+// Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
+// a small playable start. The engine owns both; the old app learns of a
+// project when a bridged command first needs it.
+import { createReadStream, existsSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectRenamedEvent } from "@omg/protocol";
+import { Type } from "typebox";
+import { type CallContext, defineEntry } from "../entry.ts";
+import { EngineError } from "../errors.ts";
+import { serveFile } from "../files.ts";
+import type { EngineModule } from "../module.ts";
+import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
+import { fileEntries } from "./edit.ts";
+import { gitEntries } from "./git.ts";
+import { UPLOADS } from "../server.ts";
+import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
+import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
+import { chosenCover, chosenIcon, chosenSymbol, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
+import { PLUGIN_NAME } from "../plugins/manifest.ts";
+import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
+import { PROJECT_SKILLS } from "../skills/library.ts";
+import { ProjectRegistry } from "./registry.ts";
+import { ensureWebBuild } from "./web.ts";
+import { buildGame, gameContents, writeZip } from "../share/pack.ts";
+import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
+import { openProgram } from "../process.ts";
+
+export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
+
+/**
+ * The kinds of project Home starts (the web UI's cards): what each puts in the folder. A kind does its work once,
+ * here: the project doesn't remember it, and the project page follows what is in the folder. Notes for agents go
+ * in AGENTS.md, which Codex reads, and CLAUDE.md points Claude Code at it.
+ */
+export const STARTS: Record<string, { summary: string; template?: string; notes?: string; plugin?: true }> = {
+  web: { summary: "a small playable web game to replace", template: DEFAULT_TEMPLATE },
+  general: {
+    summary: "a game whose engine isn't chosen yet",
+    notes: "This game's engine isn't chosen yet. Before building it, suggest an engine or framework that suits what the person wants, and say why; a web game plays in OhMyGame's preview and shares as a link, so it is the easiest. Start once they agree.",
+  },
+  assets: {
+    summary: "assets made on the canvas, without a game",
+    notes: "This project is for assets, not a game: images, sprites, video, audio and 3D models, made with `omg gen` and kept on the canvas (`omg canvas`). Don't make a game here unless the person asks for one.",
+  },
+  plugin: {
+    summary: "an OhMyGame plugin to make, in plugin/",
+    notes:
+      "This project makes an OhMyGame plugin: it is the folder plugin/, made by `omg plugin new`. Change it into what the person asks for, naming it for what it does, and follow the ohmygame-plugin Skill: `omg plugin check plugin` after each change, `omg plugin dev plugin` once to use it as it is (every save loads it again; the Plugin panel shows its commands and pages), and `omg plugin publish plugin` only when the person asks. Keep the plugin's files inside plugin/.",
+    plugin: true,
+  },
+};
+
+/** The folder of a plugin project's plugin, inside the project. */
+const PLUGIN_FOLDER = "plugin";
+
+/** Files by path, each under `folder`. */
+const prefixed = (files: Record<string, string>, folder: string) => Object.fromEntries(Object.entries(files).map(([file, text]) => [path.join(folder, file), text]));
+
+async function markUnnamed(root: string): Promise<void> {
+  await mkdir(path.join(root, path.dirname(UNNAMED_FILE)), { recursive: true });
+  await writeFile(path.join(root, UNNAMED_FILE), "");
+}
+
+async function writeNotes(root: string, notes: string | undefined): Promise<void> {
+  if (!notes) return;
+  await writeFile(path.join(root, "AGENTS.md"), `# This project\n\n${notes}\n`);
+  await writeFile(path.join(root, "CLAUDE.md"), "@AGENTS.md\n");
+}
+
+/**
+ * Renames a project's folder. On Windows a program that just stopped (its agent, its preview's watcher) lets go of the
+ * folder a moment later, and until then the rename is refused: it is tried again for a few seconds.
+ */
+async function renameFolder(from: string, to: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await rename(from, to);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code ?? "";
+      if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || tries >= 30) throw cause;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
+export function projectModule(): EngineModule {
+  return ({ home, catalog, config, log, onCall, route, releaseProject, publish }) => {
+    const registry = ProjectRegistry.for(home);
+    // Uploads a page left behind (a dialog closed before starting the project).
+    void forgetUploads(path.join(home, UPLOADS), DAY_MS);
+    // GET /v1/example-cover?id=<example>: the covers the new-project dialog shows.
+    route("example-cover", async (url, response) => {
+      const cover = coverOf(url.searchParams.get("id") ?? "");
+      const bytes = cover ? await readFile(cover).catch(() => undefined) : undefined;
+      if (!bytes) {
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        response.end("No such example");
+        return;
+      }
+      response.writeHead(200, { "content-type": "image/webp", "cache-control": "max-age=86400" });
+      response.end(bytes);
+    });
+    // GET /v1/files?root=<project>&path=<file>: files of known projects, for <img> and the like.
+    route("files", async (url, response) => {
+      const root = url.searchParams.get("root") ?? "";
+      const file = url.searchParams.get("path") ?? "";
+      const known = (await registry.list()).some((project) => project.root === root && !project.missing);
+      if (!known) {
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        response.end("Not a known project");
+        return;
+      }
+      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: true });
+    });
+    /** The game's files as `omg share` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */
+    const exportWeb = async (root: string, out: string, context: CallContext) => {
+      const web = await ensureWebBuild(home, catalog, root, context);
+      let contents = await gameContents(root, web);
+      if (contents.build && !web) {
+        context.progress(`Building: ${contents.build}`);
+        await buildGame(root, context.signal, { install: true, progress: (message) => context.progress(message) });
+        contents = await gameContents(root);
+      }
+      if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
+      const { bytes } = await writeZip(contents.folder, contents.files, out, Number.MAX_SAFE_INTEGER, {}, "exporting");
+      return { files: contents.files.length, bytes };
+    };
+    // GET /v1/project-export?root=<project>: the project as `omg export` packs it, for the page to download. Packed in
+    // a temp folder first, so a half-written ZIP never reaches the browser; the folder goes once it's sent.
+    route("project-export", async (url, response) => {
+      const root = url.searchParams.get("root") ?? "";
+      const known = (await registry.list()).some((project) => project.root === root && !project.missing);
+      if (!known) {
+        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        response.end("Not a known project");
+        return;
+      }
+      // web=1: the game as it goes online, to host anywhere (Publish › Export web build).
+      const web = url.searchParams.get("web") === "1";
+      const folder = await mkdtemp(path.join(os.tmpdir(), "omg-export-"));
+      const forget = () => void rm(folder, { recursive: true, force: true });
+      try {
+        const file = path.join(folder, "project.zip");
+        if (web) await exportWeb(root, file, { home, signal: AbortSignal.timeout(10 * 60_000), progress: () => {} });
+        else await exportProject(root, file);
+        const name = `${path.basename(root)}${web ? "-web" : ""}.zip`;
+        const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+        response.writeHead(200, {
+          "content-type": "application/zip",
+          "content-length": (await stat(file)).size,
+          "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g, "%27")}`,
+          "cache-control": "no-store",
+        });
+        // Sent or not (the browser may stop the download), the folder goes.
+        void pipeline(createReadStream(file), response).catch(() => {}).finally(forget);
+      } catch (cause) {
+        forget();
+        throw cause;
+      }
+    });
+    const remember = (root: string, force = false) => registry.record(root, { force }).catch((cause: unknown) => log(`projects: ${cause instanceof Error ? cause.message : String(cause)}`));
+    // Working in a project with any project command makes it known. Stopping waits for these, so none writes after.
+    const noting = new Set<Promise<unknown>>();
+    onCall((entry, cwd) => {
+      if (entry.scope !== "project" || !cwd) return;
+      const note = findProject(cwd)
+        .then((root) => (root ? remember(root) : undefined))
+        .catch(() => {})
+        .finally(() => noting.delete(note));
+      noting.add(note);
+    });
+    catalog.register(
+      defineEntry({
+        name: "project_init",
+        command: ["init"],
+        summary: "Make this folder an OhMyGame project",
+        description: `Writes ${PROJECT_FILE} here, so project commands such as \`omg gen image\` and \`omg play\` work in this folder and the ones inside it. Nothing changes when this folder or one above it is already a project.`,
+        risk: "write",
+        scope: "global",
+        input: Type.Object({}),
+        async run(_input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const found = await findProject(cwd);
+          if (found) {
+            await remember(found, true);
+            return { text: `${found} is already a project.`, data: { root: found, created: false } };
+          }
+          const root = await realpath(cwd);
+          await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT, { flag: "wx" });
+          await remember(root, true);
+          return { text: `Made ${path.basename(root)} a project.`, data: { root, created: true } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_new",
+        command: ["new"],
+        summary: "Make a new web game project to start from",
+        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. --from <zip or folder> starts from a game instead: an \`omg export\` ZIP, the old app's, any zipped game folder (one folder at the top is taken as the game) or a folder, copied without node_modules, .git, .env files or the running state of the computer it came from. --kind general or assets makes a project with no game yet, and notes for agents in AGENTS.md. The folder must not exist yet, or be empty.`,
+        risk: "write",
+        scope: "global",
+        positional: ["folder"],
+        input: Type.Object({
+          folder: Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/..." }),
+          template: Type.Optional(Type.String({ minLength: 1, description: `What to start from; \`omg templates\` lists them. Default ${DEFAULT_TEMPLATE}` })),
+          example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
+          from: Type.Optional(Type.String({ minLength: 1, description: "Start from a game's .zip or folder instead, such as one `omg export` made" })),
+          kind: Type.Optional(Type.Union(Object.keys(STARTS).map((name) => Type.Literal(name)), { description: `What kind of project: ${Object.entries(STARTS).map(([name, start]) => `${name} (${start.summary})`).join(", ")}. Default web` })),
+          autoName: Type.Boolean({ default: false, description: "Name the folder for now: the first message in one of the project's chats names it, as the app does for projects it makes. A folder already in use takes the next free number (my-game-2)" }),
+        }),
+        async run(input, context) {
+          if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
+          const start = input.kind ? STARTS[input.kind] : undefined;
+          const example = input.example ? exampleCatalog().examples.find((candidate) => candidate.id === input.example) : undefined;
+          if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
+          const templates = await allTemplates(home);
+          const name = input.template ?? DEFAULT_TEMPLATE;
+          const template = templates.find((candidate) => candidate.name === name);
+          if (!template && !example && !start) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
+          // HOME first: Bun's os.homedir() keeps the HOME it started with, so a test's HOME would be ignored.
+          const folder = input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir());
+          const asked = path.resolve(context.cwd ?? process.cwd(), folder);
+          const taken = (root: string) =>
+            readdir(root).then(
+              (present) => present.some((name) => name !== ".DS_Store"),
+              (cause: NodeJS.ErrnoException) => {
+                if (cause.code === "ENOENT") return false;
+                throw new EngineError("invalid_input", `${input.folder} is not a folder.`);
+              },
+            );
+          // A name for now takes the next free number, as the app's new projects do (my-game, my-game-2, ...).
+          let root = asked;
+          if (input.autoName) for (let number = 2; await taken(root); number++) root = `${asked.replace(/-\d+$/, "")}-${number}`;
+          else if (await taken(root)) throw new EngineError("conflict", `${input.folder} already has files in it; use \`omg init\` there to make it a project as it is.`);
+          // What the messages call it: the folder as asked, or with the number it took.
+          const shown = root === asked ? input.folder : path.join(path.dirname(input.folder), path.basename(root));
+          const next = `Next: cd ${/\s/.test(shown) ? JSON.stringify(shown) : shown} && omg play`;
+          if (input.from) {
+            const source = path.resolve(context.cwd ?? process.cwd(), input.from.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()));
+            let copied: string[];
+            try {
+              copied = await startFrom(source, root, context.progress);
+            } catch (cause) {
+              // Only what this made: the folder was empty or not there.
+              for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
+              throw cause;
+            } finally {
+              // A page's upload (PUT /v1/uploads) is used once.
+              if (path.dirname(source) === path.join(home, UPLOADS)) await rm(source, { force: true });
+            }
+            const made = !copied.includes(PROJECT_FILE);
+            if (made) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+            const playable = copied.includes("index.html") || copied.includes("package.json") || !made;
+            await remember(await realpath(root), true);
+            const notes = [`Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`, ...(playable ? [] : ["It has no index.html at the top, so there is nothing to play yet."]), next];
+            return { text: notes.join("\n"), data: { root: await realpath(root), from: source, files: copied.length } };
+          }
+          if (example) {
+            try {
+              await copyExample(home, config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL, example, root, context.progress);
+            } catch (cause) {
+              // Only what this made: the folder was empty or not there.
+              for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
+              throw cause;
+            }
+            if (!(await stat(path.join(root, PROJECT_FILE)).catch(() => undefined))) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+            await settleExample(example, root);
+            const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
+            await remember(await realpath(root), true);
+            return { text: `Made ${shown} from the example ${example.name}: ${files.join(", ")}.\n${next}`, data: { root: await realpath(root), example: example.id, files } };
+          }
+          if (start && !start.template) {
+            await mkdir(root, { recursive: true });
+            await writeFile(path.join(root, PROJECT_FILE), start.plugin ? `${JSON.stringify({ type: "plugin", plugin: PLUGIN_FOLDER }, null, 2)}\n` : PROJECT_FILE_TEXT);
+            await writeNotes(root, start.notes);
+            if (start.plugin) {
+              // Named after the folder when that can be a plugin's name; the agent names it for what it does.
+              const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
+              const name = PLUGIN_NAME.test(word) && word.length <= 40 && !catalog.document().entries.some((entry) => entry.command[0] === word) ? word : "my-plugin";
+              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill() })) {
+                await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+                await writeFile(path.join(root, file), text);
+              }
+            }
+            if (input.autoName) await markUnnamed(root);
+            const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
+            await remember(await realpath(root), true);
+            return { text: `Made ${shown}, ${start.summary}: ${files.join(", ")}.`, data: { root: await realpath(root), kind: input.kind, files } };
+          }
+          await copyTemplate(template!, root);
+          // Named after its folder: the title is what a shared game is called.
+          const page = path.join(root, "index.html");
+          const escaped = path.basename(root).replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
+          const html = await readFile(page, "utf8").catch(() => undefined);
+          if (html !== undefined) await writeFile(page, html.replace("<title>New game</title>", `<title>${escaped}</title>`));
+          await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
+          if (input.autoName) await markUnnamed(root);
+          const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
+          await remember(await realpath(root), true);
+          return {
+            text: `Made ${shown} from the ${template!.title} template: ${files.join(", ")}.\n${next}`,
+            data: { root: await realpath(root), template: template!.name, files },
+          };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_export",
+        command: ["export"],
+        summary: "Pack this project into a ZIP, to move it or give it to someone",
+        description: `Writes the project's files into a new .zip (not replacing one): the game, ${PROJECT_FILE}, the canvas, the chats and the generated media, without node_modules, .git, .env files, a build the game's build script makes again, or what only this computer needs (running jobs, playtests, the share link, checkpoints). \`omg new <folder> --from <zip>\` starts a project from it, here or on another computer.`,
+        risk: "write",
+        scope: "project",
+        positional: ["file"],
+        input: Type.Object({
+          file: Type.Optional(Type.String({ minLength: 1, description: "The .zip to write; <project>.zip (with --web, <project>-web.zip) next to the project by default" })),
+          web: Type.Boolean({ default: false, description: "Only the game as it goes online with `omg share` (its build, for a game that builds), to host on any web server" }),
+        }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const named = input.file ? input.file.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()) : path.join(path.dirname(root), `${path.basename(root)}${input.web ? "-web" : ""}.zip`);
+          const out = path.resolve(context.cwd ?? process.cwd(), named.toLowerCase().endsWith(".zip") ? named : `${named}.zip`);
+          context.progress(`Packing ${path.basename(root)}`);
+          if (input.web) {
+            const { files, bytes } = await exportWeb(root, out, context).catch((cause: NodeJS.ErrnoException) => {
+              if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
+              throw cause;
+            });
+            return { text: `Wrote ${out}: the game's ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}. Unzipped on any web server, its index.html plays it.`, data: { root, file: out, files, bytes, web: true }, files: [out] };
+          }
+          const { files, bytes } = await exportProject(root, out).catch((cause: NodeJS.ErrnoException) => {
+            if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
+            throw cause;
+          });
+          return { text: `Wrote ${out}: ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}. \`omg new <folder> --from ${path.basename(out)}\` starts a project from it.`, data: { root, file: out, files, bytes }, files: [out] };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_examples",
+        command: ["examples"],
+        summary: "List the example games `omg new --example` can start from",
+        description: `Finished games from ${exampleCatalog().source.repository}: each one's name (for \`omg new <folder> --example <name>\`), title and what it is. Their files are downloaded the first time one is used and checked against their SHA-256.`,
+        risk: "read",
+        scope: "global",
+        input: Type.Object({}),
+        async run() {
+          const examples = exampleCatalog().examples;
+          if (!examples.length) return { text: "This engine came without examples.", data: { examples } };
+          const width = Math.max(...examples.map((example) => example.id.length));
+          return { text: examples.map((example) => `${example.id.padEnd(width)}  ${example.name}  ${example.description}`).join("\n"), data: { examples } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_templates",
+        command: ["templates"],
+        summary: "List what `omg new` can start a project from",
+        description: "Each template's name (for `omg new <folder> --template <name>`), title and what it is: the engine's, each a small playable game with its library in the project, then installed plugins' (`<plugin>/<template>`).",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({}),
+        async run() {
+          const templates = (await allTemplates(home)).map(({ name, title, description, plugin }) => ({ name, title, description, ...(plugin ? { plugin } : {}), default: name === DEFAULT_TEMPLATE }));
+          const width = Math.max(...templates.map((template) => template.name.length));
+          return { text: templates.map((template) => `${template.name.padEnd(width)}  ${template.title}${template.default ? " (default)" : ""}  ${template.description}`).join("\n"), data: { templates } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_list",
+        command: ["projects"],
+        summary: "List the projects made or worked in here, most recent first",
+        description: "Projects made with `omg new` or `omg init`, or worked in with a project command, newest use first. A project whose folder was moved or deleted is marked missing; --forget-missing drops those from the list (the folders are not touched).",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({
+          forgetMissing: Type.Boolean({ default: false, description: "Drop projects whose folders are gone" }),
+        }),
+        async run(input) {
+          const forgotten = input.forgetMissing ? await registry.forgetMissing() : 0;
+          const projects = await registry.list();
+          const ago = (iso: string) => {
+            const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+            return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
+          };
+          const lines = projects.map((project) => `${project.name}  ${project.root}  ${project.missing ? "missing" : ago(project.lastUsedAt)}`);
+          const notes = [
+            ...(forgotten ? [`Forgot ${forgotten} missing project${forgotten === 1 ? "" : "s"}.`] : []),
+            ...(registry.unreadable ? [`${path.join(home, "projects.json")} is from another version and was left as it is; this list is not saved.`] : []),
+          ];
+          const text = projects.length ? [...lines, ...notes].join("\n") : ["No projects yet. `omg new <folder>` makes one; `omg init` makes this folder one.", ...notes].join("\n");
+          return { text, data: { projects } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_rename",
+        command: ["project", "rename"],
+        summary: "Rename this project's folder",
+        description:
+          "Renames the folder in place (same parent folder) and keeps it on the projects list; its chats, canvas, media and share link go with it. A running preview stops, and idle agents in its chats are closed; it can't be renamed while an agent is working in it. The game's own title isn't changed.",
+        risk: "write",
+        scope: "project",
+        positional: ["name"],
+        input: Type.Object({ name: Type.String({ minLength: 1, description: "The folder's new name, without slashes" }) }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const name = input.name.trim();
+          if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) throw new EngineError("invalid_input", `${input.name} can't be a folder's name; give a name without slashes.`);
+          if (name === path.basename(root)) return { text: `${root} is already called ${name}.`, data: { root, from: root } };
+          const target = path.join(path.dirname(root), name);
+          // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
+          if (existsSync(target) && (await realpath(target)) !== (await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
+          await releaseProject(root);
+          await renameFolder(root, target);
+          const moved = await realpath(target);
+          await registry.move(root, moved);
+          const inside = context.cwd && (context.cwd === root || context.cwd.startsWith(`${root}${path.sep}`));
+          publish("project.renamed", { from: root, to: moved } satisfies ProjectRenamedEvent);
+          return { text: `Renamed ${path.basename(root)} to ${name}: ${moved}${inside ? `\nThis shell is still in the old folder: cd ${process.platform === "win32" ? `"${moved}"` : JSON.stringify(moved)}` : ""}`, data: { root: moved, from: root } };
+        },
+      }),
+      defineEntry({
+        name: "project_cover",
+        command: ["project", "cover"],
+        summary: "Choose the picture the project shows on its card",
+        description: `Names a picture in the project (png, jpg, webp or gif) as its cover, written as \`cover\` in ${PROJECT_FILE}; --auto goes back to the last screenshot of the latest playtest, the cover a project has until one is chosen. With neither, says what the cover is now.`,
+        risk: "write",
+        scope: "project",
+        positional: ["image"],
+        input: Type.Object({
+          image: Type.Optional(Type.String({ minLength: 1, description: "A picture inside the project" })),
+          auto: Type.Boolean({ default: false, description: "Use the latest playtest's last screenshot again" }),
+        }),
+        async run(input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const root = await projectRoot(cwd);
+          const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
+          if (input.image && input.auto) throw new EngineError("invalid_input", "Give a picture or --auto, not both.");
+          if (!input.image && !input.auto) {
+            const chosen = await chosenCover(root);
+            const shown = (await registry.list()).find((project) => project.root === root)?.cover;
+            const cover = chosen ?? shown;
+            const text = chosen ? `The cover is ${relative(chosen)}.` : cover ? `The cover is the latest playtest's last screenshot: ${cover}` : "No cover yet: play the game (`omg play`) or choose a picture with `omg project cover <image>`.";
+            return { text, data: { root, ...(chosen ? { cover: relative(chosen) } : {}), from: chosen ? "chosen" : cover ? "playtest" : "none" } };
+          }
+          const cover = await setPicture(root, cwd, "cover", input.image);
+          return { text: cover ? `The cover is now ${cover}.` : "The cover is the latest playtest's last screenshot again.", data: { root, ...(cover ? { cover } : {}), from: cover ? "chosen" : "playtest" } };
+        },
+      }),
+      defineEntry({
+        name: "project_icon",
+        command: ["project", "icon"],
+        summary: "Choose what marks the project in the sidebar and on its card",
+        description: `Names a picture in the project (png, jpg, webp or gif, best square) as its icon, written as \`icon\` in ${PROJECT_FILE}; the sidebar shows it before the cover. Or picks one of the default icons (--symbol) and its background (--tone 0-${PROJECT_TONES - 1}), written as \`symbol\`; a project without a picture or cover shows it on its card too. A picture and a symbol replace each other. --clear goes back to the default. With none of these, says what the icon is now.`,
+        risk: "write",
+        scope: "project",
+        positional: ["image"],
+        input: Type.Object({
+          image: Type.Optional(Type.String({ minLength: 1, description: "A picture inside the project" })),
+          symbol: Type.Optional(Type.Union(PROJECT_SYMBOLS.map((name) => Type.Literal(name)), { description: `One of the default icons: ${PROJECT_SYMBOLS.join(", ")}` })),
+          tone: Type.Optional(Type.Integer({ minimum: 0, maximum: PROJECT_TONES - 1, description: "The default icon's background" })),
+          clear: Type.Boolean({ default: false, description: "Back to the default: no picture, and a symbol picked from the name" }),
+        }),
+        async run(input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const root = await projectRoot(cwd);
+          const symbolGiven = input.symbol !== undefined || input.tone !== undefined;
+          if ([input.image, symbolGiven || undefined, input.clear || undefined].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Give a picture, a symbol and tone, or --clear: one of them.");
+          const describe = async () => {
+            const chosen = await chosenIcon(root);
+            const icon = chosen && path.relative(root, chosen).split(path.sep).join("/");
+            const symbol = projectSymbol(path.basename(root), await chosenSymbol(root));
+            const text = icon ? `The icon is ${icon}.` : `The icon is the default ${symbol.icon} on background ${symbol.tone}.`;
+            return { text, data: { root, ...(icon ? { icon } : {}), symbol } };
+          };
+          if (!input.image && !symbolGiven && !input.clear) {
+            const now = await describe();
+            return now.data.icon ? now : { ...now, text: `${now.text} \`omg project icon <image>\` or \`--symbol\` chooses one.` };
+          }
+          const picture = input.image ? await projectPicture(root, cwd, input.image) : undefined;
+          await changeSettings(root, (settings) => {
+            if (input.clear) {
+              delete settings.icon;
+              delete settings.symbol;
+            } else if (picture) {
+              settings.icon = picture;
+              delete settings.symbol;
+            } else {
+              const saved = settings.symbol;
+              // A symbol this version can't read is left as it is, as compatibility.md says.
+              if (saved !== undefined && (!saved || typeof saved !== "object" || Array.isArray(saved))) throw new EngineError("conflict", `"symbol" in ${PROJECT_FILE} isn't one this version reads, so it was left as it is.`);
+              delete settings.icon;
+              settings.symbol = { ...(saved as object | undefined), ...(input.symbol ? { icon: input.symbol } : {}), ...(input.tone !== undefined ? { tone: input.tone } : {}) };
+            }
+          });
+          const now = await describe();
+          return { ...now, text: now.text.replace(/^The icon is/, "The icon is now") };
+        },
+      }),
+      defineEntry({
+        name: "project_forget",
+        command: ["project", "forget"],
+        summary: "Take a project off the projects list, leaving its folder as it is",
+        description: "Only the list changes: the folder and its files stay, and working in it again (or `omg init` there) puts it back. Its preview stops and its chats' idle agents close; not while an agent is working in it.",
+        risk: "write",
+        scope: "global",
+        positional: ["folder"],
+        input: Type.Object({ folder: Type.Optional(Type.String({ minLength: 1, description: "The project's folder; the one you are in by default" })) }),
+        async run(input, context) {
+          const cwd = context.cwd ?? process.cwd();
+          const given = input.folder ? path.resolve(cwd, input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir())) : ((await findProject(cwd)) ?? cwd);
+          // The list holds real paths; a moved-away folder can only be named as it was.
+          const root = (await realpath(given).catch(() => given));
+          if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg projects" });
+          await releaseProject(root);
+          await registry.forget(root);
+          return { text: `Took ${path.basename(root)} off the list; ${root} is as it was.`, data: { root } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_files",
+        command: ["project", "files"],
+        summary: "List the project's files",
+        description: `The files of the project, folder by folder, with sizes. Leaves out .git, node_modules, dist, .vite and .ohmygame (the engine's own work); at most ${MAX_FILES}.`,
+        risk: "read",
+        scope: "project",
+        input: Type.Object({}),
+        async run(_input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const { files, folders, truncated } = await projectFiles(root);
+          const shown = files.slice(0, 300).map((file) => `${file.path}  ${size(file.size)}`);
+          const more = files.length - shown.length;
+          const text = files.length
+            ? [...shown, ...(more ? [`… and ${more} more`] : []), ...(truncated ? [`Stopped at ${MAX_FILES} files.`] : [])].join("\n")
+            : "No files yet.";
+          return { text, data: { root, files, folders, truncated } };
+        },
+      }),
+    );
+    catalog.register(...fileEntries(), ...gitEntries());
+    catalog.register(
+      defineEntry({
+        name: "project_assets",
+        command: ["project", "assets"],
+        summary: "List the project's pictures, sounds, videos and models",
+        description: "Media in the game's folders (inGame), then media generated into .ohmygame/media/ that the game doesn't use yet, newest first in each. Paths are relative to the project.",
+        risk: "read",
+        scope: "project",
+        input: Type.Object({}),
+        async run(_input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const assets = await projectAssets(root);
+          const group = (title: string, inGame: boolean) => {
+            const lines = assets.filter((asset) => asset.inGame === inGame).map((asset) => `  ${asset.path}  ${asset.kind}  ${size(asset.size)}`);
+            return lines.length ? [`${title} (${lines.length}):`, ...lines] : [];
+          };
+          const text = assets.length ? [...group("In the game", true), ...group("Generated", false)].join("\n") : "No pictures, sounds, videos or models yet.";
+          return { text, data: { root, assets } };
+        },
+      }),
+    );
+    catalog.register(
+      defineEntry({
+        name: "project_reveal",
+        command: ["project", "reveal"],
+        summary: "Show a project file in Finder",
+        description: "Opens the folder that holds a file of the project, the file selected, in Finder (Explorer on Windows, the file manager elsewhere). On the computer running the engine only.",
+        risk: "read",
+        scope: "project",
+        positional: ["file"],
+        input: Type.Object({ file: Type.String({ description: "A file of the project, relative to it; . opens the project's folder" }) }),
+        async run(input, context) {
+          const root = await projectRoot(context.cwd ?? process.cwd());
+          const file = path.resolve(root, input.file);
+          if (file !== root && !file.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${input.file} isn't in the project.`);
+          if (!existsSync(file)) throw new EngineError("not_found", `There is no ${input.file} in the project.`);
+          // "." is the project itself: its folder opens, as OhMyGame's project menu's Open folder.
+          const [command, ...args] =
+            file === root
+              ? [process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open", root]
+              : process.platform === "darwin" ? ["open", "-R", file] : process.platform === "win32" ? ["explorer", `/select,${file}`] : ["xdg-open", path.dirname(file)];
+          await openProgram(command!, args).catch(() => {
+            throw new EngineError("unavailable", `${command} couldn't be started to show the file.`);
+          });
+          const relative = path.relative(root, file).split(path.sep).join("/");
+          if (!relative) return { text: "Opened the project's folder.", data: { root, file: "." } };
+          return { text: `Showed ${relative}.`, data: { root, file: relative } };
+        },
+      }),
+    );
+    // A project made just before the engine stops is still written down.
+    return {
+      stop: async () => {
+        await Promise.all(noting);
+        await registry.flush();
+        ProjectRegistry.release(home);
+      },
+    };
+  };
+}
+
+function size(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Names `image` (relative to `cwd`) in ohmygame.json as the project's cover or icon, or takes the name out when
+ * there is none; returns the picture as ohmygame.json now has it.
+ */
+async function setPicture(root: string, cwd: string, key: "cover" | "icon", image: string | undefined): Promise<string | undefined> {
+  const chosen = image ? await projectPicture(root, cwd, image) : undefined;
+  await changeSettings(root, (settings) => {
+    if (chosen) settings[key] = chosen;
+    else delete settings[key];
+  });
+  return chosen;
+}
+
+/** `image` (relative to `cwd`) as ohmygame.json names it, once it's known to be a picture inside the project. */
+async function projectPicture(root: string, cwd: string, image: string): Promise<string> {
+  const picture = await realpath(path.resolve(cwd, image)).catch(() => {
+    throw new EngineError("not_found", `There is no ${image}.`);
+  });
+  if (!picture.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${image} isn't in the project; copy it in first.`);
+  if (!COVER_IMAGE.test(picture) || !(await stat(picture)).isFile()) throw new EngineError("invalid_input", `${image} isn't a png, jpg, webp or gif picture.`);
+  return path.relative(root, picture).split(path.sep).join("/");
+}
+
+/** Changes ohmygame.json: only a file that reads as an object is written back, with everything else in it kept. */
+async function changeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
+  const file = path.join(root, PROJECT_FILE);
+  const text = await readFile(file, "utf8").catch(() => {
+    throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
+  });
+  let settings: Record<string, unknown>;
+  try {
+    settings = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
+  }
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
+  change(settings);
+  await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
+}

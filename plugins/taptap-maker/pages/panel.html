@@ -1,0 +1,234 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
+    <script type="module" src="/_ohmygame/ui/1/index.js"></script>
+    <style>
+      .rows { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: var(--text-sm); }
+      .rows dt { color: var(--color-text-secondary); }
+      .rows dd { margin: 0; overflow-wrap: anywhere; }
+      .hint { margin: 0; color: var(--color-text-secondary); font-size: var(--text-sm); }
+    </style>
+  </head>
+  <body>
+    <omg-page id="maker"></omg-page>
+    <script type="module">
+      // The TapTap Maker panel. Until the project is set up, the steps: prepare Maker's tools, sign in, then create
+      // or connect the Maker project. After that, the preview (the game runs in its own window) and the connection.
+      const TEXT = {
+        en: {
+          checking: "Checking TapTap Maker…",
+          failed: "Couldn't check TapTap Maker",
+          retry: "Try again",
+          prepare: "Prepare Maker",
+          prepareHint: "Maker's tools are downloaded once for every project. Needs Python 3.8 or later.",
+          prepareButton: "Prepare",
+          signIn: "Sign in",
+          signInHint: "Sign in to your Maker account. The sign-in opens in your browser.",
+          signInButton: "Sign in",
+          waiting: "Finish signing in in your browser…",
+          project: "Create or connect a Maker project",
+          projectHint: "Create a Maker project, or connect one you have. This folder becomes its Git repository.",
+          name: "Name",
+          create: "Create",
+          existing: "Your projects",
+          choose: "Choose a project",
+          connect: "Connect",
+          noProjects: "Your account has no Maker projects yet.",
+          unfinished: "Connecting stopped partway. Run it again to finish.",
+          preview: "Preview",
+          previewHint: "The game runs in its own Maker Runtime window.",
+          running: "Running",
+          stopped: "Stopped",
+          missing: "Runtime not installed",
+          error: "Didn't start",
+          install: "Install Runtime",
+          start: "Start",
+          refresh: "Restart with changes",
+          stop: "Stop",
+          logs: "Logs",
+          noLogs: "No log lines yet.",
+          connection: "Connection",
+          account: "Account",
+          signedIn: "Signed in",
+          makerProject: "Maker project",
+        },
+        "zh-CN": {
+          checking: "正在检查 TapTap Maker…",
+          failed: "无法检查 TapTap Maker",
+          retry: "重试",
+          prepare: "准备 Maker",
+          prepareHint: "Maker 的工具只下载一次，所有项目共用。需要 Python 3.8 或更高版本。",
+          prepareButton: "准备",
+          signIn: "登录",
+          signInHint: "登录你的 Maker 账号，会在浏览器里打开登录页。",
+          signInButton: "登录",
+          waiting: "请在浏览器里完成登录…",
+          project: "新建或连接 Maker 项目",
+          projectHint: "新建一个 Maker 项目，或连接已有的。这个文件夹会成为它的 Git 仓库。",
+          name: "名称",
+          create: "新建",
+          existing: "你的项目",
+          choose: "选择项目",
+          connect: "连接",
+          noProjects: "这个账号还没有 Maker 项目。",
+          unfinished: "上次连接没做完，再运行一次就能完成。",
+          preview: "预览",
+          previewHint: "游戏在单独的 Maker Runtime 窗口里运行。",
+          running: "运行中",
+          stopped: "已停止",
+          missing: "未安装 Runtime",
+          error: "没有启动",
+          install: "安装 Runtime",
+          start: "启动",
+          refresh: "带上改动重启",
+          stop: "停止",
+          logs: "日志",
+          noLogs: "还没有日志。",
+          connection: "连接",
+          account: "账号",
+          signedIn: "已登录",
+          makerProject: "Maker 项目",
+        },
+      };
+      const text = TEXT[document.documentElement.lang] ?? TEXT.en;
+      const root = document.getElementById("maker");
+      const POLL_MS = 5000;
+
+      let asked = 0;
+      const waiting = new Map();
+      addEventListener("message", (event) => {
+        const reply = event.data;
+        const done = waiting.get(reply?.id);
+        if (!done) return;
+        waiting.delete(reply.id);
+        reply.omg === "result" ? done.resolve(reply.result) : done.reject(new Error(reply.message));
+      });
+      const call = (entry, input = {}) =>
+        new Promise((resolve, reject) => {
+          const id = `maker-${++asked}`;
+          waiting.set(id, { resolve, reject });
+          parent.postMessage({ omg: "call", id, entry, input }, "*");
+        });
+
+      const escape = (value) => String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+      const state = { status: undefined, preview: undefined, logs: undefined, projects: undefined, error: "", busy: "", note: "" };
+
+      async function refresh() {
+        try {
+          state.status = (await call("taptap_maker_status")).data;
+          state.error = "";
+          if (state.status.connection === "ready" && state.status.project) state.preview = (await call("taptap_maker_preview", { action: "status" })).data;
+          else if (state.status.connection === "ready" && !state.projects) state.projects = (await call("taptap_maker_projects")).data.projects;
+        } catch (cause) {
+          state.error = cause.message;
+        }
+        draw();
+      }
+
+      /** Runs a button's entry, showing it busy, then checks again. */
+      async function act(key, entry, input, note = "") {
+        state.busy = key;
+        state.note = note;
+        state.error = "";
+        draw();
+        try {
+          const result = await call(entry, input);
+          if (entry === "taptap_maker_preview") state.preview = result.data;
+          if (input?.action === "logs") state.logs = result.data.logs ?? "";
+        } catch (cause) {
+          state.error = cause.message;
+        }
+        state.busy = "";
+        state.note = "";
+        if (entry !== "taptap_maker_preview") await refresh();
+        else draw();
+      }
+
+      const button = (key, label, variant = "secondary", disabled = false) =>
+        `<omg-button data-key="${key}" variant="${variant}"${state.busy === key ? " busy" : ""}${disabled || (state.busy && state.busy !== key) ? " disabled" : ""}>${escape(label)}</omg-button>`;
+      const failure = () => (state.error ? `<omg-banner tone="bad">${escape(state.error)}</omg-banner>` : "");
+
+      function setup(status) {
+        const step = (number, heading, done, current, body) =>
+          `<omg-step number="${number}" heading="${escape(heading)}" state="${done ? "done" : current ? "current" : "pending"}"${current ? " open" : ""}>${current ? body : ""}</omg-step>`;
+        const prepared = status.connection !== "needs-setup";
+        const signedIn = status.connection === "ready";
+        const projects = state.projects ?? [];
+        const choose = projects.length
+          ? `<omg-select id="existing" label="${escape(text.existing)}" value="${escape(projects[0].id)}">${projects.map((each) => `<option value="${escape(each.id)}">${escape(each.name)}</option>`).join("")}</omg-select>
+             <omg-stack direction="row">${button("connect", text.connect)}</omg-stack>`
+          : `<p class="hint">${escape(text.noProjects)}</p>`;
+        return `<omg-section>${failure()}<omg-steps>
+          ${step(1, text.prepare, prepared, !prepared, `<omg-stack direction="column"><p class="hint">${escape(text.prepareHint)}</p><omg-stack direction="row">${button("prepare", text.prepareButton, "primary")}</omg-stack></omg-stack>`)}
+          ${step(2, text.signIn, signedIn, prepared && !signedIn, `<omg-stack direction="column"><p class="hint">${escape(state.busy === "sign-in" ? text.waiting : text.signInHint)}</p><omg-stack direction="row">${button("sign-in", text.signInButton, "primary")}</omg-stack></omg-stack>`)}
+          ${step(3, text.project, false, signedIn, `<omg-stack direction="column">
+            <p class="hint">${escape(status.unfinished ? text.unfinished : text.projectHint)}</p>
+            <omg-input id="name" label="${escape(text.name)}" value="${escape(status.folder ?? "")}"></omg-input>
+            <omg-stack direction="row">${button("create", text.create, "primary")}</omg-stack>
+            <omg-divider></omg-divider>
+            ${choose}
+          </omg-stack>`)}
+        </omg-steps></omg-section>`;
+      }
+
+      function connected(status) {
+        const preview = state.preview ?? { status: "stopped" };
+        const tone = { running: "good", stopped: "neutral", missing: "warning", error: "bad" }[preview.status] ?? "neutral";
+        const actions =
+          preview.status === "missing"
+            ? button("install", text.install, "primary")
+            : preview.status === "running"
+              ? `${button("refresh", text.refresh, "primary")}${button("stop", text.stop)}`
+              : button("start", text.start, "primary");
+        const logs = state.logs === undefined ? "" : `<omg-log>${escape(state.logs || text.noLogs)}</omg-log>`;
+        return `<omg-section heading="${escape(text.preview)}" description="${escape(text.previewHint)}">
+            ${failure()}
+            <div><omg-badge tone="${tone}">${escape(text[preview.status] ?? preview.status)}</omg-badge></div>
+            ${preview.message ? `<p class="hint">${escape(preview.message)}</p>` : ""}
+            <omg-stack direction="row" wrap>${actions}${button("logs", text.logs)}</omg-stack>
+            ${logs}
+          </omg-section>
+          <omg-section heading="${escape(text.connection)}">
+            <dl class="rows">
+              <dt>${escape(text.account)}</dt><dd>${escape(text.signedIn)}</dd>
+              <dt>${escape(text.makerProject)}</dt><dd>${escape(status.project.name ?? status.project.id)}</dd>
+            </dl>
+          </omg-section>`;
+      }
+
+      function draw() {
+        const status = state.status;
+        if (!status)
+          root.innerHTML = state.error
+            ? `<omg-section><omg-banner tone="bad" heading="${escape(text.failed)}">${escape(state.error)}</omg-banner><omg-stack direction="row">${button("retry", text.retry)}</omg-stack></omg-section>`
+            : `<omg-section><p class="hint">${escape(text.checking)}</p></omg-section>`;
+        else root.innerHTML = status.connection === "ready" && status.project ? connected(status) : setup(status);
+      }
+
+      root.addEventListener("click", (event) => {
+        const key = event.target.closest?.("omg-button")?.dataset.key;
+        if (!key || state.busy) return;
+        if (key === "retry") return void refresh();
+        if (key === "prepare") return void act(key, "taptap_maker_prepare");
+        if (key === "sign-in") return void act(key, "taptap_maker_sign_in");
+        if (key === "create") return void act(key, "taptap_maker_create", { name: (root.querySelector("#name")?.value ?? "").trim() || state.status.folder });
+        if (key === "connect") return void act(key, "taptap_maker_connect", { project: root.querySelector("#existing")?.value });
+        if (["install", "start", "refresh", "stop", "logs"].includes(key)) return void act(key, "taptap_maker_preview", { action: key });
+      });
+
+      // A running preview's window may be closed: check now and then while it runs.
+      setInterval(async () => {
+        if (state.busy || state.preview?.status !== "running" || document.hidden) return;
+        try {
+          state.preview = (await call("taptap_maker_preview", { action: "status" })).data;
+          draw();
+        } catch {}
+      }, POLL_MS);
+
+      draw();
+      refresh();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,109 @@
+// The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community,
+// /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (a plugin's section is
+// plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { CommandMenuHost } from "./command-menu.tsx";
+import { NewGameHost } from "./pages/new-game.tsx";
+import { engine, projectClient } from "./engine.ts";
+import { SignInHost } from "./pages/account.tsx";
+import { Login } from "./pages/login.tsx";
+import { Home } from "./pages/home.tsx";
+import { Pair } from "./pages/pair.tsx";
+import { Project } from "./pages/project.tsx";
+import { PluginPage } from "./pages/plugin-page.tsx";
+import { PluginPanel } from "./pages/plugin-panel.tsx";
+import { Plugins } from "./pages/plugins.tsx";
+import { Skills } from "./pages/skills.tsx";
+import { Projects } from "./pages/projects.tsx";
+import { isPluginSection, isSettingsSection, rememberOutsideSettings, Settings } from "./pages/settings.tsx";
+import { Community } from "./pages/community.tsx";
+import { watchRuns } from "./run-alerts.ts";
+import { SignedOut } from "./pages/signed-out.tsx";
+
+function usePath(): string {
+  return useSyncExternalStore(
+    (changed) => {
+      addEventListener("popstate", changed);
+      return () => removeEventListener("popstate", changed);
+    },
+    () => location.pathname,
+  );
+}
+
+export function navigate(to: string): void {
+  history.pushState(null, "", to);
+  dispatchEvent(new PopStateEvent("popstate"));
+}
+
+export function App() {
+  const path = usePath();
+  const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
+  // Paid entries are the generators: their jobs show as "generating".
+  const [paid, setPaid] = useState(new Set<string>());
+
+  useEffect(() => {
+    if (path === "/login" || path === "/pair") return;
+    // Any signed-in read tells whether the cookie is still good: it lasts 30 days, across the engine's restarts.
+    // Signed out answers with an error body instead of entries.
+    engine.catalog().then(
+      (catalog) => {
+        setSignedIn(Array.isArray(catalog.entries));
+        if (Array.isArray(catalog.entries)) setPaid(new Set(catalog.entries.filter((entry) => entry.risk === "paid").map((entry) => entry.name)));
+      },
+      () => setSignedIn(false),
+    );
+  }, [path]);
+
+  // A run's end alerts wherever the page is, once signed in (the event stream needs it).
+  useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);
+
+  // ?then=/p/<project> goes on to a page of this site once signed in (the desktop shell's OMG_DESKTOP_DEV_URL).
+  if (path === "/login") return <Login onDone={() => navigate(afterLogin())} />;
+  if (path === "/pair") return <Pair onDone={() => navigate("/")} />;
+  // Pages load their data while the check runs: waiting for it first costs a round trip, which a phone feels.
+  if (signedIn === false) return <SignedOut />;
+  const project = /^\/p\/([^/]+)\/?$/.exec(path);
+  const plugins = /^\/plugins(?:\/([^/]+))?\/?$/.exec(path);
+  const settings = /^\/settings(?:\/([^/]+))?\/?$/.exec(path);
+  const pluginPage = /^\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
+  const shot = /^\/shot\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
+  if (shot) {
+    const root = new URLSearchParams(location.search).get("root");
+    return (
+      <main className="plugin-shot">
+        <PluginPanel client={root ? projectClient(root) : engine} plugin={decodeURIComponent(shot[1]!)} page={decodeURIComponent(shot[2]!)} />
+      </main>
+    );
+  }
+  const settingsSection = settings?.[1] && decodeURIComponent(settings[1]);
+  rememberOutsideSettings(path);
+  return (
+    <>
+      {project ? (
+        <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />
+      ) : path === "/projects" ? (
+        <Projects paid={paid} />
+      ) : settings ? (
+        <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} />
+      ) : path === "/community" ? (
+        <Community />
+      ) : path === "/skills" || path === "/skills/" ? (
+        <Skills />
+      ) : pluginPage ? (
+        <PluginPage key={path} plugin={decodeURIComponent(pluginPage[1]!)} page={decodeURIComponent(pluginPage[2]!)} />
+      ) : plugins ? (
+        <Plugins selected={plugins[1] ? decodeURIComponent(plugins[1]) : undefined} />
+      ) : (
+        <Home />
+      )}
+      <SignInHost />
+      <CommandMenuHost />
+      <NewGameHost />
+    </>
+  );
+}
+
+function afterLogin(): string {
+  const then = new URLSearchParams(location.search).get("then");
+  return then && /^\/(?!\/)/.test(then) ? then : "/";
+}

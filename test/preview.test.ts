@@ -1,0 +1,388 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { request as httpRequest } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { EngineClient } from "../packages/client/src/index.ts";
+import type { EngineEvent, PreviewChangedEvent } from "../packages/protocol/src/index.ts";
+import { previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { fakeExamples } from "./fakes.ts";
+
+let home: string;
+let game: string;
+let engine: RunningEngine;
+const client = (cwd = game) => new EngineClient({ url: engine.url, token: engine.token, cwd });
+
+/** A raw GET, so `..` reaches the server as sent. */
+function get(url: string, pathname: string): Promise<{ status: number; type: string; body: string }> {
+  return new Promise((resolve, reject) => {
+    const { hostname, port } = new URL(url);
+    httpRequest({ hostname, port, path: pathname }, (response) => {
+      let body = "";
+      response.on("data", (chunk) => (body += chunk));
+      response.on("end", () => resolve({ status: response.statusCode ?? 0, type: String(response.headers["content-type"]), body }));
+    }).on("error", reject).end();
+  });
+}
+
+beforeEach(async () => {
+  home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-preview-")));
+  game = path.join(home, "game");
+  mkdirSync(path.join(game, "src"), { recursive: true });
+  writeFileSync(path.join(game, "ohmygame.json"), "{}");
+  writeFileSync(path.join(game, "index.html"), "<h1>hi</h1>");
+  writeFileSync(path.join(game, "src", "main.js"), "console.log(1)");
+  writeFileSync(path.join(home, "secret.txt"), "secret");
+  symlinkSync(path.join(home, "secret.txt"), path.join(game, "leak.txt"));
+  engine = await startEngine({ home, modules: [projectModule(), previewModule()] });
+});
+
+afterEach(async () => {
+  await engine.close();
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
+});
+
+describe("preview", () => {
+  test("serves the project folder found from a subfolder, and only that folder", async () => {
+    const { data } = await client(path.join(game, "src")).run("preview", {});
+    const { url, root } = data as { url: string; root: string };
+    expect(root).toBe(game);
+    expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/bridge.js"></script><h1>hi</h1>' });
+    expect(await get(url, "/src/main.js")).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
+    expect((await get(url, "/../secret.txt")).status).toBe(404);
+    expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
+    expect((await get(url, "/leak.txt")).status).toBe(404);
+    expect((await get(url, "/missing.png")).status).toBe(404);
+  });
+
+  test("files are read fresh, the address stays the same, and --stop closes it", async () => {
+    const first = (await client().run("preview", {})).text;
+    writeFileSync(path.join(game, "index.html"), "<h1>changed</h1>");
+    expect((await get(first, "/")).body).toContain("<h1>changed</h1>");
+    expect((await client(path.join(game, "src")).run("preview", {})).text).toBe(first);
+    expect((await client().run("preview", { stop: true })).text).toContain("Stopped");
+    await expect(get(first, "/")).rejects.toThrow();
+  });
+
+  test("previews stop with the engine", async () => {
+    const url = (await client().run("preview", {})).text;
+    await engine.close();
+    await expect(get(url, "/")).rejects.toThrow();
+  });
+
+  test("a game with the SDK saves, signs in and ranks on this computer's game service, which stops with the engine", async () => {
+    const url = (await client().run("preview", {})).text;
+    writeFileSync(path.join(game, "manifest.json"), JSON.stringify({ name: "Moon" }));
+    // Without the SDK, a manifest.json (a web app's) is the game's own.
+    expect(JSON.parse((await get(url, "/manifest.json")).body)).toEqual({ name: "Moon" });
+    mkdirSync(path.join(game, "ohmygame"));
+    writeFileSync(path.join(game, "ohmygame", "client.js"), "export {}");
+    const served = JSON.parse((await get(url, "/manifest.json")).body) as { cloud: { serverUrl: string; gameId: string }; account: { issuer: string } };
+    expect(served).toEqual({ name: "Moon", cloud: { serverUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/$/), gameId: expect.stringMatching(/^local-[0-9a-f]{16}$/) }, account: { issuer: served.cloud.serverUrl.slice(0, -1) } });
+    // The file stays as it was.
+    expect(readFileSync(path.join(game, "manifest.json"), "utf8")).toBe(JSON.stringify({ name: "Moon" }));
+    const service = served.cloud.serverUrl;
+    const guest = (await (await fetch(new URL("v1/guests", service), { method: "POST" })).json()) as { token: string };
+    const save = new URL(`v1/games/${served.cloud.gameId}/saves/slot`, service);
+    const headers = { authorization: `Bearer ${guest.token}`, "content-type": "application/json" };
+    expect((await fetch(save, { method: "PUT", headers, body: JSON.stringify({ value: { level: 3 } }) })).status).toBe(200);
+    expect(await (await fetch(save, { headers })).json()).toMatchObject({ value: { level: 3 } });
+    expect((await fetch(new URL("v1/game-auth/authorize", service))).status).not.toBe(404);
+    // A game that names another service keeps it.
+    writeFileSync(path.join(game, "manifest.json"), JSON.stringify({ cloud: { serverUrl: "https://games.example.test/", gameId: "g1" } }));
+    expect(JSON.parse((await get(url, "/manifest.json")).body)).toMatchObject({ cloud: { serverUrl: "https://games.example.test/", gameId: "g1" }, account: { issuer: service.slice(0, -1) } });
+    await engine.close();
+    await expect(fetch(new URL("healthz", service))).rejects.toThrow();
+  });
+});
+
+describe("play", () => {
+  const html = `<!doctype html><title>Tiny</title>
+<canvas id="c" width="200" height="100"></canvas><img src="missing.png">
+<script>
+  let score = 0, x = 100, held = new Set();
+  addEventListener("keydown", (e) => { held.add(e.code); if (e.code === "Space") score++; if (e.code === "KeyE") throw new Error("boom on E"); });
+  addEventListener("keyup", (e) => held.delete(e.code));
+  setInterval(() => { if (held.has("ArrowLeft")) x--; }, 10);
+  console.warn("warming up");
+  // Cancelled by the page itself, as Godot's loader does: not a failed load.
+  const cancel = new AbortController(); fetch("index.html", { signal: cancel.signal }).catch(() => {}); cancel.abort();
+  window.__OHMYGAME_PLAYTEST__ = () => ({ score, x });
+</script>`;
+
+  test("acts like a player and reports screenshots, errors, failed loads and state", async () => {
+    writeFileSync(path.join(game, "index.html"), html);
+    const result = await client(path.join(game, "src")).run("play", { step: ["press space", "press Space", "hold left 300", "shot", "press KeyE"], settle: 100 });
+    const data = result.data as { screenshots: string[]; state: { score: number; x: number }; errors: string[]; failedRequests: string[]; console: string[]; title: string };
+    expect(data.title).toBe("Tiny");
+    expect(data.state.score).toBe(2);
+    expect(data.state.x).toBeLessThan(100);
+    expect(data.errors.join()).toContain("boom on E");
+    expect(data.failedRequests).toEqual(["GET /missing.png: HTTP 404"]);
+    expect(data.console).toEqual(["warning: warming up"]);
+    expect(data.screenshots).toHaveLength(2);
+    for (const file of data.screenshots) expect(file.startsWith(path.join(game, ".ohmygame", "playtest"))).toBe(true);
+    expect(result.files).toEqual(data.screenshots);
+    expect(result.text).toContain("Failed loads (1):");
+    expect(result.text).toContain('Game state: {"score":2');
+  }, 60_000);
+
+  test("--players opens separate browsers: one player's steps, everyone's at once, text from another page, rooms compared", async () => {
+    writeFileSync(
+      path.join(game, "index.html"),
+      `<!doctype html><title>Pair</title><p id="code"></p><input id="join">
+<script>
+  // Each browser its own storage, so its own guest; the room is whatever code was typed, or this page's own.
+  localStorage.me ??= Math.random().toString(36).slice(2, 8);
+  document.getElementById("code").textContent = "R" + localStorage.me;
+  // How long ArrowRight was held, a tenth per millisecond: timers fire late on a busy machine, key times don't.
+  let x = 0, since;
+  addEventListener("keydown", (e) => { if (e.code === "ArrowRight") since ??= performance.now(); if (e.code === "Escape") throw new Error("boom"); });
+  addEventListener("keyup", () => { if (since !== undefined) x += (performance.now() - since) / 10; since = undefined; });
+  const room = () => document.getElementById("join").value || document.getElementById("code").textContent;
+  window.__OHMYGAME_PLAYTEST__ = { snapshot: () => ({ x, multiplayer: { roomId: room(), sequence: 1, phase: "playing", players: [] }, flag: new URL(location.href).searchParams.get("ohmygamePlaytest") }) };
+</script>`,
+    );
+    const result = await client().run("play", { players: 2, step: ["2: click #join", "2: type {{1:#code}}", "hold right 300", "2: press esc"], settle: 100 });
+    const data = result.data as { state: { x: number; flag: string; multiplayer: { roomId: string } }[]; screenshots: string[]; errors: string[]; rooms: string; players: number };
+    expect(data.players).toBe(2);
+    const [one, two] = data.state;
+    expect(one!.multiplayer.roomId).toMatch(/^R\w+$/);
+    expect(two!.multiplayer.roomId).toBe(one!.multiplayer.roomId);
+    // Both held the key at once; the SDK's room client sees it is a playtest.
+    expect(one!.x).toBeGreaterThan(10);
+    expect(two!.x).toBeGreaterThan(10);
+    expect(one!.flag).toBe("1");
+    expect(data.errors).toEqual(["player 2: boom"]);
+    expect(data.rooms).toBe(`all 2 players in ${one!.multiplayer.roomId} at 1 (playing)`);
+    expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1-p1.png", "2-p2.png"]);
+    expect(result.text).toContain(`Played "Pair" as 2 players with 4 steps; 2 screenshots.`);
+    expect(result.text).toContain("Player 2's state: ");
+    // Without the code, player 2 stays in a room of its own.
+    expect((await client().run("play", { players: 2, settle: 100 })).text).toMatch(/Rooms: not the same: player 1 in R\w+ at 1 \(playing, 0 seated\); player 2 in R\w+/);
+  }, 60_000);
+
+  test("checks steps before starting anything", async () => {
+    await expect(client().run("play", { step: ["1: press space"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("names a player, which needs --players") } });
+    await expect(client().run("play", { players: 2, step: ["3: press space"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("there are players 1 to 2") } });
+    await expect(client().run("play", { players: 2, step: ["type {{3:#code}}"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("names a player there isn't") } });
+    await expect(client().run("play", { players: 2, record: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("--record films one player") } });
+    await expect(client().run("play", { step: ["jump 3"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("unknown step jump") } });
+    await expect(client().run("play", { step: ["hold Space"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client().run("play", { step: ["wait 40000", "wait 30000"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("60 seconds") } });
+  });
+
+  test("a step that can't be done stops the steps but keeps the report", async () => {
+    writeFileSync(path.join(game, "index.html"), "<title>Menu</title><button disabled>Start</button>");
+    const result = await client().run("play", { step: ["shot", "click text=Start", "press Space"], settle: 0 });
+    expect(result.text).toContain("Stopped at step 2 of 3: could not click text=Start: it is disabled.");
+    expect(result.text).not.toContain("No errors.");
+    expect((result.data as { screenshots: string[] }).screenshots).toHaveLength(2);
+    const missing = await client().run("play", { step: ["click #nothing"], settle: 0 });
+    expect(missing.text).toContain("could not click #nothing: nothing matches it");
+    // `wait <selector>` waits for what comes later, instead of a guessed pause.
+    writeFileSync(path.join(game, "index.html"), `<title>Later</title><button onclick="setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<p id=done>ok</p>'), 400)">Go</button>`);
+    const later = await client().run("play", { step: ["click text=Go", "wait #done", "click #done"], settle: 0 });
+    expect(later.text).toContain("No errors.");
+  }, 60_000);
+
+  test("a clean game says so, and cancelling stops the browser", async () => {
+    writeFileSync(path.join(game, "index.html"), "<title>Clean</title><p>ok</p>");
+    expect((await client().run("play", { settle: 0 })).text).toContain("No errors.");
+    const started = await client().call("play", { step: ["wait 20000"], settle: 0 }, { wait: 1000 });
+    if (!("job" in started)) throw new Error("expected a job");
+    const cancelled = await client().cancel(started.job.id);
+    expect(cancelled).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    // A cancelled playtest keeps no report.
+    const [latest, before] = ((await client().run("playtest_list", { limit: 2 })).data as { playtests: { incomplete?: boolean; title?: string }[] }).playtests;
+    expect(latest).toMatchObject({ incomplete: true });
+    expect(before).toMatchObject({ title: "Clean", errors: [] });
+  }, 60_000);
+});
+
+describe("projects", () => {
+  /** A zip of these files, as the examples download has them. */
+  async function zipOf(files: Record<string, string>): Promise<Buffer> {
+    const folder = mkdtempSync(path.join(home, "zip-"));
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+      writeFileSync(path.join(folder, file), text);
+    }
+    const out = path.join(home, `${path.basename(folder)}.zip`);
+    await writeZip(folder, Object.entries(files).map(([file, text]) => ({ path: file, bytes: Buffer.byteLength(text) })), out);
+    return readFileSync(out);
+  }
+
+  test("new --example downloads the example once, checks it and plays it; a built one plays its build and builds again after a change", async () => {
+    const commit = JSON.parse(readFileSync("packages/engine/src/project/examples/catalog.json", "utf8")).source.commit as string;
+    const examples = await fakeExamples(
+      commit,
+      {
+        "toy-lanes/files": await zipOf({ "index.html": "<title>Toy Lanes</title>", "game.js": "roads()" }),
+        "circuit-craftsman/files": await zipOf({
+          "package.json": JSON.stringify({ scripts: { build: "node build.mjs" } }),
+          "build.mjs": 'import { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync("dist", { recursive: true });\nwriteFileSync("dist/index.html", "<h1>rebuilt</h1>");\n',
+          "index.html": '<script type="module" src="/src/main.ts"></script>',
+          "src/main.ts": "wires()",
+        }),
+        "circuit-craftsman/play": await zipOf({ "index.html": "<h1>built</h1>" }),
+        "ember-route/files": await zipOf({ "index.html": "<h1>ember</h1>" }),
+      },
+      "ember-route/files",
+    );
+    process.env.OMG_EXAMPLES_URL = examples.url;
+    try {
+      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/);
+      const made = await client(home).run("project_new", { folder: "lanes", example: "toy-lanes" });
+      expect(made.text).toBe("Made lanes from the example Toy Lanes: game.js, index.html, ohmygame.json.\nNext: cd lanes && omg play");
+      expect(await (await fetch(new URL("game.js", (await client(path.join(home, "lanes")).run("preview", {})).text))).text()).toBe("roads()");
+      // The second one comes from what the first downloaded.
+      await client(home).run("project_new", { folder: "lanes-2", example: "toy-lanes" });
+      expect(examples.seen.filter((seen) => seen.endsWith(".zip"))).toHaveLength(1);
+
+      // Not what the manifest promised: nothing is kept, and no folder is made.
+      await expect(client(home).run("project_new", { folder: "ember", example: "ember-route" })).rejects.toMatchObject({ body: { message: expect.stringContaining("doesn't match its SHA-256") } });
+      expect(existsSync(path.join(home, "ember"))).toBe(false);
+      expect(existsSync(path.join(home, "examples", commit, "ember-route"))).toBe(false);
+      await expect(client(home).run("project_new", { folder: "x", example: "nope" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg examples" } });
+
+      // Built with Vite: plays its build at once, and builds again once a file changed.
+      const circuit = path.join(home, "circuit");
+      await client(home).run("project_new", { folder: circuit, example: "circuit-craftsman" });
+      expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe("<h1>built</h1>");
+      const later = new Date(Date.now() + 5000);
+      utimesSync(path.join(circuit, "src/main.ts"), later, later);
+      expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe("<h1>rebuilt</h1>");
+    } finally {
+      delete process.env.OMG_EXAMPLES_URL;
+      await examples.close();
+    }
+  }, 60_000);
+
+  test("init marks a folder once; a folder inside a project is already one", async () => {
+    const plain = path.join(home, "plain");
+    mkdirSync(path.join(plain, "inner"), { recursive: true });
+    expect((await client(plain).run("project_init", {})).text).toBe("Made plain a project.");
+    expect(JSON.parse(readFileSync(path.join(plain, "ohmygame.json"), "utf8"))).toEqual({ type: "general" });
+    expect((await client(path.join(plain, "inner")).run("project_init", {})).text).toBe(`${plain} is already a project.`);
+    expect(readdirSync(path.join(plain, "inner"))).toEqual([]);
+  });
+
+  test("the engine lists the projects made or worked in, newest first, and marks missing ones", async () => {
+    expect((await client(home).run("project_list", {})).text).toContain("No projects yet.");
+    const plain = path.join(home, "plain");
+    mkdirSync(plain);
+    await client(plain).run("project_init", {});
+    // Apart in time: within the same millisecond the order is a tie.
+    await delay(10);
+    await client(home).run("project_new", { folder: "fresh" });
+    await delay(10);
+    // A project command in a project's subfolder makes it known too.
+    await client(path.join(game, "src")).run("preview", {});
+    await delay(100);
+    const listed = (await client(home).run("project_list", {})).data as { projects: { name: string; root: string; missing: boolean }[] };
+    expect(listed.projects.map((project) => project.name)).toEqual(["game", "fresh", "plain"]);
+    rmSync(plain, { recursive: true });
+    expect((await client(home).run("project_list", {})).text).toMatch(/plain .* missing/);
+    expect((await client(home).run("project_list", { forgetMissing: true })).text).toContain("Forgot 1 missing project.");
+    expect(JSON.parse(readFileSync(path.join(home, "projects.json"), "utf8")).projects).toHaveLength(2);
+  });
+
+  test("a projects.json from another version is never overwritten", async () => {
+    await engine.close();
+    writeFileSync(path.join(home, "projects.json"), '{"version":2,"projects":{}}');
+    engine = await startEngine({ home, modules: [projectModule(), previewModule()] });
+    await client().run("project_init", {});
+    expect((await client().run("project_list", {})).text).toContain("is from another version and was left as it is");
+    expect(readFileSync(path.join(home, "projects.json"), "utf8")).toBe('{"version":2,"projects":{}}');
+  });
+
+  test("new makes a game that plays, and won't write over files", async () => {
+    const made = await client(home).run("project_new", { folder: "my game" });
+    expect(made.text).toBe('Made my game from the Canvas 2D template: .gitignore, game.js, index.html, ohmygame.json.\nNext: cd "my game" && omg play');
+    const result = await client(path.join(home, "my game")).run("play", { step: ["hold right 400"], settle: 300 });
+    const data = result.data as { title: string; errors: string[]; failedRequests: string[]; state: { score: number; player: { x: number } } };
+    expect(data).toMatchObject({ title: "my game", errors: [], failedRequests: [], state: { score: expect.any(Number) } });
+    expect(data.state.player.x).toBeGreaterThan(480 - 12 + 20);
+    // The latest playtest's last screenshot is the project's cover.
+    const listed = (await client(home).run("project_list", {})).data as { projects: { name: string; cover?: string }[] };
+    expect(listed.projects.find((project) => project.name === "my game")?.cover).toBe((result.data as { screenshots: string[] }).screenshots.at(-1));
+    // The playtest is kept, report and all.
+    const kept = await client(path.join(home, "my game")).run("playtest_list", { limit: 1 });
+    expect(kept.text).toContain("No errors.");
+    expect((kept.data as { playtests: unknown[] }).playtests).toEqual([
+      expect.objectContaining({ title: "my game", screenshots: (result.data as { screenshots: string[] }).screenshots, state: data.state, at: expect.stringMatching(/Z$/) }),
+    ]);
+    // --record: the playtest as a WebM, in its folder and in the list.
+    const recorded = await client(path.join(home, "my game")).run("play", { step: ["hold right 600"], settle: 200, record: true });
+    const video = (recorded.data as { video?: string }).video!;
+    expect(recorded.text).toContain(`Recording: ${video}`);
+    expect(path.basename(video)).toBe("recording.webm");
+    expect(readFileSync(video).subarray(0, 4).toString("hex")).toBe("1a45dfa3");
+    expect(statSync(video).size).toBeGreaterThan(1000);
+    // With its length written in, so players can show it and seek.
+    expect(readFileSync(video).includes(Buffer.from([0x44, 0x89, 0x88]))).toBe(true);
+    expect(((await client(path.join(home, "my game")).run("playtest_list", { limit: 1 })).data as { playtests: { video?: string }[] }).playtests[0]!.video).toBe(video);
+    await expect(client(home).run("project_new", { folder: "game" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    // A name for now takes the next free number instead.
+    const numbered = await client(home).run("project_new", { folder: "game", autoName: true });
+    expect(path.basename((numbered.data as { root: string }).root)).toBe("game-2");
+    expect(numbered.text).toContain("Made game-2");
+    // ~/ is the home folder: the web UI has no folder of its own to start from.
+    const realHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const tilde = await client(home).run("project_new", { folder: "~/tilde" });
+      expect((tilde.data as { root: string }).root).toBe(path.join(realpathSync(home), "tilde"));
+    } finally {
+      process.env.HOME = realHome;
+    }
+  }, 60_000);
+
+  test("files and assets: the game's, and generated media apart", async () => {
+    const root = path.join(home, "stocked");
+    await client(home).run("project_new", { folder: "stocked" });
+    for (const file of ["assets/hero.png", "sounds/jump.ogg", "node_modules/x/index.js", ".godot/imported/hero.ctex", ".ohmygame/media/generated/slime.png", ".ohmygame/playtest/run/1.png"]) {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      writeFileSync(path.join(root, file), "x");
+    }
+    const files = (await client(path.join(root, "assets")).run("project_files", {})).data as { files: { path: string }[]; truncated: boolean };
+    expect(files.files.map((file) => file.path).sort()).toEqual([".gitignore", "assets/hero.png", "game.js", "index.html", "ohmygame.json", "sounds/jump.ogg"]);
+    const assets = await client(root).run("project_assets", {});
+    expect((assets.data as { assets: { path: string; kind: string; inGame: boolean }[] }).assets.map(({ path, kind, inGame }) => ({ path, kind, inGame }))).toEqual([
+      expect.objectContaining({ inGame: true }),
+      expect.objectContaining({ inGame: true }),
+      { path: ".ohmygame/media/generated/slime.png", kind: "image", inGame: false },
+    ]);
+    expect(assets.text).toContain("In the game (2):");
+    expect(assets.text).toContain("Generated (1):");
+  });
+});
+
+test("preview.changed says which of a previewed game's files changed, not the engine's own", async () => {
+  await client().run("preview", {});
+  const events: PreviewChangedEvent[] = [];
+  const controller = new AbortController();
+  const listening = (async () => {
+    try {
+      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+    } catch {
+      // Aborted.
+    }
+  })();
+  // macOS replays the setup's writes to a new watcher; those aren't this test's.
+  await delay(600);
+  events.length = 0;
+  mkdirSync(path.join(game, ".ohmygame", "playtest"), { recursive: true });
+  writeFileSync(path.join(game, ".ohmygame", "playtest", "1.png"), "x");
+  await delay(700);
+  expect(events).toEqual([]);
+  writeFileSync(path.join(game, "src", "main.js"), "console.log(2)");
+  writeFileSync(path.join(game, "index.html"), "<h1>bye</h1>");
+  for (let tries = 0; tries < 300 && !events.length; tries++) await delay(10);
+  await delay(100);
+  expect(events).toEqual([{ project: game, files: ["index.html", "src/main.js"] }]);
+  controller.abort();
+  await listening;
+});

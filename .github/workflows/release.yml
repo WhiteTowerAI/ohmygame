@@ -1,0 +1,111 @@
+name: Release
+
+# A tag like v0.2.0 (the version in packages/engine/src/version.ts and crates/omg/Cargo.toml) packages omg for each
+# platform and puts the packages, install.sh, install.ps1 and SHA256SUMS on a draft Release; publishing it is the maintainer's
+# step. install.sh and `omg update` read the newest published Release. The same steps on one computer:
+# scripts/release.ts.
+#
+# With these repository secrets the macOS packages are signed with the team's Developer ID and notarized
+# (scripts/sign.ts); without them they are signed ad hoc:
+#   MACOS_CERTIFICATE           the Developer ID Application certificate and its key, a .p12, base64
+#   MACOS_CERTIFICATE_PASSWORD  the .p12's password
+#   MACOS_SIGN_IDENTITY         its name, "Developer ID Application: <team> (<team id>)"
+#   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER   an App Store Connect API key (the .p8's text), its id and issuer
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: macos-15, platform: darwin-arm64 }
+          - { os: macos-15-intel, platform: darwin-x64 }
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: windows-latest, platform: win32-x64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      SIGNING: ${{ secrets.MACOS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      # The Node that runs the engine in the package is this one.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bun install --frozen-lockfile
+      - name: Signing certificate
+        if: runner.os == 'macOS' && env.SIGNING == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          # A keychain of its own, gone with the runner.
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 16)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          {
+            echo "OMG_CODESIGN_IDENTITY=$MACOS_SIGN_IDENTITY"
+            echo "OMG_CODESIGN_KEYCHAIN=$keychain"
+          } >> "$GITHUB_ENV"
+          if [ -n "$NOTARY_KEY" ]; then
+            printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+            {
+              echo "OMG_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+              echo "OMG_NOTARY_KEY_ID=$NOTARY_KEY_ID"
+              echo "OMG_NOTARY_ISSUER=$NOTARY_ISSUER"
+            } >> "$GITHUB_ENV"
+          fi
+      - run: bun run release package --tag "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/release"
+        shell: bash
+        env:
+          OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL }}
+          OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY }}
+          OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL }}
+          OMG_DEFAULT_GAMES_URL: ${{ vars.OMG_DEFAULT_GAMES_URL }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omg-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/release/omg-${{ matrix.platform }}.tar.gz
+            ${{ runner.temp }}/release/omg-${{ matrix.platform }}.tar.gz.sha256
+            ${{ runner.temp }}/release/omg-${{ matrix.platform }}.version
+          if-no-files-found: error
+
+  release:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      # scripts/release.ts imports only the engine's version, so no install is needed.
+      - run: node scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --generate-notes "$RUNNER_TEMP"/release/*
+        env:
+          GH_TOKEN: ${{ github.token }}

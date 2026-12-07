@@ -1,0 +1,279 @@
+// The chat panel's history, as OhMyGame's (conversation-menu.tsx): the project's chats to switch between, rename and
+// archive, a search once there are many, the archived ones to bring back or delete for good, and what the shown chat's
+// agent is told (conversation-instructions-dialog.tsx).
+import type { ChatSummary } from "@omg/protocol";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { ago } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { Archive, Check, ChevronLeft, FileText, History, Pencil, RotateCcw, Search, Spinner, Trash2, X } from "../icons.ts";
+import { Button, CodeBlock, Collapsible, Dialog, IconButton, Popover } from "../ui/index.ts";
+import type { ChatInstructions, ChatState } from "./chat.tsx";
+
+/** Below this many chats the list fits at a glance and needs no search. */
+const SEARCH_FROM = 8;
+
+const titleOf = (chat: ChatSummary) => chat.title || t("chat.newConversation");
+
+export function ChatHistory({ state }: { state: ChatState }) {
+  const chats = state.chats ?? [];
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<string>();
+  const [title, setTitle] = useState("");
+  const [query, setQuery] = useState("");
+  /** The archive view replaces the list while it is open. */
+  const [archived, setArchived] = useState<ChatSummary[]>();
+  const [busy, setBusy] = useState<string>();
+  const [confirming, setConfirming] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [showing, setShowing] = useState<string>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const editInput = useRef<HTMLInputElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) requestAnimationFrame(() => (searchInput.current ?? document.querySelector<HTMLElement>("#chat-history-popover .conversation-option"))?.focus());
+  }, [open]);
+  useEffect(() => {
+    if (editing) editInput.current?.select();
+  }, [editing]);
+
+  const close = () => {
+    setOpen(false);
+    setEditing(undefined);
+    setError(undefined);
+    setArchived(undefined);
+    setConfirming(undefined);
+    setQuery("");
+  };
+
+  const act = async (id: string, operation: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(id);
+    setError(undefined);
+    try {
+      await operation();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const drop = (id: string) => setArchived((list) => list?.filter((chat) => chat.id !== id));
+  const remove = (id: string) => {
+    if (confirming !== id) return setConfirming(id);
+    void act(id, async () => {
+      await state.remove(id);
+      setConfirming(undefined);
+      drop(id);
+    });
+  };
+  const submitRename = (event: FormEvent) => {
+    event.preventDefault();
+    const named = title.trim();
+    if (!editing || !named) return;
+    void act(editing, async () => {
+      await state.rename(editing, named);
+      setEditing(undefined);
+    });
+  };
+
+  const needle = query.trim().toLowerCase();
+  const shown = chats.filter((chat) => !needle || titleOf(chat).toLowerCase().includes(needle));
+
+  return (
+    <>
+      <IconButton ref={trigger} size="sm" label={t("chat.history")} className={open ? "is-active" : undefined} aria-expanded={open} aria-haspopup="dialog" onClick={() => (open ? close() : setOpen(true))}>
+        <History size="md" />
+      </IconButton>
+      <Popover open={open} onClose={close} anchor={trigger} placement="bottom-end" className="conversation-popover" label={t("chat.history")}>
+        <div id="chat-history-popover">
+          {archived ? (
+            <>
+              <div className="conversation-archive-head">
+                <button type="button" className="conversation-archive-back" onClick={() => (setArchived(undefined), setConfirming(undefined))} aria-label={t("chat.historyBack")} title={t("chat.historyBack")}>
+                  <ChevronLeft size="sm" />
+                </button>
+                <span>{t("chat.archived")}</span>
+              </div>
+              <div className="conversation-list">
+                {archived.map((chat) => (
+                  <div className="conversation-row is-archived" key={chat.id}>
+                    <span className="conversation-option">
+                      <span className="conversation-option-title">{titleOf(chat)}</span>
+                      <span className="conversation-option-meta">{ago(chat.updatedAt)}</span>
+                    </span>
+                    <span className="conversation-row-actions is-visible">
+                      <button
+                        type="button"
+                        className="conversation-rename-button"
+                        disabled={!!busy}
+                        onClick={() => void act(chat.id, async () => (await state.restore(chat.id), drop(chat.id)))}
+                        title={t("chat.restoreName", { title: titleOf(chat) })}
+                        aria-label={t("chat.restoreName", { title: titleOf(chat) })}
+                      >
+                        {busy === chat.id && confirming !== chat.id ? <Spinner size="sm" /> : <RotateCcw size="sm" />}
+                      </button>
+                      <button
+                        type="button"
+                        className={`conversation-rename-button is-danger${confirming === chat.id ? " is-confirming" : ""}`}
+                        disabled={!!busy}
+                        onClick={() => remove(chat.id)}
+                        onBlur={() => setConfirming((id) => (id === chat.id ? undefined : id))}
+                        title={t("chat.deleteName", { title: titleOf(chat) })}
+                        aria-label={t("chat.deleteName", { title: titleOf(chat) })}
+                      >
+                        {confirming === chat.id ? t("chat.confirmDelete") : <Trash2 size="sm" />}
+                      </button>
+                    </span>
+                  </div>
+                ))}
+                {!archived.length ? <div className="conversation-menu-empty">{t("chat.noArchived")}</div> : null}
+              </div>
+              {archived.length ? <p className="conversation-archive-hint">{t("chat.archivedHint")}</p> : null}
+            </>
+          ) : (
+            <>
+              {chats.length >= SEARCH_FROM ? (
+                <label className="project-switcher-search">
+                  <Search size="sm" />
+                  <input ref={searchInput} aria-label={t("chat.historySearch")} value={query} placeholder={t("chat.historySearch")} onChange={(event) => setQuery(event.target.value)} />
+                </label>
+              ) : (
+                <div className="conversation-menu-label">{t("chat.history")}</div>
+              )}
+              <div className="conversation-list">
+                {shown.map((chat) =>
+                  editing === chat.id ? (
+                    <form className="conversation-rename" key={chat.id} onSubmit={submitRename}>
+                      <input ref={editInput} aria-label={t("chat.renameLabel")} disabled={!!busy} maxLength={60} value={title} onChange={(event) => setTitle(event.target.value)} />
+                      <button type="submit" disabled={!title.trim() || !!busy} title={t("common.save")} aria-label={t("common.save")}>
+                        {busy ? <Spinner size="sm" /> : <Check size="sm" />}
+                      </button>
+                      <button type="button" disabled={!!busy} onClick={() => setEditing(undefined)} title={t("common.cancel")} aria-label={t("common.cancel")}>
+                        <X size="sm" />
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="conversation-row" key={chat.id}>
+                      <button
+                        type="button"
+                        className="conversation-option"
+                        aria-current={chat.id === state.current ? "true" : undefined}
+                        onClick={() => {
+                          close();
+                          if (chat.id !== state.current) state.open(chat.id);
+                        }}
+                      >
+                        <span className="conversation-option-title">{titleOf(chat)}</span>
+                        <span className="conversation-option-meta">{chat.status === "working" ? t("chat.historyRunning") : ago(chat.updatedAt)}</span>
+                        <span className="conversation-option-mark" aria-hidden="true">
+                          {chat.id === state.current ? <Check size="sm" /> : null}
+                        </span>
+                      </button>
+                      <span className="conversation-row-actions">
+                        <button type="button" className="conversation-rename-button" onClick={() => (setEditing(chat.id), setTitle(titleOf(chat)), setError(undefined))} title={t("chat.renameName", { title: titleOf(chat) })} aria-label={t("chat.renameName", { title: titleOf(chat) })}>
+                          <Pencil size="sm" />
+                        </button>
+                        <button
+                          type="button"
+                          className="conversation-rename-button"
+                          disabled={!!busy || chat.status === "working" || chat.status === "waiting"}
+                          onClick={() => void act(chat.id, () => state.archive(chat.id))}
+                          title={t("chat.archiveName", { title: titleOf(chat) })}
+                          aria-label={t("chat.archiveName", { title: titleOf(chat) })}
+                        >
+                          {busy === chat.id ? <Spinner size="sm" /> : <Archive size="sm" />}
+                        </button>
+                      </span>
+                    </div>
+                  ),
+                )}
+                {!shown.length ? <div className="conversation-menu-empty">{chats.length ? t("chat.historyNoMatch") : t("chat.historyEmpty")}</div> : null}
+              </div>
+              <button type="button" className="conversation-archive-link" disabled={busy === "archive"} onClick={() => void act("archive", async () => setArchived(await state.archived()))}>
+                {busy === "archive" ? <Spinner size="sm" /> : <Archive size="sm" />}
+                <span>{t("chat.archived")}</span>
+              </button>
+              {state.current ? (
+                <button type="button" className="conversation-archive-link" onClick={() => (close(), setShowing(state.current))}>
+                  <FileText size="sm" />
+                  <span>{t("chat.instructions")}</span>
+                </button>
+              ) : null}
+            </>
+          )}
+          {error ? (
+            <p className="conversation-menu-error" role="alert">
+              {error}
+            </p>
+          ) : null}
+        </div>
+      </Popover>
+      {showing ? <InstructionsDialog load={() => state.instructions(showing)} onClose={() => setShowing(undefined)} /> : null}
+    </>
+  );
+}
+
+/** What Next tells the chat's agent, the person's own instructions, and the Skills and MCP servers it gets. */
+function InstructionsDialog({ load, onClose }: { load: () => Promise<ChatInstructions>; onClose: () => void }) {
+  const [shown, setShown] = useState<ChatInstructions>();
+  const [error, setError] = useState<string>();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let active = true;
+    load().then(
+      (loaded) => active && setShown(loaded),
+      (cause: unknown) => active && setError(cause instanceof Error ? cause.message : String(cause)),
+    );
+    return () => {
+      active = false;
+    };
+    // Loaded once, for the chat it opened on.
+  }, []);
+  const all = [shown?.instructions, shown?.own].filter(Boolean).join("\n\n");
+  return (
+    <Dialog
+      open
+      size="lg"
+      onClose={onClose}
+      title={t("chat.instructions")}
+      description={shown ? t("chat.instructionsHint", { agent: shown.agent }) : undefined}
+      footer={
+        <>
+          {all ? (
+            <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(all).then(() => setCopied(true), () => undefined)}>
+              {copied ? t("common.copied") : t("chat.instructionsCopy")}
+            </Button>
+          ) : null}
+          <Button onClick={onClose}>{t("common.close")}</Button>
+        </>
+      }
+    >
+      <div className="conversation-instructions">
+        {error ? (
+          <p className="settings-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        {!shown && !error ? (
+          <div className="settings-loading-row">
+            <Spinner size="md" />
+            {t("common.loading")}
+          </div>
+        ) : null}
+        {shown ? (
+          <>
+            {shown.instructions ? <CodeBlock title={t("chat.instructionsNext")} code={shown.instructions} /> : null}
+            {shown.own ? <CodeBlock title={t("chat.instructionsOwn")} code={shown.own} /> : <p className="settings-detail-hint">{t("chat.instructionsNoOwn")}</p>}
+            <Collapsible title={t("chat.instructionsSkills")} meta={String(shown.skills.length)}>
+              <ul className="conversation-instructions-tools">{shown.skills.length ? shown.skills.map((name) => <li key={name}><code>{name}</code></li>) : <li>{t("chat.instructionsNone")}</li>}</ul>
+            </Collapsible>
+            <Collapsible title={t("chat.instructionsMcp")} meta={String(shown.mcp.length)}>
+              <ul className="conversation-instructions-tools">{shown.mcp.length ? shown.mcp.map((name) => <li key={name}><code>{name}</code></li>) : <li>{t("chat.instructionsNone")}</li>}</ul>
+            </Collapsible>
+          </>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}

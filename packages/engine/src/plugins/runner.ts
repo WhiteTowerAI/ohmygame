@@ -1,0 +1,358 @@
+// Runs one plugin's code in its own Node process. Node's permission model lets it read only its own folder and, in a
+// project, read and write that project's folder: no other files, no child processes. Permissions are fixed when a
+// process starts, so a plugin has one process outside projects and one for each project it runs in. It can't be kept off the network, so the guarantee is about keys: the plugin
+// never holds one. `host.fetch` goes through the engine, which puts `{{secret:name}}` in only for that key's hosts.
+// `host.run` too: the engine starts the programs the manifest lists (Godot, say), in the project's folder. And
+// `host.call`: the engine runs the entries the manifest's "uses" lists, under the rules in plugins/module.ts.
+import { type ChildProcess, spawn } from "node:child_process";
+import os from "node:os";
+import type { CallResult } from "@omg/protocol";
+import { EngineError } from "../errors.ts";
+import type { EntrySpec } from "./manifest.ts";
+import { McpServers, type McpRequest } from "./mcp.ts";
+
+const IDLE_MS = 60_000;
+const START_MS = 15_000;
+
+/**
+ * The child's side, as text so it ships inside the engine's bundle. No backticks or `${` in here.
+ * argv[1] is the entries module. Messages use Node's "advanced" serialization, so bytes pass as they are.
+ */
+const CHILD = String.raw`
+import { pathToFileURL } from "node:url";
+const runs = new Map();
+const waiting = new Map();
+let asked = 0;
+const ask = (message) => new Promise((resolve, reject) => {
+  const id = ++asked;
+  waiting.set(id, { resolve, reject });
+  process.send({ ...message, id });
+});
+const bytes = (body) => {
+  if (body === undefined || body === null) return undefined;
+  if (typeof body === "string") return new TextEncoder().encode(body);
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  throw new Error("host.fetch takes text, bytes or FormData as the body");
+};
+// FormData is encoded here, as fetch would, so its content type (with the boundary) goes along.
+const encode = async (init) => {
+  if (!(init.body instanceof FormData)) return { headers: Object.fromEntries(new Headers(init.headers ?? {})), body: bytes(init.body) };
+  const request = new Request("http://form.invalid", { method: "POST", body: init.body });
+  const headers = Object.fromEntries(new Headers(init.headers ?? {}));
+  headers["content-type"] = request.headers.get("content-type");
+  return { headers, body: new Uint8Array(await request.arrayBuffer()) };
+};
+let byName = new Map();
+process.on("message", async (message) => {
+  if (message.type === "answer") {
+    const waiter = waiting.get(message.id);
+    if (!waiter) return;
+    waiting.delete(message.id);
+    if (message.error) waiter.reject(new Error(message.error));
+    else waiter.resolve(message.value);
+    return;
+  }
+  if (message.type === "cancel") return void runs.get(message.run)?.abort();
+  if (message.type !== "run") return;
+  const run = message.run;
+  const controller = new AbortController();
+  runs.set(run, controller);
+  const host = {
+    signal: controller.signal,
+    project: message.project,
+    data: process.argv[2],
+    progress: (text, fraction) => process.send({ type: "progress", run, message: String(text), ...(typeof fraction === "number" ? { fraction } : {}) }),
+    fetch: async (url, init = {}) => {
+      const answer = await ask({ type: "fetch", run, url: String(url), method: init.method ?? "GET", ...(await encode(init)) });
+      const empty = [101, 204, 205, 304].includes(answer.status);
+      const response = new Response(empty ? null : answer.body, { status: answer.status, headers: answer.headers });
+      Object.defineProperty(response, "url", { value: answer.url });
+      return response;
+    },
+    save: (file, body) => ask({ type: "save", run, file: String(file), body: bytes(body) }),
+    read: (file) => ask({ type: "read", run, file: String(file) }),
+    list: (folder = ".") => ask({ type: "list", run, folder: String(folder) }),
+    write: (file, body) => ask({ type: "write", run, file: String(file), body: bytes(body) }),
+    run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
+    which: (program, options = {}) => ask({ type: "which", run, program: String(program), all: options.all === true }),
+    mcp: (server, method, params = {}) => ask({ type: "mcp", run, program: String(server?.program), args: (server?.args ?? []).map(String), ...(server?.env ? { env: server.env } : {}), ...(server?.timeoutMs ? { timeoutMs: Number(server.timeoutMs) } : {}), method: String(method), params }),
+    call: (entry, input = {}) => ask({ type: "call", run, entry: String(entry), input }),
+  };
+  try {
+    const entry = byName.get(message.entry);
+    if (!entry) throw new Error("No entry " + message.entry);
+    const value = await entry.run(message.input, host);
+    process.send({ type: "result", run, result: typeof value === "string" ? { text: value } : value });
+  } catch (cause) {
+    process.send({ type: "failed", run, message: cause instanceof Error ? cause.message : String(cause) });
+  } finally {
+    runs.delete(run);
+  }
+});
+try {
+  const loaded = (await import(pathToFileURL(process.argv[1]).href)).default;
+  if (!Array.isArray(loaded)) throw new Error("The entries module must export an array of entries as its default");
+  byName = new Map(loaded.map((entry) => [entry?.name, entry]));
+  process.send({ type: "entries", entries: loaded.map((entry) => {
+    const { run, ...rest } = entry ?? {};
+    return typeof run === "function" ? rest : { ...rest, run: "missing" };
+  }) });
+} catch (cause) {
+  process.send({ type: "broken", message: cause instanceof Error ? cause.message : String(cause) }, () => process.exit(1));
+}
+`;
+
+export interface FetchRequest {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body?: Uint8Array;
+}
+
+export interface FetchAnswer {
+  url: string;
+  status: number;
+  headers: Record<string, string>;
+  body: Uint8Array;
+}
+
+export interface ExecRequest {
+  program: string;
+  args: string[];
+  /** `progress: false` keeps its output from showing as the run's progress (a program that prints tokens). */
+  options: { timeoutMs?: number; background?: boolean; env?: Record<string, string>; at?: string; progress?: boolean };
+}
+
+/**
+ * A program's run: its exit code and the end of what it printed (`output`, both streams as they came; `stdout` and
+ * `stderr` each on their own); or, started in the background, its pid.
+ */
+export type ExecAnswer = { exitCode: number | null; output: string; stdout: string; stderr: string } | { started: true; pid: number };
+
+/** What a run may ask the engine for. */
+export interface RunHooks {
+  signal: AbortSignal;
+  project?: string;
+  progress(message: string, fraction?: number): void;
+  fetch(request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer>;
+  save(file: string, body: Uint8Array): Promise<string>;
+  read(file: string): Promise<Uint8Array>;
+  /** The names in a project folder, folders ending with "/". */
+  list(folder: string): Promise<string[]>;
+  write(file: string, body: Uint8Array): Promise<string>;
+  exec(request: ExecRequest, signal: AbortSignal): Promise<ExecAnswer>;
+  which(program: string, all: boolean): Promise<string | string[] | null>;
+  /** Asks one of its programs that is an MCP server (plugins/mcp.ts). */
+  mcp(request: McpRequest, signal: AbortSignal): Promise<unknown>;
+  /** Runs another entry (one the manifest's "uses" lists, or the plugin's own) and answers its result. */
+  call(entry: string, input: unknown): Promise<CallResult>;
+}
+
+type Message =
+  | { type: "entries"; entries: unknown[] }
+  | { type: "broken"; message: string }
+  | { type: "result"; run: number; result: unknown }
+  | { type: "failed"; run: number; message: string }
+  | { type: "progress"; run: number; message: string; fraction?: number }
+  | ({ type: "fetch"; run: number; id: number } & FetchRequest)
+  | { type: "save"; run: number; id: number; file: string; body?: Uint8Array }
+  | { type: "read"; run: number; id: number; file: string }
+  | { type: "list"; run: number; id: number; folder: string }
+  | { type: "write"; run: number; id: number; file: string; body?: Uint8Array }
+  | ({ type: "exec"; run: number; id: number } & ExecRequest)
+  | { type: "which"; run: number; id: number; program: string; all?: boolean }
+  | ({ type: "mcp"; run: number; id: number } & McpRequest)
+  | { type: "call"; run: number; id: number; entry: string; input?: unknown };
+
+interface Running {
+  hooks: RunHooks;
+  /** The engine's own error from a fetch or save, which the plugin sees as text: the run fails with it. */
+  cause?: EngineError;
+  resolve(result: unknown): void;
+  reject(error: Error): void;
+}
+
+/** The process of one installed plugin: started for a run (or to list its entries), stopped when idle. */
+export class PluginProcess {
+  readonly #folder: string;
+  readonly #entriesFile: string;
+  readonly #name: string;
+  #child: ChildProcess | undefined;
+  #ready: Promise<unknown[]> | undefined;
+  #runs = new Map<number, Running>();
+  #nextRun = 0;
+  #idle: NodeJS.Timeout | undefined;
+  #stderr = "";
+
+  readonly #data: string;
+  readonly #project: string | undefined;
+
+  /** `data` is the plugin's own folder for downloads and caches; `project`, a real path, the project it may also read and write. */
+  constructor(name: string, folder: string, entriesFile: string, data: string, project?: string) {
+    this.#name = name;
+    this.#data = data;
+    this.#folder = folder;
+    this.#entriesFile = entriesFile;
+    this.#project = project;
+  }
+
+  /** What the module exports, unchecked. Starts the process if it isn't running. */
+  entries(): Promise<unknown[]> {
+    if (this.#ready) return this.#ready;
+    this.#stderr = "";
+    const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
+    const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, ...project, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
+      // Not its own folder or its data: Windows won't replace or remove a folder a running program works in.
+      cwd: os.tmpdir(),
+      // Nothing of the engine's environment: no tokens, no keys. Windows' own folder, which Node needs there.
+      env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      serialization: "advanced",
+    });
+    this.#child = child;
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (this.#stderr = (this.#stderr + chunk).slice(-2000)));
+    const ready = new Promise<unknown[]>((resolve, reject) => {
+      const timer = setTimeout(() => reject(this.#failure("didn't load within 15 s")), START_MS);
+      child.on("message", (message: Message) => {
+        if (message.type === "entries") {
+          clearTimeout(timer);
+          resolve(message.entries);
+        } else if (message.type === "broken") {
+          clearTimeout(timer);
+          reject(this.#failure(`couldn't load: ${message.message}`));
+        } else this.#handle(child, message);
+      });
+      child.on("exit", (code, signal) => {
+        clearTimeout(timer);
+        const error = this.#failure(`stopped (${signal ?? `exit ${code}`})`);
+        reject(error);
+        if (this.#child === child) {
+          this.#child = undefined;
+          this.#ready = undefined;
+        }
+        for (const running of this.#runs.values()) running.reject(error);
+        this.#runs.clear();
+      });
+      child.on("error", (cause) => reject(this.#failure(cause.message)));
+    });
+    this.#ready = ready;
+    ready.catch(() => {});
+    this.#touch();
+    return ready;
+  }
+
+  async run(entry: string, input: unknown, hooks: RunHooks): Promise<unknown> {
+    await this.entries();
+    const child = this.#child!;
+    const run = ++this.#nextRun;
+    clearTimeout(this.#idle);
+    const result = new Promise<unknown>((resolve, reject) => this.#runs.set(run, { hooks, resolve, reject }));
+    const cancel = () => child.connected && child.send({ type: "cancel", run });
+    hooks.signal.addEventListener("abort", cancel, { once: true });
+    child.send({ type: "run", run, entry, input, ...(hooks.project ? { project: hooks.project } : {}) });
+    try {
+      return await result;
+    } finally {
+      hooks.signal.removeEventListener("abort", cancel);
+      this.#runs.delete(run);
+      this.#touch();
+    }
+  }
+
+  stop(): void {
+    clearTimeout(this.#idle);
+    this.#child?.kill();
+    this.#child = undefined;
+    this.#ready = undefined;
+  }
+
+  #touch(): void {
+    clearTimeout(this.#idle);
+    this.#idle = setTimeout(() => {
+      if (!this.#runs.size) this.stop();
+    }, IDLE_MS);
+    this.#idle.unref();
+  }
+
+  #failure(what: string): EngineError {
+    const said = this.#stderr.trim().split("\n").slice(-5).join("\n");
+    return new EngineError("failed", `Plugin ${this.#name} ${what}${said ? `\n${said}` : ""}`);
+  }
+
+  #handle(child: ChildProcess, message: Message): void {
+    if (!("run" in message)) return;
+    const running = this.#runs.get(message.run);
+    if (!running) return;
+    if (message.type === "result") return running.resolve(message.result);
+    if (message.type === "failed") return running.reject(running.cause ?? new EngineError("failed", message.message));
+    if (message.type === "progress") return running.hooks.progress(String(message.message).slice(0, 300), message.fraction);
+    const answer = (work: Promise<unknown>) =>
+      work.then(
+        (value) => child.connected && child.send({ type: "answer", id: message.id, value }),
+        (cause: unknown) => {
+          if (cause instanceof EngineError) running.cause = cause;
+          return child.connected && child.send({ type: "answer", id: message.id, error: cause instanceof Error ? cause.message : String(cause) });
+        },
+      );
+    if (message.type === "fetch")
+      void answer(running.hooks.fetch({ url: message.url, method: message.method, headers: message.headers ?? {}, ...(message.body ? { body: message.body } : {}) }, running.hooks.signal));
+    else if (message.type === "save") void answer(running.hooks.save(message.file, message.body ?? new Uint8Array()));
+    else if (message.type === "read") void answer(running.hooks.read(message.file));
+    else if (message.type === "list") void answer(running.hooks.list(message.folder));
+    else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array()));
+    else if (message.type === "exec") void answer(running.hooks.exec({ program: message.program, args: Array.isArray(message.args) ? message.args.map(String) : [], options: message.options ?? {} }, running.hooks.signal));
+    else if (message.type === "which") void answer(running.hooks.which(message.program, message.all === true));
+    else if (message.type === "mcp") {
+      const { program, args, env, timeoutMs, method, params } = message;
+      void answer(running.hooks.mcp({ program, args: Array.isArray(args) ? args.map(String) : [], ...(env ? { env } : {}), ...(timeoutMs ? { timeoutMs } : {}), method, ...(params ? { params } : {}) }, running.hooks.signal));
+    }
+    else if (message.type === "call") void answer(running.hooks.call(String(message.entry), message.input ?? {}));
+  }
+}
+
+/** A plugin's processes: one outside any project, one for each project it runs in, each stopping when idle. */
+export class PluginProcesses {
+  readonly #all = new Map<string, PluginProcess>();
+  /** The MCP servers its code talks to (`host.mcp`), which go when it does. */
+  readonly servers = new McpServers();
+  readonly #make: (project?: string) => PluginProcess;
+
+  constructor(name: string, folder: string, entriesFile: string, data: string) {
+    this.#make = (project) => new PluginProcess(name, folder, entriesFile, data, project);
+  }
+
+  /** The process for runs in `project` (a real path), or outside any. */
+  for(project?: string): PluginProcess {
+    const key = project ?? "";
+    let found = this.#all.get(key);
+    if (!found) this.#all.set(key, (found = this.#make(project)));
+    return found;
+  }
+
+  /** What the module exports, from the process outside projects. */
+  entries(): Promise<unknown[]> {
+    return this.for().entries();
+  }
+
+  stop(): void {
+    for (const each of this.#all.values()) each.stop();
+    this.#all.clear();
+    this.servers.stop();
+  }
+}
+
+/** What a plugin's run returned, as a call result; text alone is fine. */
+export function toResult(value: unknown, saved: string[]): CallResult {
+  const result = (value ?? {}) as Partial<CallResult>;
+  if (typeof result.text !== "string") throw new EngineError("failed", "The plugin's entry returned no text. It must return a string or { text, data?, files? }.");
+  const files = [...new Set([...(Array.isArray(result.files) ? result.files.filter((file): file is string => typeof file === "string") : []), ...saved])];
+  return {
+    text: result.text,
+    ...(result.data !== undefined ? { data: result.data } : {}),
+    ...(files.length ? { files } : {}),
+    ...(Array.isArray(result.links) ? { links: result.links.filter((link): link is string => typeof link === "string") } : {}),
+  };
+}
+
+export type { EntrySpec };

@@ -1,0 +1,11 @@
+{
+  "title": "Three.js + Blender",
+  "description": "A 3D game whose hero is a Blender model (models/hero.blend, exported to models/hero.glb) with Idle and Walk animations.",
+  "vendor": {
+    "vendor/three.module.js": "three/build/three.module.js",
+    "vendor/three.core.js": "three/build/three.core.js",
+    "vendor/addons/loaders/GLTFLoader.js": "three/examples/jsm/loaders/GLTFLoader.js",
+    "vendor/addons/utils/BufferGeometryUtils.js": "three/examples/jsm/utils/BufferGeometryUtils.js",
+    "vendor/addons/utils/SkeletonUtils.js": "three/examples/jsm/utils/SkeletonUtils.js"
+  }
+}

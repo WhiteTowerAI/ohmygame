@@ -1,0 +1,24 @@
+{
+  "name": "unreal",
+  "displayName": "Unreal Engine",
+  "version": "0.1.2",
+  "description": "Work on Unreal Engine projects: the engine version a project needs, Blueprint and C++ builds without a window, the Editor, and connecting agents to the Editor's MCP server",
+  "try": [{"en": "Build this Unreal project without opening the Editor and tell me what fails.", "zh-CN": "不开编辑器构建这个虚幻项目，告诉我哪里出错。"}],
+  "icon": "assets/icon.svg",
+  "categories": ["engine"],
+  "programs": {
+    "editor": {
+      "about": "the Unreal Editor of the project's engine version, installed with the Epic Games Launcher (unrealengine.com)",
+      "find": ["/Users/Shared/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor", "~/UnrealEngine/UE_*/Engine/Binaries/Linux/UnrealEditor", "C:/Program Files/Epic Games/UE_*/Engine/Binaries/Win64/UnrealEditor.exe"]
+    },
+    "commandlet": {
+      "about": "the Unreal Editor as it runs without a window and prints to the terminal (UnrealEditor-Cmd on Windows), of the project's engine version",
+      "find": ["/Users/Shared/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor", "~/UnrealEngine/UE_*/Engine/Binaries/Linux/UnrealEditor", "C:/Program Files/Epic Games/UE_*/Engine/Binaries/Win64/UnrealEditor-Cmd.exe"]
+    },
+    "build": {
+      "about": "Unreal's build script (Build.sh, Build.bat on Windows), which comes with the engine",
+      "find": ["/Users/Shared/Epic Games/UE_*/Engine/Build/BatchFiles/Mac/Build.sh", "~/UnrealEngine/UE_*/Engine/Build/BatchFiles/Linux/Build.sh", "C:/Program Files/Epic Games/UE_*/Engine/Build/BatchFiles/Build.bat"]
+    }
+  },
+  "entries": "./entries.mjs"
+}

@@ -1,0 +1,281 @@
+// `bun run package [--out dir] [--desktop] [--no-smoke] [--version x.y.z]`: OhMyGame as one folder and a .tar.gz
+// of it (with its SHA-256 and version, for install.sh and `omg update`), for this platform. --desktop adds the desktop shell (apps/desktop).
+//
+//   omg-<os>-<arch>/
+//     bin/omg                    the CLI; finds everything below from its real location
+//     lib/omg/node               the Node that runs the engine (this one, or OMG_PACKAGE_NODE)
+//     lib/omg/engine/main.mjs    the engine, bundled by Bun
+//     lib/omg/engine/defaults.json  settings' defaults, from OMG_DEFAULT_AUTH_URL, _AUTH_KEY, _CLOUD_URL
+//     lib/omg/engine/templates/  what `omg new` copies, with the libraries each template lists already in it
+//     lib/omg/engine/examples/   the example games' catalog and covers (their files are downloaded when used)
+//     lib/omg/engine/plugins/    the plugins that come with Next, installed by name (`omg plugin add fal`)
+//     lib/omg/engine/web/        the web UI
+//     lib/omg/engine/node_modules/playwright-core/  as files: bundled, it reads its own files from the build machine
+//     lib/omg/engine/node_modules/@ohmygame/game-sdk/  the game SDK's browser clients, rules modules and guide, for
+//                                                      `omg sdk setup` and `omg multiplayer`
+//     lib/omg/engine/node_modules/@earendil-works/pi-coding-agent/  Pi, the agent that comes with Next: its bundled
+//                                                      command line and what it reads beside it (not its docs)
+//     lib/omg/engine/node_modules/@silvia-odwyer/photon-node/  what Pi makes large pictures smaller with
+//     lib/omg/engine/node_modules/jiti/  what Pi loads extensions with (OhMyGame's confirmations are one)
+//     lib/omg/engine/skills/ohmygame/  OhMyGame's Skill, which the engine gives Pi
+//     OhMyGame.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
+//
+// On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_*) sign and notarize it: scripts/sign.ts.
+//
+// Why this shape: experiments/H6/RESULT.md. Then it tries the package in a temp home with no Node on the PATH,
+// through a symlink to bin/omg as the installer makes, and deletes the temp folder.
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
+import { signMac } from "./sign.ts";
+
+const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" }, version: { type: "string" } } });
+// What `omg update` compares: this package's version, in lib/omg/VERSION and beside the archive.
+const version = values.version ?? ENGINE_VERSION;
+const repo = path.resolve(import.meta.dirname, "..");
+mkdirSync(path.resolve(values.out ?? path.join(repo, "dist")), { recursive: true });
+// Real paths: on macOS the temp folder is behind a symlink, and the CLI resolves its own.
+const out = realpathSync(path.resolve(values.out ?? path.join(repo, "dist")));
+const name = `omg-${process.platform}-${process.arch}`;
+const root = path.join(out, name);
+const engine = path.join(root, "lib/omg/engine");
+const exe = process.platform === "win32" ? ".exe" : "";
+
+function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): string {
+  const result = spawnSync(command, args, { cwd: options.cwd ?? repo, env: options.env ?? process.env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error(`${path.basename(command)} ${args.join(" ")} failed (${result.status ?? result.signal}):\n${result.stdout}${result.stderr}`);
+  return result.stdout;
+}
+const step = (message: string) => process.stderr.write(`${message}\n`);
+const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+step("Building the web UI and the CLI");
+run("bun", ["run", "build:web"]);
+run("bun", ["run", "build:cli"]);
+
+rmSync(root, { recursive: true, force: true });
+mkdirSync(path.join(root, "bin"), { recursive: true });
+mkdirSync(path.join(engine, "node_modules"), { recursive: true });
+
+step("Bundling the engine");
+const bundle = path.join(engine, "main.mjs");
+run("bun", ["build", path.join(repo, "packages/engine/src/main.ts"), "--target=node", "--format=esm", "--external", "playwright-core", "--outfile", bundle]);
+// Bun writes this machine's folder into CommonJS modules' `__dirname`. The two that have one (msgpackr's
+// optional native addon, Colyseus) only look there for optional files, so the engine's own folder does.
+// On Windows the folder is written with `\\` or `/`.
+const repoForms = [...new Set([repo, JSON.stringify(repo).slice(1, -1), repo.split(path.sep).join("/")])];
+const dirnames = new RegExp(`__dirname = "(?:${repoForms.map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})[^"]*node_modules[^"]*"`, "g");
+writeFileSync(bundle, readFileSync(bundle, "utf8").replace(dirnames, "__dirname = import.meta.dirname"));
+// A path only this machine has would work here and nowhere else.
+const bundled = readFileSync(bundle, "utf8");
+if (repoForms.some((form) => bundled.includes(form))) throw new Error(`The bundle refers to ${repo}; it would only run on this machine.`);
+
+copyFileSync(path.join(repo, `crates/omg/target/release/omg${exe}`), path.join(root, `bin/omg${exe}`));
+const node = process.env.OMG_PACKAGE_NODE || process.execPath;
+copyFileSync(node, path.join(root, `lib/omg/node${exe}`));
+chmodSync(path.join(root, `lib/omg/node${exe}`), 0o755);
+cpSync(path.join(repo, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });
+cpSync(path.join(repo, "packages/engine/src/project/examples"), path.join(engine, "examples"), { recursive: true });
+cpSync(path.join(repo, "plugins"), path.join(engine, "plugins"), { recursive: true });
+for (const template of readdirSync(path.join(engine, "templates"))) {
+  const manifest = JSON.parse(readFileSync(path.join(engine, "templates", template, "template.json"), "utf8")) as { vendor?: Record<string, string> };
+  for (const [target, spec] of Object.entries(manifest.vendor ?? {})) {
+    mkdirSync(path.dirname(path.join(engine, "templates", template, target)), { recursive: true });
+    copyFileSync(realpathSync(path.join(repo, "packages/engine/node_modules", spec)), path.join(engine, "templates", template, target));
+  }
+}
+cpSync(path.join(repo, "apps/web/dist"), path.join(engine, "web"), { recursive: true });
+cpSync(realpathSync(path.join(repo, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"), { recursive: true, dereference: true });
+// The game SDK's browser client and guide, which `omg sdk setup` copies into games; the room client and what a game's
+// own rules import, which `omg multiplayer setup` copies and its rules checks and tests load.
+const RULES_SDK = ["define-game", "testing", "host", "rules", "multiplayer-protocol"].flatMap((name) => [`dist/${name}.js`, `dist/${name}.d.ts`]);
+for (const file of ["dist/browser/client.js", "dist/browser/multiplayer.js", ...RULES_SDK, "AGENT_GUIDE.md", "package.json"]) {
+  mkdirSync(path.dirname(path.join(engine, "node_modules/@ohmygame/game-sdk", file)), { recursive: true });
+  copyFileSync(realpathSync(path.join(repo, "packages/engine/node_modules/@ohmygame/game-sdk", file)), path.join(engine, "node_modules/@ohmygame/game-sdk", file));
+}
+
+// Pi: its command line is one bundle (Node built-ins only) that reads its package.json, README and themes from its
+// folder; it loads two libraries from outside: jiti for extensions and photon-node for pictures. Its docs and
+// examples stay out.
+const piFrom = realpathSync(path.join(repo, "packages/engine/node_modules/@earendil-works/pi-coding-agent"));
+const piTo = path.join(engine, "node_modules/@earendil-works/pi-coding-agent");
+for (const part of ["package.json", "README.md", "dist/bundle", "dist/modes/interactive/theme"]) cpSync(path.join(piFrom, part), path.join(piTo, part), { recursive: true, dereference: true });
+for (const library of ["@silvia-odwyer/photon-node", "jiti"]) cpSync(realpathSync(path.join(piFrom, "../..", library)), path.join(engine, "node_modules", library), { recursive: true, dereference: true });
+cpSync(path.join(repo, "skills/ohmygame"), path.join(engine, "skills/ohmygame"), { recursive: true });
+
+// Public values (the old app's builds take them from CI variables too), kept out of the repository.
+const defaults = Object.fromEntries(
+  Object.entries({ "auth.url": "OMG_DEFAULT_AUTH_URL", "auth.key": "OMG_DEFAULT_AUTH_KEY", "cloud.url": "OMG_DEFAULT_CLOUD_URL", "games.url": "OMG_DEFAULT_GAMES_URL" })
+    .filter(([, variable]) => process.env[variable])
+    .map(([key, variable]) => [key, process.env[variable]!]),
+);
+writeFileSync(path.join(root, "lib/omg/VERSION"), `${version}\n`);
+writeFileSync(path.join(engine, "defaults.json"), `${JSON.stringify(defaults, null, 2)}\n`);
+const missing = ["auth.url", "auth.key", "cloud.url"].filter((key) => !(key in defaults));
+if (missing.length) step(`No default for ${missing.join(", ")}, so this package can't sign in, show the community or share until they are set with omg config set. Give OMG_DEFAULT_AUTH_URL, OMG_DEFAULT_AUTH_KEY and OMG_DEFAULT_CLOUD_URL to build one that can.`);
+
+const app = path.join(root, "OhMyGame.app");
+if (values.desktop) desktop();
+// The team's Developer ID, when the build has one (scripts/sign.ts); ad hoc otherwise.
+if (process.platform === "darwin") for (const line of signMac(root, existsSync(app) ? { app } : {})) step(`  ${line}`);
+
+step("Packing");
+const archive = path.join(out, `${name}.tar.gz`);
+// No AppleDouble files from macOS's tar. On Windows its own tar, which install.ps1 unpacks with too.
+const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+run(tar, ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+// install.sh checks the download against this.
+writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
+writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
+
+if (!values["no-smoke"]) await smoke();
+
+const sizeOf = (file: string): number => (statSync(file).isDirectory() ? readdirSync(file).reduce((sum, entry) => sum + sizeOf(path.join(file, entry)), 0) : statSync(file).size);
+const size = sizeOf(root);
+process.stdout.write(`${root}  ${mb(size)}\n${archive}  ${mb(statSync(archive).size)}\n`);
+
+/** The desktop shell: an app bundle on macOS (ad-hoc signed; WebKit needs Info.plist to allow 127.0.0.1). */
+function desktop() {
+  step("Building the desktop shell");
+  const crate = path.join(repo, "apps/desktop");
+  run("cargo", ["build", "-q", "--release"], { cwd: crate });
+  const binary = path.join(crate, `target/release/ohmygame-desktop${exe}`);
+  if (process.platform !== "darwin") {
+    copyFileSync(binary, path.join(root, `bin/omg-desktop${exe}`));
+    chmodSync(path.join(root, `bin/omg-desktop${exe}`), 0o755);
+    return;
+  }
+  mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
+  mkdirSync(path.join(app, "Contents/Resources"));
+  copyFileSync(binary, path.join(app, "Contents/MacOS/ohmygame-desktop"));
+  const version = JSON.parse(readFileSync(path.join(crate, "tauri.conf.json"), "utf8")).version as string;
+  const plist = {
+    CFBundleExecutable: "ohmygame-desktop",
+    CFBundleIdentifier: "ai.ohmygame.desktop",
+    CFBundleName: "OhMyGame",
+    CFBundleDisplayName: "OhMyGame",
+    CFBundleIconFile: "icon",
+    CFBundlePackageType: "APPL",
+    CFBundleShortVersionString: version,
+    CFBundleVersion: version,
+    LSMinimumSystemVersion: "11.0",
+  };
+  const entries = Object.entries(plist).map(([key, value]) => `  <key>${key}</key><string>${value}</string>`);
+  writeFileSync(
+    path.join(app, "Contents/Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+${entries.join("\n")}
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
+`,
+  );
+  const iconset = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-iconset-")));
+  const set = path.join(iconset, "icon.iconset");
+  mkdirSync(set);
+  try {
+    for (const size of [16, 32, 128, 256, 512])
+      for (const scale of [1, 2]) {
+        const pixels = size * scale;
+        if (pixels > 512) continue;
+        run("sips", ["-z", String(pixels), String(pixels), path.join(crate, "icons/icon.png"), "--out", path.join(set, `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`)]);
+      }
+    run("iconutil", ["-c", "icns", set, "-o", path.join(app, "Contents/Resources/icon.icns")]);
+  } finally {
+    rmSync(iconset, { recursive: true, force: true });
+  }
+  run("codesign", ["--force", "--sign", "-", app]);
+}
+
+/** Uses the package as someone who just installed it would, without Node on the PATH. */
+async function smoke() {
+  step("Trying the package");
+  // A fake model for Pi, in a process of its own: the checks below wait on the package synchronously.
+  const model = spawn(process.execPath, ["--input-type=module", "-e", `const { fakeModel } = await import(${JSON.stringify(pathToFileURL(path.join(repo, "test/fakes.ts")).href)}); console.log((await fakeModel()).url);`], { stdio: ["ignore", "pipe", "inherit"] });
+  const modelUrl = await new Promise<string>((resolve, reject) => {
+    model.stdout!.once("data", (chunk: Buffer) => resolve(chunk.toString().trim()));
+    model.once("exit", (code) => reject(new Error(`The fake model quit (${code})`)));
+  });
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-package-")));
+  const home = path.join(temp, "home");
+  mkdirSync(path.join(temp, "bin"));
+  mkdirSync(path.join(temp, "games"));
+  mkdirSync(home);
+  const windows = process.platform === "win32";
+  // As install.sh makes it, through a symlink; install.ps1 puts bin itself on the PATH.
+  const omgPath = windows ? path.join(root, "bin/omg.exe") : path.join(temp, "bin/omg");
+  if (!windows) symlinkSync(path.join(root, "bin/omg"), omgPath);
+  const system = process.env.SystemRoot ?? "C:\\Windows";
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    PATH: windows ? `${system}\\System32;${system}` : "/usr/bin:/bin",
+    TMPDIR: os.tmpdir(),
+    // What Windows programs expect to find; Playwright's browsers are under LOCALAPPDATA.
+    ...(windows ? { SystemRoot: system, TEMP: os.tmpdir(), TMP: os.tmpdir(), USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: process.env.LOCALAPPDATA } : {}),
+    OMG_HOME: path.join(home, ".ohmygame"),
+    OMG_LAN_ADDRESS: "127.0.0.1",
+    OMG_NO_BROWSER: "1",
+    OMG_NO_UPDATE_CHECK: "1",
+    FAKE_MODEL_KEY: "smoke-key",
+  };
+  const omg = (args: string[], cwd = path.join(temp, "games")) => run(omgPath, args, { cwd, env });
+  // The desktop shell's browser data: WebKit's on macOS, WebView2's on Windows.
+  const webkitData = windows ? (process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "ai.ohmygame.desktop")] : []) : ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.desktop"));
+  const existed = new Set(webkitData.filter((folder) => existsSync(folder)));
+  try {
+    const status = JSON.parse(omg(["status", "--json"])) as { result: { data: { pid: number } } };
+    const pid = String(status.result.data.pid);
+    const runtime = windows ? run("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).Path`]) : run("ps", ["-o", "command=", "-p", pid]);
+    // Windows may name the same folder by its short (8.3) name.
+    const ours = windows ? runtime.trim().toLowerCase().endsWith(path.join("lib", "omg", "node.exe")) : runtime.startsWith(path.join(root, "lib/omg/node"));
+    if (!ours) throw new Error(`The engine runs on something else: ${runtime}`);
+    const settings = omg(["config", "list"]);
+    for (const key of Object.keys(defaults)) if (!settings.includes(`${key} = ${defaults[key]}  (default)`)) throw new Error(`${key}'s default is missing:\n${settings}`);
+    omg(["new", "smoke"]);
+    if (!existsSync(path.join(temp, "games/smoke/index.html"))) throw new Error("omg new made no game");
+    const played = spawnSync(omgPath, ["play", "--settle", "300"], { cwd: path.join(temp, "games/smoke"), env, encoding: "utf8" });
+    if (played.stdout.startsWith("Played")) step("  omg play: ok");
+    else if (/No Chromium-based browser/.test(played.stderr + played.stdout)) step("  omg play: no browser on this machine, skipped");
+    else throw new Error(`omg play failed:\n${played.stdout}${played.stderr}`);
+    const endpoint = JSON.parse(readFileSync(path.join(env.OMG_HOME!, "run/endpoint.json"), "utf8")) as { url: string };
+    const page = run("curl", ["-s", `${endpoint.url}/`]);
+    if (!/<script[^>]+type="module"/.test(page)) throw new Error(`The web UI is missing: ${page.slice(0, 120)}`);
+    step("  status, config, new, web UI: ok");
+    // Pi, run by the package's Node, chats with a fake model, changes a file and finds photon-node.
+    const pi = path.join(env.OMG_HOME!, "pi");
+    mkdirSync(pi, { recursive: true });
+    writeFileSync(path.join(pi, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: modelUrl, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models: [{ id: "fake-1", name: "Fake One" }] } } }));
+    const agents = omg(["agents"]);
+    if (!/^pi +Pi +\d+\.\d+\.\d+/m.test(agents)) throw new Error(`Pi isn't there:\n${agents}`);
+    const said = omg(["chat", "send", "--agent", "pi", "edit the notes"], path.join(temp, "games/smoke"));
+    if (!said.includes("Wrote it.") || !existsSync(path.join(temp, "games/smoke/notes.txt"))) throw new Error(`Pi didn't edit the notes:\n${said}`);
+    const commands = omg(["chat", "commands", "--agent", "pi"], path.join(temp, "games/smoke"));
+    if (!commands.includes("/skill:ohmygame")) throw new Error(`Pi hasn't OhMyGame's Skill:\n${commands}`);
+    const chunks = path.join(engine, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/x.js");
+    run(path.join(root, `lib/omg/node${exe}`), ["--input-type=module", "-e", `import { createRequire } from "node:module"; import { pathToFileURL } from "node:url"; await import(pathToFileURL(createRequire(${JSON.stringify(chunks)}).resolve("@silvia-odwyer/photon-node")).href);`]);
+    step("  Pi: ok");
+    const desktopShell = existsSync(app) ? path.join(app, "Contents/MacOS/ohmygame-desktop") : path.join(root, `bin/omg-desktop${exe}`);
+    if (existsSync(desktopShell)) {
+      // Found from inside the package, with nothing on the PATH; WebKit's data for it is removed below.
+      const shell = spawnSync(desktopShell, [], { env: { ...env, OMG_DESKTOP_SMOKE: "1" }, encoding: "utf8", timeout: 60_000 });
+      const page = shell.stdout.split("\n").find((line) => line.startsWith("loaded "));
+      if (!page || !page.includes(`${endpoint.url}/login`)) throw new Error(`The desktop shell didn't open the web UI:\n${shell.stdout}${shell.stderr}`);
+      step("  desktop shell: ok");
+    }
+  } finally {
+    model.kill();
+    spawnSync(omgPath, ["stop", "--no-start"], { env });
+    for (let tries = 0; tries < 100 && existsSync(path.join(env.OMG_HOME!, "run/endpoint.json")); tries++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    rmSync(temp, { recursive: true, force: true });
+    for (const folder of webkitData) if (!existed.has(folder)) rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+  }
+}

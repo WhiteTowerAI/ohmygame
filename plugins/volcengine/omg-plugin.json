@@ -1,0 +1,14 @@
+{
+  "name": "volcengine",
+  "displayName": "Seedream & Seedance",
+  "version": "0.2.1",
+  "description": "Doubao Seedream pictures and Seedance videos on Volcengine Ark (or Seedance on BytePlus ModelArk), and Doubao Speech voices, sound effects and music",
+  "try": [{"en": "Make a 5-second Seedance video of the hero waving hello.", "zh-CN": "用 Seedance 做一段 5 秒的视频：主角挥手打招呼。"}],
+  "icon": "assets/icon.svg",
+  "secrets": {
+    "apiKey": { "about": "Volcengine Ark API key, from console.volcengine.com/ark (API Key 管理)", "hosts": ["ark.cn-beijing.volces.com"] },
+    "byteplusKey": { "about": "BytePlus ModelArk API key, for the Dreamina Seedance models, from console.byteplus.com/ark", "hosts": ["ark.ap-southeast.bytepluses.com"] },
+    "speechKey": { "about": "Doubao Speech API key, for speech and Seed Audio, from console.volcengine.com/speech", "hosts": ["openspeech.bytedance.com"] }
+  },
+  "entries": "./entries.mjs"
+}

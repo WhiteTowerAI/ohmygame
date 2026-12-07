@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The engine's page drags the window by its top row (data-tauri-drag-region) and places the game's own view over its game panel (src/game_view.rs, which checks which view asks); nothing else.",
+  "windows": ["main", "page-*"],
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "allow-game-place",
+    "allow-game-remove",
+    "allow-game-post",
+    "allow-game-tell",
+    "allow-game-capture"
+  ]
+}

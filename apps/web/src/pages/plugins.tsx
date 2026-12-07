@@ -1,0 +1,1087 @@
+// Plugins (/plugins, /plugins/<name>): OhMyGame's page (plugins.tsx, plugin-discover.tsx, plugin-store.tsx) over
+// `omg plugin list --all`, `add`, `update`, `remove` and `config`. Discover lists every plugin that comes with Next in
+// OhMyGame's groups, by the categories a manifest names (a plugin with keys and no category is an AI model); Installed
+// lists what's installed beside the open one's page. Add takes a folder or a GitHub repository and shows what the
+// plugin reaches and keeps before it installs, as `omg plugin add` does without --yes. Keys are typed here instead of
+// in a shell, so they stay out of its history; on a paired phone the page only shows, since a key shouldn't cross the
+// network. A plugin's tile shows its icon (`icon` in its manifest), or the name's first letter, as OhMyGame's does for
+// a plugin without one. Mine, as OhMyGame's: the plugins this person makes (plugin projects, and plugins linked with
+// `omg plugin dev`), and Create with AI, which makes a plugin project. Try it, as OhMyGame's examples: a plugin's `try`
+// requests, one put in a new chat's box in a project the person picks (docs/research/gaps.zh-CN.md §4).
+import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
+import { ConfirmRequired } from "@omg/client";
+import { navigate } from "../app.tsx";
+import { engine, isLocal, onNewEvents } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { within } from "../paths.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
+import type { Project } from "../engine.ts";
+import { wordsIn } from "./asset-sources.tsx";
+import { startProject } from "./new-game.tsx";
+import { createPortal } from "react-dom";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
+
+interface Entry {
+  name: string;
+  command: string[];
+  summary: string;
+  risk: string;
+}
+
+interface Installed {
+  name: string;
+  displayName?: string;
+  /** Its icon, as a data: URL. */
+  icon?: string;
+  version: string;
+  source: string;
+  description?: string;
+  categories?: string[];
+  network?: string[];
+  /** Programs on this computer it starts (Godot). */
+  programs?: string[];
+  ui?: boolean;
+  /** Entry names; their commands come from the catalog. */
+  entries: string[];
+  templates?: { name: string; title: string }[];
+  keys: Record<string, boolean>;
+  keyNotes: Record<string, string>;
+  /** Where each key is sent, and nowhere else. */
+  keyHosts: Record<string, string[]>;
+  uses?: Used[];
+  problems: string[];
+  /** A newer version that comes with this Next. */
+  update?: string;
+  /** Linked from a folder with `omg plugin dev`: this person is making it. */
+  dev?: boolean;
+  try?: Words[];
+}
+
+/** Text, or language → text with "en" among them, as a manifest's `try`. */
+type Words = string | Record<string, string>;
+
+/** What `omg plugin update` would change, from its preview. */
+interface Update {
+  name: string;
+  from: string;
+  to: string;
+  secrets: string[];
+  /** Keys it had, sent to more hosts: key → the new ones. */
+  keyHosts: Record<string, string[]>;
+  programs: string[];
+  uses: string[];
+}
+
+/** An entry a plugin calls: its command, when this engine has it. */
+interface Used {
+  name: string;
+  command?: string;
+}
+
+/** What a plugin's AsksList shows for the entries it calls. */
+const usedCommands = (uses: Used[] | undefined) => (uses ?? []).map((each) => (each.command ? `omg ${each.command}` : each.name));
+
+/** A plugin that comes with Next, or one in the plugin index, that isn't installed. */
+interface Available {
+  name: string;
+  /** What `plugin add` installs: the name for one that comes with Next, `<owner>/<name>` from the index. */
+  source?: string;
+  repository?: string;
+  /** Whether it has code that runs on this computer; one that comes with Next is taken to. */
+  code?: boolean;
+  displayName?: string;
+  icon?: string;
+  version: string;
+  description: string;
+  categories?: string[];
+  keyNotes: Record<string, string>;
+  keyHosts: Record<string, string[]>;
+  uses?: Used[];
+  programs: { name: string; about: string; found: boolean }[];
+  templates?: { name: string; title: string }[];
+  ui?: boolean;
+  try?: Words[];
+}
+
+/** A plugin in the plugin index, as `plugin market` lists it. */
+interface Indexed {
+  id: string;
+  name: string;
+  displayName?: string;
+  icon?: string;
+  version: string;
+  repository: string;
+  description: string;
+  categories?: string[];
+  keyNotes: Record<string, string>;
+  keyHosts: Record<string, string[]>;
+  uses: Used[];
+  programs?: string[];
+  installed?: string;
+}
+
+/** An index plugin as Discover's dialog shows it: the programs it runs are named, not looked for. */
+const fromIndex = (plugin: Indexed): Available => ({
+  ...plugin,
+  source: plugin.id,
+  programs: (plugin.programs ?? []).map((name) => ({ name, about: "", found: true })),
+});
+
+interface Preview {
+  name: string;
+  displayName?: string;
+  version: string;
+  description: string;
+  source: string;
+  replaces?: string;
+  programs?: string[];
+  keyNotes: Record<string, string>;
+  keyHosts: Record<string, string[]>;
+  uses?: Used[];
+  code: boolean;
+  templates?: { name: string; title: string }[];
+}
+
+/** One card on Discover: installed or not. */
+type Listed = { name: string; title: string; icon?: string; description: string; categories?: string[]; keys: number; installed?: Installed; available?: Available };
+
+const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+/** The name people read: the manifest's displayName, else the command's word. */
+const titleOf = (plugin: { name: string; displayName?: string }) => plugin.displayName ?? plugin.name;
+const needsKey = (plugin: Installed) => Object.values(plugin.keys).some((set) => !set);
+
+/** OhMyGame's Discover groups, in its order; Next has no agent plugins. */
+const GROUPS = [
+  { id: "engine", categories: ["engine"] },
+  { id: "models", categories: ["gateway"] },
+  { id: "create", categories: ["art", "3d", "audio", "video", "design", "story", "templates"] },
+  { id: "ship", categories: ["testing", "publishing", "online"] },
+  { id: "connect", categories: ["agent", "workflow", "integration"] },
+  { id: "more", categories: [] },
+] as const;
+type Group = (typeof GROUPS)[number]["id"];
+
+/** A plugin's group, as OhMyGame's discoverGroupOf: an engine, a model service (one with keys), or a tool by its category. */
+function groupOf(plugin: { categories?: string[]; keys: number }): Group {
+  const categories = plugin.categories ?? [];
+  if (categories.includes("engine")) return "engine";
+  if (categories.includes("gateway") || (plugin.keys && !GROUPS.some((group) => group.id !== "models" && group.categories.some((category) => categories.includes(category))))) return "models";
+  return GROUPS.find((group) => group.categories.some((category) => categories.includes(category)))?.id ?? "more";
+}
+
+/** Discover's All shows this many of a group, and the group the rest. */
+const SHELF = 8;
+const HUES = ["doc", "image", "video", "audio", "model", "code", "data"];
+
+/** A plugin's tile: its icon, or without one the name's first letter on a tone picked by it, as OhMyGame's PluginGlyph. */
+export function PluginTile({ name, icon, large = false }: { name: string; icon?: string; large?: boolean }) {
+  let hash = 0;
+  for (const character of name) hash = (hash * 31 + character.codePointAt(0)!) >>> 0;
+  const size = large ? 40 : 24;
+  return (
+    <span className={`plugin-tile${large ? " plugin-tile-large" : ""}`}>
+      {icon ? (
+        <img className="plugin-icon-image" src={icon} width={size} height={size} alt="" aria-hidden="true" />
+      ) : (
+        <span className="plugin-monogram" aria-hidden="true" style={{ "--monogram-hue": `var(--hue-${HUES[hash % HUES.length]})`, fontSize: Math.round(size * 0.62) } as CSSProperties}>
+          {name[0]!.toUpperCase()}
+        </span>
+      )}
+    </span>
+  );
+}
+
+const categoryLabel = (category: string) => t(`plugins.categories.${category}`);
+
+type Tab = "discover" | "installed" | "mine";
+
+export function Plugins({ selected }: { selected?: string }) {
+  const [plugins, setPlugins] = useState<Installed[]>();
+  const [available, setAvailable] = useState<Available[]>([]);
+  const [entries, setEntries] = useState<Map<string, Entry>>(new Map());
+  const [failed, setFailed] = useState<string>();
+  const [adding, setAdding] = useState(false);
+  const [tab, setTab] = useState<Tab>(selected ? "installed" : "discover");
+  const projects = useProjects();
+  const [shelf, setShelf] = useState<"all" | Group>("all");
+  const [query, setQuery] = useState("");
+  const [viewing, setViewing] = useState<Available>();
+  const [updatingAll, setUpdatingAll] = useState(false);
+  const { narrow } = useSidebarLayout();
+  const local = isLocal();
+
+  const load = useCallback(async () => {
+    try {
+      // The plugin index is off until Next's runs, and can't be reached offline: Discover lists what comes with Next.
+      const [listed, catalog, market] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog(), engine.run("plugin_market", {}).catch(() => undefined)]);
+      setEntries(new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry])));
+      const data = listed.data as { plugins: Installed[]; available?: Available[] };
+      const names = new Set(data.plugins.map((plugin) => plugin.name));
+      const indexed = ((market?.data as { plugins?: Indexed[] } | undefined)?.plugins ?? []).filter((plugin) => !names.has(plugin.name)).map(fromIndex);
+      setPlugins(data.plugins);
+      // The agents that come with Next work without adding their plugins: Settings › Agents has them.
+      setAvailable([...(data.available ?? []).filter((plugin) => !plugin.categories?.includes("agent")), ...indexed]);
+      setFailed(undefined);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, []);
+  useEffect(() => void load(), [load]);
+  // A plugin linked with `omg plugin dev` loaded again: its version and problems may have changed.
+  useEffect(() => onNewEvents((event) => event.type === "plugin.changed" && void load()), [load]);
+  useEffect(() => {
+    if (selected) setTab("installed");
+  }, [selected]);
+
+  const words = query.trim().toLowerCase();
+  const matches = (plugin: { name: string; displayName?: string; title?: string; description?: string }) => !words || `${plugin.name} ${plugin.title ?? plugin.displayName ?? ""} ${plugin.description ?? ""}`.toLowerCase().includes(words);
+  const updates = (plugins ?? []).filter((plugin) => plugin.update);
+  const listed: Listed[] = [
+    ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description ?? "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, installed: plugin })),
+    ...available.map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description, categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length, available: plugin })),
+  ].sort((left, right) => left.title.localeCompare(right.title));
+
+  const updateAll = async () => {
+    setUpdatingAll(true);
+    try {
+      await engine.run("plugin_update", {}, { yes: true });
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    await load();
+    setUpdatingAll(false);
+  };
+
+  // Discover: All has a few of each group and the way into the rest; a group has all of it.
+  const discover = () => {
+    const shown = listed.filter(matches);
+    const inGroup = (group: Group) => shown.filter((plugin) => groupOf(plugin) === group);
+    const present = GROUPS.filter((group) => listed.some((plugin) => groupOf(plugin) === group.id));
+    const sections = present.filter((group) => shelf === "all" || shelf === group.id).filter((group) => inGroup(group.id).length);
+    const open = (plugin: Listed) => (plugin.installed ? navigate(`/plugins/${encodeURIComponent(plugin.name)}`) : setViewing(plugin.available));
+    return (
+      <div className="plugins-browse">
+        <nav className="plugins-rail" aria-label={t("plugins.categoriesLabel")}>
+          {[{ id: "all" as const }, ...present].map(({ id }) => {
+            const count = id === "all" ? shown.length : inGroup(id).length;
+            return (
+              <button key={id} type="button" className="plugins-rail-item" disabled={!count} aria-current={id === shelf ? "true" : undefined} onClick={() => setShelf(id)}>
+                <span className="plugins-rail-label">{t(`plugins.groups.${id}`)}</span>
+                <span className="plugins-rail-count">{count}</span>
+              </button>
+            );
+          })}
+        </nav>
+        <div className="plugins-browse-main">
+          {sections.length ? (
+            sections.map((group) => {
+              const all = inGroup(group.id);
+              const cards = shelf === "all" && !words ? all.slice(0, SHELF) : all;
+              return (
+                <section key={group.id} className="plugins-section" aria-label={t(`plugins.groups.${group.id}`)}>
+                  <div className="plugins-section-head">
+                    <h2>{t(`plugins.groups.${group.id}`)}</h2>
+                    {cards.length < all.length ? (
+                      <Button variant="ghost" size="sm" onClick={() => setShelf(group.id)}>
+                        {t("plugins.showAll", { count: all.length })}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <div className="plugins-grid">
+                    {cards.map((plugin) => (
+                      <article key={plugin.available?.source ?? plugin.name} className="plugin-card">
+                        <button className="plugin-card-link" type="button" onClick={() => open(plugin)}>
+                          <PluginTile name={plugin.title} icon={plugin.icon} />
+                          <span className="plugin-card-text">
+                            <strong>
+                              <span className="plugin-card-name">{plugin.title}</span>
+                            </strong>
+                            <small>{plugin.description}</small>
+                          </span>
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              );
+            })
+          ) : (
+            <Empty title={t("plugins.noMatch")} />
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // Installed: Updates first, then each group, beside the open plugin's page.
+  const installed = () => {
+    const shown = (plugins ?? []).filter(matches).sort((left, right) => titleOf(left).localeCompare(titleOf(right)));
+    const open = plugins?.find((plugin) => plugin.name === selected) ?? (narrow ? undefined : shown[0]);
+    if (!plugins?.length) return <Empty fill title={t("plugins.noneInstalled")} action={<Button onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button>} />;
+    if (!shown.length) return <Empty fill title={t("plugins.noMatch")} />;
+    const groups = [
+      { id: "updates", title: t("plugins.groupUpdates"), plugins: shown.filter((plugin) => plugin.update) },
+      ...GROUPS.map((group) => ({
+        id: group.id,
+        title: t(`plugins.groups.${group.id}`),
+        plugins: shown.filter((plugin) => !plugin.update && groupOf({ categories: plugin.categories, keys: Object.keys(plugin.keys).length }) === group.id),
+      })),
+    ].filter((group) => group.plugins.length);
+    return (
+      <div className="installed-plugins" data-compact={narrow || undefined}>
+        <aside className="installed-plugin-inventory scroll-on-hover" aria-label={t("plugins.installedTab")} hidden={narrow && !!open}>
+          {groups.map((group) => (
+            <section key={group.id} className="installed-plugin-group" aria-label={group.title}>
+              <div className="installed-plugin-group-head">
+                <h2>{group.title}</h2>
+                {group.id === "updates" && group.plugins.length > 1 && !words && local ? (
+                  <Button size="sm" variant="ghost" disabled={updatingAll} icon={updatingAll ? <Spinner size="sm" /> : <RefreshCw size="sm" />} onClick={() => void updateAll()}>
+                    {t("plugins.updateAll")}
+                  </Button>
+                ) : null}
+              </div>
+              <ul className="installed-plugin-list">
+                {group.plugins.map((plugin) => (
+                  <li key={plugin.name} className="installed-plugin-row">
+                    <button type="button" className="installed-plugin-open" aria-current={plugin === open ? "true" : undefined} onClick={() => navigate(`/plugins/${encodeURIComponent(plugin.name)}`)}>
+                      <PluginTile name={titleOf(plugin)} icon={plugin.icon} />
+                      <span className="installed-plugin-label">
+                        <span className="installed-plugin-title">
+                          <span className="installed-plugin-identity">
+                            <span className="installed-plugin-name">{titleOf(plugin)}</span>
+                          </span>
+                          {plugin.problems.length ? <span className="plugin-mark-quiet">{t("plugins.problem")}</span> : needsKey(plugin) ? <span className="plugin-mark-quiet">{t("plugins.needsKey")}</span> : null}
+                        </span>
+                        {plugin.description ? (
+                          <span className="installed-plugin-meta">
+                            <span className="discover-row-text">{plugin.description}</span>
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </aside>
+        <section className="installed-plugin-editor" aria-label={t("plugins.detail")} hidden={!open}>
+          {narrow && open ? (
+            <Button size="sm" variant="ghost" icon={<ChevronLeft size="sm" />} onClick={() => navigate("/plugins")}>
+              {t("plugins.installedTab")}
+            </Button>
+          ) : null}
+          {open ? (
+            <div className="installed-plugin-document scroll-on-hover">
+              <PluginPage key={open.name} plugin={open} entries={open.entries.flatMap((name) => entries.get(name) ?? [])} local={local} onChanged={load} />
+            </div>
+          ) : null}
+        </section>
+      </div>
+    );
+  };
+
+  // Mine: plugin projects, each as the plugin it makes once linked, then plugins linked from elsewhere.
+  const [creating, setCreating] = useState(false);
+  const create = async () => {
+    setCreating(true);
+    try {
+      await startProject("plugin", projects ?? []);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setCreating(false);
+    }
+  };
+  const mine = () => {
+    const made = (projects ?? []).filter((project) => project.plugin && !project.missing);
+    const linkedTo = (project: Project) => plugins?.find((plugin) => plugin.dev && within(project.root, plugin.source) !== undefined);
+    const rows = [
+      ...made.map((project) => {
+        const plugin = linkedTo(project);
+        return { key: project.root, title: plugin ? titleOf(plugin) : project.name, icon: plugin?.icon, about: plugin?.description || t("plugins.pluginProject"), open: () => navigate(projectPath(project)) };
+      }),
+      ...(plugins ?? [])
+        .filter((plugin) => plugin.dev && !made.some((project) => linkedTo(project) === plugin))
+        .map((plugin) => ({ key: plugin.name, title: titleOf(plugin), icon: plugin.icon, about: plugin.description || t("plugins.inDevelopment"), open: () => navigate(`/plugins/${encodeURIComponent(plugin.name)}`) })),
+    ].filter((row) => matches({ name: row.title, description: row.about }));
+    const createButton = (
+      <Button icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating || !local} onClick={() => void create()}>
+        {t("plugins.createWithAi")}
+      </Button>
+    );
+    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} description={t("plugins.noneMineHint")} action={local ? createButton : undefined} />;
+    return (
+      <div className="plugins-browse-main plugins-mine">
+        <section className="plugins-section" aria-label={t("plugins.mineTab")}>
+          <div className="plugins-section-head">
+            <h2>{t("plugins.mineTab")}</h2>
+            {local ? createButton : null}
+          </div>
+          <div className="plugins-grid">
+            {rows.map((row) => (
+              <article key={row.key} className="plugin-card">
+                <button className="plugin-card-link" type="button" onClick={row.open}>
+                  <PluginTile name={row.title} icon={row.icon} />
+                  <span className="plugin-card-text">
+                    <strong>
+                      <span className="plugin-card-name">{row.title}</span>
+                    </strong>
+                    <small>{row.about}</small>
+                  </span>
+                </button>
+              </article>
+            ))}
+          </div>
+        </section>
+      </div>
+    );
+  };
+
+  return (
+    <PageFrame active="plugins">
+      <section className={`plugins-page page-wide${tab === "installed" && plugins?.length ? " is-split" : ""}`}>
+        <PageHeader
+          title={t("plugins.title")}
+          lead={
+            <Tabs<Tab>
+              variant="pills"
+              label={t("plugins.title")}
+              value={tab}
+              onChange={(next) => {
+                setTab(next);
+                if (next === "discover" && selected) navigate("/plugins");
+              }}
+              tabs={[
+                { value: "discover", label: t("plugins.discoverTab") },
+                { value: "installed", label: t("plugins.installedTab"), attention: updates.length ? t("plugins.updatesAvailable") : plugins?.some(needsKey) ? t("plugins.needsKey") : undefined },
+                { value: "mine", label: t("plugins.mineTab") },
+              ]}
+            />
+          }
+          actions={
+            <div className="plugins-toolbar">
+              <SearchInput value={query} onChange={setQuery} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : tab === "mine" ? "plugins.searchMine" : "plugins.search")} label={t("plugins.searchLabel")} />
+              {local ? (
+                <Button variant="primary" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
+                  {t("plugins.add")}
+                </Button>
+              ) : null}
+            </div>
+          }
+        />
+        {failed ? <Alert tone="danger" title={t("plugins.loadFailed")}>{failed}</Alert> : null}
+        {!local ? <p className="plugins-note">{t("plugins.onComputer")}</p> : null}
+        {plugins ? (
+          <div className="plugins-panel" role="tabpanel" aria-label={t(`plugins.${tab}Tab`)}>
+            {tab === "discover" ? discover() : tab === "mine" ? mine() : <div className="installed-plugin-workspace">{installed()}</div>}
+          </div>
+        ) : null}
+      </section>
+      {viewing ? (
+        <AvailableDialog
+          plugin={viewing}
+          local={local}
+          onClose={() => setViewing(undefined)}
+          onAdded={async (name) => {
+            setViewing(undefined);
+            await load();
+            navigate(`/plugins/${encodeURIComponent(name)}`);
+          }}
+        />
+      ) : null}
+      {adding ? (
+        <AddPlugin
+          onClose={() => setAdding(false)}
+          onAdded={async (name) => {
+            setAdding(false);
+            await load();
+            navigate(`/plugins/${encodeURIComponent(name)}`);
+          }}
+        />
+      ) : null}
+    </PageFrame>
+  );
+}
+
+/** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
+function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { title: string }[]; ui?: boolean }) {
+  const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
+  const rows: [string, ReactNode][] = [
+    ...(entries.length
+      ? [
+          [
+            t("plugins.addsCommand"),
+            // Each a chip with its own name; the whole command and what it does are its tip. Paid once if all are.
+            <span key="commands" className="plugin-capability-items">
+              {entries.map((entry) => (
+                <Tooltip
+                  key={entry.name}
+                  content={
+                    <>
+                      <code>omg {entry.command.join(" ")}</code>
+                      <br />
+                      {entry.summary}
+                      {entry.risk === "paid" ? ` · ${t("plugins.paid")}` : ""}
+                    </>
+                  }
+                >
+                  <code tabIndex={0}>
+                    {entry.command.slice(1).join(" ") || entry.command.join(" ")}
+                    {entry.risk === "paid" && !allPaid ? ` · ${t("plugins.paid")}` : ""}
+                  </code>
+                </Tooltip>
+              ))}
+              {allPaid ? <span className="plugin-mark-quiet">{t("plugins.allPaid")}</span> : null}
+            </span>,
+          ] as [string, ReactNode],
+        ]
+      : []),
+    ...(templates?.length ? [[t("plugins.addsTemplate"), templates.map((template) => <div key={template.title}>{template.title}</div>)] as [string, ReactNode]] : []),
+    ...(ui ? [[t("plugins.addsPanel"), <div key="panel">{t("plugins.panelHint")}</div>] as [string, ReactNode]] : []),
+  ];
+  if (!rows.length) return null;
+  return (
+    <section className="plugins-section" aria-label={t("plugins.adds")}>
+      <h2>{t("plugins.adds")}</h2>
+      <ul className="plugin-store-adds">
+        {rows.map(([kind, items]) => (
+          <li key={kind}>
+            <span>{kind}</span>
+            <div>{items}</div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** What a key is, and the only hosts it is sent to. */
+export const keyNote = (plugin: { keyNotes: Record<string, string>; keyHosts?: Record<string, string[]> }, key: string) =>
+  [plugin.keyNotes[key], plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
+
+/** What a plugin asks for, as OhMyGame's PluginCapabilityList: its own code first (which can use the internet), then programs. */
+export function AsksList({ code, programs, uses }: { code: boolean; programs: string[]; uses: string[] }) {
+  const rows = [
+    ...(code ? [{ key: "native", icon: <TriangleAlert size={15} />, label: t("plugins.capNative") }] : []),
+    ...(programs.length ? [{ key: "processes", icon: <Terminal size={15} />, label: t("plugins.capProcesses"), items: programs }] : []),
+    ...(uses.length ? [{ key: "uses", icon: <Code size={15} />, label: t("plugins.capUses"), items: uses }] : []),
+    ...(code ? [{ key: "network", icon: <Globe2 size={15} />, label: t("plugins.capNetwork") }] : []),
+  ];
+  if (!rows.length) return null;
+  return (
+    <section className="plugins-section" aria-label={t("plugins.asksFor")}>
+      <h2>{t("plugins.asksFor")}</h2>
+      <ul className="plugin-capability-list">
+        {rows.map((row) => (
+          <li key={row.key} className={row.key === "native" ? "is-danger" : undefined}>
+            <span className="plugin-capability-icon" aria-hidden="true">
+              {row.icon}
+            </span>
+            <span className="plugin-capability-text">
+              <span>{row.label}</span>
+              {row.items ? (
+                <span className="plugin-capability-items">
+                  {row.items.map((item) => (
+                    <code key={item}>{item}</code>
+                  ))}
+                </span>
+              ) : null}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** The side card: where it's from, what it's for, its version. */
+function Information({ source, repository, name, categories, version, keys }: { source: string; repository?: string; name: string; categories?: string[]; version: string; keys: number }) {
+  const group = groupOf({ categories, keys });
+  const shown = categories?.length ? categories.map(categoryLabel) : group === "models" ? [t("plugins.modelsCategory")] : [];
+  return (
+    <aside className="plugin-side" aria-label={t("plugins.information")}>
+      <h2>{t("plugins.information")}</h2>
+      <dl className="plugin-props">
+        <dt>{t("plugins.source")}</dt>
+        <dd>
+          {source === name ? (
+            t("plugins.bundled")
+          ) : repository ? (
+            <a href={`https://github.com/${repository}`} target="_blank" rel="noreferrer">
+              {repository}
+            </a>
+          ) : (
+            source.replace(/^market:/, "")
+          )}
+        </dd>
+        {shown.length ? (
+          <>
+            <dt>{t("plugins.categoriesLabel")}</dt>
+            <dd>{shown.join(" · ")}</dd>
+          </>
+        ) : null}
+        <dt>{t("plugins.version")}</dt>
+        <dd>
+          <span className="plugins-mono">v{version}</span>
+        </dd>
+      </dl>
+    </aside>
+  );
+}
+
+/** One installed plugin, as OhMyGame's: its head with the update and ⋯, About and Settings (its keys), and Information. */
+function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; entries: Entry[]; local: boolean; onChanged: () => Promise<void> }) {
+  const [confirm, confirmDialog] = useConfirm();
+  const [failed, setFailed] = useState<string>();
+  const keys = Object.keys(plugin.keys);
+  // A key it can't work without opens Settings, as OhMyGame opens a plugin that needs setting up.
+  const [tab, setTab] = useState<"about" | "settings">(needsKey(plugin) ? "settings" : "about");
+  const [trying, setTrying] = useState<string>();
+  const tries = (plugin.try ?? []).map(wordsIn).filter(Boolean);
+  const remove = async () => {
+    if (!(await confirm({ title: t("plugins.removeTitle", { name: titleOf(plugin) }), description: t("plugins.removeDescription"), confirmLabel: t("plugins.remove"), danger: true }))) return;
+    try {
+      await engine.run("plugin_remove", { name: plugin.name }, { yes: true });
+      navigate("/plugins");
+      await onChanged();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  const [updating, setUpdating] = useState(false);
+  // What changes shows before it does, as `omg plugin update` without --yes.
+  const update = async () => {
+    setUpdating(true);
+    setFailed(undefined);
+    try {
+      let changes: Update | undefined;
+      try {
+        await engine.run("plugin_update", { name: plugin.name });
+      } catch (cause) {
+        if (!(cause instanceof ConfirmRequired)) throw cause;
+        changes = (cause.confirm.data as { updates: Update[] }).updates[0];
+      }
+      if (changes) {
+        const lines = [
+          ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
+          ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
+          ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
+          ...(changes.uses.length ? [t("plugins.updateUses", { entries: changes.uses.join(", ") })] : []),
+          t("plugins.updateKeeps"),
+        ];
+        const description = lines.map((line) => <span key={line} className="plugin-update-line">{line}</span>);
+        if (!(await confirm({ title: t("plugins.updateTitle", { name: titleOf(plugin), from: changes.from, to: changes.to }), description, confirmLabel: t("plugins.update") }))) return;
+        await engine.run("plugin_update", { name: plugin.name }, { yes: true });
+      }
+      await onChanged();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setUpdating(false);
+    }
+  };
+  return (
+    <div className="plugin-page">
+      <header className="plugin-head">
+        <PluginTile name={titleOf(plugin)} icon={plugin.icon} large />
+        <div>
+          <h1>
+            <span>{titleOf(plugin)}</span>
+          </h1>
+          {plugin.description ? <p>{plugin.description}</p> : null}
+        </div>
+        {local ? (
+          <div className="plugin-head-actions">
+            {plugin.update ? (
+              <Button variant="primary" icon={updating ? <Spinner size="sm" /> : <RefreshCw size="sm" />} disabled={updating} onClick={() => void update()}>
+                {t("plugins.updateTo", { version: plugin.update })}
+              </Button>
+            ) : null}
+            {tries.length && !plugin.problems.length ? (
+              <Button variant={plugin.update ? "secondary" : "primary"} icon={<Play size="sm" />} aria-haspopup="dialog" onClick={() => setTrying(tries[0])}>
+                {t("plugins.tryNow")}
+              </Button>
+            ) : null}
+            <DropdownMenu
+              placement="bottom-end"
+              items={[{ label: t("plugins.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }]}
+              trigger={(props) => (
+                <IconButton {...props} label={t("plugins.moreActionsFor", { name: titleOf(plugin) })}>
+                  <MoreHorizontal size="md" />
+                </IconButton>
+              )}
+            />
+          </div>
+        ) : null}
+      </header>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      {plugin.problems.length ? (
+        <Alert tone="danger" title={t("plugins.problems")}>
+          {plugin.problems.map((problem) => (
+            <div key={problem}>{problem}</div>
+          ))}
+        </Alert>
+      ) : null}
+      <div className="plugin-layout">
+        <div className="plugin-main">
+          {keys.length ? (
+            <Tabs<"about" | "settings">
+              variant="pills"
+              label={plugin.name}
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { value: "about", label: t("plugins.about") },
+                { value: "settings", label: t("plugins.settings"), attention: needsKey(plugin) ? t("plugins.needsKey") : undefined },
+              ]}
+            />
+          ) : null}
+          <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
+            <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
+            <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} />
+            <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} />
+          </div>
+          {keys.length ? (
+            <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
+              <section className="plugins-section">
+                <h2>{t("plugins.keys")}</h2>
+                {keys.map((key) => (
+                  <KeyField key={key} plugin={plugin.name} name={key} note={keyNote(plugin, key)} set={plugin.keys[key]!} local={local} onChanged={onChanged} />
+                ))}
+                <p className="plugins-note">{t("plugins.keyKept")}</p>
+              </section>
+            </div>
+          ) : null}
+        </div>
+        <Information source={plugin.source} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={keys.length} />
+      </div>
+      {trying ? <TryProject name={titleOf(plugin)} words={trying} onClose={() => setTrying(undefined)} /> : null}
+      {confirmDialog}
+    </div>
+  );
+}
+
+/** A plugin's `try` requests, as OhMyGame's examples; `onTry` absent: they can't be tried yet. */
+function TryList({ tries, onTry }: { tries: string[]; onTry?: (words: string) => void }) {
+  if (!tries.length) return null;
+  return (
+    <section className="plugins-section" aria-label={t("plugins.tryIt")}>
+      <h2>{t("plugins.tryIt")}</h2>
+      <div className="plugin-prompt-list">
+        {tries.map((words) => (
+          <button type="button" key={words} className="plugin-prompt" disabled={!onTry} onClick={() => onTry?.(words)}>
+            {words}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** Where to try a plugin, as OhMyGame's: a project (or a new one), whose new chat gets the words in its box. */
+function TryProject({ name, words, onClose }: { name: string; words: string; onClose: () => void }) {
+  const projects = useProjects();
+  const [query, setQuery] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const wanted = query.trim().toLowerCase();
+  // Games to try it in: plugin projects make plugins, not games.
+  const shown = (projects ?? []).filter((project) => !project.missing && !project.plugin && (!wanted || project.name.toLowerCase().includes(wanted)));
+  const fresh = async () => {
+    setStarting(true);
+    try {
+      await startProject("web", projects ?? [], words);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setStarting(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="sm"
+      className="plugin-try"
+      title={t("plugins.chooseProject")}
+      description={t("plugins.promptAdded")}
+      footer={
+        <Button icon={starting ? <Spinner size="sm" /> : <FolderPlus size="sm" />} disabled={starting} onClick={() => void fresh()}>
+          {t("plugins.tryNewProject")}
+        </Button>
+      }
+    >
+      <div className="plugin-try-body" aria-label={t("plugins.tryName", { name })}>
+        <blockquote className="plugin-try-words">{words}</blockquote>
+        <SearchInput value={query} onChange={setQuery} placeholder={t("projects.search")} label={t("projects.search")} />
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+        <div className="plugin-try-projects">
+          {!projects ? <Spinner size="md" /> : null}
+          {shown.map((project) => (
+            <button key={project.root} type="button" className="plugin-try-project" onClick={() => navigate(`${projectPath(project)}?${new URLSearchParams({ try: words })}`)}>
+              <ProjectCover project={project} className="plugin-try-project-cover" iconSize={14} mark />
+              <span>{project.name}</span>
+              <ChevronRight size="sm" />
+            </button>
+          ))}
+          {projects && !shown.length ? <p className="plugins-note">{t("plugins.noMatchingProjects")}</p> : null}
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+/** A plugin that comes with Next and isn't installed, over Discover as OhMyGame's plugin dialog: what it is, adds and asks for, and Install. */
+function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Available; local: boolean; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const missing = plugin.programs.filter((program) => !program.found).map((program) => program.name);
+  const install = async () => {
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      // The dialog has shown what it reaches, runs and keeps: that is what `omg plugin add` asks before --yes.
+      await engine.run("plugin_add", { source: plugin.source ?? plugin.name }, { yes: true });
+      await onAdded(plugin.name);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setBusy(false);
+    }
+  };
+  return (
+    <ModalPanel label={titleOf(plugin)} onClose={onClose}>
+      <div className="plugin-page">
+        <header className="plugin-head">
+          <PluginTile name={titleOf(plugin)} icon={plugin.icon} large />
+          <div>
+            <h1>
+              <span>{titleOf(plugin)}</span>
+            </h1>
+            <p>{plugin.description}</p>
+          </div>
+          {local ? (
+            <div className="plugin-head-actions">
+              <Button variant="primary" icon={busy ? <Spinner size="sm" /> : <CirclePlus size="sm" />} disabled={busy} onClick={() => void install()}>
+                {t("plugins.install")}
+              </Button>
+            </div>
+          ) : null}
+        </header>
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+        {missing.length ? <Alert tone="info" title={t("plugins.needsProgram", { name: missing.join(", ") })}>{plugin.programs.filter((program) => !program.found).map((program) => program.about).join(" ")}</Alert> : null}
+        <div className="plugin-layout">
+          <div className="plugin-main">
+            {plugin.try?.length ? (
+              <>
+                <TryList tries={plugin.try.map(wordsIn).filter(Boolean)} />
+                <p className="plugins-note">{t("plugins.enableToTry")}</p>
+              </>
+            ) : null}
+            <AddsList entries={[]} templates={plugin.templates} ui={plugin.ui} />
+            <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} />
+            {Object.keys(plugin.keyNotes).length ? (
+              <section className="plugins-section" aria-label={t("plugins.keys")}>
+                <h2>{t("plugins.keys")}</h2>
+                <dl className="plugin-props">
+                  {Object.keys(plugin.keyNotes).map((key) => (
+                    <Fragment key={key}>
+                      <dt className="plugins-mono">{key}</dt>
+                      <dd>{keyNote(plugin, key)}</dd>
+                    </Fragment>
+                  ))}
+                </dl>
+              </section>
+            ) : null}
+            <p className="plugins-note">{t("plugins.codeWarning")}</p>
+          </div>
+          <Information source={plugin.source ?? plugin.name} repository={plugin.repository} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={Object.keys(plugin.keyNotes).length} />
+        </div>
+      </div>
+    </ModalPanel>
+  );
+}
+
+/** OhMyGame's DiscoverDialog: a plugin's page over Discover, closed by its corner, Escape or a click beside it. */
+export function ModalPanel({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  const panel = useModal(true, onClose);
+  return createPortal(
+    <div className="ui-backdrop discover-dialog-backdrop" onPointerDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div ref={panel} className="discover-dialog" role="dialog" aria-modal="true" aria-label={label}>
+        <div className="discover-dialog-controls">
+          <IconButton size="sm" label={t("common.close")} onClick={onClose}>
+            <X size="sm" />
+          </IconButton>
+        </div>
+        <div className="discover-dialog-body scroll-on-hover" tabIndex={-1} data-modal-initial-focus>
+          {children}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** A key: set or not; typed here and kept by the engine, never shown again. */
+function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: string; name: string; note: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const save = async (next: string) => {
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_config", { plugin, key: name, value: next });
+      setValue("");
+      await onChanged();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    setBusy(false);
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (value.trim()) void save(value.trim());
+  };
+  const state = set ? t("plugins.keySet") : t("plugins.keyNotSet");
+  if (!local)
+    return (
+      <dl className="plugin-props">
+        <dt className="plugins-mono">{name}</dt>
+        <dd>{state}</dd>
+      </dl>
+    );
+  return (
+    <form className="plugin-key" onSubmit={submit}>
+      <Field label={`${name} · ${state}`} hint={note} error={failed}>
+        {(field) => (
+          <div className="plugin-key-row">
+            <Input
+              {...field}
+              type="password"
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+              placeholder={set ? t("plugins.keyReplace") : t("plugins.keyPlaceholder")}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={busy}
+            />
+            <Button type="submit" disabled={busy || !value.trim()}>
+              {t("plugins.save")}
+            </Button>
+            {set ? (
+              <Button variant="ghost" disabled={busy} onClick={() => void save("")}>
+                {t("plugins.clearKey")}
+              </Button>
+            ) : null}
+          </div>
+        )}
+      </Field>
+    </form>
+  );
+}
+
+/** Add a plugin from a folder or a GitHub repository: what it would reach and keep, then install. Discover has the ones that come with Next. */
+function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: string) => Promise<void> }) {
+  const [source, setSource] = useState("");
+  // What the preview is of: a bundled plugin's name or the typed source.
+  const [chosen, setChosen] = useState("");
+  const [preview, setPreview] = useState<Preview>();
+  const [busy, setBusy] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+
+  const review = async (from: string) => {
+    setBusy(from);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_add", { source: from });
+    } catch (cause) {
+      if (cause instanceof ConfirmRequired) {
+        setChosen(from);
+        setPreview(cause.confirm.data as Preview);
+      } else setFailed(failure(cause));
+    }
+    setBusy(undefined);
+  };
+  const install = async () => {
+    setBusy(chosen);
+    setFailed(undefined);
+    try {
+      const added = (await engine.run("plugin_add", { source: chosen }, { yes: true })).data as { name: string };
+      await onAdded(added.name);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setBusy(undefined);
+    }
+  };
+  const spinner = busy !== undefined ? <Spinner size="md" aria-hidden="true" /> : undefined;
+  const typed = source.trim();
+  const keys = Object.keys(preview?.keyNotes ?? {});
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size={preview ? "sm" : "md"}
+      title={preview ? `${titleOf(preview)} ${preview.version}` : t("plugins.addTitle")}
+      description={preview ? preview.description : undefined}
+      footer={
+        <>
+          <Button variant="ghost" onClick={preview ? () => (setPreview(undefined), setFailed(undefined)) : onClose}>
+            {preview ? t("plugins.back") : t("common.cancel")}
+          </Button>
+          {preview ? (
+            <Button variant="primary" disabled={busy !== undefined} icon={spinner} onClick={() => void install()}>
+              {preview.replaces ? t("plugins.replace", { version: preview.replaces }) : t("plugins.install")}
+            </Button>
+          ) : (
+            <Button variant="primary" type="submit" form="add-plugin" disabled={busy !== undefined || !typed} icon={busy === typed && typed ? spinner : undefined}>
+              {t("plugins.review")}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {preview ? (
+        <div className="plugin-add-review">
+          <dl className="plugin-props">
+            <dt>{t("plugins.source")}</dt>
+            <dd>{preview.source === preview.name ? t("plugins.bundled") : preview.source}</dd>
+            {preview.programs?.length ? (
+              <>
+                <dt>{t("plugins.runs")}</dt>
+                <dd>{preview.programs.join(", ")}</dd>
+              </>
+            ) : null}
+            {preview.uses?.length ? (
+              <>
+                <dt>{t("plugins.calls")}</dt>
+                <dd>{usedCommands(preview.uses).join(", ")}</dd>
+              </>
+            ) : null}
+            <dt>{t("plugins.keys")}</dt>
+            <dd>{keys.length ? keys.map((key) => <div key={key}><span className="plugins-mono">{key}</span> · {keyNote(preview, key)}</div>) : t("plugins.noKeys")}</dd>
+            {preview.templates?.length ? (
+              <>
+                <dt>{t("plugins.templates")}</dt>
+                <dd>{preview.templates.map((template) => template.title).join(", ")}</dd>
+              </>
+            ) : null}
+          </dl>
+          <p className="plugins-note">{preview.code ? t("plugins.codeWarning") : t("plugins.noCode")}</p>
+          {failed ? <Alert tone="danger" title={failed} /> : null}
+        </div>
+      ) : (
+        <form
+          id="add-plugin"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (typed) void review(typed);
+          }}
+        >
+          <Field label={t("plugins.sourceLabel")} error={failed}>
+            {(field) => <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder={t("plugins.sourcePlaceholder")} spellCheck={false} />}
+          </Field>
+        </form>
+      )}
+    </Dialog>
+  );
+}

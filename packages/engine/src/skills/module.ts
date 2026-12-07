@@ -1,0 +1,348 @@
+// The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts and
+// docs/research/skills.zh-CN.md.
+import { readdirSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { Type } from "typebox";
+import { defineEntry } from "../entry.ts";
+import type { EngineModule } from "../module.ts";
+import { findProject } from "../project/paths.ts";
+import { ProjectRegistry } from "../project/registry.ts";
+import { EngineError } from "../errors.ts";
+import { GitHubAccount } from "../github/account.ts";
+import { choose, install, installedIds, move, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
+import { listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";
+import { type MarketIndex, marketUrl, readMarket } from "./market.ts";
+import { type Collection, COVER_MAX_BYTES, prepare, publish, REPOSITORY_NAME, slug } from "./publish.ts";
+
+/** The largest file `skill_show` gives as text. */
+const MAX_SHOWN = 512 * 1024;
+
+/** A Skill's files, relative to its folder, without hidden ones; at most `max`. */
+function filesOf(folder: string, max = 200): string[] {
+  const found: string[] = [];
+  const walk = (relative: string) => {
+    let names: string[];
+    try {
+      names = readdirSync(path.join(folder, relative), { withFileTypes: true }).filter((each) => !each.name.startsWith(".")).map((each) => (each.isDirectory() ? `${each.name}/` : each.name)).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (found.length >= max) return;
+      if (name.endsWith("/")) walk(path.join(relative, name));
+      else found.push(path.join(relative, name).split(path.sep).join("/"));
+    }
+  };
+  walk("");
+  return found;
+}
+
+/** A folder's names, or none when it isn't there. */
+const readdirSafe = (folder: string) => {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+};
+
+/** Where each chat's agent gets its Skills copied: one folder per chat, made again each time its agent starts. */
+export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
+
+/** A cover's kind, from its first bytes. */
+const pictureType = (bytes: Buffer) =>
+  bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    ? "png"
+    : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+      ? "jpg"
+      : bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP"
+        ? "webp"
+        : undefined;
+
+const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with Next", plugin: "comes with a plugin", global: "every project", project: "this project" };
+
+export function skillsModule(): EngineModule {
+  return ({ home, catalog, config }) => {
+    /** Every project's Skills, or with `project`, the project's own; a project needs a folder inside one. */
+    const placeOf = async (project: boolean | undefined, cwd: string | undefined): Promise<Place> => {
+      if (!project) return { scope: "global" };
+      const root = cwd ? await findProject(cwd) : undefined;
+      if (!root) throw new EngineError("invalid_input", "--project needs a folder inside a project", { next: "omg skill add <source> (for every project)" });
+      return { scope: "project", root };
+    };
+    /** A Skill with where it was installed from, when Next installed it. */
+    const withRecords = (root: string | undefined) => (skill: Skill) => {
+      const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : skill.scope === "project" && root ? recordOf(home, { scope: "project", root }, skill.name) : undefined;
+      return record ? { ...skill, source: record.source, ...(record.id ? { id: record.id, version: record.version } : {}) } : skill;
+    };
+    const where = (place: Place) => (place.scope === "global" ? "for every project" : `in ${path.basename(place.root)}`);
+    /** The market's index, when it is on and can be read; for telling a market id from a GitHub repository. */
+    const market = async () => {
+      const url = marketUrl(config.get("skills.url").value);
+      return url ? (await readMarket(home, url).catch(() => undefined))?.index : undefined;
+    };
+    /** The Skills `skill_publish` names, checked to be the person's own, and the collection they go in. */
+    const publishing = async (
+      input: { names: string[]; project?: boolean; repository?: string; title?: string; description?: string; cover?: string },
+      cwd: string | undefined,
+    ): Promise<{ skills: { name: string; folder: string }[]; collection: Collection | undefined; others: string[] }> => {
+      const place = await placeOf(input.project, cwd);
+      const folder = placeFolder(home, place);
+      const skills = input.names.map((name) => {
+        if (!readdirSafe(folder).includes(name) || !readSkillFile(path.join(folder, name)))
+          throw new EngineError("not_found", `No Skill ${name} ${where(place)}`, { next: input.project ? "omg skill list" : "omg skill list (--project for this project's own)" });
+        const source = recordOf(home, place, name)?.source;
+        if (source?.startsWith("market:") || source?.startsWith("github:"))
+          throw new EngineError("invalid_input", `${name} came from ${source.startsWith("market:") ? "the Skills market" : "someone's GitHub repository"}; only your own Skills can be published`);
+        return { name, folder: path.join(folder, name) };
+      });
+      if (skills.length === 1) return { skills, collection: undefined, others: readdirSafe(folder) };
+      if (!input.repository || !REPOSITORY_NAME.test(input.repository)) throw new EngineError("invalid_input", "Name the repository the collection goes in (--repository; letters, digits, '.', '-' and '_')");
+      let cover: Collection["cover"];
+      if (input.cover) {
+        const data = /^data:image\/(?:png|jpeg|webp);base64,/.exec(input.cover);
+        let bytes: Buffer;
+        try {
+          bytes = data ? Buffer.from(input.cover.slice(data[0].length), "base64") : readFileSync(path.resolve(cwd ?? process.cwd(), input.cover));
+        } catch {
+          throw new EngineError("not_found", `No picture ${input.cover}`);
+        }
+        const type = pictureType(bytes);
+        if (!type || bytes.length > COVER_MAX_BYTES) throw new EngineError("invalid_input", "A cover is a PNG, JPEG or WebP picture of up to 5 MB");
+        cover = { bytes, extension: type };
+      }
+      return {
+        skills,
+        collection: { repository: input.repository, title: input.title ?? "", description: input.description ?? "", ...(cover ? { cover } : {}) },
+        others: readdirSafe(folder),
+      };
+    };
+    const addInput = Type.Object({
+      source: Type.String({ minLength: 1, description: "A folder or .zip, a market Skill (publisher/name), or GitHub: owner/repo[@tag], github:owner/repo, or a github.com address" }),
+      project: Type.Optional(Type.Boolean({ description: "Install into this project's .agents/skills instead of for every project" })),
+      names: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Only these of the source's Skills" })),
+      replace: Type.Optional(Type.Boolean({ description: "Replace a Skill of the same name there" })),
+    });
+    // Copies left by agents of an engine that stopped; each agent stages its own again when it starts.
+    rmSync(path.join(home, "chat-skills"), { recursive: true, force: true });
+    catalog.register(
+      defineEntry({
+        name: "skill_list",
+        command: ["skill", "list"],
+        summary: "List the Skills agents get here: OhMyGame's own, installed plugins', the ones for every project and this project's",
+        description: "A project's own Skills are in .agents/skills; one of the same name hides the one for every project, which hides a plugin's, and the project's ohmygame.json can turn any but its own off. Outside a project, all but a project's own.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({ everywhere: Type.Optional(Type.Boolean({ description: "Also each known project's own Skills, by project" })) }),
+        run: async (input, context) => {
+          const project = context.cwd ? await findProject(context.cwd) : undefined;
+          const skills = listSkills(home, project).map(withRecords(project));
+          // The Skills page: every known project's own, beside the ones for all of them.
+          const projects = input.everywhere
+            ? (await ProjectRegistry.for(home).list()).flatMap(({ name, root, missing }) => {
+                if (missing) return [];
+                const own = listSkills(home, root).filter((skill) => skill.scope === "project").map(withRecords(root));
+                return own.length ? [{ name, root, skills: own }] : [];
+              })
+            : undefined;
+          const text = skills.length
+            ? skills
+                .map((skill) => {
+                  const where = (skill.plugin ? `comes with the plugin ${skill.plugin}` : SCOPE_WORDS[skill.scope]) + (skill.agents.length === 1 ? ", Claude Code only" : "");
+                  const off = skill.off === "turned-off" ? " (off here)" : skill.off === "shadowed" ? " (this project's own of the name instead)" : "";
+                  return `${skill.name}  ${where}${off}${skill.description ? `\n  ${skill.description}` : ""}`;
+                })
+                .join("\n")
+            : "No Skills.";
+          const elsewhere = projects?.length ? `\n\n${projects.map((each) => `${each.name}: ${each.skills.map((skill) => skill.name).join(", ")}`).join("\n")}` : "";
+          return { text: text + elsewhere, data: { skills, ...(project ? { project } : {}), ...(projects ? { projects } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "skill_move",
+        command: ["skill", "move"],
+        summary: "Move a Skill between this project's own and the ones for every project",
+        description: "--to global makes this project's Skill (in .agents/skills) one for every project; --to project makes one for every project only this project's. One of the name there already is replaced only with --replace.",
+        risk: "write",
+        scope: "project",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          to: Type.Union([Type.Literal("global"), Type.Literal("project")], { description: "global: for every project; project: this project's own" }),
+          replace: Type.Optional(Type.Boolean({ description: "Replace a Skill of the same name there" })),
+        }),
+        preview: async (input, context) => {
+          const project = await placeOf(true, context.cwd);
+          const name = project.scope === "project" ? path.basename(project.root) : "";
+          const text = input.to === "global" ? `Make ${input.name}, ${name}'s own, a Skill for every project (${path.join(placeFolder(home, { scope: "global" }), input.name)})` : `Make ${input.name}, a Skill for every project, only ${name}'s (${path.join(placeFolder(home, project), input.name)})`;
+          return { text, data: { name: input.name, to: input.to } };
+        },
+        run: async (input, context) => {
+          const project = await placeOf(true, context.cwd);
+          const [from, to] = input.to === "global" ? [project, { scope: "global" } as Place] : [{ scope: "global" } as Place, project];
+          const folder = move(home, from, to, input.name, input.replace ?? false);
+          return { text: input.to === "global" ? `${input.name} is a Skill for every project now` : `${input.name} is only this project's now`, data: { name: input.name, to: input.to, folder } };
+        },
+      }),
+      defineEntry({
+        name: "skill_publish",
+        command: ["skill", "publish"],
+        summary: "Publish your own Skills to the Skills market from your GitHub account",
+        description:
+          "One Skill goes to the public repository <your GitHub login>/<name>; several go together as a collection in --repository, with --title (and --description, --cover). The repository gets the ohmygame-skill topic and a release; the market lists it as <login>/<name> in about half an hour. Publishing again unchanged does nothing. Only Skills you made or added from your own files, not ones from the market or GitHub. Needs omg github login.",
+        risk: "public",
+        scope: "global",
+        positional: ["names"],
+        input: Type.Object({
+          names: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 100, uniqueItems: true, description: "The Skills" }),
+          project: Type.Optional(Type.Boolean({ description: "This project's own, in .agents/skills, instead of the ones for every project" })),
+          repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "For several: the repository the collection goes in" })),
+          title: Type.Optional(Type.String({ maxLength: 200, description: "For several: the collection's title, shown on the market" })),
+          description: Type.Optional(Type.String({ maxLength: 1000, description: "For several: a paragraph about the collection" })),
+          cover: Type.Optional(Type.String({ minLength: 1, description: "For several: a PNG, JPEG or WebP picture (a file, or a data: URL), up to 5 MB" })),
+        }),
+        preview: async (input, context) => {
+          const login = GitHubAccount.for(home).view().login;
+          if (!login) throw new EngineError("auth_required", "Sign in to GitHub first", { next: "omg github login" });
+          const { skills, collection, others } = await publishing(input, context.cwd);
+          const { files } = prepare(skills, collection, others);
+          const repository = `github.com/${login}/${collection?.repository ?? skills[0]!.name}`;
+          const id = `${login.toLowerCase()}/${collection ? slug(collection.repository) : skills[0]!.name}`;
+          const what = collection ? `the collection "${collection.title.trim()}" (${skills.map((skill) => skill.name).join(", ")})` : skills[0]!.name;
+          return {
+            text: `Publish ${what} to the public repository ${repository} (${files.length} file${files.length === 1 ? "" : "s"}) with a release; the Skills market lists it as ${id} in about half an hour.`,
+            data: { login, repository: `https://${repository}`, id, names: skills.map((skill) => skill.name), files: files.length },
+          };
+        },
+        run: async (input, context) => {
+          const { skills, collection, others } = await publishing(input, context.cwd);
+          const published = await GitHubAccount.for(home).session((github) => publish(github, skills, collection, others));
+          return {
+            text: published.unchanged ? `${published.id} hasn't changed since its last release (${published.repository}).` : `Published ${published.id}: ${published.release}. The Skills market lists it in about half an hour.`,
+            data: published,
+          };
+        },
+      }),
+      defineEntry({
+        name: "skill_market",
+        command: ["skill", "market"],
+        summary: "List the Skills market's Skills and collections, which `omg skill add <publisher/name>` installs",
+        description: "OhMyGame's Skills market (skills.url; off turns it off): official Skills and the community's from GitHub, by category. The last one read serves for half an hour, and when the market can't be reached, saying so. Pictures are addresses on the market's own host.",
+        risk: "read",
+        scope: "global",
+        input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the market again now" })) }),
+        run: async (input) => {
+          const url = marketUrl(config.get("skills.url").value);
+          if (!url) return { text: "The Skills market is turned off (skills.url is off).", data: { off: true } };
+          const read = await readMarket(home, url, input.refresh ?? false);
+          // Pictures only from the market's own host, as its archives.
+          const origin = new URL(url).origin;
+          const picture = (file: string | undefined) => {
+            if (!file) return undefined;
+            try {
+              const address = new URL(file, read.from);
+              return address.origin === origin ? address.href : undefined;
+            } catch {
+              return undefined;
+            }
+          };
+          const pictures = <T extends { cover?: string; motion?: string }>(item: T): T => {
+            const { cover, motion, ...rest } = item;
+            const still = picture(cover);
+            const moving = picture(motion);
+            return { ...rest, ...(still ? { cover: still } : {}), ...(moving ? { motion: moving } : {}) } as T;
+          };
+          const index: MarketIndex = { ...read.index, collections: read.index.collections.map(pictures), skills: read.index.skills.map(pictures) };
+          const installed = installedIds(home);
+          const lines = index.skills.map((skill) => `${skill.id}${installed.has(skill.id) ? " (installed)" : ""}  ${skill.description}`);
+          const note = read.saved ? [`The market can't be reached (${read.problem}); this is the one read last.`] : [];
+          return {
+            text: [...note, ...(lines.length ? lines : ["The market has no Skills."])].join("\n"),
+            data: { ...index, installed: [...installed].filter((id) => index.skills.some((skill) => skill.id === id)), ...(read.saved ? { saved: true, problem: read.problem } : {}) },
+          };
+        },
+      }),
+      defineEntry({
+        name: "skill_show",
+        command: ["skill", "show"],
+        summary: "Show a Skill's SKILL.md and its files",
+        description: "The Skill of that name here: the one in effect, or with --scope the one from there (builtin, plugin, global or project).",
+        risk: "read",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          scope: Type.Optional(Type.Union([Type.Literal("builtin"), Type.Literal("plugin"), Type.Literal("global"), Type.Literal("project")], { description: "Where it comes from, when there are several of the name" })),
+          file: Type.Optional(Type.String({ minLength: 1, description: "One of its text files instead of SKILL.md, as listed" })),
+        }),
+        run: async (input, context) => {
+          const project = context.cwd ? await findProject(context.cwd) : undefined;
+          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope));
+          const skill = named.find((each) => each.on) ?? named[0];
+          if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
+          const files = filesOf(skill.folder);
+          const file = input.file ?? "SKILL.md";
+          if (!files.includes(file)) throw new EngineError("not_found", `${skill.name} has no ${file}`, { next: `omg skill show ${skill.name}` });
+          const bytes = readFileSync(path.join(skill.folder, file));
+          // Text a page can show: not too large, and no NUL byte (a picture, an archive).
+          const text = bytes.length <= MAX_SHOWN && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+          return { text: text ?? `${file}: ${bytes.length} bytes, not text`, data: { skill: withRecords(project)(skill), file, size: bytes.length, ...(text !== undefined ? { text } : {}), files } };
+        },
+      }),
+      defineEntry({
+        name: "skill_add",
+        command: ["skill", "add"],
+        summary: "Install Skills from a folder, a zip, the Skills market or GitHub, for every project or this one",
+        description: "Shows what it would install and where; installs with --yes. A source with several Skills installs them all unless --names picks. A market Skill brings the Skills it links to. One of the same name already there is replaced only with --replace.",
+        risk: "write",
+        scope: "global",
+        positional: ["source"],
+        input: addInput,
+        preview: async (input, context) => {
+          const place = await placeOf(input.project, context.cwd);
+          const staged = await stageSource(home, input.source, context.cwd, market);
+          try {
+            const { skills, replacing } = choose(staged, input.names, home, place);
+            const lines = skills.map((skill) => `${skill.name}${replacing.includes(skill.name) ? " (replaces the one there)" : ""}${skill.scripts ? " (has scripts an agent may run)" : ""}${skill.description ? `\n  ${skill.description}` : ""}`);
+            return {
+              text: `Install ${skills.length === 1 ? "this Skill" : `these ${skills.length} Skills`} from ${staged.source} ${where(place)} (${placeFolder(home, place)}):\n${lines.join("\n")}`,
+              data: { source: staged.source, place: place.scope, folder: placeFolder(home, place), skills: skills.map(({ name, description, scripts, id }) => ({ name, description, scripts, ...(id ? { id } : {}), replaces: replacing.includes(name) })) },
+            };
+          } finally {
+            staged.done();
+          }
+        },
+        run: async (input, context) => {
+          const place = await placeOf(input.project, context.cwd);
+          const staged = await stageSource(home, input.source, context.cwd, market);
+          try {
+            const { skills } = choose(staged, input.names, home, place);
+            const folders = install(home, place, staged, skills, input.replace ?? false);
+            return { text: `Installed ${skills.map((skill) => skill.name).join(", ")} ${where(place)}`, data: { place: place.scope, skills: skills.map((skill, at) => ({ name: skill.name, folder: folders[at] })) } };
+          } finally {
+            staged.done();
+          }
+        },
+      }),
+      defineEntry({
+        name: "skill_remove",
+        command: ["skill", "remove"],
+        summary: "Remove an installed Skill, for every project or (with --project) this project's own",
+        risk: "write",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({ name: Type.String({ minLength: 1 }), project: Type.Optional(Type.Boolean({ description: "This project's own, in .agents/skills" })) }),
+        preview: async (input, context) => {
+          const place = await placeOf(input.project, context.cwd);
+          return { text: `Remove the Skill ${input.name} ${where(place)} (${path.join(placeFolder(home, place), input.name)})`, data: { name: input.name, place: place.scope } };
+        },
+        run: async (input, context) => {
+          const place = await placeOf(input.project, context.cwd);
+          const folder = remove(home, place, input.name);
+          return { text: `Removed ${input.name} ${where(place)}`, data: { name: input.name, folder } };
+        },
+      }),
+    );
+    return { stop: async () => {} };
+  };
+}

@@ -1,0 +1,160 @@
+// The engine as a web server: the app, browser sign-in, and GET /v1/files.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { within } from "../apps/web/src/paths.ts";
+import { zipFiles } from "../apps/web/src/zip.ts";
+import { EngineClient } from "../packages/client/src/index.ts";
+import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { launchBrowser } from "../packages/engine/src/preview/browser.ts";
+
+let home: string;
+let engine: RunningEngine;
+const previousWebDir = process.env.OMG_WEB_DIR;
+
+beforeEach(async () => {
+  home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-web-")));
+  const app = path.join(home, "app");
+  mkdirSync(path.join(app, "assets"), { recursive: true });
+  writeFileSync(path.join(app, "index.html"), "<title>app</title>");
+  writeFileSync(path.join(app, "assets", "index-abc.js"), "console.log(1)");
+  process.env.OMG_WEB_DIR = app;
+  engine = await startEngine({ home, modules: [projectModule()] });
+});
+
+afterEach(async () => {
+  await engine.close();
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
+  if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
+  else process.env.OMG_WEB_DIR = previousWebDir;
+});
+
+const tokenClient = (cwd?: string) => new EngineClient({ url: engine.url, token: engine.token, ...(cwd ? { cwd } : {}) });
+
+/** Signs in like the page does and returns the cookie. */
+async function signIn(): Promise<string> {
+  const { data } = await tokenClient().run("web_open", { browser: false });
+  const code = new URL((data as { url: string }).url).hash.slice(1);
+  const response = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+  expect(response.status).toBe(200);
+  const cookie = response.headers.get("set-cookie")!;
+  expect(cookie).toMatch(/^omg_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\/$/);
+  return cookie.split(";")[0]!;
+}
+
+describe("web UI", () => {
+  test("the app is served at / and its own routes, with hashed assets cached", async () => {
+    for (const route of ["/", "/p/anything", "/login"]) expect(await (await fetch(`${engine.url}${route}`)).text()).toBe("<title>app</title>");
+    const asset = await fetch(`${engine.url}/assets/index-abc.js`);
+    expect(asset.headers.get("cache-control")).toContain("immutable");
+    // Compressed for browsers that take it (fetch decodes it again): brotli first, else gzip.
+    for (const [accept, encoding] of [["gzip, deflate, br", "br"], ["gzip, deflate", "gzip"]]) {
+      const compressed = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": accept! } });
+      expect(compressed.headers.get("content-encoding")).toBe(encoding);
+      expect(await compressed.text()).toBe("console.log(1)");
+    }
+    const plain = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": "identity" } });
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    expect((await fetch(`${engine.url}/v1/catalog`)).status).toBe(401);
+  });
+
+  test("an appearance picked in Settings is the first one drawn: no flash of the system's", async () => {
+    // The real index.html: its first script picks the appearance before anything paints.
+    writeFileSync(path.join(home, "app", "index.html"), readFileSync(path.join(import.meta.dirname, "../apps/web/index.html"), "utf8"));
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ colorScheme: "light" });
+      // Every value data-appearance takes, from before the page's own scripts. (Strings: these tests have no DOM types.)
+      await page.addInitScript({
+        content: `window.seen = []; new MutationObserver(() => window.seen.push(document.documentElement.dataset.appearance)).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-appearance"] });`,
+      });
+      const seen = () => page.evaluate("window.seen") as Promise<string[]>;
+      await page.goto(`${engine.url}/login`);
+      expect(await seen()).toEqual(["light"]);
+      await page.evaluate(`localStorage.setItem("omg.appearance", "dark")`);
+      await page.reload();
+      expect(await seen()).toEqual(["dark"]);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("a one-time code becomes a cookie that works once", async () => {
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const code = new URL((data as { url: string }).url).hash.slice(1);
+    const first = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+    expect(first.status).toBe(200);
+    const again = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+    expect(again.status).toBe(401);
+    expect(((await again.json()) as { error: { message: string } }).error.message).toContain("omg open");
+  });
+
+  test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {
+    await engine.close();
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    const cookie = await signIn();
+    const { url } = engine;
+    await engine.close();
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(engine.url).toBe(url);
+    // Node's fetch may first try its connection to the engine that stopped, as a browser does before it retries.
+    const read = () => fetch(`${engine.url}/v1/catalog`, { headers: { cookie } });
+    expect((await read().catch(read)).status).toBe(200);
+    // Only the cookie's hash is kept, readable by its owner only.
+    const kept = readFileSync(path.join(home, "web.json"), "utf8");
+    expect(kept).not.toContain(cookie.split("=")[1]);
+    // Windows files have no Unix modes; only this user can read their profile anyway.
+    if (process.platform !== "win32") expect(statSync(path.join(home, "web.json")).mode & 0o777).toBe(0o600);
+  });
+
+  test("the cookie reads freely, changes only with the web header, and never from another origin", async () => {
+    const cookie = await signIn();
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie } })).status).toBe(200);
+    const call = (headers: Record<string, string>) => fetch(`${engine.url}/v1/call/project_list`, { method: "POST", headers: { cookie, ...headers }, body: "{}" });
+    expect((await call({})).status).toBe(401);
+    expect((await call({ "x-omg-web": "1" })).status).toBe(200);
+    // A game preview on another local port is the same site, but not the same origin.
+    expect((await call({ "x-omg-web": "1", origin: "http://127.0.0.1:1234" })).status).toBe(401);
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: "omg_session=forged" } })).status).toBe(401);
+  });
+
+  test("a folder the page packs uploads with the web header and starts a project as it was", async () => {
+    const cookie = await signIn();
+    const picked = [
+      { path: "index.html", file: new File(["<title>Drop</title>"], "index.html") },
+      { path: "art/ship 1.png", file: new File([new Uint8Array([137, 80, 78, 71, 0, 255])], "ship 1.png") },
+      { path: "说明.txt", file: new File(["你好"], "说明.txt") },
+    ];
+    const zip = await zipFiles(picked);
+    const upload = (headers: Record<string, string>) => fetch(`${engine.url}/v1/uploads`, { method: "PUT", headers: { cookie, ...headers }, body: zip });
+    expect((await upload({})).status).toBe(401);
+    const sent = await upload({ "x-omg-web": "1" });
+    const { path: file } = (await sent.json()) as { path: string };
+    await tokenClient(home).run("project_new", { folder: "dropped", from: file });
+    expect([readFileSync(path.join(home, "dropped/index.html"), "utf8"), [...readFileSync(path.join(home, "dropped/art/ship 1.png"))], readFileSync(path.join(home, "dropped/说明.txt"), "utf8"), existsSync(file)]).toEqual(["<title>Drop</title>", [137, 80, 78, 71, 0, 255], "你好", false]);
+  });
+
+  test("the page finds a project's files in the paths the engine gives, Windows' too", () => {
+    expect(within("/games/ship", "/games/ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("/games/ship", "/games/ship-2/a.png")).toBeUndefined();
+    expect(within("/games/ship", "/games/ship\\a.png")).toBeUndefined();
+    expect(within("D:\\games\\ship", "D:\\games\\ship\\.ohmygame\\playtest\\1\\1.png")).toBe(".ohmygame/playtest/1/1.png");
+    expect(within("D:\\games\\ship", "D:\\games\\ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("D:\\games\\ship", "D:\\games\\ship2\\a.png")).toBeUndefined();
+  });
+
+  test("GET /v1/files serves known projects' files only", async () => {
+    const game = path.join(home, "game");
+    mkdirSync(path.join(game, "assets"), { recursive: true });
+    writeFileSync(path.join(game, "assets", "ship 1.png"), "png");
+    writeFileSync(path.join(home, "secret.txt"), "secret");
+    const files = (root: string, file: string) => fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file })}`, { headers: { authorization: `Bearer ${engine.token}` } });
+    expect((await files(game, "assets/ship 1.png")).status).toBe(404);
+    await tokenClient(game).run("project_init", {});
+    const image = await files(game, "assets/ship 1.png");
+    expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
+    expect((await files(game, "../secret.txt")).status).toBe(404);
+    expect((await files(home, "secret.txt")).status).toBe(404);
+  });
+});

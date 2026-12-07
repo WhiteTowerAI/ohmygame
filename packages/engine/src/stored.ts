@@ -1,0 +1,68 @@
+// Files and keychain entries the engine keeps. One rule for all of them (docs/compatibility.zh-CN.md): what this
+// version can't read (from another version, or damaged) is read as empty and never written over.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { EngineError } from "./errors.ts";
+
+export interface Stored<T> {
+  value: T;
+  /** Set when there was something this version can't read. */
+  unreadable?: true;
+}
+
+/**
+ * Reads a store's text: `undefined` (nothing kept yet) is `empty`. `check` takes the parsed JSON and returns the
+ * value, or `undefined` when it isn't a shape this version reads; then, as when it isn't JSON, the value is `empty`
+ * and the store is unreadable.
+ */
+export function parseStored<T>(text: string | undefined, empty: T, check: (value: Record<string, unknown>) => T | undefined): Stored<T> {
+  if (text === undefined) return { value: empty };
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    const value = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? check(parsed as Record<string, unknown>) : undefined;
+    return value === undefined ? { value: empty, unreadable: true } : { value };
+  } catch {
+    return { value: empty, unreadable: true };
+  }
+}
+
+/** A file's text, or `undefined` when there is no file. */
+export function readText(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw cause;
+  }
+}
+
+/** `parseStored` on a file. */
+export const readStored = <T>(file: string, empty: T, check: (value: Record<string, unknown>) => T | undefined): Stored<T> => parseStored(readText(file), empty, check);
+
+/** A JSON object of string values, as keys are kept: `{ [name]: value }`. */
+export const stringsOf = (value: Record<string, unknown>): Record<string, string> | undefined =>
+  Object.values(value).every((each) => typeof each === "string") ? (value as Record<string, string>) : undefined;
+
+/** A JSON object of such objects, as each plugin's keys are kept: `{ [plugin]: { [name]: value } }`. */
+export const stringMapsOf = (value: Record<string, unknown>): Record<string, Record<string, string>> | undefined =>
+  Object.values(value).every((each) => each && typeof each === "object" && !Array.isArray(each) && stringsOf(each as Record<string, unknown>))
+    ? (value as Record<string, Record<string, string>>)
+    : undefined;
+
+/** What a change to an unreadable store throws. */
+export function unreadableError(what: string): EngineError {
+  return new EngineError("conflict", `${what} is from another version of OhMyGame or damaged, so it was left as it is.`, { next: `Move ${what} away to start again, or use the version that wrote it.` });
+}
+
+/** Throws when `stored` couldn't be read: a change would write over it. */
+export function refuseUnreadable(stored: Stored<unknown>, what: string): void {
+  if (stored.unreadable) throw unreadableError(what);
+}
+
+/** Writes JSON whole or not at all: a temporary file, then a rename. */
+export function writeStored(file: string, value: unknown, mode?: number): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, mode === undefined ? undefined : { mode });
+  renameSync(temporary, file);
+}

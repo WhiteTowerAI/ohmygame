@@ -1,0 +1,330 @@
+/*
+ * Design tokens. Three tiers: primitives (grey ramp, category hues) →
+ * semantic roles → component values; components read semantic roles only.
+ * Dark is the default appearance; data-appearance="light" switches the
+ * primitives and the roles that differ, and data-palette (neutral by default,
+ * warm, contrast) swaps the grey ramp.
+ *
+ * Every element with data-appearance declares the roles again, so a theme
+ * preview inside the app (a light card in a dark window) resolves them from
+ * its own primitives instead of inheriting the window's. Such a preview sets
+ * data-appearance as well as data-palette.
+ */
+
+:root,
+[data-appearance] {
+  /* primitives · dark, neutral: plain greys with no blue cast, as in the
+     current app and Codex. Steps are close together; surfaces are told apart
+     by fill, not by outlines. */
+  --gray-0: #141414;
+  --gray-1: #181818;
+  --gray-2: #1c1c1c;
+  --gray-3: #242424;
+  --gray-4: #2a2a2a;
+  --gray-5: #303030;
+  --gray-6: #3b3b3b;
+  --gray-8: #808080;
+  --gray-9: #aeaeae;
+  --gray-12: #ececec;
+
+  /* Category hues, desaturated so they mark a type without competing with the work. */
+  --hue-doc: #8fa3d6;
+  --hue-text: #a9b46e;
+  --hue-image: #d6a07a;
+  --hue-video: #cf8aa5;
+  --hue-audio: #7fb79a;
+  --hue-model: #a897d4;
+  --hue-code: #7fb0c2;
+  --hue-data: #c8ac6a;
+  --hue-success: #6fb68f;
+  --hue-danger: #e57b72;
+  --hue-warning: #d6ad66;
+
+  /* semantic */
+  /* the window behind the project's cards, a step below the app */
+  --color-canvas: color-mix(in srgb, var(--gray-0) 60%, black);
+  --color-app: var(--gray-0);
+  --color-stage: var(--gray-1);
+  --color-surface: var(--gray-2);
+  --color-surface-raised: var(--gray-3);
+  --color-fill: var(--gray-3);
+  --color-hover: var(--gray-4);
+  --color-selected: var(--gray-5);
+  --color-border: var(--gray-5);
+  --color-border-strong: var(--gray-6);
+  --color-hairline: rgb(255 255 255 / 7%);
+  /* a chosen segment, lifted off its track */
+  --color-segment: var(--gray-6);
+  --shadow-segment: 0 1px 2px rgb(0 0 0 / 30%);
+  --color-text: var(--gray-12);
+  --color-text-secondary: var(--gray-9);
+  --color-text-tertiary: var(--gray-8);
+  --color-ink: var(--gray-12);
+  --color-on-ink: var(--gray-0);
+  /* ink under the pointer: the solid button's hover */
+  --color-ink-hover: #ffffff;
+  --color-grid-dot: #333333;
+  /* the keyboard focus ring: neutral, so it reads as "here", not as a state */
+  --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
+  --color-control-thumb: var(--gray-12);
+  /* OhMyGame blue: controls that are on (switch, checkbox, radio, slider) and what is selected on the canvas */
+  --color-accent: #2563eb;
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  --color-on-accent: #ffffff;
+  --color-pup-shadow: rgb(0 0 0 / 36%);
+  --color-success: var(--hue-success);
+  --color-danger: var(--hue-danger);
+  --color-warning: var(--hue-warning);
+
+  --category-document: var(--hue-doc);
+  --category-text: var(--hue-text);
+  --category-image: var(--hue-image);
+  --category-video: var(--hue-video);
+  --category-audio: var(--hue-audio);
+  --category-model: var(--hue-model);
+  --category-code: var(--hue-code);
+  --category-data: var(--hue-data);
+
+  --syntax-comment: var(--color-text-tertiary);
+  --syntax-string: var(--hue-audio);
+  --syntax-number: var(--hue-data);
+  --syntax-keyword: var(--hue-model);
+
+  /* Outlines are for things you type into or press (inputs, search, secondary
+     buttons). Elevation, after opencode-rune: a 0.5px ring and two soft drops,
+     growing with height. Raised is what sits on the page (the project's cards,
+     the composer); float is a menu or popover; overlay is a dialog. Dark
+     adds a lit top edge. Plugin pages get --shadow-float as it is, so it
+     names its colours itself. */
+  --shadow-hairline: 0 0 0 1px var(--color-border);
+  /* a card's own edge, inside it: settings' groups */
+  --shadow-edge: inset 0 0 0 0.5px var(--color-border);
+  --shadow-card: none;
+  --shadow-surface: 0 0 0 0.5px rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 28%), 0 8px 24px -6px rgb(0 0 0 / 36%);
+  --shadow-ring: rgb(255 255 255 / 12%);
+  --shadow-drop: rgb(0 0 0 / 30%);
+  --shadow-lit: rgb(255 255 255 / 6%);
+  --shadow-raised: 0 -0.5px 0 var(--shadow-lit), 0 0 0 0.5px var(--shadow-ring), 0 1px 2px -1px var(--shadow-drop), 0 2px 4px var(--shadow-drop);
+  --shadow-float: 0 -0.5px 0 rgb(255 255 255 / 6%), 0 0 0 0.5px rgb(255 255 255 / 12%), 0 2px 4px -2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 30%);
+  --shadow-overlay: 0 -0.5px 0 var(--shadow-lit), 0 0 0 0.5px var(--shadow-ring), 0 4px 8px -4px var(--shadow-drop), 0 16px 48px var(--shadow-drop);
+  /* Behind a modal: dims the page so the dialog is the one thing to answer. */
+  --color-scrim: rgb(0 0 0 / 55%);
+
+  /* type */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-serif:
+    "Iowan Old Style", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  --font-chat: var(--font-sans);
+  --font-mono:
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  /* the chat's reading size; its tool and thinking rows sit one step below */
+  --text-chat: 13px;
+  /* a page's title, such as a settings section's */
+  --text-title: 17px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* shape and space (4px grid) */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+
+  /* icons: ICON_SIZES in icons.ts, drawn with a 1.25px stroke */
+  --icon-size-xs: 12px;
+  --icon-size-sm: 14px;
+  --icon-size-md: 16px;
+  --icon-size-lg: 20px;
+
+  /* the widest a page's content runs (Settings, a plugin's or a game's page), centred */
+  --page-width: 1056px;
+  /* pages of cards (Home, Projects, Community, Plugins) widen to this on big
+     screens; their rows keep at most four cards, which grow with the page */
+  --page-width-wide: 1400px;
+
+  /* layers */
+  --z-above: 1;
+  --z-floating: 2;
+  --z-canvas-notice: 13;
+  /* Layers over the app, lowest first. Inside a component, small numbers
+     (1–40) order its own parts. */
+  /* dialogs and sheets, with their backdrop */
+  --z-dialog: 90;
+  /* menus and popovers: above dialogs, so a dialog's own menu shows */
+  --z-popover: 100;
+  /* pickers that open from a popover or a canvas chip, such as the model picker */
+  --z-picker: 200;
+  /* a full-window state over the app, such as first run's arrival */
+  --z-app-overlay: 1000;
+  /* the canvas's context menus, above React Flow's raised nodes */
+  --z-canvas-menu: 1200;
+  /* full-window tools and the command menu, above any popover left open */
+  --z-workspace-tool: 1400;
+  /* the notice while the desktop app closes */
+  --z-app-notice: 1500;
+  --z-window-controls: 2000;
+  /* the image viewer, over the window controls */
+  --z-viewer: 2010;
+  /* toasts, above the image viewer so its copy and save results show */
+  --z-toast: 2030;
+  /* tips: any control may have one, wherever it sits */
+  --z-tooltip: 2040;
+  /* the lost-connection notice, above everything */
+  --z-runtime-notice: 10000;
+
+  /* motion */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-pk: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: linear(
+    0,
+    0.009,
+    0.035 2.1%,
+    0.141 4.4%,
+    0.723 12.9%,
+    0.938 16.7%,
+    1.017 19.4%,
+    1.067,
+    1.099 24.3%,
+    1.108 26%,
+    1.104 27.8%,
+    1.064 32.9%,
+    1.008 38.8%,
+    0.99 42.6%,
+    0.983 46.4%,
+    1.001 58.7%,
+    1
+  );
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  /* actions that show on hover, such as a message's copy */
+  --duration-reveal: 150ms;
+
+  color-scheme: dark;
+}
+
+/* Light, after opencode-rune: white cards on a near-white canvas, set apart by
+   a ring and faint drops rather than a grey frame; fills a step down (#f2f2f2),
+   and hover and lines as washes of black, so they read on any surface. */
+[data-appearance="light"] {
+  --gray-0: #f2f2f2;
+  --gray-1: #fafafa;
+  --gray-2: #ffffff;
+  --gray-3: #f2f2f2;
+  --gray-4: #ebebeb;
+  --gray-5: #e5e5e5;
+  --gray-6: #d4d4d4;
+  --gray-8: #808080;
+  --gray-9: #5c5c5c;
+  --gray-12: #161616;
+
+  --color-canvas: var(--gray-1);
+  --color-hover: rgb(0 0 0 / 4%);
+  --color-selected: rgb(0 0 0 / 6%);
+  --color-border: rgb(0 0 0 / 10%);
+  --color-border-strong: rgb(0 0 0 / 16%);
+  --color-hairline: rgb(0 0 0 / 7%);
+  --color-pup-shadow: rgb(0 0 0 / 12%);
+
+  --hue-doc: #5b74b8;
+  --hue-text: #6b7a2c;
+  --hue-image: #c0784a;
+  --hue-video: #b8577f;
+  --hue-audio: #3f8e68;
+  --hue-model: #7a62b8;
+  --hue-code: #3f879f;
+  --hue-data: #9c7c2c;
+  --hue-success: #3a8f63;
+  --hue-danger: #c4473f;
+  --hue-warning: #a8771f;
+
+  --color-grid-dot: #dedede;
+  --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
+  --color-control-thumb: #ffffff;
+  --color-ink-hover: #111111;
+  --color-segment: var(--gray-2);
+  --shadow-segment: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 6%);
+  --shadow-ring: rgb(0 0 0 / 12%);
+  --shadow-drop: rgb(0 0 0 / 6%);
+  --shadow-lit: transparent;
+  --shadow-surface: 0 0 0 0.5px rgb(0 0 0 / 4%), 0 1px 2px rgb(0 0 0 / 4%), 0 6px 20px -4px rgb(0 0 0 / 6%);
+  --shadow-float: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 2px 4px -2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 6%);
+  --color-scrim: rgb(0 0 0 / 38%);
+
+  color-scheme: light;
+}
+
+/* The chat's reading font, set in Settings › Appearance. */
+:root[data-chat-font="serif"] {
+  --font-chat: var(--font-serif);
+}
+
+/* Warm: a paper-and-ink grey with a slight brown cast, like Claude's apps. */
+[data-palette="warm"] {
+  --gray-0: #1a1918;
+  --gray-1: #1f1e1c;
+  --gray-2: #242320;
+  --gray-3: #2b2a27;
+  --gray-4: #32312d;
+  --gray-5: #393834;
+  --gray-6: #46443f;
+  --gray-8: #7d7a72;
+  --gray-9: #b0ada4;
+  --gray-12: #f0eee8;
+  --color-grid-dot: #34332f;
+}
+
+[data-palette="warm"][data-appearance="light"] {
+  --gray-0: #f2f0ea;
+  --gray-1: #f7f6f1;
+  --gray-2: #fdfcf9;
+  --gray-3: #f5f3ed;
+  --gray-4: #eeebe3;
+  --gray-5: #e4e1d7;
+  --gray-6: #d3cfc3;
+  --gray-8: #8e8a80;
+  --gray-9: #5f5c55;
+  --gray-12: #1f1e1b;
+  --color-grid-dot: #dcd8cd;
+}
+
+/* Contrast: the neutral greys pushed further apart, for low-contrast screens. */
+[data-palette="contrast"] {
+  --gray-0: #0c0c0c;
+  --gray-1: #111111;
+  --gray-2: #161616;
+  --gray-3: #202020;
+  --gray-4: #2a2a2a;
+  --gray-5: #363636;
+  --gray-6: #4a4a4a;
+  --gray-8: #8c8c8c;
+  --gray-9: #c2c2c2;
+  --gray-12: #fafafa;
+}
+
+[data-palette="contrast"][data-appearance="light"] {
+  --gray-0: #ededed;
+  --gray-1: #f5f5f5;
+  --gray-2: #ffffff;
+  --gray-3: #f2f2f2;
+  --gray-4: #e8e8e8;
+  --gray-5: #d6d6d6;
+  --gray-6: #b8b8b8;
+  --gray-8: #6b6b6b;
+  --gray-9: #404040;
+  --gray-12: #0a0a0a;
+}

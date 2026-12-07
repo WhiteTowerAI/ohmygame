@@ -1,0 +1,17 @@
+{
+  "name": "taptap-maker",
+  "displayName": "TapTap Maker",
+  "version": "0.1.0",
+  "description": "Make TapTap Maker games (UrhoX and Lua) with Maker's own CLI: connect a Maker project, run it in Maker Runtime's window, use Maker's tools and submit builds. Needs a Maker account and Python 3.8 or later",
+  "try": [{"en": "Connect this project to TapTap Maker and run it in Maker Runtime.", "zh-CN": "把这个项目连上 TapTap Maker，在 Maker Runtime 里跑起来。"}],
+  "icon": "assets/icon.svg",
+  "categories": ["engine", "publishing"],
+  "programs": {
+    "node": { "about": "The Node that runs Next, for Maker's CLI (downloaded by omg taptap-maker prepare)", "find": ["@node"] },
+    "python3": { "about": "Python 3.8 or later, from python.org, for Maker's Lua checks", "find": ["python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] },
+    "maker-python": { "about": "The Python environment omg taptap-maker prepare makes for Maker's Lua checks", "find": ["@data/python/bin/python"] }
+  },
+  "pages": [{ "id": "panel", "place": "project", "file": "pages/panel.html", "title": "TapTap Maker" }],
+  "skills": "skills",
+  "entries": "./entries.mjs"
+}

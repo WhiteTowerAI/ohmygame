@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>New game</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #111; overflow: hidden; }
+      /* Dragging on a phone moves the player, not the page. */
+      canvas { display: block; touch-action: none; }
+      #hud { position: fixed; left: 16px; top: 12px; color: #eee; font: 20px system-ui, sans-serif; pointer-events: none; }
+      #hint { display: block; margin-top: 6px; color: #888; font-size: 15px; }
+    </style>
+    <script type="importmap">{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }</script>
+  </head>
+  <body>
+    <div id="hud"><span id="score">Score 0</span><span id="hint"></span></div>
+    <script type="module" src="game.js"></script>
+  </body>
+</html>

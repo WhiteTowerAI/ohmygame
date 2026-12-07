@@ -1,0 +1,310 @@
+import { randomBytes } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
+import { McpClients, mcpClientEntries } from "./mcp-clients.ts";
+import { Account, accountEntries } from "./account.ts";
+import { EntryCatalog } from "./catalog.ts";
+import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./config.ts";
+import { coreEntries } from "./entries/core.ts";
+import { type CheckSource, doctorBundleRoute, doctorEntry } from "./entries/doctor.ts";
+import { testEntries } from "./entries/testing.ts";
+import { installedVersion, installRoot, updateEntries } from "./update.ts";
+import { ENGINE_VERSION } from "./version.ts";
+import type { Entry } from "./entry.ts";
+import { EventLog } from "./events.ts";
+import { Jobs } from "./jobs.ts";
+import { Devices, Lan, lanAddress, lanEntries } from "./lan.ts";
+import type { Check, EngineModule } from "./module.ts";
+import { useProxy } from "./network.ts";
+import { EngineError } from "./errors.ts";
+import { createEngineServer, type AskInChat, type RouteHandler } from "./server.ts";
+import { openBrowser, WebAccess, webDirectory, webEntries } from "./web.ts";
+import { pluginShotEntry } from "./plugins/shot.ts";
+import { Gateway, gatewayEntries } from "./gateway.ts";
+import { syncOhMyGameMedia } from "./generate/ohmygame.ts";
+import { OHMYGAME_PROVIDER } from "./custom-providers.ts";
+import { providerKeys } from "./providers.ts";
+
+export { ENGINE_VERSION } from "./version.ts";
+
+export interface EngineOptions {
+  home: string;
+  /** 0 (the default) picks a free port; "last" the one it had last time when that's free (see WebAccess), as `omg serve` does. */
+  port?: number | "last";
+  /** Stop after this long with no requests and no running jobs. */
+  idleTimeoutMs?: number;
+  /** Register the `test_*` entries. */
+  testEntries?: boolean;
+  /** More entries. */
+  entries?: Entry[];
+  /** Parts that add entries and own processes, such as plugins. */
+  modules?: EngineModule[];
+  /** This computer's address on the local network; by default found from its network interfaces. */
+  lanAddress?: () => string | undefined;
+  /** For talking to the sign-in service; tests pass a fake. */
+  fetch?: typeof fetch;
+  /** Settings' defaults; by default what the package was built with. */
+  defaults?: ConfigDefaults;
+  /** The installed package `omg update` replaces; by default found from where the engine runs. */
+  installRoot?: string;
+}
+
+export interface RunningEngine {
+  url: string;
+  token: string;
+  catalog: EntryCatalog;
+  /** Resolves once the engine has stopped. */
+  closed: Promise<void>;
+  close(): Promise<void>;
+}
+
+export class EngineRunningError extends Error {}
+
+/** Starts the engine: one per home, announced in `run/endpoint.json`. */
+export async function startEngine(options: EngineOptions): Promise<RunningEngine> {
+  const { home } = options;
+  mkdirSync(path.join(home, "run"), { recursive: true, mode: 0o700 });
+  const releaseLock = acquireLock(path.join(home, LOCK_FILE));
+  const token = randomBytes(32).toString("base64url");
+  const startedAt = Date.now();
+  const events = new EventLog();
+  const jobs = new Jobs(events);
+  const catalog = new EntryCatalog(ENGINE_VERSION);
+
+  let closing: Promise<void> | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
+  const close = () => (closing ??= shutdown());
+
+  const config = new Config(home, options.defaults ?? builtInDefaults());
+  // The proxy is the process's: requests out and the programs it starts.
+  useProxy(config.get("network.proxy").value);
+  config.onChange((key) => key === "network.proxy" && useProxy(config.get("network.proxy").value));
+  const pending = new Set<Promise<unknown>>();
+  const loading = (work: Promise<unknown>) => {
+    const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));
+    pending.add(settledWork);
+  };
+  const settled = async (ms: number) => {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.all(pending), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+  };
+  const root = "installRoot" in options ? options.installRoot : installRoot();
+  const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
+  const updates = updateEntries({ config, root, stop: () => void close(), log });
+  catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, stop: () => void close(), update: updates.available }));
+  catalog.register(...updates.entries);
+  catalog.register(...configEntries(config));
+  if (options.testEntries) catalog.register(...testEntries(events));
+  if (options.entries) catalog.register(...options.entries);
+
+  let idleTimer: NodeJS.Timeout | undefined;
+  const touch = () => {
+    if (!options.idleTimeoutMs) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      // A paired phone can't start the engine again: stay up for it.
+      if (jobs.running || (lan.listening && lan.devices.list().length > 0)) touch();
+      else void close();
+    }, options.idleTimeoutMs);
+    idleTimer.unref();
+  };
+
+  const callListeners: ((entry: EntryDescriptor, cwd: string | undefined) => void)[] = [];
+  const onCall = (entry: EntryDescriptor, cwd: string | undefined) => {
+    for (const listener of callListeners)
+      try {
+        listener(entry, cwd);
+      } catch (cause) {
+        log(`call listener failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+  };
+  const web = new WebAccess(home);
+  const routes = new Map<string, RouteHandler>();
+  let url = "";
+  catalog.register(...webEntries(web, () => url));
+  catalog.register(pluginShotEntry(catalog, web, () => url));
+  const account = new Account(home, config, options.fetch);
+  catalog.register(...accountEntries(account, () => url, openBrowser));
+  const mcpClients = new McpClients(home, config);
+  catalog.register(...mcpClientEntries(mcpClients, home));
+  let asker: AskInChat | undefined;
+  // Without a chat module there is no one to ask.
+  const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
+  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, askInChat };
+  const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
+  // Pi's OhMyGame provider follows the account; its address follows this engine's.
+  // Chats with Pi that wait start again with them, and the pages that list models read them again.
+  const syncPi = () =>
+    void gateway.syncPi(home, url).then(
+      (changed) => {
+        if (!changed) return;
+        providerKeys(home).changed(OHMYGAME_PROVIDER);
+        events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
+      },
+      (cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`),
+    );
+  // `omg gen`'s OhMyGame models follow the account too.
+  const syncMedia = () => void syncOhMyGameMedia(catalog, gateway).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`));
+  account.onChange.push(() => {
+    // Signed out: the relay key goes. Another account's sign-in doesn't take the one kept for this one.
+    if (!account.user()) gateway.forget();
+    syncPi();
+    syncMedia();
+  });
+  catalog.register(...gatewayEntries(gateway, () => url));
+  const server = createEngineServer({ ...shared, token, web, account, gateway });
+  const lan: Lan = new Lan({
+    devices: new Devices(home),
+    makeServer: () => createEngineServer({ ...shared, lan }),
+    ...(options.lanAddress ? { address: options.lanAddress } : {}),
+  });
+  catalog.register(...lanEntries(lan));
+  const version = installedVersion(root);
+  const checks: CheckSource[] = [
+    () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
+  ];
+  const listen = (port: number) =>
+    new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+  try {
+    // The port it had before, so a page left open finds it again; any free one when that's taken.
+    if (options.port !== "last") await listen(options.port ?? 0);
+    else await listen(web.port ?? 0).catch((cause: NodeJS.ErrnoException) => (web.port && cause.code === "EADDRINUSE" ? listen(0) : Promise.reject(cause)));
+  } catch (cause) {
+    releaseLock();
+    throw cause;
+  }
+  const { port } = server.address() as AddressInfo;
+  if (options.port === "last") web.listening(port);
+  url = `http://127.0.0.1:${port}`;
+  syncPi();
+  syncMedia();
+  const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
+  // Before a project's folder is renamed or the project forgotten: each module lets go of it, or says why it can't.
+  const holders: ((root: string) => Promise<string | undefined> | string | undefined)[] = [];
+  const releaseProject = async (root: string) => {
+    for (const holder of holders) {
+      const reason = await holder(root);
+      if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
+    }
+  };
+  const modules = (options.modules ?? []).map((module) =>
+    module({
+      home,
+      catalog,
+      config,
+      log,
+      loading,
+      publish: (type, data) => void events.publish(type, data),
+      activity: () => touch(),
+      onCall: (listener) => void callListeners.push(listener),
+      route: (name, handler) => void routes.set(name, handler),
+      askInChat: (handler) => void (asker = handler),
+      ask: askInChat,
+      lan,
+      account,
+      check: (source) => void checks.push(source),
+      onRelease: (holder) => void holders.push(holder),
+      releaseProject,
+    }),
+  );
+  checks.push(async () => {
+    const address = (options.lanAddress ?? lanAddress)();
+    const user = account.user();
+    const update = updates.available();
+    const found: Check[] = [
+      address
+        ? { name: "Local network", status: "ok", detail: `phones on the same network reach this computer at ${address}`, code: "lan.ok", values: { address } }
+        : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg pair.", code: "lan.none" },
+      user
+        ? { name: "Account", status: "ok", detail: `signed in${user.name ? ` as ${user.name}` : ""}`, ...(user.name ? { code: "account.named", values: { name: user.name } } : { code: "account.in" }) }
+        : { name: "Account", status: "ok", detail: "not signed in; only sharing and publishing need it (omg login)", code: "account.out" },
+      update
+        ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }], code: "updates.available", values: { version: update } }
+        : root
+          ? { name: "Updates", status: "ok", detail: "no newer version found (looked for daily)", code: "updates.none" }
+          : { name: "Updates", status: "ok", detail: "running from a source checkout; updates are for installed copies", code: "updates.source" },
+    ];
+    return found;
+  });
+  const doctor = { checks, config, version, home };
+  catalog.register(doctorEntry(doctor));
+  routes.set("doctor-bundle", doctorBundleRoute(doctor));
+  writeCatalog();
+  catalog.onChange = () => {
+    writeCatalog();
+    events.publish("catalog.changed", { entries: catalog.document().entries.length });
+  };
+  const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
+  writePrivate(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint));
+  events.publish("engine.ready", { url, pid: process.pid });
+  // Paired devices find the engine where they left it.
+  if (lan.devices.list().length) await lan.start().catch((cause: unknown) => log(`local network: ${cause instanceof Error ? cause.message : String(cause)}`));
+  touch();
+
+  async function shutdown(): Promise<void> {
+    clearTimeout(idleTimer);
+    updates.stop();
+    for (const module of modules) module.closing?.();
+    for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id, "OhMyGame stopped before this finished. Run it again once OhMyGame is running.");
+    await Promise.allSettled(modules.map((module) => module.stop()));
+    await lan.stop();
+    useProxy(undefined);
+    rmSync(path.join(home, ENDPOINT_FILE), { force: true });
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    releaseLock();
+    resolveClosed();
+  }
+
+  return { url, token, catalog, closed, close };
+}
+
+/** Atomic write, readable only by this user. */
+function writePrivate(file: string, text: string): void {
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, text, { mode: 0o600 });
+  renameSync(temporary, file);
+}
+
+function acquireLock(file: string): () => void {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(file, "wx", 0o600);
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      return () => {
+        // Only remove the lock if it is still ours.
+        try {
+          if (readFileSync(file, "utf8").trim() === String(process.pid)) rmSync(file, { force: true });
+        } catch {
+          // Already gone.
+        }
+      };
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+      const owner = Number(readFileSync(file, "utf8").trim());
+      if (owner && alive(owner)) throw new EngineRunningError(`An engine is already running for this home (pid ${owner}).`);
+      rmSync(file, { force: true });
+    }
+  }
+  throw new EngineRunningError("Could not take the engine lock.");
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === "EPERM";
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "elevenlabs",
+  "displayName": "ElevenLabs",
+  "version": "0.1.1",
+  "description": "ElevenLabs speech, sound effects, music and transcription",
+  "try": [{"en": "Make a short coin pickup sound and a jump sound for the game.", "zh-CN": "给游戏做一个捡金币的短音效和一个跳跃音效。"}, {"en": "Record the narrator's opening line in a calm, deep voice.", "zh-CN": "用沉稳低沉的声音录下旁白的开场白。"}],
+  "icon": "assets/icon.svg",
+  "secrets": {
+    "apiKey": { "about": "ElevenLabs API key, from elevenlabs.io/app/settings/api-keys", "hosts": ["api.elevenlabs.io"] }
+  },
+  "entries": "./entries.mjs"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "hyper3d",
+  "displayName": "Hyper3D Rodin",
+  "version": "0.1.1",
+  "description": "Hyper3D Rodin 3D models from a prompt or pictures, on your Hyper3D account",
+  "try": [{"en": "Make a 3D model of a friendly robot mascot from the picture on the canvas.", "zh-CN": "照画布上的图片做一个友好的机器人吉祥物 3D 模型。"}],
+  "icon": "assets/icon.svg",
+  "secrets": {
+    "apiKey": { "about": "Hyper3D API key, from hyper3d.ai/api-dashboard", "hosts": ["api.hyper3d.com"] }
+  },
+  "entries": "./entries.mjs"
+}

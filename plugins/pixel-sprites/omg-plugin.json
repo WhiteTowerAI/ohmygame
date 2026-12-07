@@ -1,0 +1,37 @@
+{
+  "name": "pixel-sprites",
+  "displayName": "Pixel Sprites",
+  "version": "0.2.0",
+  "description": "Search 1.4 million AI-generated 16×16 pixel sprites (CC0) and add them to the project",
+  "try": [{"en": "Find pixel sprites for a sword, a shield and a potion and add them to the project.", "zh-CN": "找剑、盾和药水的像素精灵，加到项目里。"}],
+  "icon": "assets/icon.svg",
+  "categories": ["art"],
+  "entries": "./entries.mjs",
+  "sources": [
+    {
+      "id": "sprites",
+      "title": { "en": "Pixel Sprites", "zh-CN": "像素精灵" },
+      "description": { "en": "1.4 million AI-generated 16×16 sprites, CC0. Searches are sent to Hugging Face.", "zh-CN": "140 万个 AI 生成的 16×16 精灵，CC0。搜索会发到 Hugging Face。" },
+      "media": ["image"],
+      "search": "search",
+      "fetch": "fetch",
+      "timeoutSeconds": 180,
+      "cacheSeconds": 86400,
+      "collections": [
+        { "id": "all", "title": { "en": "All", "zh-CN": "全部" } },
+        { "id": "weapon", "title": { "en": "Weapon", "zh-CN": "武器" } },
+        { "id": "armor", "title": { "en": "Armor", "zh-CN": "护甲" } },
+        { "id": "potion", "title": { "en": "Potion", "zh-CN": "药水" } },
+        { "id": "food", "title": { "en": "Food", "zh-CN": "食物" } },
+        { "id": "magic", "title": { "en": "Magic", "zh-CN": "魔法" } },
+        { "id": "monster", "title": { "en": "Monster", "zh-CN": "怪物" } },
+        { "id": "character", "title": { "en": "Character", "zh-CN": "角色" } },
+        { "id": "animal", "title": { "en": "Animal", "zh-CN": "动物" } },
+        { "id": "plant", "title": { "en": "Plant", "zh-CN": "植物" } },
+        { "id": "tool", "title": { "en": "Tool", "zh-CN": "工具" } },
+        { "id": "furniture", "title": { "en": "Furniture", "zh-CN": "家具" } }
+      ]
+    }
+  ],
+  "pages": [{ "id": "search", "place": "project", "file": "ui/panel.html", "title": "Pixel Sprites", "area": "right" }]
+}

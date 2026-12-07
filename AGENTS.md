@@ -1,0 +1,67 @@
+# Repository instructions
+
+OhMyGame, rebuilt engine-first (it began as "OhMyGame Next"): the engine is the product, and the CLI, web
+UI, desktop shell, MCP adapter and third-party clients are equal frontends of
+one public command catalog. Before changing anything, read the progress table
+and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
+(§9 and its last `### M` section); open the rest when a task points there.
+
+- Compatibility follows [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md).
+  Until the first release, change formats, commands and the protocol freely;
+  internal code never keeps a wrapper or an old name. Stores go through
+  `packages/engine/src/stored.ts`.
+- No redundant code: before adding a helper, look for one that does it
+  (`git grep`); change every caller instead of adding a variant; delete what
+  a change leaves unused in the same commit.
+- Never touch real data: tests and trials use a test directory (`OMG_HOME`), never
+  `~/.ohmygame/`, nor the old Electron app's data directory except to read it in `omg import`.
+  Never share test games to the real cloud: sharing lists them in the
+  community. Use the fake cloud in `test/fakes.ts`.
+- Everything a frontend does goes through the catalog. A private route is a
+  bug, except for shell capabilities such as windows and dialogs. Secrets
+  never appear in output, logs or `--json`.
+- Each hypothesis keeps its scripts and results in `experiments/<id>/`.
+  Record decisions and their reasons in `docs/decisions.md`.
+- Code, comments and commit messages in English; plans and results in Chinese.
+- A correction becomes a rule here at once; a rule broken twice becomes a
+  test, check or hook, and its text goes ([docs/evolution.zh-CN.md](docs/evolution.zh-CN.md)).
+- Build UI as OhMyGame's: its tokens, `ui/` components and page classes come
+  from `scripts/ohmygame-ui.ts` (run it again after using a new class); Next's
+  own rules go in `apps/web/src/next.css`, text through `t()`. Fix the old
+  app's detours instead of copying them. Check dark, light and phone.
+- Read third-party Skills and guides online to learn from them; never
+  download or install them here.
+
+## Tests and documentation
+
+- Extend an existing test or guide before adding one. Merge tests only when
+  they share setup and inputs at the same boundary, and keep every assertion.
+- Test a behavior once, at the layer that proves it best. A capability change
+  in the engine needs an end-to-end case in `test/cli.test.ts`: the Rust CLI
+  and the TS engine only meet there.
+- Before removing a test, name the remaining test that guards its behavior or
+  say the behavior is gone. A passing suite is not proof. Diagnose slow and
+  flaky tests instead of deleting them or adding retries.
+- Keep each rule in one document and link to it from the others. Counts and
+  logs of one run go in `experiments/`, not in guides.
+
+## Checks
+
+- `bun run check` before calling work done; `bun run bench` when the CLI,
+  engine startup or the protocol changes. When a check decides the next step
+  (commit, amend), read its exit status: `cmd | tail` reports `tail`'s.
+- A web UI change: `bun run build:web && node experiments/web-shots.ts <out>
+  [path ...]` renders it signed in, light and dark, against sample projects;
+  look at both before calling it done. `node experiments/web-flows.ts <out>
+  [--lan]` clicks through it and fails on the first step that breaks.
+- `cargo test` does not rebuild `target/debug/omg`; run `cargo build` before
+  trying the binary by hand. A stale binary can start a stray engine.
+- Try things against real agents in a folder under the system temp
+  directory, never inside a git repository, with `OMG_KEYCHAIN=file` and
+  `OMG_LAN_ADDRESS=127.0.0.1`; stop the engine and delete the folder
+  afterwards (it may hold copied credentials). A real Claude Code run there
+  also leaves `~/.claude/projects/<temp folder's name>`: delete it. Programs
+  that keep data in `~/Library` (WebKit, so the desktop shell) get a profile
+  in the temp folder.
+- On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
+  compare paths use `realpathSync` on them.

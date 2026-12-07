@@ -1,0 +1,38 @@
+{
+  "name": "ohmygame",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "omg": "cargo run -q --manifest-path crates/omg/Cargo.toml --",
+    "engine": "node packages/engine/src/main.ts serve",
+    "build:cli": "cargo build --release --manifest-path crates/omg/Cargo.toml",
+    "test": "vitest run",
+    "test:cli": "cargo test --manifest-path crates/omg/Cargo.toml",
+    "typecheck": "node node_modules/tsgo/bin/tsc --noEmit && bun run --cwd apps/web typecheck",
+    "lint": "oxlint --deny-warnings && node scripts/check-compat.ts && cargo clippy -q --manifest-path crates/omg/Cargo.toml -- -D warnings",
+    "check": "bun run typecheck && bun run lint && bun run test:cli && bun run test",
+    "bench": "node experiments/H3/bench.ts",
+    "bench:web": "bun run build:web && node experiments/H3/web.ts",
+    "soak": "bun run build:web && node experiments/soak.ts",
+    "bench:big": "bun run build:web && node experiments/big-project.ts",
+    "build:web": "bun run --cwd apps/web build",
+    "package": "node scripts/package.ts",
+    "release": "node scripts/release.ts",
+    "check:desktop": "node scripts/desktop.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "@types/pngjs": "6.0.5",
+    "oxlint": "1.90.0",
+    "postcss": "8.5.34",
+    "tsgo": "npm:typescript@7.0.2",
+    "vitest": "5.0.5"
+  }
+}

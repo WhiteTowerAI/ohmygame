@@ -1,0 +1,190 @@
+// GitHub's device sign-in and the parts of its REST API `omg skill publish` and `omg plugin publish` use, in memory,
+// on a local port, with release assets that download without signing in, as `omg plugin add owner/repo` reads
+// them. Point OMG_GITHUB_API and OMG_GITHUB_LOGIN at `origin`. As OhMyGame's test/fake-github.ts.
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+export interface FakeRepo {
+  full_name: string;
+  default_branch: string;
+  topics: string[];
+  fork: boolean;
+  private: boolean;
+  html_url: string;
+  head?: string;
+  files: Map<string, Buffer>;
+  releases: { tag: string; commit?: string; assets: { name: string; type: string; bytes: Buffer }[] }[];
+}
+
+/**
+ * `answers` are what the token endpoint says, one poll each; the last one repeats. Polls come every `interval`
+ * seconds, at once by default.
+ */
+export async function startFakeGitHub(login = "Octo", answers: Record<string, unknown>[] = [{ access_token: "gho_valid" }], interval = 0) {
+  const repos = new Map<string, FakeRepo>();
+  const objects = new Map<string, unknown>();
+  let token = "gho_valid";
+  // Right after an empty repository's first commit, GitHub still says it is empty.
+  let settling = false;
+  let next = 0;
+  const sha = () => (++next).toString(16).padStart(40, "0");
+  const requests: string[] = [];
+  const json = (status: number, data: unknown) => ({ status, data });
+
+  const answer = (method: string, url: URL, body: any, authorization: string | undefined, raw: Buffer, type: string): { status: number; data: unknown } => {
+    // Public: a release, and its assets, as anyone downloads them.
+    const download = /^\/download\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+    if (method === "GET" && download) {
+      const asset = repos.get(`${download[1]}/${download[2]}`.toLowerCase())?.releases.find((each) => each.tag === download[3])?.assets.find((each) => each.name === download[4]);
+      return asset ? { status: 200, data: asset.bytes } : json(404, { message: "Not Found" });
+    }
+    const latest = /^\/repos\/([^/]+)\/([^/]+)\/releases\/(?:latest|tags\/(.+))$/.exec(url.pathname);
+    if (method === "GET" && latest && !authorization) {
+      const repo = repos.get(`${latest[1]}/${latest[2]}`.toLowerCase());
+      const at = repo && !repo.private ? (latest[3] ? repo.releases.findIndex((each) => each.tag === decodeURIComponent(latest[3]!)) : repo.releases.length - 1) : -1;
+      return repo && at >= 0 ? json(200, release(repo, at)) : json(404, { message: "Not Found" });
+    }
+    if (url.pathname === "/login/device/code") return json(200, { device_code: "device", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in: 900, interval });
+    if (url.pathname === "/login/oauth/access_token") return json(200, (answers.length > 1 ? answers.shift() : answers[0]) ?? { error: "expired_token" });
+    if (authorization !== `Bearer ${token}`) return json(401, { message: "Bad credentials" });
+    const route = `${method} ${url.pathname}`;
+    if (route === "GET /user") return json(200, { login });
+    if (route === "POST /user/repos") {
+      const key = `${login}/${body.name}`.toLowerCase();
+      if (repos.has(key)) return json(422, { message: "Repository creation failed.", errors: [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }] });
+      repos.set(key, { full_name: `${login}/${body.name}`, default_branch: "main", topics: [], fork: false, private: body.private, html_url: `https://github.com/${login}/${body.name}`, files: new Map(), releases: [] });
+      return json(201, view(repos.get(key)!));
+    }
+    const uploading = /^\/uploads\/repos\/([^/]+)\/([^/]+)\/releases\/(\d+)\/assets$/.exec(url.pathname);
+    if (method === "POST" && uploading) {
+      const target = repos.get(`${uploading[1]}/${uploading[2]}`.toLowerCase())?.releases[Number(uploading[3])];
+      const name = url.searchParams.get("name");
+      if (!target || !name) return json(404, { message: "Not Found" });
+      if (target.assets.some((asset) => asset.name === name)) return json(422, { message: "Validation Failed", errors: [{ resource: "ReleaseAsset", code: "already_exists", field: "name" }] });
+      target.assets.push({ name, type, bytes: raw });
+      return json(201, { name, size: raw.length, content_type: type });
+    }
+    const [, owner, name, ...rest] = url.pathname.split("/").slice(1);
+    const repo = repos.get(`${owner}/${name}`.toLowerCase());
+    if (!repo || repo.private) return json(404, { message: "Not Found" });
+    const part = rest.join("/");
+    if (route === `GET /repos/${owner}/${name}`) return json(200, view(repo));
+    if (part === `git/ref/heads/${repo.default_branch}`) return repo.head ? json(200, { object: { sha: repo.head } }) : json(409, { message: "Git Repository is empty." });
+    if (method === "GET" && part.startsWith("git/ref/tags/")) {
+      const tagged = repo.releases.find((release) => release.tag === part.slice("git/ref/tags/".length));
+      return tagged ? json(200, { object: { sha: tagged.commit ?? "tagged" } }) : json(404, { message: "Not Found" });
+    }
+    if (part.startsWith("contents/")) {
+      const file = decodeURIComponent(part.slice("contents/".length));
+      if (method === "PUT") {
+        repo.files = new Map([[file, Buffer.from(body.content, "base64")]]);
+        repo.head = commitOf(repo.files);
+        settling = true;
+        return json(201, { commit: { sha: repo.head } });
+      }
+      const bytes = repo.files.get(file);
+      return bytes ? json(200, { content: bytes.toString("base64") }) : json(404, { message: "Not Found" });
+    }
+    const made = (value: unknown) => {
+      const key = sha();
+      objects.set(key, value);
+      return json(201, { sha: key });
+    };
+    if (route.endsWith("/git/blobs")) {
+      if (settling) {
+        settling = false;
+        return json(409, { message: "Git Repository is empty." });
+      }
+      return made(Buffer.from(body.content, "base64"));
+    }
+    // A tree is the files it holds: its base tree's, then its own.
+    if (route.endsWith("/git/trees")) {
+      const files = new Map(body.base_tree ? (objects.get(body.base_tree) as Map<string, Buffer>) : []);
+      for (const item of body.tree as { path: string; sha: string | null }[])
+        if (item.sha === null) files.delete(item.path);
+        else files.set(item.path, objects.get(item.sha) as Buffer);
+      return made(files);
+    }
+    if (method === "GET" && part.startsWith("git/trees/"))
+      return json(200, {
+        tree: [...(objects.get(part.slice("git/trees/".length)) as Map<string, Buffer>)].map(([file, bytes]) => ({
+          path: file,
+          type: "blob",
+          mode: "100644",
+          sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
+        })),
+      });
+    if (method === "GET" && part.startsWith("git/commits/")) return json(200, { tree: { sha: objects.get(part.slice("git/commits/".length)) } });
+    if (route.endsWith("/git/commits")) return body.parents[0] === repo.head ? made(body.tree) : json(422, { message: "stale parent" });
+    if (method === "PATCH" && part === `git/refs/heads/${repo.default_branch}`) {
+      repo.files = new Map(objects.get(objects.get(body.sha) as string) as Map<string, Buffer>);
+      repo.head = body.sha;
+      return json(200, {});
+    }
+    if (method === "GET" && part.startsWith("releases/tags/")) {
+      const at = repo.releases.findIndex((each) => each.tag === decodeURIComponent(part.slice("releases/tags/".length)));
+      return at >= 0 ? json(200, release(repo, at)) : json(404, { message: "Not Found" });
+    }
+    if (method === "GET" && part === "releases/latest") return repo.releases.length ? json(200, release(repo, repo.releases.length - 1)) : json(404, { message: "Not Found" });
+    if (method === "PUT" && part === "topics") {
+      repo.topics = body.names;
+      return json(200, { names: body.names });
+    }
+    if (method === "POST" && part === "releases") {
+      if (repo.releases.some((each) => each.tag === body.tag_name)) return json(422, { message: "Validation Failed", errors: [{ resource: "Release", code: "already_exists", field: "tag_name" }] });
+      repo.releases.push({ tag: body.tag_name, commit: body.target_commitish, assets: [] });
+      return json(201, release(repo, repo.releases.length - 1));
+    }
+    return json(500, { message: `Unexpected request: ${route}` });
+  };
+
+  const view = ({ files: _files, head: _head, releases: _releases, ...repo }: FakeRepo) => repo;
+  /** A commit, made on GitHub, of these files. */
+  function commitOf(files: Map<string, Buffer>): string {
+    const tree = sha();
+    objects.set(tree, new Map(files));
+    const commit = sha();
+    objects.set(commit, tree);
+    return commit;
+  }
+  const release = (repo: FakeRepo, id: number) => ({
+    id,
+    tag_name: repo.releases[id]!.tag,
+    html_url: `${repo.html_url}/releases/tag/${repo.releases[id]!.tag}`,
+    upload_url: `${origin}/uploads/repos/${repo.full_name}/releases/${id}/assets{?name,label}`,
+    assets: repo.releases[id]!.assets.map((asset) => ({ name: asset.name, size: asset.bytes.length, browser_download_url: `${origin}/download/${repo.full_name}/${repo.releases[id]!.tag}/${encodeURIComponent(asset.name)}` })),
+  });
+
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      const url = new URL(request.url!, "http://github.test");
+      const raw = Buffer.concat(chunks);
+      const type = request.headers["content-type"] ?? "";
+      const text = raw.toString("utf8");
+      const body = type.startsWith("application/json") && text ? JSON.parse(text) : type.startsWith("application/x-www-form-urlencoded") || !type ? Object.fromEntries(new URLSearchParams(text)) : {};
+      requests.push(`${request.method} ${url.pathname}`);
+      const { status, data } = answer(request.method!, url, body, request.headers.authorization, raw, type);
+      if (Buffer.isBuffer(data)) return void response.writeHead(status, { "content-type": "application/octet-stream" }).end(data);
+      response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    origin,
+    repos,
+    requests,
+    /** The token stops working, as when the person revokes the app. */
+    revoke: () => {
+      token = "revoked";
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}

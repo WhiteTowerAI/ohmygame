@@ -1,0 +1,159 @@
+// A playtest as a video (`omg play --record`), with nothing but the playtest's own browser: Chromium's screencast
+// sends the game's page as JPEG frames whenever it paints, and a second, blank page draws each on a canvas that a
+// MediaRecorder encodes as WebM while the playtest runs. HTML on top of the game is in it too; sound isn't (the
+// browser is muted). A recording stops growing at MAX_SECONDS or MAX_BYTES; the playtest goes on.
+import { writeFile } from "node:fs/promises";
+import type { Browser, CDPSession, Page } from "playwright-core";
+
+const MAX_SECONDS = 60;
+const MAX_BYTES = 50 * 1024 * 1024;
+/** At most this many frames a second reach the encoder; a busier game skips some. */
+const FRAME_RATE = 30;
+const BITRATE = 4_000_000;
+
+// Runs in the blank page: `frame(jpeg)` draws one, `finish()` returns the WebM as base64. A string, as the engine
+// has no DOM types.
+const RECORDER = `(() => {
+  const canvas = document.createElement("canvas");
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
+  document.body.append(canvas);
+  const context = canvas.getContext("2d");
+  const stream = canvas.captureStream(0);
+  const [track] = stream.getVideoTracks();
+  const type = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((each) => MediaRecorder.isTypeSupported(each));
+  if (!type) throw new Error("This browser can't record video.");
+  const recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: BITRATE });
+  const parts = [];
+  let bytes = 0;
+  recorder.ondataavailable = (event) => {
+    if (event.data.size && bytes < MAX_BYTES) {
+      parts.push(event.data);
+      bytes += event.data.size;
+    }
+  };
+  recorder.start(1000);
+  const began = performance.now();
+  let drawing = Promise.resolve();
+  window.__frame = (data) => {
+    drawing = drawing.then(async () => {
+      const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+      const picture = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+      context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+      picture.close();
+      track.requestFrame();
+    }).catch(() => {});
+    return drawing;
+  };
+  window.__finish = async () => {
+    await drawing;
+    const stopped = new Promise((resolve) => (recorder.onstop = resolve));
+    recorder.stop();
+    await stopped;
+    const duration = performance.now() - began;
+    const blob = new Blob(parts, { type: "video/webm" });
+    const buffer = new Uint8Array(await blob.arrayBuffer());
+    let text = "";
+    for (let at = 0; at < buffer.length; at += 0x8000) text += String.fromCharCode(...buffer.subarray(at, at + 0x8000));
+    return { video: btoa(text), duration };
+  };
+})()`;
+
+export interface Recording {
+  /** Stops and writes the video to `file`; false when it has no frames. */
+  finish(file: string): Promise<boolean>;
+}
+
+/** Starts recording `page`, a `width`×`height` game; the recorder page is closed by `finish` or with the browser. */
+export async function record(browser: Browser, page: Page, width: number, height: number): Promise<Recording> {
+  const recorder = await browser.newPage({ viewport: { width, height } });
+  await recorder.evaluate(RECORDER.replace("WIDTH", String(width)).replace("HEIGHT", String(height)).replace("BITRATE", String(BITRATE)).replace("MAX_BYTES", String(MAX_BYTES)));
+  // The game stays the page in front, so it isn't treated as hidden.
+  await page.bringToFront();
+  const session: CDPSession = await page.context().newCDPSession(page);
+  const started = Date.now();
+  let last = 0;
+  let frames = 0;
+  let sending = Promise.resolve();
+  session.on("Page.screencastFrame", (frame: { data: string; sessionId: number }) => {
+    void session.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
+    const now = Date.now();
+    if (now - started > MAX_SECONDS * 1000 || now - last < 1000 / FRAME_RATE) return;
+    last = now;
+    frames++;
+    sending = sending.then(() => recorder.evaluate((data) => (globalThis as unknown as { __frame(data: string): Promise<void> }).__frame(data), frame.data)).catch(() => {});
+  });
+  await session.send("Page.startScreencast", { format: "jpeg", quality: 85, maxWidth: width, maxHeight: height, everyNthFrame: 1 });
+  return {
+    async finish(file) {
+      await session.send("Page.stopScreencast").catch(() => {});
+      await sending;
+      try {
+        if (!frames) return false;
+        const { video, duration } = await recorder.evaluate(() => (globalThis as unknown as { __finish(): Promise<{ video: string; duration: number }> }).__finish());
+        await writeFile(file, withDuration(Buffer.from(video, "base64"), duration));
+        return true;
+      } finally {
+        await session.detach().catch(() => {});
+        await recorder.close().catch(() => {});
+      }
+    },
+  };
+}
+
+const INFO = 0x1549a966;
+const DURATION = 0x4489;
+
+/** A WebM's element at `at`: its id (marker kept), where its content starts, and its size (undefined: unknown). */
+function element(bytes: Buffer, at: number): { id: number; start: number; size: number | undefined } {
+  const idLength = Math.clz32(bytes[at]!) - 23;
+  let id = 0;
+  for (let index = 0; index < idLength; index++) id = id * 256 + bytes[at + index]!;
+  const sizeAt = at + idLength;
+  const sizeLength = Math.clz32(bytes[sizeAt]!) - 23;
+  let size = bytes[sizeAt]! & (0xff >> sizeLength);
+  let unknown = size === 0xff >> sizeLength;
+  for (let index = 1; index < sizeLength; index++) {
+    size = size * 256 + bytes[sizeAt + index]!;
+    unknown &&= bytes[sizeAt + index] === 0xff;
+  }
+  return { id, start: sizeAt + sizeLength, size: unknown ? undefined : size };
+}
+
+/**
+ * MediaRecorder's WebM says nothing of how long it is, so players can't show its length or seek in it: this adds
+ * the Duration to its Segment's Info. Anything not laid out as expected is left as it is.
+ */
+export function withDuration(webm: Buffer, ms: number): Buffer {
+  try {
+    const header = element(webm, 0);
+    if (header.size === undefined) return webm;
+    const segment = element(webm, header.start + header.size);
+    // The Segment's size is unknown as MediaRecorder writes it, so growing the Info doesn't change it.
+    if (segment.id !== 0x18538067 || segment.size !== undefined) return webm;
+    let at = segment.start;
+    while (at < webm.length) {
+      const child = element(webm, at);
+      if (child.size === undefined) return webm;
+      if (child.id === INFO) {
+        const content = webm.subarray(child.start, child.start + child.size);
+        for (let inner = 0; inner < content.length; ) {
+          const field = element(content, inner);
+          if (field.id === DURATION || field.size === undefined) return webm;
+          inner = field.start + field.size;
+        }
+        const duration = Buffer.alloc(11);
+        duration.set([0x44, 0x89, 0x88]);
+        duration.writeDoubleBE(ms, 3);
+        const size = Buffer.alloc(8);
+        size[0] = 0x01;
+        size.writeUIntBE(content.length + duration.length, 2, 6);
+        return Buffer.concat([webm.subarray(0, at + 4), size, content, duration, webm.subarray(child.start + child.size)]);
+      }
+      at = child.start + child.size;
+    }
+  } catch {
+    // Not the WebM expected: as it is.
+  }
+  return webm;
+}

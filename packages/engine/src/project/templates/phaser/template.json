@@ -1,0 +1,5 @@
+{
+  "title": "Phaser",
+  "description": "A 2D game with Phaser 4: scenes, sprites, arcade physics, tweens, sound and tilemaps.",
+  "vendor": { "vendor/phaser.js": "phaser/dist/phaser.esm.min.js" }
+}

@@ -1,0 +1,11 @@
+{
+  "title": "Three.js",
+  "description": "A 3D game with three.js: a lit scene, a camera that follows the player, models and textures.",
+  "vendor": {
+    "vendor/three.module.js": "three/build/three.module.js",
+    "vendor/three.core.js": "three/build/three.core.js",
+    "vendor/addons/loaders/GLTFLoader.js": "three/examples/jsm/loaders/GLTFLoader.js",
+    "vendor/addons/utils/BufferGeometryUtils.js": "three/examples/jsm/utils/BufferGeometryUtils.js",
+    "vendor/addons/utils/SkeletonUtils.js": "three/examples/jsm/utils/SkeletonUtils.js"
+  }
+}

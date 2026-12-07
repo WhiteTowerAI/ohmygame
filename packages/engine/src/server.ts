@@ -1,0 +1,309 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { Default } from "typebox/value";
+import type { EntryCatalog } from "./catalog.ts";
+import { EngineError, errorBody } from "./errors.ts";
+import type { EventLog } from "./events.ts";
+import type { Jobs } from "./jobs.ts";
+import { CALLBACK_PATH, type Account } from "./account.ts";
+import type { Gateway } from "./gateway.ts";
+import { deviceCookie, type Lan } from "./lan.ts";
+import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
+
+/** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
+export type RouteHandler = (url: URL, response: ServerResponse) => Promise<void>;
+
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+/** Where PUT /v1/uploads keeps files, in the engine's home; the entry that takes one removes it. */
+export const UPLOADS = "uploads";
+/** Below Codex's 60-second MCP timeout and Claude Code's 2-minute Bash default. */
+export const DEFAULT_WAIT_MS = 45_000;
+const MAX_WAIT_MS = 5 * 60_000;
+const HEARTBEAT_MS = 15_000;
+
+export interface ServerOptions {
+  catalog: EntryCatalog;
+  jobs: Jobs;
+  events: EventLog;
+  /** The engine token; the local network listener has none and takes paired devices only. */
+  token?: string;
+  home: string;
+  /** Called on every request, so an idle engine can stop itself. */
+  onActivity?: () => void;
+  /** Resolves when modules have finished loading their entries, or after `ms`. */
+  settled?: (ms: number) => Promise<void>;
+  /** Called as each call starts. */
+  onCall?: (entry: EntryDescriptor, cwd: string | undefined) => void;
+  /** A call from an outside agent through `omg mcp`, by the client's name; throws to refuse it. */
+  onMcpClient?: (client: string) => void;
+  /** Browser sign-in; without it only the bearer token works. */
+  web?: WebAccess;
+  /** The built web UI, served outside /v1/. */
+  webDirectory?: string;
+  /** GET /v1/<name> routes from modules. */
+  routes?: Map<string, RouteHandler>;
+  /** Set for the local network listener: paired devices, and the Host they must use. */
+  lan?: Lan;
+  /** Asks the person in the chat a paid or public call came from; true when they said yes. */
+  askInChat?: AskInChat;
+  /** Takes the browser back from signing in, at /auth/callback/<id>; this computer's listener only. */
+  account?: Account;
+  /** OhMyGame's model relay for agents, at /gateway/v1/; this computer's listener only. */
+  gateway?: Gateway;
+}
+
+export type AskInChat = (request: { chat: string; cwd: string | undefined; entry: EntryDescriptor; title: string; detail?: string; signal: AbortSignal }) => Promise<boolean>;
+
+export function createEngineServer(options: ServerOptions): Server {
+  const expected = options.token ? Buffer.from(options.token) : undefined;
+  const authorized = (request: IncomingMessage) => {
+    const header = request.headers.authorization ?? "";
+    const given = Buffer.from(header.startsWith("Bearer ") ? header.slice(7) : "");
+    if (expected && given.length === expected.length && timingSafeEqual(given, expected)) return true;
+    return (options.web?.allows(request) ?? false) || (options.lan?.allowsCall(request) ?? false);
+  };
+
+  return createServer((request, response) => {
+    options.onActivity?.();
+    handle(request, response).catch((cause) => {
+      if (!response.headersSent) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
+      else response.destroy();
+    });
+  });
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const url = new URL(request.url ?? "/", "http://engine");
+    const parts = url.pathname.split("/").filter(Boolean);
+    // On the network, only the address phones were given: a page on another name that resolves here (DNS rebinding) gets nothing.
+    if (options.lan && request.headers.host !== options.lan.host) return fail(response, new EngineError("not_found", "Unknown host"));
+    if (parts[0] === "gateway" && options.gateway) {
+      // A model's answer can stream for minutes: the engine isn't idle meanwhile.
+      const busy = setInterval(() => options.onActivity?.(), HEARTBEAT_MS);
+      response.on("close", () => clearInterval(busy));
+      return options.gateway.handle(request, response, url);
+    }
+    if (parts[0] !== "v1") {
+      if (request.method === "GET" && options.account && url.pathname.startsWith(CALLBACK_PATH)) return options.account.callback(url, response);
+      if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
+      return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
+    }
+    if (request.method === "GET" && parts[1] === "health" && parts.length === 2)
+      return send(response, 200, { ok: true, protocolVersion: PROTOCOL_VERSION, pid: process.pid });
+    if (request.method === "POST" && parts[1] === "login" && parts.length === 2 && options.web) {
+      const { code } = (JSON.parse((await readBody(request)) || "{}") ?? {}) as { code?: unknown };
+      const session = typeof code === "string" ? options.web.redeem(code) : undefined;
+      if (!session) return fail(response, new EngineError("unauthorized", "This sign-in link was used or has expired. Run `omg open` for a new one."));
+      response.setHeader("set-cookie", sessionCookie(session));
+      return send(response, 200, { ok: true });
+    }
+    if (request.method === "POST" && parts[1] === "pair" && parts.length === 2 && options.lan) {
+      const { code } = (JSON.parse((await readBody(request)) || "{}") ?? {}) as { code?: unknown };
+      if (typeof code !== "string" || !options.lan.codes.redeem(code))
+        return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg pair` on the computer for a new one."));
+      const { device, token } = options.lan.devices.add(request.headers["user-agent"]);
+      response.setHeader("set-cookie", deviceCookie(token));
+      return send(response, 200, { ok: true, device });
+    }
+    if (!authorized(request))
+      return fail(
+        response,
+        options.lan
+          ? new EngineError("unauthorized", "This device isn't paired. Run `omg pair` on the computer and scan the code.")
+          : new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }),
+      );
+
+    const route = `${request.method} ${parts.slice(1, 2).join("/")}`;
+    if (route === "GET catalog" && parts.length === 2) {
+      const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_WAIT_MS);
+      if (settle > 0) await options.settled?.(settle);
+      return send(response, 200, options.catalog.document());
+    }
+    if (route === "POST call" && parts.length === 3) return call(request, response, decodeURIComponent(parts[2]!), url);
+    if (route === "GET jobs" && parts.length === 2) return send(response, 200, { ok: true, jobs: options.jobs.list() });
+    if (route === "GET jobs" && parts.length === 3)
+      return sendJob(response, await options.jobs.wait(parts[2]!, waitParameter(url, 0)));
+    if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
+      return sendJob(response, options.jobs.cancel(parts[2]!));
+    if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
+    if (route === "PUT uploads" && parts.length === 2) return upload(request, response, url);
+    const handler = request.method === "GET" && parts.length === 2 ? options.routes?.get(parts[1]!) : undefined;
+    if (handler) return handler(url, response);
+    return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
+  }
+
+  async function call(request: IncomingMessage, response: ServerResponse, name: string, url: URL): Promise<void> {
+    let entry = options.catalog.get(name);
+    // Entries still loading (the old app's, plugins') are worth a wait before saying there is no such entry.
+    if (!entry && options.settled) {
+      await options.settled(LOADING_WAIT_MS);
+      entry = options.catalog.get(name);
+    }
+    if (!entry) return fail(response, new EngineError("not_found", `No entry ${name}`, { next: "omg help" }));
+    const raw = await readBody(request);
+    let input: unknown;
+    try {
+      input = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      throw new EngineError("invalid_input", "The request body is not valid JSON");
+    }
+    input = Default(entry.schema, input);
+    options.catalog.validate(entry, input);
+    const cwdHeader = request.headers[CWD_HEADER];
+    const cwd = typeof cwdHeader === "string" && cwdHeader ? decodeURIComponent(cwdHeader) : undefined;
+    const chatHeader = request.headers[CHAT_HEADER];
+    const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
+    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), home: options.home };
+    // A chat's own agents use `omg mcp` too; only those outside a chat are counted, or refused when it is off.
+    const mcpHeader = request.headers[MCP_CLIENT_HEADER];
+    if (!chat && typeof mcpHeader === "string" && mcpHeader) {
+      let client: string;
+      try {
+        client = decodeURIComponent(mcpHeader);
+      } catch {
+        client = mcpHeader;
+      }
+      options.onMcpClient?.([...client].filter((character) => character >= " ").join("").slice(0, 80) || "MCP client");
+    }
+    // An agent in a chat can't say yes for the person: spending, publishing and anything else that previews
+    // (installing a plugin) wait for them in the chat.
+    const askFirst = chat && options.askInChat && (entry.descriptor.risk === "paid" || entry.descriptor.risk === "public" || entry.preview) ? options.askInChat : undefined;
+
+    if (!askFirst && entry.preview && url.searchParams.get("yes") !== "1") {
+      const confirm = await entry.preview(input, { ...base, signal: new AbortController().signal, progress: () => {} });
+      // Nothing to say yes to: it runs as it is.
+      if (confirm) return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
+    }
+    options.onCall?.(entry.descriptor, cwd);
+    const first = entry.descriptor.positional?.[0];
+    const value = first === undefined ? undefined : (input as Record<string, unknown>)[first];
+    const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
+    const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
+    const state = options.jobs.start(
+      name,
+      async (signal, progress, jobId) => {
+        if (askFirst) {
+          const context = { ...base, signal, progress: () => {} };
+          const preview = entry.preview ? await entry.preview(input, context) : undefined;
+          const nothingToAsk = entry.preview && !preview && entry.descriptor.risk !== "paid" && entry.descriptor.risk !== "public";
+          // What it runs on, when the entry can tell; a card without it still asks, as for spending. A call that can't
+          // run (a model that isn't there) fails here: nobody should say yes to it.
+          const cost = entry.cost
+            ? await entry.cost(input, context).catch((cause: unknown) => {
+                if (cause instanceof EngineError && (cause.code === "not_found" || cause.code === "invalid_input")) throw cause;
+                return undefined;
+              })
+            : undefined;
+          const verb = entry.descriptor.risk === "public" ? "Make public" : entry.descriptor.risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
+          const title = `${verb}: omg ${entry.descriptor.command.join(" ")}${subject ? ` "${subject.length > 80 ? `${subject.slice(0, 79)}…` : subject}"` : ""}`;
+          const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
+          if (!nothingToAsk) {
+            progress("Waiting for the person to answer in the chat");
+            const yes = await askFirst({ chat: chat!, cwd, entry: entry.descriptor, title, ...(detail ? { detail } : {}), signal });
+            if (!yes) throw new EngineError("failed", "The person said no in the chat. Don't try this again unless they ask for it.");
+          }
+        }
+        return entry.run(input, { ...base, signal, progress, jobId });
+      },
+      about,
+    );
+    return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)));
+  }
+
+  /** PUT /v1/uploads: a file from a page (a game's ZIP to start from), kept in <home>/uploads for an entry to take. */
+  async function upload(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+    const folder = path.join(options.home, UPLOADS);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    // ?name= keeps the file's kind (canvas_import goes by it); a ZIP to start a project from needs none.
+    const extension = path.extname(url.searchParams.get("name") ?? "").toLowerCase();
+    const file = path.join(folder, `${randomUUID()}${/^\.[a-z0-9]{1,10}$/.test(extension) ? extension : ".zip"}`);
+    let size = 0;
+    const limit = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        size += chunk.length;
+        done(size > MAX_UPLOAD_BYTES ? new EngineError("invalid_input", `The file is larger than ${MAX_UPLOAD_BYTES / 1024 ** 3} GB.`) : null, chunk);
+      },
+    });
+    try {
+      await pipeline(request, limit, createWriteStream(file, { flags: "wx", mode: 0o600 }));
+    } catch (cause) {
+      await rm(file, { force: true });
+      throw cause instanceof EngineError ? cause : new EngineError("failed", `The upload stopped: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    return send(response, 200, { ok: true, path: file, bytes: size });
+  }
+
+  function stream(request: IncomingMessage, response: ServerResponse, since: number): void {
+    // Which run of the engine this is and the oldest event it still has, so a page coming back knows whether it can
+    // catch up from `since` or has to read everything again.
+    response.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+      connection: "keep-alive",
+      [EVENTS_BOOT_HEADER]: options.events.boot,
+      [EVENTS_OLDEST_HEADER]: String(options.events.oldest),
+    });
+    const write = (event: { id: number; type: string }) => response.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    for (const event of options.events.since(since)) write(event);
+    const unsubscribe = options.events.subscribe(write);
+    const forget = options.events.opened(() => response.destroy());
+    // A page that is open is in use: the engine doesn't stop for being idle while one listens.
+    const heartbeat = setInterval(() => {
+      response.write(": keep-alive\n\n");
+      options.onActivity?.();
+    }, HEARTBEAT_MS);
+    request.on("close", () => {
+      forget();
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  }
+}
+
+const LOADING_WAIT_MS = 30_000;
+
+function waitParameter(url: URL, fallback: number): number {
+  const value = url.searchParams.get("wait");
+  if (value === null) return fallback;
+  const ms = Number(value);
+  return Number.isFinite(ms) ? Math.max(0, Math.min(MAX_WAIT_MS, ms)) : fallback;
+}
+
+/** A finished job answers like a direct result; a running one with its state. */
+function sendJob(response: ServerResponse, state: JobState): void {
+  if (state.status === "succeeded" && state.result) return send(response, HTTP_STATUS.result, { ok: true, result: state.result });
+  if (state.status === "running") return send(response, HTTP_STATUS.job, { ok: true, job: state });
+  const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
+  return send(response, statusOf(error), { ok: false, error });
+}
+
+function statusOf(error: ErrorBody): number {
+  return HTTP_STATUS[error.code];
+}
+
+function fail(response: ServerResponse, error: EngineError): void {
+  send(response, statusOf(error.toBody()), { ok: false, error: error.toBody() });
+}
+
+function send(response: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(text) });
+  response.end(text);
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new EngineError("invalid_input", "The request body is larger than 10 MB");
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
