@@ -20,7 +20,7 @@
 //     lib/omg/engine/skills/ohmygame/  OhMyGame's Skill, which the engine gives Pi
 //     OhMyGame.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
 //
-// On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_*) sign and notarize it: scripts/sign.ts.
+// On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_PROFILE) sign and notarize it: scripts/sign.ts.
 //
 // Then it tries the package in a temp home with no Node on the PATH,
 // through a symlink to bin/omg as the installer makes, and deletes the temp folder.

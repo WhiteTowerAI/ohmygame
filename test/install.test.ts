@@ -221,7 +221,7 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
     };
     return { calls, run };
   }
-  const env = { OMG_CODESIGN_IDENTITY: "Developer ID Application: Example (TEAM1)", OMG_NOTARY_KEY: "/keys/AuthKey.p8", OMG_NOTARY_KEY_ID: "KEY1", OMG_NOTARY_ISSUER: "issuer-1" };
+  const env = { OMG_CODESIGN_IDENTITY: "Developer ID Application: Example (TEAM1)", OMG_NOTARY_PROFILE: "omg-notary" };
   const sign = "--force --options runtime --timestamp --sign Developer ID Application: Example (TEAM1)";
 
   test("without an identity it leaves the ad hoc signatures", () => {
@@ -240,7 +240,7 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
       `codesign --verify --strict ${root}/bin/omg`,
       `codesign --verify --strict ${app}`,
       `ditto -c -k --keepParent ${root} omg-darwin-arm64.zip`,
-      "xcrun notarytool submit omg-darwin-arm64.zip --key /keys/AuthKey.p8 --key-id KEY1 --issuer issuer-1 --wait --output-format json",
+      "xcrun notarytool submit omg-darwin-arm64.zip --keychain-profile omg-notary --wait --output-format json",
       `xcrun stapler staple ${app}`,
     ]);
   });
@@ -249,6 +249,6 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
     const { calls, run } = tools({ node: "code object is not signed at all", notarized: "Invalid" });
     expect(() => signMac(root, { env, run })).toThrow('Apple didn\'t notarize the package (Invalid):\n{"issues":[{"message":"The binary is not signed."}]}');
     expect(calls[1]).toBe(`codesign ${sign} --entitlements node.entitlements ${root}/lib/omg/node`);
-    expect(calls.at(-1)).toBe("xcrun notarytool log abc-123 --key /keys/AuthKey.p8 --key-id KEY1 --issuer issuer-1");
+    expect(calls.at(-1)).toBe("xcrun notarytool log abc-123 --keychain-profile omg-notary");
   });
 });

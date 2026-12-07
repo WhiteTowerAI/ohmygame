@@ -8,14 +8,16 @@
 # ~\.ohmygame alone.
 #
 # OMG_DOWNLOAD_URL  where omg-win32-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer; without
-#                   it, this file's own folder when the package is there, else the latest release
+#                   it, this file's own folder when the package is there, else OhMyGame's mirror, else the latest
+#                   GitHub release
 # OMG_INSTALL_DIR   instead of %LOCALAPPDATA%\omg
 # OMG_KEEP_PATH     set to leave your PATH as it is (the tests do)
 param([switch]$Uninstall)
 $ErrorActionPreference = "Stop"
 
 # Run from a folder that has the package beside it (a downloaded build), that folder.
-$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download" }
+$Mirror = "https://updates.ohmygame.ai/desktop/omg/latest"
+$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { $Mirror }
 $Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
 $Bin = Join-Path $Data "bin"
 
@@ -26,7 +28,13 @@ function Fail($message) {
 
 function Fetch($name, $target) {
   if ($Download -match "^https?://") {
-    try { Invoke-WebRequest -UseBasicParsing -Uri "$Download/$name" -OutFile $target } catch { Fail "Could not download $Download/$name." }
+    try { Invoke-WebRequest -UseBasicParsing -Uri "$Download/$name" -OutFile $target } catch {
+      if ($Download -ne $Mirror) { Fail "Could not download $Download/$name." }
+      # The latest GitHub release has the same files.
+      Write-Host "Could not reach $Mirror; trying GitHub."
+      $script:Download = "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"
+      Fetch $name $target
+    }
   } elseif (Test-Path (Join-Path $Download $name)) {
     Copy-Item (Join-Path $Download $name) $target
   } else {

@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
-import { applyUpdate, newer, packageName, TAR } from "../packages/engine/src/update.ts";
+import { applyUpdate, newer, newest, packageName, TAR } from "../packages/engine/src/update.ts";
 
 let temp: string;
 let root: string;
@@ -99,7 +99,7 @@ describe("applying an update", () => {
     expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
   });
 
-  test("downloads over http from this computer or the local network, and refuses http elsewhere", async () => {
+  test("downloads over http from this computer or the local network, refuses http elsewhere, and takes the first place that answers", async () => {
     publish("0.3.0");
     const server: Server = createServer((request, response) => {
       const file = path.join(release, path.basename(request.url ?? ""));
@@ -108,11 +108,14 @@ describe("applying an update", () => {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {
-      expect(await applyUpdate(root, `http://127.0.0.1:${(server.address() as AddressInfo).port}/`)).toBe("0.3.0");
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      expect(await newest(["http://127.0.0.1:1/", url])).toEqual({ version: "0.3.0", source: url });
+      expect(await applyUpdate(root, url)).toBe("0.3.0");
     } finally {
       server.close();
     }
     await expect(applyUpdate(root, "http://downloads.example.test")).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://downloads.example.test." });
+    await expect(newest(["http://downloads.example.test"])).rejects.toMatchObject({ message: "Updates download over HTTPS, not http://downloads.example.test." });
   });
 });
 

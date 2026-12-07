@@ -8,13 +8,15 @@
 # ~/.local/bin, and on macOS its desktop app (if built with --desktop) linked in ~/Applications. Uninstalling
 # removes those and leaves your games and ~/.ohmygame alone.
 #
-# OMG_DOWNLOAD_URL  where omg-<os>-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer
+# OMG_DOWNLOAD_URL  where omg-<os>-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer;
+#                   without it, OhMyGame's mirror, else the latest GitHub release
 # OMG_INSTALL_DIR   instead of ~/.local/share/omg
 # OMG_BIN_DIR       instead of ~/.local/bin
 # OMG_APPS_DIR      instead of ~/Applications, for the desktop app
 set -eu
 
-DOWNLOAD=${OMG_DOWNLOAD_URL:-https://github.com/WhiteTowerAI/ohmygame/releases/latest/download}
+MIRROR=https://updates.ohmygame.ai/desktop/omg/latest
+DOWNLOAD=${OMG_DOWNLOAD_URL:-$MIRROR}
 DATA=${OMG_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omg}
 BIN=${OMG_BIN_DIR:-$HOME/.local/bin}
 APP="OhMyGame.app"
@@ -40,16 +42,25 @@ platform() {
   echo "omg-$os-$arch"
 }
 
+get() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q "$1" -O "$2"
+  else
+    fail "Needs curl or wget."
+  fi
+}
+
 fetch() {
   case $DOWNLOAD in
     http://* | https://*)
-      if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$DOWNLOAD/$1" -o "$2" || fail "Could not download $DOWNLOAD/$1."
-      elif command -v wget >/dev/null 2>&1; then
-        wget -q "$DOWNLOAD/$1" -O "$2" || fail "Could not download $DOWNLOAD/$1."
-      else
-        fail "Needs curl or wget."
-      fi
+      get "$DOWNLOAD/$1" "$2" && return
+      [ "$DOWNLOAD" = "$MIRROR" ] || fail "Could not download $DOWNLOAD/$1."
+      # The latest GitHub release has the same files.
+      say "Could not reach $MIRROR; trying GitHub."
+      DOWNLOAD=https://github.com/WhiteTowerAI/ohmygame/releases/latest/download
+      fetch "$1" "$2"
       ;;
     *) cp "$DOWNLOAD/$1" "$2" 2>/dev/null || fail "No $1 in $DOWNLOAD." ;;
   esac

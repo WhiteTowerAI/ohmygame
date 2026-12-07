@@ -83,15 +83,21 @@ the package by hand.
    [release workflow](../.github/workflows/release.yml) checks that the tag
    names the engine's and the CLI's version, packages macOS (arm64 and x64,
    with the app), Linux (arm64 and x64), and Windows (x64), and puts them,
-   `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft release. Publish
-   it; `install.sh`, `install.ps1`, and `omg update` read the latest release.
+   `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft release, and copies
+   them to the mirror's `desktop/omg/v<version>/` on R2. Publish the release
+   (not as a pre-release, and as the latest): the workflow then copies that
+   version to the mirror's `latest/`. `install.sh`, `install.ps1`, and
+   `omg update` read the mirror first and GitHub's latest release after it;
+   `https://updates.ohmygame.ai/desktop/omg/latest/install.sh` installs from
+   the mirror alone.
 5. Synchronize `main` into `dev`: push a temporary branch at `main`'s commit,
    such as `chore/sync-main-v0.0.0-beta.6`, open a PR from it into `dev`, and
    merge it with a merge commit.
 
 The macOS packages are signed with the team's Developer ID and notarized when
 the repository has the secrets listed at the top of the release workflow
-(`scripts/sign.ts` does it, from `OMG_CODESIGN_IDENTITY` and `OMG_NOTARY_*`);
+(`scripts/sign.ts` does it, from `OMG_CODESIGN_IDENTITY` and a notarytool
+profile named by `OMG_NOTARY_PROFILE`);
 without them they are signed ad hoc, which `install.sh` accepts but a browser
 download of the app does not. `scripts/release.ts` is what the workflow runs.
 To try it locally:

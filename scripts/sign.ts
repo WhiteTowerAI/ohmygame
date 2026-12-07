@@ -1,12 +1,13 @@
 // Signs a macOS package with the team's Developer ID and notarizes it, when the build is given them (the release
-// workflow takes them from secrets; see README). Without them the package keeps the ad hoc signatures
+// workflow takes them from secrets; see docs/maintaining.md). Without them the package keeps the ad hoc signatures
 // `bun run package` gives: those run where they were built and after install.sh (curl doesn't mark downloads for
 // Gatekeeper), but a browser download of the app is refused as damaged.
 //
 //   OMG_CODESIGN_IDENTITY   the certificate's name, "Developer ID Application: <team> (<id>)", in a keychain
 //   OMG_CODESIGN_KEYCHAIN   that keychain, if it isn't on the search list
-//   OMG_NOTARY_KEY          an App Store Connect API key (.p8 file); with OMG_NOTARY_KEY_ID and OMG_NOTARY_ISSUER,
-//                           notarizes the package and staples the ticket to the app
+//   OMG_NOTARY_PROFILE      a notarytool profile in that keychain (`xcrun notarytool store-credentials`, from an
+//                           Apple ID and app-specific password or an API key): notarizes the package and staples
+//                           the ticket to the app
 //
 // Signed: bin/omg and the app, with the hardened runtime and a timestamp, as notarization needs. The Node in
 // lib/omg/ keeps its own Developer ID signature (Node.js's); a Node without one is signed here with the
@@ -75,11 +76,11 @@ export function signMac(root: string, options: { app?: string; env?: NodeJS.Proc
     }
     for (const file of [path.join(root, "bin/omg"), ...(options.app ? [options.app] : [])]) must("codesign", ["--verify", "--strict", file]);
 
-    if (env.OMG_NOTARY_KEY && env.OMG_NOTARY_KEY_ID && env.OMG_NOTARY_ISSUER) {
+    if (env.OMG_NOTARY_PROFILE) {
       // Notarization takes a zip, not a .tar.gz; the ticket it issues covers what was in it.
       const zip = path.join(temp, `${path.basename(root)}.zip`);
       must("ditto", ["-c", "-k", "--keepParent", root, zip]);
-      const key = ["--key", env.OMG_NOTARY_KEY, "--key-id", env.OMG_NOTARY_KEY_ID, "--issuer", env.OMG_NOTARY_ISSUER];
+      const key = ["--keychain-profile", env.OMG_NOTARY_PROFILE, ...(env.OMG_CODESIGN_KEYCHAIN ? ["--keychain", env.OMG_CODESIGN_KEYCHAIN] : [])];
       const submitted = run("xcrun", ["notarytool", "submit", zip, ...key, "--wait", "--output-format", "json"]);
       let answer: { id?: string; status?: string } = {};
       try {

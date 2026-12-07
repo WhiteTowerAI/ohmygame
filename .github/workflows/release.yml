@@ -1,25 +1,31 @@
 name: Release
 
 # A tag like v0.2.0 (the version in packages/engine/src/version.ts and crates/omg/Cargo.toml) packages omg for each
-# platform and puts the packages, install.sh, install.ps1 and SHA256SUMS on a draft Release; publishing it is the maintainer's
-# step. install.sh and `omg update` read the newest published Release. The same steps on one computer:
-# scripts/release.ts.
+# platform, puts the packages, install.sh, install.ps1 and SHA256SUMS on a draft Release, and copies them to the
+# mirror's folder for that version (R2, updates.ohmygame.ai/desktop/omg/v<version>/). Publishing the Release is the
+# maintainer's step; when a Release that isn't a pre-release is published, its files become the mirror's latest/,
+# which install.sh, install.ps1 and `omg update` read first (GitHub's latest Release after it). The same steps on
+# one computer: scripts/release.ts.
 #
 # With these repository secrets the macOS packages are signed with the team's Developer ID and notarized
 # (scripts/sign.ts); without them they are signed ad hoc:
-#   MACOS_CERTIFICATE           the Developer ID Application certificate and its key, a .p12, base64
-#   MACOS_CERTIFICATE_PASSWORD  the .p12's password
-#   MACOS_SIGN_IDENTITY         its name, "Developer ID Application: <team> (<team id>)"
-#   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER   an App Store Connect API key (the .p8's text), its id and issuer
+#   CSC_LINK                     the Developer ID Application certificate and its key, a .p12, base64 (or an https URL)
+#   CSC_KEY_PASSWORD             the .p12's password
+#   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID   the Apple ID notarytool signs in with
+# The mirror needs the variables R2_ACCOUNT_ID, R2_BUCKET, R2_DESKTOP_UPDATE_PREFIX and DESKTOP_UPDATE_URL and the
+# secrets R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY, the ones the old app's updates used.
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 jobs:
   package:
+    if: github.event_name == 'push'
     strategy:
       fail-fast: true
       matrix:
@@ -31,7 +37,7 @@ jobs:
           - { os: windows-latest, platform: win32-x64 }
     runs-on: ${{ matrix.os }}
     env:
-      SIGNING: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      SIGNING: ${{ secrets.CSC_LINK != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -44,12 +50,11 @@ jobs:
       - name: Signing certificate
         if: runner.os == 'macOS' && env.SIGNING == 'true'
         env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
-          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
-          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           # A keychain of its own, gone with the runner.
           keychain="$RUNNER_TEMP/signing.keychain-db"
@@ -57,22 +62,27 @@ jobs:
           security create-keychain -p "$password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
-          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          case $CSC_LINK in
+            https://*) curl -fsSL "$CSC_LINK" -o "$RUNNER_TEMP/certificate.p12" ;;
+            *) printf '%s' "$CSC_LINK" | base64 --decode > "$RUNNER_TEMP/certificate.p12" ;;
+          esac
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
           rm "$RUNNER_TEMP/certificate.p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n 1)
+          if [ -z "$identity" ]; then
+            echo "::error::CSC_LINK has no Developer ID Application certificate"
+            exit 1
+          fi
           {
-            echo "OMG_CODESIGN_IDENTITY=$MACOS_SIGN_IDENTITY"
+            echo "OMG_CODESIGN_IDENTITY=$identity"
             echo "OMG_CODESIGN_KEYCHAIN=$keychain"
           } >> "$GITHUB_ENV"
-          if [ -n "$NOTARY_KEY" ]; then
-            printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
-            {
-              echo "OMG_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
-              echo "OMG_NOTARY_KEY_ID=$NOTARY_KEY_ID"
-              echo "OMG_NOTARY_ISSUER=$NOTARY_ISSUER"
-            } >> "$GITHUB_ENV"
+          if [ -n "$APPLE_ID" ]; then
+            xcrun notarytool store-credentials omg-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" --keychain "$keychain" > /dev/null
+            echo "OMG_NOTARY_PROFILE=omg-notary" >> "$GITHUB_ENV"
           fi
       - run: bun run release package --tag "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/release"
         shell: bash
@@ -91,10 +101,19 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: github.event_name == 'push'
     needs: package
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      R2_DESKTOP_UPDATE_PREFIX: ${{ vars.R2_DESKTOP_UPDATE_PREFIX }}
+      DESKTOP_UPDATE_URL: ${{ vars.DESKTOP_UPDATE_URL }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -106,6 +125,40 @@ jobs:
           merge-multiple: true
       # scripts/release.ts imports only the engine's version, so no install is needed.
       - run: node scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME"
+      # This version's own folder on the mirror; latest/ changes only when the Release is published.
+      - name: Copy to the mirror
+        run: |
+          set -eu
+          aws s3 cp "$RUNNER_TEMP/release" "s3://$R2_BUCKET/$R2_DESKTOP_UPDATE_PREFIX/omg/$GITHUB_REF_NAME/" --recursive \
+            --cache-control "public,max-age=86400" \
+            --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" --no-progress
+          curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/$GITHUB_REF_NAME/SHA256SUMS?run=$GITHUB_RUN_ID" | cmp - "$RUNNER_TEMP/release/SHA256SUMS"
       - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --generate-notes "$RUNNER_TEMP"/release/*
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # A published Release that isn't a pre-release becomes the mirror's latest/: the packages first, then the .version
+  # files that `omg update` reads, so nobody is told about a version whose package isn't there yet.
+  latest:
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      R2_DESKTOP_UPDATE_PREFIX: ${{ vars.R2_DESKTOP_UPDATE_PREFIX }}
+      DESKTOP_UPDATE_URL: ${{ vars.DESKTOP_UPDATE_URL }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+    steps:
+      - name: Make it the mirror's latest
+        run: |
+          set -eu
+          from="s3://$R2_BUCKET/$R2_DESKTOP_UPDATE_PREFIX/omg/$TAG/"
+          to="s3://$R2_BUCKET/$R2_DESKTOP_UPDATE_PREFIX/omg/latest/"
+          r2() { aws s3 cp "$from" "$to" --recursive --cache-control "no-cache" --metadata-directive REPLACE \
+            --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" --no-progress "$@"; }
+          r2 --exclude "*.version"
+          r2 --exclude "*" --include "*.version"
+          curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/latest/SHA256SUMS?run=$GITHUB_RUN_ID" | cmp - <(curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/$TAG/SHA256SUMS?run=$GITHUB_RUN_ID")
