@@ -63,23 +63,40 @@ jobs:
       - name: Browser for omg play
         working-directory: packages/engine
         run: bunx playwright-core install chromium-headless-shell
+      # With the public sign-in and cloud addresses, as a release has them.
       - name: Package
         shell: bash
         run: bun run package --desktop --out "$RUNNER_TEMP/package"
+        env:
+          OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL }}
+          OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY }}
+          OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL }}
+      # The package to hand to someone trying Next on Windows: unzip, double-click install.cmd.
+      - name: Package to hand out
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/hand-out"
+          cp "$RUNNER_TEMP"/package/omg-win32-x64.tar.gz "$RUNNER_TEMP"/package/omg-win32-x64.tar.gz.sha256 install.ps1 "$RUNNER_TEMP/hand-out/"
+          printf '@powershell -NoProfile -ExecutionPolicy Bypass -File "%%~dp0install.ps1"\r\n@pause\r\n' > "$RUNNER_TEMP/hand-out/install.cmd"
       - name: Install, use, uninstall
         shell: powershell
         env:
           OMG_KEEP_PATH: "1"
         run: |
-          $env:OMG_DOWNLOAD_URL = "$env:RUNNER_TEMP\package"
           $env:OMG_INSTALL_DIR = "$env:RUNNER_TEMP\omg"
           $env:OMG_HOME = "$env:RUNNER_TEMP\omg-home"
-          & ([scriptblock]::Create((Get-Content -Raw .\install.ps1)))
+          # As someone does with the hand-out: install.ps1 finds the package beside it.
+          & "$env:RUNNER_TEMP\hand-out\install.ps1"
           if (-not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg.exe") -or -not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg-desktop.exe")) { throw "install.ps1 installed no omg.exe or omg-desktop.exe" }
           node scripts/installed-shots.ts "$env:OMG_INSTALL_DIR\bin\omg.exe" "$env:RUNNER_TEMP\shots"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) -Uninstall
           if (Test-Path $env:OMG_INSTALL_DIR) { throw "install.ps1 -Uninstall left $env:OMG_INSTALL_DIR" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omg-windows-x64
+          path: ${{ runner.temp }}/hand-out
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

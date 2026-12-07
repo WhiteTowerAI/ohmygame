@@ -7,13 +7,15 @@
 # bin folder, with `omg` and `ohmygame`, onto your PATH. Uninstalling removes those and leaves your games and
 # ~\.ohmygame-next alone.
 #
-# OMG_DOWNLOAD_URL  where omg-win32-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer
+# OMG_DOWNLOAD_URL  where omg-win32-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer; without
+#                   it, this file's own folder when the package is there, else the latest release
 # OMG_INSTALL_DIR   instead of %LOCALAPPDATA%\omg
 # OMG_KEEP_PATH     set to leave your PATH as it is (the tests do)
 param([switch]$Uninstall)
 $ErrorActionPreference = "Stop"
 
-$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } else { "https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download" }
+# Run from a folder that has the package beside it (a downloaded build), that folder.
+$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { "https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download" }
 $Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
 $Bin = Join-Path $Data "bin"
 
