@@ -322,7 +322,8 @@ files and stays accessible when canvas loading or saving fails. Assets lists the
 project's media and, as in a game, the asset sources of the plugins on in it; a
 result added there goes in the project's media, ready for **From assets** on
 the canvas. Switching
-views keeps the canvas session, document generation state and local drafts.
+views keeps the canvas session, document generation state, and local document
+and table drafts.
 
 Missing media files do not prevent the workspace from opening or the board
 from being saved. The affected node keeps its ID and references, shows the
@@ -339,17 +340,18 @@ file notifications for 75 ms. Connected editors re-read the affected workspace,
 board or generation history. Reconnecting and returning to a visible window
 both reconcile current versions. A visible editor also checks every 60 seconds
 to catch missed notifications and changes to referenced files outside these
-directories. Each refresh uses the same draft and conflict handling as a manual
-sync.
+directories. Manual and background refreshes follow the same synchronization
+rules.
 
-Loading, background synchronization and saving have separate recovery actions.
 An initial load failure can reload the canvas. A failed background read keeps
-the last valid board interactive and retries synchronization. A failed save
-keeps the local recovery draft and can retry saving. Competing edits show
-version choices without covering the canvas; choosing a version runs through
-the same serialized storage session as saving and synchronization. Missing
-document files or index entries also preserve unsaved Markdown drafts until
-their sources are restored.
+the last valid board interactive and offers synchronization retry. If sending
+a board edit fails, that edit is dropped and an error is shown; the editor does
+not keep a board recovery draft or offer board conflict choices.
+
+Markdown documents and tables are saved separately. Failed saves keep their
+local drafts and offer retry; conflicting edits offer a choice between the
+local and disk versions. Missing document files or index entries preserve
+unsaved Markdown drafts until their sources are restored.
 
 Document AI generation saves complete output only when the source document has
 not changed. Truncated or interrupted text stays in an editable candidate draft,
