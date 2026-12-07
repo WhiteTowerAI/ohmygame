@@ -672,7 +672,7 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
   const server = createServer((request, response) => {
     const at = new URL(request.url ?? "/", "http://plugins").pathname;
     requests.push(at);
-    if ((fail.mirror && at.startsWith("/plugins/mirror/")) || (fail.github && at.startsWith("/github/")) || (fail.index && at.startsWith("/plugins/v2/index"))) return reply(response)(503, { error: "down" });
+    if ((fail.mirror && at.startsWith("/plugins/mirror/")) || (fail.github && at.startsWith("/github/")) || (fail.index && at.startsWith("/plugins/v3/index"))) return reply(response)(503, { error: "down" });
     const bytes = files.get(at);
     if (!bytes) return reply(response)(404, { error: "not found" });
     response.writeHead(200);
@@ -681,8 +681,8 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
   const origin = await listen(server);
   const work = mkdtempSync(path.join(os.tmpdir(), "omg-fake-plugins-"));
   const versions: unknown[] = [];
-  /** A release of `id`, packed, kept on the mirror and GitHub, and signed (with another key when `forged`). */
-  const publish = (id: string, version: string, description: string, extra: Record<string, unknown> = {}, forged = false) => {
+  /** A release of `id` from `repository`, packed, kept on the mirror and GitHub, and signed (with another key when `forged`). */
+  const publish = (id: string, version: string, description: string, extra: Record<string, unknown> = {}, forged = false, repository = `${id.split("/")[0]}/${id.split("/")[1]}-plugin`) => {
     const name = id.split("/")[1]!;
     const folder = path.join(work, `${name}-${version}`, name);
     mkdirSync(folder, { recursive: true });
@@ -698,7 +698,7 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     const signer = forged ? generateKeyPairSync("ed25519").privateKey : privateKey;
     const signature = sign(null, Buffer.from(`ohmygame-plugin-release:1\n${id}\n${version}\n${sha256}`), signer).toString("base64");
     versions.push({
-      repository: `${id.split("/")[0]}/${name}-plugin`,
+      repository,
       tag: `v${version}`,
       commit: "0".repeat(40),
       version,
@@ -708,19 +708,21 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     });
   };
   const write = () => {
-    const index = Buffer.from(JSON.stringify({ schemaVersion: 2, versions, repositories: { "ada/tint-plugin": { stars: 12 } }, featured: ["ada/tint"] }));
+    const index = Buffer.from(JSON.stringify({ schemaVersion: 3, versions, repositories: { "ada/tint-plugin": { stars: 12 } }, featured: ["ada/tint"] }));
     const digest = createHash("sha256").update(index).digest("hex");
-    files.set(`/plugins/v2/index.${digest}.json`, index);
-    files.set("/plugins/v2/index.json", Buffer.from(JSON.stringify({ schemaVersion: 2, latest: `index.${digest}.json`, sha256: digest })));
+    files.set(`/plugins/v3/index.${digest}.json`, index);
+    files.set("/plugins/v3/index.json", Buffer.from(JSON.stringify({ schemaVersion: 3, latest: `index.${digest}.json`, sha256: digest })));
   };
-  files.set("/plugins/v2/assets/tint.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#c0784a"/></svg>'));
+  files.set("/plugins/v3/assets/tint.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#c0784a"/></svg>'));
   publish("ada/tint", "0.1.0", "Tints sprites");
   publish("ada/forged", "1.0.0", "Signed with a key the market doesn't have", {}, true);
   publish("bob/openai", "9.0.0", "Not the OpenAI plugin that comes with OhMyGame");
+  publish("ohmygame/sprites", "2.0.0", "OhMyGame's own, released from WhiteTowerAI", {}, false, "WhiteTowerAI/ohmygame-plugins");
+  publish("ohmygame/fake", "1.0.0", "Claims to be OhMyGame's", {}, false, "mallory/ohmygame-fake");
   versions.push({ repository: "eve/bad-plugin", tag: "v1.0.0", commit: "0".repeat(40), version: "1.0.0", rejected: ["omg-plugin.json is missing"] });
   write();
   return {
-    url: `${origin}/plugins/v2/index.json`,
+    url: `${origin}/plugins/v3/index.json`,
     keys: JSON.stringify({ "fake-1": publicKey.export({ format: "der", type: "spki" }).toString("base64") }),
     requests,
     fail,

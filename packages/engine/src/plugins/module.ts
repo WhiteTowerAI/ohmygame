@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, type FSWatcher, watch } from "node:fs";
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CallResult, Risk } from "@omg/protocol";
@@ -22,13 +22,14 @@ import { providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStored } from "../core/stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
-import { allowedHost, checkEntry, entryPrefix, iconOf, type Manifest, MANIFEST, MAX_ICON_BYTES, PLUGIN_NAME, readManifest } from "./manifest.ts";
+import { allowedHost, checkEntry, entryPrefix, iconOf, type Manifest, MANIFEST, PLUGIN_NAME, readManifest } from "./manifest.ts";
 import { DATA, environment, findProgram, findPrograms, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, PluginProcesses, toResult } from "./runner.ts";
 import { netFetch } from "../core/network.ts";
 import { newer } from "../update/module.ts";
-import { downloadPlugin, indexUrl, keptIndex, MAX_ARCHIVE_BYTES, type MarketPlugin, readIndex } from "./market.ts";
-import { pluginFiles, scaffold } from "./scaffold.ts";
+import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex } from "./market.ts";
+import { scaffold } from "./scaffold.ts";
+import { folderProblems } from "./check.ts";
 import { publishPlugin } from "./publish.ts";
 import { sourceEntries } from "./sources.ts";
 import { GitHubAccount } from "../github/account.ts";
@@ -597,30 +598,14 @@ export function pluginsModule(): EngineModule {
      * that only read, run (in the caller's project for a project entry). Nothing is installed.
      */
     const checkFolder = async (root: string, context: CallContext) => {
-      const problems: string[] = [];
       const examples: ExampleRun[] = [];
       const manifest = await readManifest(root);
+      const { problems, files, bytes } = await folderProblems(root, manifest);
       const taken = nameTaken(manifest.name);
-      if (taken) problems.push(taken);
+      if (taken) problems.unshift(taken);
       const missing = (file: string) => !existsSync(path.join(root, file));
-      if (manifest.entries && missing(manifest.entries)) problems.push(`"entries" names ${manifest.entries}, which isn't there`);
-      for (const page of manifest.pages ?? []) if (missing(page.file)) problems.push(`Page ${page.id}'s file ${page.file} isn't there`);
-      if (manifest.icon) {
-        const size = await stat(path.join(root, manifest.icon)).then((info) => info.size, () => undefined);
-        if (size === undefined) problems.push(`"icon" names ${manifest.icon}, which isn't there`);
-        else if (size > MAX_ICON_BYTES) problems.push(`The icon ${manifest.icon} is larger than ${MAX_ICON_BYTES / 1024} KB`);
-      }
-      for (const [field, marker] of [["templates", "template.json"], ["skills", "SKILL.md"]] as const) {
-        const named = manifest[field];
-        if (!named) continue;
-        const items = await readdir(path.join(root, named), { withFileTypes: true }).catch(() => undefined);
-        if (!items) problems.push(`"${field}" names ${named}, which isn't a folder`);
-        else for (const item of items) if (item.isDirectory() && !item.name.startsWith(".") && missing(path.join(named, item.name, marker))) problems.push(`${named}/${item.name} has no ${marker}`);
-      }
       const own = (wanted: string) => wanted.startsWith(`${entryPrefix(manifest.name)}_`);
       for (const wanted of manifest.uses ?? []) if (!own(wanted) && !catalog.get(wanted)) problems.push(`"uses" lists ${wanted}, which this engine doesn't have`);
-      const { files, bytes } = await pluginFiles(root);
-      if (bytes > MAX_ARCHIVE_BYTES) problems.push(`Its files come to ${Math.round(bytes / 1024 / 1024)} MB; a plugin can be at most ${MAX_ARCHIVE_BYTES / 1024 / 1024} MB`);
       let entries: Entry[] = [];
       if (manifest.entries && !missing(manifest.entries)) {
         const data = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-check-"));
