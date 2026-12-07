@@ -2,7 +2,7 @@
 // (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its icon, the
 // models it generates with, its file history, and remove it from the list. Renaming and removing ask first; a project's page follows its project to the new name, or back to
 // the list. Removing leaves the folder, as OhMyGame's does for a project outside its own folder.
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, onNewEvents, type Project, projectClient } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
@@ -211,11 +211,15 @@ function ModelsDialog({ project, onClose }: { project: Project; onClose: () => v
   const [lists, setLists] = useState<MediaModels[]>();
   const [failed, setFailed] = useState<string>();
   const client = projectClient(project.root);
-  const load = () =>
-    client.run("models", {}).then(
-      (result) => setLists((result.data as { media: MediaModels[] }).media),
-      (cause: unknown) => setFailed(failure(cause)),
+  // The latest request: an older answer arriving after it is dropped.
+  const latest = useRef(0);
+  const load = () => {
+    const request = ++latest.current;
+    return client.run("models", {}).then(
+      (result) => request === latest.current && setLists((result.data as { media: MediaModels[] }).media),
+      (cause: unknown) => request === latest.current && setFailed(failure(cause)),
     );
+  };
   useEffect(() => void load(), [project.root]);
   // Changed elsewhere too (the CLI, Settings): shown as it is now.
   useEffect(() => onNewEvents((event) => event.type === "providers.changed" && void load()), [project.root]);
