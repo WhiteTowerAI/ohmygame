@@ -8,7 +8,8 @@ import { killProgram, spawnProgram } from "../process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { replaceWith } from "../stored.ts";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -297,7 +298,7 @@ export function piMcp(folder: string, servers: McpForAgent[]): Record<string, st
   mkdirSync(folder, { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
   writeFileSync(temp, `${JSON.stringify({ mcpServers: mcpServersObject(mcp.servers) }, null, 2)}\n`);
-  renameSync(temp, file);
+  replaceWith(temp, file);
   return mcp.env;
 }
 

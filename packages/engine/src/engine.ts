@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
@@ -26,6 +26,7 @@ import { Gateway, gatewayEntries } from "./gateway.ts";
 import { syncOhMyGameMedia } from "./generate/ohmygame.ts";
 import { OHMYGAME_PROVIDER } from "./custom-providers.ts";
 import { providerKeys } from "./providers.ts";
+import { replaceWith } from "./stored.ts";
 
 export { ENGINE_VERSION } from "./version.ts";
 
@@ -273,7 +274,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
 function writePrivate(file: string, text: string): void {
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, text, { mode: 0o600 });
-  renameSync(temporary, file);
+  replaceWith(temporary, file);
 }
 
 function acquireLock(file: string): () => void {
