@@ -722,7 +722,7 @@ describe("working on a plugin", () => {
     const made = await client(home).run("project_new", { folder: "Lamp Maker", kind: "plugin" });
     const root = path.join(home, "Lamp Maker");
     expect(made.data).toMatchObject({ kind: "plugin", files: expect.arrayContaining(["AGENTS.md", "CLAUDE.md", "ohmygame.json", "plugin"]) });
-    expect(JSON.parse(readFileSync(path.join(root, "ohmygame.json"), "utf8"))).toEqual({ type: "plugin", plugin: "plugin" });
+    expect(JSON.parse(readFileSync(path.join(root, "ohmygame.json"), "utf8"))).toEqual({ plugin: "plugin" });
     expect(JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8"))).toMatchObject({ name: "lamp-maker", pages: [{ id: "panel", place: "project" }] });
     const skill = readFileSync(path.join(root, ".agents", "skills", "ohmygame-plugin", "SKILL.md"), "utf8");
     expect(skill).toContain("name: ohmygame-plugin");

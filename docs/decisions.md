@@ -414,6 +414,8 @@ Newest first. Each entry: the decision, why, and what it replaces.
   command first needs it.** `omg init` writes `ohmygame.json` as
   `{"type": "general"}`, the old app's own format for a web game, so the old
   app accepts the folder; Next will define its own fields when it needs them.
+  (Since 2026-12-07 it writes `{}`: the old app is replaced, and nothing reads
+  `type`; a project page follows what is in the folder.)
   `omg new <folder>` copies a small playable template with the playtest hook.
   A bridged call that answers "no project" while the folder has the file
   registers it (`POST /projects`) and runs again; nothing ran the first time,
