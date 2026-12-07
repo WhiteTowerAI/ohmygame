@@ -1,0 +1,13 @@
+{
+  "name": "openrouter",
+  "displayName": "OpenRouter",
+  "version": "0.1.1",
+  "description": "Pictures and videos from the many models on OpenRouter, on your OpenRouter account",
+  "try": [{"en": "Draw three enemy designs for the game and put them on the canvas.", "zh-CN": "给游戏画三个敌人的设计，放到画布上。"}],
+  "icon": "assets/icon.svg",
+  "categories": ["gateway"],
+  "secrets": {
+    "apiKey": { "about": "OpenRouter API key, from openrouter.ai/settings/keys", "hosts": ["openrouter.ai"] }
+  },
+  "entries": "./entries.mjs"
+}

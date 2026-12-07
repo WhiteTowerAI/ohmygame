@@ -1,0 +1,22 @@
+[package]
+name = "omg"
+version = "0.0.0-beta.6"
+edition = "2021"
+description = "The OhMyGame command line: a thin client of the engine's catalog"
+publish = false
+
+[[bin]]
+name = "omg"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "2", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

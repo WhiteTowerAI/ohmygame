@@ -1,0 +1,24 @@
+[package]
+name = "ohmygame-desktop"
+version = "0.0.0-beta.6"
+edition = "2021"
+description = "OhMyGame's desktop shell: the engine's web UI in a window, and a menu bar icon"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "devtools", "unstable"] }
+serde_json = "1"
+
+# The game's own view (game_view.rs): its configuration, its stills, and the pointer while it has the keys.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebViewConfiguration", "WKPreferences"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

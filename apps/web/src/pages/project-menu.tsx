@@ -1,0 +1,261 @@
+// The menu every project has wherever it shows (its card, its page's title), as OhMyGame's (project-card.tsx): open
+// (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its file
+// history, and remove it
+// from the list. Renaming and removing ask first; a project's page follows its project to the new name, or back to
+// the list. Removing leaves the folder, as OhMyGame's does for a project outside its own folder.
+import { type ReactNode, useState } from "react";
+import { navigate } from "../app.tsx";
+import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
+import { copyText } from "../clipboard.ts";
+import { t } from "../i18n.ts";
+import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Trash2 } from "../icons.ts";
+import { FileHistoryDialog } from "./file-history.tsx";
+import { intoProject, MediaPicker } from "./media-picker.tsx";
+import { projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
+import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
+import { Button, Dialog, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
+
+const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+const refresh = () => listProjects().then(publishProjects, () => {});
+/** The pictures `omg project icon` takes. */
+const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
+const parentOf = (root: string) => root.slice(0, root.lastIndexOf("/"));
+const nameOf = (root: string) => root.slice(root.lastIndexOf("/") + 1);
+
+/** `open` is a card's: its menu opens the project too. */
+export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode } {
+  const [renaming, setRenaming] = useState(false);
+  const [history, setHistory] = useState(false);
+  const [choosingIcon, setChoosingIcon] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
+  const toast = useToast();
+  const here = () => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
+
+  const duplicate = async () => {
+    // "<name> copy", then "<name> copy 2", …: the engine refuses a folder that has files.
+    for (let number = 1; number < 50; number++) {
+      const folder = `${parentOf(project.root)}/${project.name} copy${number > 1 ? ` ${number}` : ""}`;
+      try {
+        const made = (await engine.run("project_new", { folder, from: project.root })).data as { root: string };
+        await refresh();
+        navigate(projectPath({ name: nameOf(made.root) }));
+        return;
+      } catch (cause) {
+        if ((cause as { body?: { code?: string } }).body?.code !== "conflict") return toast({ title: t("projectMenu.duplicateFailed"), description: failure(cause), tone: "danger" });
+      }
+    }
+  };
+
+  const forget = async () => {
+    if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: project.name }), description: t("projectMenu.forgetDescription", { path: project.root }), confirmLabel: t("projectMenu.forgetConfirm") }))) return;
+    try {
+      await engine.run("project_forget", { folder: project.root }, { yes: true });
+      if (here()) navigate("/");
+      await refresh();
+    } catch (cause) {
+      toast({ title: t("projectMenu.forgetFailed"), description: failure(cause), tone: "danger" });
+    }
+  };
+
+  const exportZip = () => {
+    const link = document.createElement("a");
+    link.href = `/v1/project-export?${new URLSearchParams({ root: project.root })}`;
+    link.download = `${project.name}.zip`;
+    link.click();
+  };
+
+  const openFolder = async () => {
+    try {
+      await projectClient(project.root).run("project_reveal", { file: "." });
+    } catch (cause) {
+      toast({ title: t("projectMenu.openFolderFailed"), description: failure(cause), tone: "danger" });
+    }
+  };
+
+  // A phone can't open the computer's folder; the path is what it can use, so a failed copy shows it.
+  const copyPath = async () => {
+    if (await copyText(project.root)) toast({ title: t("projectMenu.pathCopied") });
+    else toast({ title: t("common.copyFailed"), description: project.root, tone: "danger" });
+  };
+
+  const forgetItem: MenuEntry = { label: t("projectMenu.forget"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void forget() };
+  // A project whose folder is gone can only leave the list.
+  const menu: MenuEntry[] = project.missing ? [forgetItem] : [
+    ...(open ? [{ label: t("projectMenu.open"), icon: <Play size="sm" />, onSelect: open }] : []),
+    { label: t("projectMenu.rename"), icon: <Pencil size="sm" />, onSelect: () => setRenaming(true) },
+    { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
+    // The folder opens on the computer running the engine: from a phone, its path is what's of use.
+    isLocal()
+      ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
+      : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
+    { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: exportZip },
+    { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
+    { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
+    "separator",
+    forgetItem,
+  ];
+  const dialogs = (
+    <>
+      {renaming ? (
+        <Rename
+          project={project}
+          onClose={() => setRenaming(false)}
+          onRenamed={async (root) => {
+            setRenaming(false);
+            const follow = here();
+            await refresh();
+            if (follow) navigate(projectPath({ name: nameOf(root) }));
+          }}
+        />
+      ) : null}
+      {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
+      {choosingIcon ? <IconDialog project={project} onClose={() => setChoosingIcon(false)} /> : null}
+      {confirmDialog}
+    </>
+  );
+  return { menu, dialogs };
+}
+
+/**
+ * The project's icon, applied as it's chosen, as OhMyGame's appearance settings: one of the default icons on one of
+ * its backgrounds, or a picture from this project, another (copied in) or this computer.
+ */
+function IconDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const shown = projectSymbol(project.name, project.symbol);
+  const ownPicture = Boolean(project.icon);
+  const change = async (input: Record<string, unknown>) => {
+    setBusy(true);
+    try {
+      await projectClient(project.root).run("project_icon", input);
+      await refresh();
+    } catch (cause) {
+      toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (picking) {
+    return (
+      <MediaPicker
+        title={t("mediaPicker.chooseIcon")}
+        root={project.root}
+        kinds={["image"]}
+        accept={(file) => ICON_FILE.test(file)}
+        upload="image/png,image/jpeg,image/webp,image/gif"
+        onClose={() => setPicking(false)}
+        onPick={([item]) => {
+          setPicking(false);
+          void intoProject(project.root, item!).then((image) => change({ image }), (cause: unknown) => toast({ title: t("mediaPicker.iconFailed"), description: failure(cause), tone: "danger" }));
+        }}
+      />
+    );
+  }
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t("mediaPicker.changeIcon")}
+      footer={
+        <>
+          {ownPicture || project.symbol ? (
+            <Button variant="ghost" disabled={busy} onClick={() => void change({ clear: true })}>
+              {t("projectIcon.reset")}
+            </Button>
+          ) : null}
+          <Button icon={<Image size="sm" />} disabled={busy} onClick={() => setPicking(true)}>
+            {t("projectIcon.picture")}
+          </Button>
+        </>
+      }
+    >
+      <div className="project-icon-picker">
+        <div className="project-icon-symbols" role="radiogroup" aria-label={t("projectIcon.library")}>
+          {PROJECT_SYMBOLS.map((name) => {
+            const Symbol = SYMBOL_ICONS[name];
+            const label = t(`projectIcon.symbols.${name}`);
+            return (
+              <button key={name} type="button" role="radio" aria-checked={!ownPicture && shown.icon === name} aria-label={label} title={label} disabled={busy} className="project-icon-symbol" onClick={() => void change({ symbol: name, tone: shown.tone })}>
+                <Symbol size={18} aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
+        <div className="project-icon-tones" role="radiogroup" aria-label={t("projectIcon.tone")}>
+          {Array.from({ length: PROJECT_TONES }, (_, tone) => (
+            <button key={tone} type="button" role="radio" aria-checked={!ownPicture && shown.tone === tone} aria-label={t("projectIcon.toneOption", { number: tone + 1 })} disabled={busy} className="project-icon-tone" style={{ background: `var(--project-cover-bg-${tone})` }} onClick={() => void change({ symbol: shown.icon, tone })} />
+          ))}
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+function Rename({ project, onClose, onRenamed }: { project: Project; onClose: () => void; onRenamed: (root: string) => Promise<void> }) {
+  const [name, setName] = useState(project.name);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const typed = name.trim();
+  const save = async () => {
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      const renamed = (await projectClient(project.root).run("project_rename", { name: typed }, { yes: true })).data as { root: string };
+      await onRenamed(renamed.root);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="sm"
+      title={t("projectMenu.renameTitle")}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" type="submit" form="rename-project" disabled={busy}>
+            {t("common.save")}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id="rename-project"
+        onSubmit={(event) => {
+          event.preventDefault();
+          // As OhMyGame's: the same name, or none, just closes.
+          if (!typed || typed === project.name) onClose();
+          else void save();
+        }}
+      >
+        {/* As OhMyGame's: the name alone, and why it couldn't be saved. Enter that ends an input method's word picks it. */}
+        <div className="ui-field">
+          <div className="ui-field-control">
+            <Input
+              aria-label={t("projectMenu.name")}
+              aria-describedby={failed ? "rename-project-error" : undefined}
+              aria-invalid={failed ? true : undefined}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              onFocus={(event) => event.target.select()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
+              }}
+              spellCheck={false}
+            />
+            {failed ? (
+              <p id="rename-project-error" className="ui-field-error">
+                {failed}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

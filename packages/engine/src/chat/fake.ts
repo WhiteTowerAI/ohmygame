@@ -1,0 +1,171 @@
+// A scripted stand-in for a coding agent, for tests (`OMG_TEST_ENTRIES=1` adds it as agent `fake`). What it does
+// depends on words in the message:
+//   tool   runs a pretend tool call
+//   ask    asks for a yes before going on, and says what it got
+//   (plan mode)  proposes a two-step plan for the message and changes nothing
+//   choose asks two questions with choices (an art style, one or your own; levels, several) and says the answers
+//   slow   writes a line every 20 ms, up to 500, until stopped
+//   crash  quits mid-turn
+//   which model  says the model it is on
+//   what effort  says the effort it thinks at ("its own" when none was set)
+//   write <file> <text>  writes the file in the project (once per message; \\n and \\0 in the text are a newline and a NUL); delete <file> removes it
+//   count  reports what the turn spent: 12,000 tokens in (10,000 from cache) and 340 out
+//   (Save as a Skill)  writes .agents/skills/level-tips/SKILL.md and says so
+//   exhausted  stops at a usage limit that resets in an hour, as Claude Code and Codex report one
+//   recall  says the messages its session has (their first lines), and whether it was told what was said before
+//   your instructions  says the instructions it was started with
+// Anything else: it replies "You said: <message>", how many pictures came with it and where the other files are. A resumed session says so
+// in its first reply. Its models: Fake Small (the default) and Fake Large, which thinks at low, medium or high; its `/` commands: /wave and /compact
+// (said back like any message). Asked for a project's name, it gives
+// what follows "call it" in the request, or none. Its sessions go back "through" a turn, as Claude Code's do.
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { type AgentDriver, withInstructions } from "./driver.ts";
+import { relativePath } from "../relative.ts";
+
+let sessions = 0;
+/** Each session's messages, with the mark of the turn each started. */
+const histories = new Map<string, { mark: string; text: string }[]>();
+
+const INSTRUCTIONS = "You are a fake agent in a test, working on the game in the current folder.";
+
+export const fakeDriver: AgentDriver = {
+  title: "Fake agent",
+  instructions: INSTRUCTIONS,
+  forks: "through",
+  plans: true,
+  models: async () => [
+    { id: "fake-small", title: "Fake Small", description: "Quick", default: true },
+    { id: "fake-large", title: "Fake Large", description: "Careful", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  ],
+  // Its subscription: 42% of the 5-hour window, resetting in two hours, and 85% of the week's, in three days.
+  limits: async () => [
+    { id: "fake/five_hour", usedPercent: 42, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 },
+    { id: "fake/seven_day", usedPercent: 85, windowMinutes: 7 * 24 * 60, resetsAt: Math.floor(Date.now() / 1000) + 3 * 24 * 3600 },
+  ],
+  commands: async () => [
+    { name: "wave", description: "Waves back" },
+    { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "[instructions]" },
+  ],
+  answer: async ({ prompt }) => {
+    const named = /call it ([^\n.]+)/.exec(prompt.slice(prompt.indexOf("<request>")));
+    return JSON.stringify({ name: named ? named[1]!.trim() : null });
+  },
+  start(options, sink) {
+    let model = options.model ?? "fake-small";
+    let effort: string | undefined;
+    const session = (!options.fork && options.resume) || `fake-${++sessions}`;
+    if (options.fork) {
+      const from = histories.get(options.fork.session) ?? [];
+      const through = options.fork.through ? from.findIndex((each) => each.mark === options.fork!.through) : from.length - 1;
+      histories.set(session, from.slice(0, through + 1));
+    }
+    const history = histories.get(session) ?? histories.set(session, []).get(session)!;
+    let resumed = Boolean(options.resume) && !options.fork;
+    let turn = 0;
+    let stopped = false;
+    let closed = false;
+    sink.session(session);
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    async function run(text: string, images: string[], plan = false, files: string[] = []): Promise<void> {
+      const id = `t${++turn}`;
+      stopped = false;
+      const mark = `${session}#${history.length + 1}`;
+      history.push({ mark, text });
+      sink.mark?.(mark);
+      if (resumed) {
+        sink.text(`${id}-resumed`, `Resumed ${session}.`);
+        resumed = false;
+      }
+      if (plan) {
+        sink.plan?.(`${id}-plan`, `## Plan for: ${text}\n\n1. Draw the hero\n2. Add a jump`);
+        sink.text(id, "That's the plan; say go to build it.");
+        return sink.ended({});
+      }
+      if (text.includes("crash")) {
+        closed = true;
+        sink.exited("The fake agent crashed.");
+        return;
+      }
+      if (text.includes("tool")) {
+        sink.tool(`${id}-tool`, "Ran omg status", "running", undefined, { action: "command", target: "omg status" });
+        await pause(10);
+        sink.tool(`${id}-tool`, "Ran omg status", "done", "engine running", { action: "command", target: "omg status" });
+      }
+      if (text.includes("ask")) {
+        const answer = await sink.confirm({ title: "Write notes.txt", detail: "notes.txt in the project", always: true, step: { action: "write", target: "notes.txt" } });
+        if (stopped) return sink.ended({ stopped: true });
+        sink.text(`${id}-answer`, `Got ${answer}.`);
+      }
+      if (text.includes("choose")) {
+        const answers = await sink.questions([
+          { id: "0", header: "Style", question: "Which art style?", options: [{ label: "Pixel art", description: "Small sprites, sharp edges" }, { label: "Hand-drawn" }], other: true },
+          { id: "1", header: "Levels", question: "Which levels first?", options: [{ label: "Forest" }, { label: "Cave" }, { label: "Sky" }], multiple: true, other: false },
+        ]);
+        if (stopped) return sink.ended({ stopped: true });
+        sink.text(`${id}-choices`, answers ? `Style: ${answers["0"]!.join(", ")}. Levels: ${answers["1"]!.join(", ")}.` : "Skipped.");
+      }
+      if (text.includes("slow")) {
+        for (let line = 1; line <= 500 && !stopped && !closed; line++) {
+          sink.text(id, `${line}\n`);
+          await pause(20);
+        }
+        return sink.ended(stopped ? { stopped: true } : {});
+      }
+      if (text.includes("Save what this chat worked out as a Skill")) {
+        mkdirSync(path.join(options.cwd, ".agents/skills/level-tips"), { recursive: true });
+        writeFileSync(path.join(options.cwd, ".agents/skills/level-tips/SKILL.md"), "---\nname: level-tips\ndescription: How this game's levels get harder\n---\n\nEach level adds one enemy.\n");
+        sink.text(id, text.includes("This Skill is the art style of the pictures selected") ? "Saved the style as level-tips." : "Saved it as level-tips.");
+        return sink.ended({});
+      }
+      const write = /\bwrite (\S+) (.+)$/.exec(text);
+      if (write) {
+        mkdirSync(path.dirname(path.join(options.cwd, write[1]!)), { recursive: true });
+        writeFileSync(path.join(options.cwd, write[1]!), write[2]!.replace(/\\n/g, "\n").replace(/\\0/g, "\0"));
+      }
+      const remove = /\bdelete (\S+)/.exec(text);
+      if (remove) rmSync(path.join(options.cwd, remove[1]!), { force: true });
+      if (text.includes("exhausted")) {
+        sink.limits?.([{ id: "fake/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }]);
+        return sink.ended({ error: "You've hit your usage limit." });
+      }
+      if (text.includes("recall")) {
+        sink.text(id, `I remember: ${history.map((each) => each.text.split("\n")[0]).join(" | ")}${text.includes("This chat went back") ? " (told what was said)" : ""}`);
+        return sink.ended({});
+      }
+      if (text.includes("your instructions")) {
+        sink.text(id, withInstructions(INSTRUCTIONS, options.instructions));
+        return sink.ended({});
+      }
+      if (text.includes("which model")) {
+        sink.text(id, `Model: ${model}`);
+        return sink.ended({});
+      }
+      if (text.includes("what effort")) {
+        sink.text(id, `Effort: ${effort ?? "its own"}`);
+        return sink.ended({});
+      }
+      sink.text(id, "You said: ");
+      sink.text(id, text);
+      if (images.length) sink.text(id, ` (with ${images.length === 1 ? "a picture" : `${images.length} pictures`})`);
+      if (files.length) sink.text(id, ` (files: ${files.map((file) => relativePath(options.cwd, file)).join(", ")})`);
+      sink.ended(text.includes("count") ? { usage: { input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340 } } : {});
+    }
+
+    return {
+      send: (message) => {
+        model = message.model ?? model;
+        effort = message.effort;
+        void run(message.text, message.images, message.plan, message.files);
+      },
+      stop: () => {
+        stopped = true;
+      },
+      close: async () => {
+        closed = true;
+        stopped = true;
+      },
+    };
+  },
+};

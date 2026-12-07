@@ -3,7 +3,9 @@
 version: 2
 updates:
   - package-ecosystem: bun
-    directory: /
+    directories:
+      - /
+      - /sdk
     target-branch: dev
     schedule:
       interval: cron
@@ -30,11 +32,9 @@ updates:
     ignore:
       # Patched in `patches/` by exact version; a new version needs a new patch.
       - dependency-name: "@earendil-works/pi-ai"
-      - dependency-name: electron-updater
       - dependency-name: pi-mcp-adapter
       - dependency-name: prismjs
       # Brings in the patched app-builder-lib.
-      - dependency-name: electron-builder
       # Kept at the same version as pi-ai; see docs/desktop-releases.md.
       - dependency-name: "@earendil-works/pi-coding-agent"
       - dependency-name: typebox
@@ -42,7 +42,6 @@ updates:
   - package-ecosystem: github-actions
     directories:
       - /
-      - /.github/actions/*
     target-branch: dev
     schedule:
       interval: cron

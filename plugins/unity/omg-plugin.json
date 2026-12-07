@@ -1,0 +1,17 @@
+{
+  "name": "unity",
+  "displayName": "Unity",
+  "version": "0.1.1",
+  "description": "Work on Unity projects: the Editor version a project needs, compile checks and tests without a window, the Editor, and the WebGL build the preview plays",
+  "try": [{"en": "Check that this Unity project compiles and its tests pass.", "zh-CN": "检查这个 Unity 项目能不能编译、测试过不过。"}],
+  "icon": "assets/icon.svg",
+  "categories": ["engine"],
+  "programs": {
+    "unity": {
+      "about": "the Unity Editor of the project's version, installed with Unity Hub (unity.com/download)",
+      "find": ["/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity", "~/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity", "~/Unity/Hub/Editor/*/Editor/Unity", "/opt/unity/Hub/Editor/*/Editor/Unity", "C:/Program Files/Unity/Hub/Editor/*/Editor/Unity.exe"]
+    }
+  },
+  "web": { "when": "ProjectSettings/ProjectVersion.txt", "build": "export", "folder": ".ohmygame/build/web" },
+  "entries": "./entries.mjs"
+}

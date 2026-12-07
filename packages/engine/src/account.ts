@@ -1,0 +1,399 @@
+// The person's OhMyGame account, held by the engine (H7): signed in by a
+// browser callback to this engine (PKCE) or by an emailed code, kept in the
+// system's keychain (else <home>/account.json, readable only by this user;
+// see secrets.ts) and refreshed before it expires. Tokens never leave there:
+// no entry, event or log line shows them. Frontends and paired phones use
+// this one session.
+import { createHash, randomBytes } from "node:crypto";
+import type { ServerResponse } from "node:http";
+import { Type } from "typebox";
+import type { Config } from "./config.ts";
+import { defineEntry, type Entry } from "./entry.ts";
+import { EngineError } from "./errors.ts";
+import { Secret } from "./secrets.ts";
+import { netFetch } from "./network.ts";
+
+export const CALLBACK_PATH = "/auth/callback/";
+/** Refreshed when less than this is left, so a call never starts with a token about to lapse. */
+const REFRESH_BEFORE_S = 120;
+const BROWSER_WAIT_MS = 5 * 60_000;
+const PROVIDERS = ["github", "google"] as const;
+type Provider = (typeof PROVIDERS)[number];
+
+export interface AccountUser {
+  id: string;
+  email?: string;
+  name?: string;
+}
+
+interface Stored {
+  version: 1;
+  /** The sign-in service it came from: a session from another one doesn't count. */
+  service: string;
+  accessToken: string;
+  refreshToken: string;
+  /** Unix seconds. */
+  expiresAt: number;
+  user: AccountUser;
+}
+
+/** What Supabase Auth answers with a session. */
+interface AuthSession {
+  access_token?: string;
+  refresh_token?: string;
+  expires_at?: number;
+  expires_in?: number;
+  user?: { id?: string; email?: string; user_metadata?: Record<string, unknown> };
+}
+
+/** What other parts of the engine may ask of the account. */
+export interface AccountAccess {
+  user(): AccountUser | undefined;
+  /** A current access token for the cloud, refreshed if needed; never to be shown. */
+  accessToken(signal?: AbortSignal): Promise<string>;
+}
+
+export class Account implements AccountAccess {
+  readonly #secret: Secret;
+  readonly #config: Config;
+  readonly #fetch: typeof fetch;
+  /** Read from the keychain when first needed: asking it takes a few milliseconds the engine's start shouldn't wait for. */
+  #loaded = false;
+  #session: Stored | undefined;
+  #refreshing: Promise<string> | undefined;
+  readonly #callbacks = new Map<string, (query: URLSearchParams) => Promise<AccountUser>>();
+
+  constructor(home: string, config: Config, fetcher: typeof fetch = netFetch) {
+    this.#secret = new Secret(home, "account.json");
+    this.#config = config;
+    this.#fetch = fetcher;
+  }
+
+  get #stored(): Stored | undefined {
+    if (!this.#loaded) {
+      this.#session = this.#read();
+      this.#loaded = true;
+    }
+    return this.#session;
+  }
+
+  /** Where the session is kept, for people. */
+  get keptIn(): string {
+    return this.#secret.keptIn;
+  }
+
+  #read(): Stored | undefined {
+    try {
+      const value = JSON.parse(this.#secret.read() ?? "") as Partial<Stored>;
+      const ok = value.version === 1 && typeof value.service === "string" && typeof value.accessToken === "string" && typeof value.refreshToken === "string" && typeof value.expiresAt === "number" && typeof value.user?.id === "string";
+      return ok ? (value as Stored) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  #write(stored: Stored | undefined): void {
+    const before = this.#loaded ? this.#session?.user.id : this.#read()?.user.id;
+    this.#session = stored;
+    this.#loaded = true;
+    if (!stored) this.#secret.delete();
+    // Refresh tokens are used once: the new one must be kept before anything else happens.
+    else this.#secret.write(JSON.stringify(stored));
+    if (before !== stored?.user.id) for (const listener of this.onChange) listener();
+  }
+
+  /** The sign-in service, from `auth.url` and `auth.key`. */
+  #service(): { url: string; key: string } {
+    const url = this.#config.get("auth.url").value?.replace(/\/+$/, "");
+    const key = this.#config.get("auth.key").value;
+    if (!url || !key)
+      throw new EngineError("unavailable", "Sign-in isn't set up on this engine: it needs the sign-in service's address and public key.", {
+        next: "omg config set auth.url <url> && omg config set auth.key <key>",
+        retryable: false,
+      });
+    return { url, key };
+  }
+
+  /** Signed in, to the service set now. */
+  user(): AccountUser | undefined {
+    const stored = this.#stored;
+    if (!stored) return undefined;
+    try {
+      return stored.service === this.#service().url ? stored.user : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async accessToken(signal?: AbortSignal): Promise<string> {
+    if (!this.user()) throw new EngineError("auth_required", "Not signed in.", { next: "omg login" });
+    const stored = this.#stored!;
+    if (stored.expiresAt - Date.now() / 1000 > REFRESH_BEFORE_S) return stored.accessToken;
+    // One refresh at a time: the refresh token works once.
+    this.#refreshing ??= this.#refresh(stored, signal).finally(() => (this.#refreshing = undefined));
+    return this.#refreshing;
+  }
+
+  async #refresh(stored: Stored, signal?: AbortSignal): Promise<string> {
+    try {
+      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken }, signal);
+      return this.#keep(session, stored.user).accessToken;
+    } catch (cause) {
+      // The service said no (signed out elsewhere, or too old): forget it. A network failure keeps it for next time.
+      if (cause instanceof AuthServiceError && cause.status >= 400 && cause.status < 500 && cause.status !== 429) {
+        this.#write(undefined);
+        throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg login" });
+      }
+      throw toEngineError(cause);
+    }
+  }
+
+  #keep(session: AuthSession, previous?: AccountUser): Stored {
+    if (!session.access_token || !session.refresh_token) throw new EngineError("failed", "The sign-in service answered without a session.");
+    const user = session.user?.id ? toUser(session.user as { id: string }) : previous;
+    if (!user) throw new EngineError("failed", "The sign-in service answered without a user.");
+    const expiresAt = session.expires_at ?? Math.floor(Date.now() / 1000) + (session.expires_in ?? 3600);
+    const stored: Stored = { version: 1, service: this.#service().url, accessToken: session.access_token, refreshToken: session.refresh_token, expiresAt, user };
+    this.#write(stored);
+    return stored;
+  }
+
+  /** A POST to the sign-in service; its error message, never a token, when it refuses. */
+  async #ask(pathname: string, body: unknown, signal?: AbortSignal, token?: string): Promise<AuthSession> {
+    const { url, key } = this.#service();
+    let response: Response;
+    try {
+      response = await this.#fetch(`${url}${pathname}`, {
+        method: "POST",
+        headers: { apikey: key, "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+      });
+    } catch (cause) {
+      if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+      throw new EngineError("unavailable", `Couldn't reach the sign-in service (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+    }
+    const text = await response.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      // Not JSON: only the status says anything.
+    }
+    if (!response.ok) {
+      const said = [parsed.error_description, parsed.msg, parsed.message, parsed.error].find((value) => typeof value === "string") as string | undefined;
+      throw new AuthServiceError(response.status, said ?? `HTTP ${response.status}`);
+    }
+    return parsed as AuthSession;
+  }
+
+  /** Emails a one-time code; the first sign-in makes the account. */
+  async sendCode(email: string, signal?: AbortSignal): Promise<void> {
+    try {
+      await this.#ask("/auth/v1/otp", { email, create_user: true }, signal);
+    } catch (cause) {
+      throw toEngineError(cause);
+    }
+  }
+
+  async verifyCode(email: string, code: string, signal?: AbortSignal): Promise<AccountUser> {
+    try {
+      return this.#keep(await this.#ask("/auth/v1/verify", { type: "email", email, token: code }, signal)).user;
+    } catch (cause) {
+      if (cause instanceof AuthServiceError && (cause.status === 401 || cause.status === 403))
+        throw new EngineError("unauthorized", "That code is wrong or has expired.", { next: `omg login ${email}` });
+      throw toEngineError(cause);
+    }
+  }
+
+  /**
+   * Signs in through the browser: the service sends it back to this engine's address with a code, traded here
+   * for a session with the verifier only this engine knows. Waits for that, up to five minutes.
+   */
+  async signInWithBrowser(provider: Provider, engineUrl: string, options: { signal: AbortSignal; open(url: string): boolean; progress(message: string): void }): Promise<AccountUser> {
+    const { url } = this.#service();
+    const verifier = randomBytes(32).toString("base64url");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const id = randomBytes(24).toString("base64url");
+    const query = new URLSearchParams({ provider, redirect_to: `${engineUrl}${CALLBACK_PATH}${id}`, code_challenge: challenge, code_challenge_method: "s256" });
+    const authorize = `${url}/auth/v1/authorize?${query}`;
+    return new Promise<AccountUser>((resolve, reject) => {
+      const finish = (outcome: AccountUser | Error) => {
+        clearTimeout(timer);
+        this.#callbacks.delete(id);
+        options.signal.removeEventListener("abort", cancelled);
+        if (outcome instanceof Error) reject(outcome);
+        else resolve(outcome);
+      };
+      const cancelled = () => finish(new EngineError("cancelled", "Sign-in cancelled."));
+      const timer = setTimeout(() => finish(new EngineError("failed", "Nobody finished signing in within five minutes.", { next: `omg login ${provider}` })), BROWSER_WAIT_MS);
+      options.signal.addEventListener("abort", cancelled, { once: true });
+      this.#callbacks.set(id, async (answer) => {
+        // Used once, whatever happens next.
+        this.#callbacks.delete(id);
+        try {
+          const refused = answer.get("error_description") ?? answer.get("error");
+          if (refused) throw new EngineError("unauthorized", `The sign-in was refused: ${refused}`);
+          const code = answer.get("code");
+          if (!code) throw new EngineError("failed", "The browser came back without a sign-in code.");
+          const user = this.#keep(await this.#ask("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }, options.signal)).user;
+          finish(user);
+          return user;
+        } catch (cause) {
+          const error = cause instanceof AuthServiceError ? new EngineError("unauthorized", `The sign-in was refused: ${cause.message}`) : toEngineError(cause);
+          finish(error);
+          throw error;
+        }
+      });
+      const opened = options.open(authorize);
+      options.progress(opened ? "Waiting for you to sign in in the browser" : `Open this address on this computer to sign in: ${authorize}`);
+    });
+  }
+
+  /** GET /auth/callback/<id>: where the browser lands after signing in. Answers with a small page. */
+  async callback(url: URL, response: ServerResponse): Promise<void> {
+    const handler = this.#callbacks.get(url.pathname.slice(CALLBACK_PATH.length));
+    let status = 200;
+    let message: string;
+    if (!handler) {
+      status = 404;
+      message = "This sign-in link was used or has expired. Start again from OhMyGame.";
+    } else {
+      try {
+        const user = await handler(url.searchParams);
+        message = `Signed in to OhMyGame as ${user.name ?? user.email ?? "you"}. You can close this tab.`;
+      } catch (cause) {
+        status = 401;
+        message = `${cause instanceof Error ? cause.message : String(cause)} Start again from OhMyGame.`;
+      }
+    }
+    const page = `<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>OhMyGame</title><body style="font:14px system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0"><p>${escapeHtml(message)}</p>`;
+    response.writeHead(status, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+    });
+    response.end(page);
+  }
+
+  /** Called when another account (or none) is signed in here, for what is kept for the account (the relay key). */
+  readonly onChange: (() => void)[] = [];
+
+  /** Signs this engine out; other devices signed in to the account stay signed in. */
+  async signOut(): Promise<{ wasSignedIn: boolean; serviceReached: boolean }> {
+    const stored = this.#stored;
+    if (!stored) return { wasSignedIn: false, serviceReached: true };
+    let serviceReached = true;
+    try {
+      await this.#ask("/auth/v1/logout?scope=local", {}, AbortSignal.timeout(10_000), stored.accessToken);
+    } catch (cause) {
+      // An expired token is already as good as signed out there.
+      serviceReached = cause instanceof AuthServiceError;
+    }
+    this.#write(undefined);
+    return { wasSignedIn: true, serviceReached };
+  }
+}
+
+class AuthServiceError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function toEngineError(cause: unknown): EngineError {
+  if (cause instanceof EngineError) return cause;
+  if (cause instanceof AuthServiceError) {
+    if (cause.status === 429) return new EngineError("unavailable", `The sign-in service asks to wait: ${cause.message}`, { retryable: true });
+    if (cause.status >= 500) return new EngineError("unavailable", `The sign-in service failed: ${cause.message}`, { retryable: true });
+    return new EngineError("failed", `The sign-in service refused: ${cause.message}`);
+  }
+  return new EngineError("failed", cause instanceof Error ? cause.message : String(cause));
+}
+
+function toUser(user: { id: string; email?: string; user_metadata?: Record<string, unknown> }): AccountUser {
+  const metadata = user.user_metadata ?? {};
+  const name = [metadata.full_name, metadata.name, metadata.user_name].find((value) => typeof value === "string" && value.trim()) as string | undefined;
+  return { id: user.id, ...(user.email ? { email: user.email } : {}), ...(name ? { name: name.trim() } : {}) };
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function describe(user: AccountUser): string {
+  return user.name && user.email ? `${user.name} (${user.email})` : (user.name ?? user.email ?? user.id);
+}
+
+export function accountEntries(account: Account, engineUrl: () => string, openBrowser: (url: string) => boolean): Entry[] {
+  return [
+    defineEntry({
+      name: "account_login",
+      command: ["login"],
+      summary: "Sign in to OhMyGame",
+      description:
+        "`omg login github` or `omg login google` signs in in the browser on this computer. `omg login you@example.com` emails a code; then `omg login you@example.com --code <code>` signs in, from anywhere, including SSH. The engine keeps the sign-in; paired phones use it too.",
+      risk: "write",
+      scope: "global",
+      positional: ["with"],
+      input: Type.Object({
+        with: Type.Optional(Type.String({ description: "github, google, or your email address" })),
+        code: Type.Optional(Type.String({ minLength: 4, maxLength: 12, description: "The code from the email" })),
+      }),
+      async run(input, context) {
+        const how = input.with?.trim();
+        if (!how) {
+          const user = account.user();
+          const ways = "  omg login github\n  omg login google\n  omg login you@example.com   (emails a code)";
+          return { text: user ? `Signed in as ${describe(user)}. To switch:\n${ways}` : `Sign in with one of:\n${ways}`, data: { signedIn: !!user, ...(user ? { user } : {}) } };
+        }
+        if ((PROVIDERS as readonly string[]).includes(how.toLowerCase())) {
+          if (input.code) throw new EngineError("invalid_input", "--code is for email sign-in.");
+          const user = await account.signInWithBrowser(how.toLowerCase() as Provider, engineUrl(), {
+            signal: context.signal,
+            open: (url) => process.env.OMG_NO_BROWSER !== "1" && openBrowser(url),
+            progress: (message) => context.progress(message),
+          });
+          return { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user } };
+        }
+        if (!EMAIL.test(how)) throw new EngineError("invalid_input", `${how} isn't github, google or an email address.`, { next: "omg login" });
+        if (input.code) {
+          const user = await account.verifyCode(how, input.code.replace(/\s+/g, ""), context.signal);
+          return { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user } };
+        }
+        await account.sendCode(how, context.signal);
+        return { text: `Sent a sign-in code to ${how}. Then: omg login ${how} --code <code>`, data: { sent: true, email: how } };
+      },
+    }),
+    defineEntry({
+      name: "account_logout",
+      command: ["logout"],
+      summary: "Sign out of OhMyGame on this computer",
+      risk: "write",
+      scope: "global",
+      input: Type.Object({}),
+      async run() {
+        const { wasSignedIn, serviceReached } = await account.signOut();
+        const text = !wasSignedIn ? "Not signed in." : serviceReached ? "Signed out." : "Signed out on this computer. The sign-in service couldn't be reached, so the old sign-in lapses on its own within the hour.";
+        return { text, data: { signedIn: false } };
+      },
+    }),
+    defineEntry({
+      name: "account_whoami",
+      command: ["whoami"],
+      summary: "Show who is signed in",
+      risk: "read",
+      scope: "global",
+      input: Type.Object({}),
+      async run() {
+        const user = account.user();
+        return user ? { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user, keptIn: account.keptIn } } : { text: "Not signed in. `omg login` signs in.", data: { signedIn: false } };
+      },
+    }),
+  ];
+}

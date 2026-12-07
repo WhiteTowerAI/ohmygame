@@ -1,169 +1,154 @@
 name: CI
 
 on:
-  pull_request:
   push:
-    branches:
-      - dev
-      - main
+    branches: [main, dev]
+  pull_request:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  # Which platforms this run needs. macOS runners are the few the organization
-  # shares, and waiting for them took most of a run's time.
-  # - A pull request runs every platform, unless it changes only docs/ and
-  #   Markdown files at the root: then Ubuntu alone. Some tests read README
-  #   and docs/plugins.md, and build:renderer reads CHANGELOG.md, so Ubuntu
-  #   still runs the tests and the build.
-  # - A push to dev was checked on every platform as its pull request; it runs
-  #   Ubuntu, and the Windows build that saves the Windows dependency cache
-  #   pull requests into dev restore.
-  # - A push to main, the release, runs every platform.
-  scope:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      tests: ${{ steps.scope.outputs.tests }}
-      builds: ${{ steps.scope.outputs.builds }}
-    steps:
-      - id: scope
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          scope=all
-          if [ "$EVENT" = push ] && [ "$REF" = refs/heads/dev ]; then
-            scope=dev
-          elif [ "$EVENT" = pull_request ]; then
-            if files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename'); then
-              # Nothing outside docs/ and root Markdown, or no files at all.
-              if ! printf '%s\n' "$files" | grep -v -E '^(docs/|[^/]+\.md$)' | grep -q .; then
-                scope=docs
-              fi
-            else
-              echo "::warning::Could not list the pull request's files; running every platform."
-            fi
-          fi
-          ubuntu='{"os":"ubuntu-latest","shard":1,"shards":2},{"os":"ubuntu-latest","shard":2,"shards":2}'
-          case "$scope" in
-            all)
-              # The same tests take about twice as long on Windows, the slowest check.
-              tests="[$ubuntu,"'{"os":"macos-15","shard":1,"shards":2},{"os":"macos-15","shard":2,"shards":2},{"os":"windows-latest","shard":1,"shards":3},{"os":"windows-latest","shard":2,"shards":3},{"os":"windows-latest","shard":3,"shards":3}]'
-              builds='["macos-15","windows-latest"]' ;;
-            dev)
-              tests="[$ubuntu]"
-              builds='["windows-latest"]' ;;
-            docs)
-              tests="[$ubuntu]"
-              builds='[]' ;;
-          esac
-          echo "Scope: $scope"
-          echo "tests=$tests" >> "$GITHUB_OUTPUT"
-          echo "builds=$builds" >> "$GITHUB_OUTPUT"
-
-  ubuntu-build:
+  # The SDK packages in sdk/, their own workspace.
+  sdk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-platform
-      - run: bun run changelog:check
-      - run: bun run docs:check
-      - run: bun run typecheck
-      - run: bun run lint
-      # The page components' contract: up to date, and on a pull request no
-      # breaking change to a stable major since the branch it targets.
-      - name: Check the page components' contract
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          if [ -n "$BASE_REF" ]; then
-            git fetch --no-tags --depth=1 origin "$BASE_REF"
-            bun run plugin-ui:contract --check --base FETCH_HEAD
-          else
-            bun run plugin-ui:contract --check
-          fi
-      # The plugin API's minor rises at most once since the newest release.
-      - name: Check the plugin API version
-        run: |
-          tag=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | sort -V | tail -1)
-          git fetch --no-tags --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
-          bun run plugin-api:check --base "$tag"
-      - run: bun run test:ablation --dry-run
-      - run: bun run build:renderer
-      - run: bun run test:node-runtime
-
-  platform-tests:
-    name: platform-tests (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
-    needs: scope
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.scope.outputs.tests) }}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-platform
-      - run: bun run test -- --shard=${{ matrix.shard }}/${{ matrix.shards }}
-
-  platform-build:
-    needs: scope
-    if: ${{ needs.scope.outputs.builds != '[]' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.scope.outputs.builds) }}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-platform
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
         with:
-          seed-windows-dependencies: ${{ github.event_name == 'push' }}
-      - run: bun run typecheck
-      - run: bun run test:node-runtime
-      # test:node-runtime already built the host used by the recording check.
-      - run: bun run build:renderer
-      - run: node scripts/test-game-recording.mjs
-      - run: node scripts/test-desktop-background.mjs
-      # Loads plugins' panels in Electron, on this branch's page components and,
-      # on a pull request, the target branch's, for what is newly wrong.
-      - name: Load plugins' panels on the page components
-        shell: bash
+          node-version: 24
+      - run: bun install --frozen-lockfile
+        working-directory: sdk
+      - run: bun run check
+        working-directory: sdk
+
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # Windows' Git would turn the files' line ends into CRLF, and the tests compare them byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/omg
+      - run: bun install --frozen-lockfile
+      - name: Browser for omg play
+        working-directory: packages/engine
+        run: bunx playwright-core install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium-headless-shell
+      - run: bun run check
+      # The targets are for macOS and Linux, where people use omg so far; Windows gets them once it has its own.
+      - name: H3 speed targets
+        if: runner.os != 'Windows'
+        run: bun run bench
         env:
-          BASE_REF: ${{ github.base_ref }}
+          RUNS: "20"
+          BENCH_SLACK: "2"
+
+  # What a person on Windows does: the package from this commit (with the desktop shell, as a release has it), installed with install.ps1 in Windows PowerShell (what
+  # `irm … | iex` runs in), then `omg doctor`, a game and the web UI (scripts/installed-shots.ts), then uninstalled.
+  install-windows:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/omg
+            apps/desktop
+      - run: bun install --frozen-lockfile
+      - name: Browser for omg play
+        working-directory: packages/engine
+        run: bunx playwright-core install chromium-headless-shell
+      # With the public sign-in and cloud addresses, as a release has them.
+      - name: Package
+        shell: bash
+        run: bun run package --desktop --out "$RUNNER_TEMP/package"
+        env:
+          OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL || vars.VITE_SUPABASE_URL }}
+          OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL || 'https://cloud.ohmygame.ai' }}
+      # The package to hand to someone trying Next on Windows: unzip, double-click install.cmd.
+      - name: Package to hand out
+        shell: bash
         run: |
-          if [ -n "$BASE_REF" ]; then
-            git fetch --no-tags --depth=1 origin "$BASE_REF"
-            bun run plugin-ui:regression --base FETCH_HEAD --out plugin-ui-regression
-          else
-            bun run plugin-ui:regression --out plugin-ui-regression
-          fi
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          mkdir -p "$RUNNER_TEMP/hand-out"
+          cp "$RUNNER_TEMP"/package/omg-win32-x64.tar.gz "$RUNNER_TEMP"/package/omg-win32-x64.tar.gz.sha256 install.ps1 "$RUNNER_TEMP/hand-out/"
+          printf '@powershell -NoProfile -ExecutionPolicy Bypass -File "%%~dp0install.ps1"\r\n@pause\r\n' > "$RUNNER_TEMP/hand-out/install.cmd"
+      - name: Install, use, uninstall
+        shell: powershell
+        env:
+          OMG_KEEP_PATH: "1"
+        run: |
+          $env:OMG_INSTALL_DIR = "$env:RUNNER_TEMP\omg"
+          $env:OMG_HOME = "$env:RUNNER_TEMP\omg-home"
+          # As someone does with the hand-out: install.ps1 finds the package beside it.
+          & "$env:RUNNER_TEMP\hand-out\install.ps1"
+          if (-not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg.exe") -or -not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg-desktop.exe")) { throw "install.ps1 installed no omg.exe or omg-desktop.exe" }
+          node scripts/installed-shots.ts "$env:OMG_INSTALL_DIR\bin\omg.exe" "$env:RUNNER_TEMP\shots"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) -Uninstall
+          if (Test-Path $env:OMG_INSTALL_DIR) { throw "install.ps1 -Uninstall left $env:OMG_INSTALL_DIR" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omg-windows-x64
+          path: ${{ runner.temp }}/hand-out
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: plugin-ui-regression-${{ matrix.os }}
-          path: plugin-ui-regression
+          name: installed-windows
+          path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
-          retention-days: 14
 
-  # Keep the existing check status red if a build or test shard fails or skips.
-  # The builds may skip only when the scope asked for none.
-  check:
-    needs: [scope, ubuntu-build, platform-tests, platform-build]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+  # The desktop shell on WebView2: built, started on the engine, and the screen saved in light and dark.
+  desktop-windows:
+    runs-on: windows-latest
     steps:
-      - name: Check job results
-        env:
-          SUCCESS: ${{ needs.scope.result == 'success' && needs.ubuntu-build.result == 'success' && needs.platform-tests.result == 'success' && (needs.platform-build.result == 'success' || (needs.platform-build.result == 'skipped' && needs.scope.outputs.builds == '[]')) }}
-        run: test "$SUCCESS" = true
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/omg
+            apps/desktop
+      - run: bun install --frozen-lockfile
+      - run: bun run build:web
+      - name: Light
+        run: bun run check:desktop --shot "$env:RUNNER_TEMP\desktop\light.png"
+      # Windows' own appearance, which WebView2 gives the page; the runner is thrown away after.
+      - name: Dark
+        run: |
+          New-Item -Force HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize | Out-Null
+          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize -Name AppsUseLightTheme -Value 0 -Type DWord
+          bun run check:desktop --no-build --shot "$env:RUNNER_TEMP\desktop\dark.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-windows
+          path: ${{ runner.temp }}/desktop
+          if-no-files-found: ignore

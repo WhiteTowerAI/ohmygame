@@ -3,14 +3,15 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "customConditions": ["ohmygame-source"],
-    "jsx": "react-jsx",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": ["ES2023"],
     "strict": true,
-    "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
     "skipLibCheck": true,
-    "types": ["node", "vitest/globals"]
+    "types": ["node"]
   },
-  "include": ["packages/*/src/**/*.ts", "src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx", "scripts/prepare-*.ts", "scripts/plugin-schema.ts", "scripts/inspect-minimax-migration.ts", "scripts/rehearse-minimax-migration.ts", "scripts/inspect-minimax-workspaces.ts", "scripts/plugin-ui-contract.ts", "scripts/plugin-check.ts", "scripts/build-plugin-packages.ts", "scripts/plugin-ui-regression.ts", "packages/plugin-ui/**/*.d.ts", "scripts/test-agent-runtime-live.ts", "scripts/record-agent-transcript.ts", "scripts/plugin-builder-eval.ts", "vite.config.ts", "vitest.config.ts"]
+  "include": ["packages/*/src/**/*.ts", "test/**/*.ts", "experiments/**/*.ts", "scripts/**/*.ts", "vitest.config.ts"]
 }

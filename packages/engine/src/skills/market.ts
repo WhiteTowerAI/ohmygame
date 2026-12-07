@@ -1,0 +1,179 @@
+// The Skills market OhMyGame reads (WhiteTowerAI/ohmygame-skills, docs/research/skills.zh-CN.md): a pointer at
+// `skills.url` names index v2 by its digest; the index lists categories, publishers, collections and Skills. Each
+// Skill is one zip (`<name>/…`), signed with the market's own key over `ohmygame-skill-release:2\n<id>\n<version>\n
+// <sha256>`. The index itself isn't signed, so only Skills whose signature checks are listed, and archives come only
+// from the index's own host, without following redirects. The last index is kept for when the network is down.
+import { createHash, createPublicKey, verify } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { EngineError } from "../errors.ts";
+import { netFetch } from "../network.ts";
+import { SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+
+export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
+export const MAX_SKILL_BYTES = 50 * 1024 * 1024;
+const MAX_INDEX_BYTES = 20 * 1024 * 1024;
+/** Read again after this long; until then the kept one serves. */
+const FRESH_MS = 30 * 60_000;
+const TIMEOUT_MS = 15_000;
+
+/** The market's key (public, Ed25519). `OMG_SKILLS_KEYS` (`{"<id>": "<base64 SPKI>"}`) replaces it, for tests. */
+const KEYS: Record<string, string> = { "ohmygame-skills-1": "MCowBQYDK2VwAyEAUpEcRV7qtO5SMuLibqxMY/c/qpEzswqXmmk75EJhKDs=" };
+const keys = (): Record<string, string> => (process.env.OMG_SKILLS_KEYS ? (JSON.parse(process.env.OMG_SKILLS_KEYS) as Record<string, string>) : KEYS);
+
+export interface MarketRelease {
+  id: string;
+  version: string;
+  url: string;
+  size: number;
+  sha256: string;
+  key: string;
+  signature: string;
+}
+
+export interface MarketSkill {
+  /** `publisher/name`. */
+  id: string;
+  name: string;
+  publisher: string;
+  repository?: string;
+  description: string;
+  categories: string[];
+  /** The collection it comes in, by id. */
+  collection?: string;
+  /** Skills it links to, installed with it. */
+  links?: string[];
+  /** Pictures, relative to the index's folder. */
+  cover?: string;
+  motion?: string;
+  scripts: boolean;
+  size: number;
+  release: MarketRelease;
+}
+
+export interface MarketIndex {
+  categories: { id: string; name: Record<string, string> }[];
+  publishers: Record<string, { avatar?: string }>;
+  collections: { id: string; publisher: string; repository?: string; title: string; description: string; cover?: string; skills: string[] }[];
+  skills: MarketSkill[];
+}
+
+/** The market's address; undefined when it is turned off (`skills.url` set to `off`). */
+export function marketUrl(setting: string | undefined): string | undefined {
+  const url = setting ?? SKILLS_INDEX;
+  return url === "off" ? undefined : url;
+}
+
+async function read(url: string, maxBytes: number, redirect: "follow" | "error" = "follow"): Promise<Buffer> {
+  const response = await netFetch(url, { redirect, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`${response.status} from ${url}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > maxBytes) throw new Error(`${url} is larger than expected`);
+  return bytes;
+}
+
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+/** A release whose signature checks with the market's key. */
+export function signed(release: MarketRelease): boolean {
+  const key = keys()[release.key];
+  if (!key) return false;
+  try {
+    return verify(null, Buffer.from(`ohmygame-skill-release:2\n${release.id}\n${release.version}\n${release.sha256}`), createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" }), Buffer.from(release.signature, "base64"));
+  } catch {
+    return false;
+  }
+}
+
+/** The index without what can't be trusted: Skills whose signature, id or archive address doesn't check. */
+function trusted(raw: unknown, url: string): MarketIndex {
+  const index = raw as Partial<MarketIndex> & { schemaVersion?: number };
+  if (!index || index.schemaVersion !== 2 || !Array.isArray(index.skills)) throw new Error("the market's index isn't one Next reads");
+  const origin = new URL(url).origin;
+  const skills = index.skills.filter((skill) => {
+    const release = skill?.release;
+    if (!release || typeof skill.name !== "string" || !SKILL_NAME.test(skill.name) || skill.name.length > SKILL_NAME_MAX) return false;
+    if (skill.id !== `${skill.publisher}/${skill.name}` || release.id !== skill.id || typeof release.url !== "string") return false;
+    if (!(release.size > 0 && release.size <= MAX_SKILL_BYTES) || !/^[0-9a-f]{64}$/.test(release.sha256)) return false;
+    try {
+      if (new URL(release.url).origin !== origin) return false;
+    } catch {
+      return false;
+    }
+    return signed(release);
+  });
+  const ids = new Set(skills.map((skill) => skill.id));
+  return {
+    categories: Array.isArray(index.categories) ? index.categories : [],
+    publishers: index.publishers && typeof index.publishers === "object" ? index.publishers : {},
+    collections: (Array.isArray(index.collections) ? index.collections : []).map((collection) => ({ ...collection, skills: (collection.skills ?? []).filter((id) => ids.has(id)) })).filter((collection) => collection.skills.length),
+    skills: skills.map((skill) => ({ ...skill, categories: Array.isArray(skill.categories) ? skill.categories : [], links: (skill.links ?? []).filter((id) => ids.has(id)) })),
+  };
+}
+
+interface Kept {
+  url: string;
+  at: number;
+  /** The index's own address, against which its pictures are read. */
+  from: string;
+  index: MarketIndex;
+}
+
+/**
+ * The market's index: the kept one while it is fresh, else read again; when that fails, the kept one with `saved`
+ * set (`refresh` reads again regardless).
+ */
+export async function readMarket(home: string, url: string, refresh = false): Promise<{ index: MarketIndex; from: string; saved?: boolean; problem?: string }> {
+  const file = path.join(home, "skills-market.json");
+  let kept: Kept | undefined;
+  try {
+    kept = JSON.parse(readFileSync(file, "utf8")) as Kept;
+    if (kept.url !== url) kept = undefined;
+  } catch {
+    kept = undefined;
+  }
+  if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
+  try {
+    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: string; sha256?: string };
+    if (typeof pointer.latest !== "string" || typeof pointer.sha256 !== "string") throw new Error("the market's address doesn't name an index");
+    const from = new URL(pointer.latest, url).href;
+    const bytes = await read(from, MAX_INDEX_BYTES);
+    if (sha256(bytes) !== pointer.sha256) throw new Error("the market's index isn't the one its address names");
+    const index = trusted(JSON.parse(bytes.toString("utf8")), url);
+    writeFileSync(file, JSON.stringify({ url, at: Date.now(), from, index } satisfies Kept));
+    return { index, from };
+  } catch (cause) {
+    const problem = cause instanceof Error ? cause.message : String(cause);
+    if (kept) return { index: kept.index, from: kept.from, saved: true, problem };
+    throw new EngineError("unavailable", `The Skills market can't be reached: ${problem}`, { retryable: true });
+  }
+}
+
+/** A market Skill's archive, as its release signed it. */
+export async function downloadSkill(skill: MarketSkill): Promise<Buffer> {
+  let bytes: Buffer;
+  try {
+    bytes = await read(skill.release.url, MAX_SKILL_BYTES, "error");
+  } catch (cause) {
+    throw new EngineError("unavailable", `${skill.id} couldn't be downloaded: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: true });
+  }
+  if (bytes.length !== skill.release.size || sha256(bytes) !== skill.release.sha256) throw new EngineError("invalid_input", `${skill.id} didn't download as the market signed it`);
+  return bytes;
+}
+
+/** A Skill and every Skill it links to, and those they link to, from the index. */
+export function withLinks(index: MarketIndex, ids: string[]): MarketSkill[] {
+  const byId = new Map(index.skills.map((skill) => [skill.id, skill]));
+  const wanted: MarketSkill[] = [];
+  const queue = [...ids];
+  const seen = new Set<string>();
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    if (seen.has(next)) continue;
+    seen.add(next);
+    const skill = byId.get(next);
+    if (!skill) throw new EngineError("not_found", `The Skills market has no ${next}`, { next: "omg skill market" });
+    wanted.push(skill);
+    queue.push(...(skill.links ?? []));
+  }
+  return wanted;
+}

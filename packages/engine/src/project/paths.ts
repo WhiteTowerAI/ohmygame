@@ -1,0 +1,84 @@
+// Where projects are: a folder with ohmygame.json, found from any folder inside it.
+import { existsSync } from "node:fs";
+import { readFile, realpath } from "node:fs/promises";
+import path from "node:path";
+import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
+import { EngineError } from "../errors.ts";
+
+export const PROJECT_FILE = "ohmygame.json";
+/** What `init` writes. The old app reads the same file and calls a web game "general". */
+export const PROJECT_FILE_TEXT = `${JSON.stringify({ type: "general" }, null, 2)}\n`;
+
+/** Marks a project whose folder is named for now: the first chat message in it names it (see chat/naming.ts). */
+export const UNNAMED_FILE = path.join(".ohmygame", "unnamed");
+
+/** The nearest folder from `cwd` up with ohmygame.json, if any. */
+export async function findProject(cwd: string): Promise<string | undefined> {
+  const start = await realpath(cwd).catch(() => {
+    throw new EngineError("invalid_input", `No such folder: ${cwd}`);
+  });
+  for (let folder = start; ; folder = path.dirname(folder)) {
+    if (existsSync(path.join(folder, PROJECT_FILE))) return folder;
+    if (path.dirname(folder) === folder) return undefined;
+  }
+}
+
+/** The project folder for `cwd`: the nearest folder with ohmygame.json, else `cwd` itself. */
+export async function projectRoot(cwd: string): Promise<string> {
+  return (await findProject(cwd)) ?? (await realpath(cwd));
+}
+
+/** Pictures a project's cover can be. */
+export const COVER_IMAGE = /\.(png|jpe?g|webp|gif)$/i;
+
+/**
+ * The picture ohmygame.json names as the project's cover (`"cover": "art/title.png"`), as a full path, when it's
+ * there: a cover pointing outside the project or at a file since deleted counts as none.
+ */
+export const chosenCover = (root: string) => chosenPicture(root, "cover");
+
+/** The picture ohmygame.json names as the project's icon (`"icon": "art/logo.png"`), as `chosenCover` reads the cover. */
+export const chosenIcon = (root: string) => chosenPicture(root, "icon");
+
+/**
+ * The library icon and background ohmygame.json chose (`"symbol": {"icon": "rocket", "tone": 2}`, `omg project icon
+ * --symbol`), keeping only what this version knows: an icon or tone from a later one counts as not chosen.
+ */
+export async function chosenSymbol(root: string): Promise<{ icon?: string; tone?: number } | undefined> {
+  const symbol = await projectSetting(root, "symbol");
+  if (!symbol || typeof symbol !== "object" || Array.isArray(symbol)) return undefined;
+  const { icon, tone } = symbol as { icon?: unknown; tone?: unknown };
+  const known = {
+    ...(PROJECT_SYMBOLS.some((name) => name === icon) ? { icon: icon as string } : {}),
+    ...(Number.isInteger(tone) && (tone as number) >= 0 && (tone as number) < PROJECT_TONES ? { tone: tone as number } : {}),
+  };
+  return Object.keys(known).length ? known : undefined;
+}
+
+/** What ohmygame.json says under `key`. */
+async function projectSetting(root: string, key: string): Promise<unknown> {
+  const text = await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined);
+  try {
+    return text === undefined ? undefined : (JSON.parse(text) as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A plugin project's plugin (`"plugin": "plugin"` in ohmygame.json, as `omg new --kind plugin` writes it): its folder
+ * inside the project, as a full path, when it is there.
+ */
+export async function chosenPlugin(root: string): Promise<string | undefined> {
+  const folder = await projectSetting(root, "plugin");
+  if (typeof folder !== "string" || !folder.trim()) return undefined;
+  const full = path.resolve(root, folder);
+  return full.startsWith(`${root}${path.sep}`) && existsSync(full) ? full : undefined;
+}
+
+async function chosenPicture(root: string, key: "cover" | "icon"): Promise<string | undefined> {
+  const picture = await projectSetting(root, key);
+  if (typeof picture !== "string" || !COVER_IMAGE.test(picture)) return undefined;
+  const file = path.resolve(root, picture);
+  return file.startsWith(`${root}${path.sep}`) && existsSync(file) ? file : undefined;
+}

@@ -1,0 +1,295 @@
+// How the chat module talks to one coding agent. A driver starts the agent's own process for a chat and
+// translates its protocol (Claude Code's stream-json, Codex's app-server) into these calls; it runs no model
+// and no tool loop of its own (H9).
+import type { McpForAgent } from "../mcp-servers.ts";
+import { existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { execProgram, programIn } from "../process.ts";
+import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
+import { relativePath } from "../relative.ts";
+
+/** What a driver reports while a chat's agent runs. */
+export interface DriverSink {
+  /** The agent's own id for this conversation, to resume it later. */
+  session(id: string): void;
+  /**
+   * Optional: the agent's own mark for the turn running, to go back to it later (`StartOptions.fork`): what the
+   * driver's `forks` says. The last one a turn reports is kept.
+   */
+  mark?(mark: string): void;
+  /** More text for the agent's reply `item` (an id the driver picks, unique in the chat). */
+  text(item: string, delta: string): void;
+  /** A tool call started or changed; `title` is one line a person reads, `step` the same for a page to word. */
+  tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
+  /** Optional: the plan a turn in plan mode proposes (Markdown), as an item of its own (`item` as for `text`). */
+  plan?(item: string, text: string): void;
+  /** Needs a person's yes; resolves with the answer, or "no" if the turn is stopped first. */
+  confirm(request: { title: string; detail?: string; always: boolean; step?: ChatStep }): Promise<ChatAnswer>;
+  /** The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the turn stops first. */
+  questions(questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined>;
+  /** Optional: the account's usage limits as the agent reported them; each by `id`, replacing what it said before. */
+  limits?(limits: AgentLimit[]): void;
+  /**
+   * The turn ended: by itself, stopped, or failed with `error` (what to tell the person); `usage` when the agent said
+   * what it spent; `signedOut` when it failed because the program isn't signed in.
+   */
+  ended(outcome: { stopped?: boolean; error?: string; usage?: ChatUsage; signedOut?: boolean }): void;
+  /** The process is gone; `error` when it wasn't asked to go. */
+  exited(error?: string): void;
+}
+
+export type { AgentLimit };
+
+/** The person's message, as a driver gets it. */
+export interface UserMessage {
+  text: string;
+  /** Pictures sent with it, absolute paths inside the project. */
+  images: string[];
+  /** Other files sent with it, absolute paths inside the project: the agent is told where they are, to read as it needs. */
+  files?: string[];
+  /** The model for this turn and later ones, by the agent's id; the one it has when absent. */
+  model?: string;
+  /** A turn in plan mode (a driver that `plans`): the agent reads and plans, changes nothing, and proposes a plan. */
+  plan?: boolean;
+  /** How hard the model thinks for this turn and later ones, one of the model's `efforts`; the agent's own when absent. */
+  effort?: string;
+}
+
+/** A model's effort levels as an agent listed them (`ChatModel.efforts`): only when there is a choice. */
+export function effortsOf(levels: unknown): { efforts?: string[] } {
+  const efforts = Array.isArray(levels) ? [...new Set(levels.filter((level): level is string => typeof level === "string" && /^[a-z]{1,20}$/.test(level)))] : [];
+  return efforts.length > 1 ? { efforts } : {};
+}
+
+/** A running agent process for one chat. */
+export interface DriverSession {
+  /** Starts a turn with the person's message. */
+  send(message: UserMessage): void;
+  /** Stops the current turn; the process stays for the next message. */
+  stop(): void;
+  /**
+   * Optional: adds a message to the turn running, for the agent to read between its steps, without stopping it.
+   * Resolves false when the agent didn't take it (the turn had ended), so it goes as a turn of its own.
+   */
+  steer?(message: UserMessage): Promise<boolean>;
+  /** Ends the process. */
+  close(): Promise<void>;
+}
+
+export interface StartOptions {
+  /** The project folder; the agent works here. */
+  cwd: string;
+  /** The agent's session to resume, from an earlier `session()`. */
+  resume?: string;
+  /**
+   * Instead of `resume`: a new session made from `session`'s conversation, which then reports its own `session()`.
+   * Kept through the turn marked `through` (a driver that `forks: "through"`), or up to before the turn marked
+   * `before` (`forks: "before"`); the whole conversation when neither is given.
+   */
+  fork?: { session: string; through?: string; before?: string };
+  /** Added to the agent's environment. */
+  env: Record<string, string>;
+  /** The model to start with, by the agent's id; its default when absent. */
+  model?: string;
+  /**
+   * The Skill folders the agent gets here (skills/library.ts `sessionSkills`): OhMyGame's own, the ones for every
+   * project and the project's `.agents/skills`. A driver passes them as its agent takes Skills, copying what it must
+   * into `staging`, a folder of its own made again each start.
+   */
+  skills?: { folders: string[]; staging: string };
+  /**
+   * The MCP servers the person added for agents (mcp-servers.ts), with their values: a driver hands them to its
+   * agent for this process only, the values through the environment, never its argument list.
+   */
+  mcp?: McpForAgent[];
+  /** The person's own instructions for every agent (`chat.instructions`), added after the driver's (`withInstructions`). */
+  instructions?: string;
+}
+
+/** The driver's instructions with the person's own after them, as the agent gets them. */
+export function withInstructions(base: string, own: string | undefined): string {
+  return own?.trim() ? `${base}\n\nThe person's own instructions for you:\n${own.trim()}` : base;
+}
+
+export interface AgentDriver {
+  /** Shown in the UI, e.g. "Claude Code". */
+  title: string;
+  /** What Next adds to the agent's own system prompt (`chat_instructions` shows it); the agent's own prompt isn't known. */
+  instructions?: string;
+  /** Its sessions have `steer`: a message sent now goes into the turn running rather than stopping it. */
+  steers?: boolean;
+  /** It has a plan mode: a message with `plan` makes a turn that only plans, reported with the sink's `plan`. */
+  plans?: boolean;
+  /**
+   * How it goes back in a conversation (`StartOptions.fork`), with the marks its sessions report: "through" a turn
+   * (its mark is where the turn ended: Claude Code, Codex) or to "before" one (its mark is the person's message: Pi).
+   * Absent: it can't, and a chat that goes back starts a new session told what was said.
+   */
+  forks?: "through" | "before";
+  /** Reads the provider keys given in Settings when it starts (Pi): a changed key means starting it again. */
+  providerKeys?: boolean;
+  start(options: StartOptions, sink: DriverSink): DriverSession;
+  /** The models the agent offers this person, asked without a model request (so without cost). */
+  models(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<ChatModel[]>;
+  /**
+   * Optional: the `/` commands that work in a chat in `options.cwd`, asked without a model request. A message that
+   * starts with `/<name>` runs one; the driver passes it as its agent takes it.
+   */
+  commands?(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<ChatCommand[]>;
+  /**
+   * Optional: the person's subscription windows (5-hour, weekly), asked without a model request; empty when the
+   * account has none (signed in with an API key).
+   */
+  limits?(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<AgentLimit[]>;
+  /** Whether its program is on this computer; asked each time, so installing one needs no restart. Absent: always. */
+  installed?(): boolean;
+  /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
+  install?: AgentInstall;
+  /** The installed version as the program says it (`--version`); undefined when it can't tell. */
+  version?(): Promise<string | undefined>;
+  /**
+   * Whether its program is signed in, as the program itself says (no model request; its credential files are never
+   * read); undefined when it can't tell. Signed out, it still runs OhMyGame's models through the engine's gateway.
+   */
+  signedIn?(): Promise<boolean | undefined>;
+  /**
+   * One short answer to `prompt` from the agent's model, with no tools, no project and nothing kept: for naming a
+   * project. Throws when the program fails or `signal` aborts it.
+   */
+  answer?(options: AnswerOptions): Promise<string>;
+}
+
+export interface AnswerOptions {
+  prompt: string;
+  /**
+   * An empty folder of the engine's to run in, so no project's notes are read. The same one each time: Claude Code
+   * keeps a folder of its own for every folder it runs in.
+   */
+  cwd: string;
+  /** Added to the agent's environment. */
+  env: Record<string, string>;
+  signal: AbortSignal;
+}
+
+/**
+ * Runs `program` once in `options.cwd` with stdin closed, and resolves with what `read` makes of its output and of
+ * `out`, a file of its own there that is removed after.
+ */
+export async function runOnce(
+  program: string,
+  args: (out: string) => string[],
+  options: AnswerOptions & { title: string },
+  read: (stdout: string, out: string) => Promise<string> | string,
+): Promise<string> {
+  await mkdir(options.cwd, { recursive: true });
+  const out = path.join(options.cwd, `answer-${randomBytes(6).toString("hex")}.txt`);
+  try {
+    const ran = await execProgram(program, args(out), { cwd: options.cwd, env: { ...process.env, ...options.env }, signal: options.signal }).catch((cause: Error) => {
+      throw new Error(`${options.title} couldn't answer: ${cause.message}`);
+    });
+    if (ran.code !== 0) throw new Error(`${options.title} couldn't answer: ${(ran.stderr.trim().split("\n").at(-1) ?? "") || `it exited with ${ran.code ?? "a signal"}`}`);
+    return await read(ran.stdout, out);
+  } finally {
+    await rm(out, { force: true });
+  }
+}
+
+/** The first line `program ...args` prints, for a version; undefined if it fails or takes over 5 seconds. */
+export async function programVersion(program: string, args: string[]): Promise<string | undefined> {
+  const ran = await execProgram(program, args, { timeout: 5000 }).catch(() => undefined);
+  const line = ran?.code === 0 ? ran.stdout.split("\n").find((each) => each.trim())?.trim() : undefined;
+  return line ? line.slice(0, 80) : undefined;
+}
+
+/** What `program args` prints, stdout then stderr, and whether it exited 0; undefined when it couldn't run in 10 s. */
+export async function programOutput(program: string, args: string[]): Promise<{ text: string; ok: boolean } | undefined> {
+  const ran = await execProgram(program, args, { timeout: 10_000 }).catch(() => undefined);
+  return ran && ran.code !== null ? { text: `${ran.stdout}\n${ran.stderr}`, ok: ran.code === 0 } : undefined;
+}
+
+/**
+ * Why an agent's program didn't start, said as what to do: not there (ENOENT), with its install and sign-in commands;
+ * else the system's reason. `setting` is the OMG_… variable that points at it.
+ */
+export function couldNotRun(title: string, program: string, cause: Error, install: AgentInstall | undefined, setting: string): string {
+  if ((cause as NodeJS.ErrnoException).code === "ENOENT")
+    return `${title} isn't installed on this computer.${install ? ` Install it with \`${install.command}\` and sign in with \`${install.signIn}\`, or set ${setting} to where it is.` : ` Set ${setting} to where it is.`}`;
+  return `Could not run ${title} (${program}): ${cause.message}. Install it, or set ${setting} to where it is.`;
+}
+
+export interface AgentInstall {
+  command: string;
+  url: string;
+  signIn: string;
+}
+
+/** Whether `findProgram` found the program rather than falling back to its bare name. */
+export const isFound = (program: string): boolean => path.isAbsolute(program) && existsSync(program);
+
+/**
+ * An agent's program: `override` (an `OMG_…` setting), else the PATH, else where installers usually put it, since
+ * an engine started from the desktop app doesn't get the shell's PATH. The bare name when none is there.
+ */
+export function findProgram(name: string, override: string | undefined, more: string[] = [], env: NodeJS.ProcessEnv = process.env): string {
+  // On Windows `OMG_CLAUDE=C:\…\claude` names claude.cmd or claude.exe as well.
+  if (override) return programIn(path.dirname(override), path.basename(override), env) ?? override;
+  const folders = [...(env.PATH ?? "").split(path.delimiter), path.join(os.homedir(), ".local/bin"), ...more, "/opt/homebrew/bin", "/usr/local/bin"];
+  for (const folder of folders) {
+    const found = folder ? programIn(folder, name, env) : undefined;
+    if (found) return found;
+  }
+  return name;
+}
+
+/** Picture types a chat takes, by extension; what agents' image inputs accept. */
+export const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file).toLowerCase()] ?? "image/png";
+
+/** Said after the person's text, so the agent knows where the pictures are kept and can use them as files. */
+export function attachedNote(message: Pick<UserMessage, "images" | "files">, cwd: string): string {
+  const where = (files: string[]) => files.map((file) => relativePath(cwd, file)).join(", ");
+  const files = message.files ?? [];
+  return (
+    (message.images.length ? `\n\n(${message.images.length === 1 ? "A picture is" : `${message.images.length} pictures are`} attached, saved in the project at ${where(message.images)}.)` : "") +
+    (files.length ? `\n\n(${files.length === 1 ? "A file is" : `${files.length} files are`} attached, saved in the project at ${where(files)}. Read them as you need.)` : "")
+  );
+}
+
+/**
+ * An agent's questions as a chat shows them, from Claude Code's `AskUserQuestion` input (`claude`: ids are their
+ * place, any question takes the person's own answer) or Codex's `requestUserInput` params (`codex`: its ids, its own
+ * answer only where `isOther` says or there are no options). Undefined when they can't be shown as they are: none or
+ * more than four, a question with no words, repeated ids or options, or one asking for a secret.
+ */
+export function agentQuestions(value: unknown, agent: "claude" | "codex"): ChatQuestion[] | undefined {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 4) return undefined;
+  const questions: ChatQuestion[] = [];
+  for (const [index, raw] of value.entries()) {
+    const question = raw as Record<string, unknown> | null;
+    if (!question || typeof question !== "object" || typeof question.question !== "string" || !question.question.trim() || question.isSecret === true) return undefined;
+    const id = agent === "claude" ? String(index) : question.id;
+    if (typeof id !== "string" || !id.trim() || id.length > 80) return undefined;
+    const rawOptions = question.options ?? [];
+    if (!Array.isArray(rawOptions) || rawOptions.length > 20) return undefined;
+    const options: ChatQuestion["options"] = [];
+    for (const option of rawOptions as Record<string, unknown>[]) {
+      if (typeof option?.label !== "string" || !option.label.trim() || option.label.length > 2000) return undefined;
+      options.push({ label: option.label, ...(typeof option.description === "string" && option.description ? { description: option.description } : {}) });
+    }
+    if (new Set(options.map((option) => option.label)).size !== options.length) return undefined;
+    questions.push({
+      id,
+      question: question.question,
+      ...(typeof question.header === "string" && question.header.trim() ? { header: question.header } : {}),
+      options,
+      ...(agent === "claude" && question.multiSelect === true ? { multiple: true } : {}),
+      other: agent === "claude" || !options.length || question.isOther === true,
+    });
+  }
+  // Claude Code takes the answers by the question's words, Codex by its id.
+  if (new Set(questions.map((question) => (agent === "claude" ? question.question : question.id))).size !== questions.length) return undefined;
+  return questions;
+}

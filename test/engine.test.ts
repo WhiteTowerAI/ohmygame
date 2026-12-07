@@ -1,0 +1,285 @@
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { defineEntry, EngineRunningError, EntryCatalog, flagName, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
+import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
+import { connectLocal } from "../packages/client/src/node.ts";
+import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
+import { packageName } from "../packages/engine/src/update.ts";
+import { KEEP_FINISHED } from "../packages/engine/src/jobs.ts";
+import { fakeProxy } from "./fakes.ts";
+
+let home: string;
+let engine: RunningEngine;
+
+beforeEach(async () => {
+  home = mkdtempSync(path.join(os.tmpdir(), "omg-engine-"));
+  engine = await startEngine({ home, testEntries: true });
+});
+
+afterEach(async () => {
+  await engine.close();
+  rmSync(home, { recursive: true, force: true, maxRetries: 20 });
+});
+
+async function request(pathname: string, init: RequestInit & { cwd?: string } = {}) {
+  const response = await fetch(`${engine.url}${pathname}`, {
+    ...init,
+    headers: {
+      authorization: `Bearer ${engine.token}`,
+      "content-type": "application/json",
+      ...(init.cwd ? { "x-omg-cwd": encodeURIComponent(init.cwd) } : {}),
+    },
+  });
+  return { status: response.status, body: (await response.json()) as CallResponse };
+}
+
+const call = (name: string, input: unknown, query = "", cwd?: string) =>
+  request(`/v1/call/${name}${query}`, { method: "POST", body: JSON.stringify(input), ...(cwd ? { cwd } : {}) });
+
+describe("endpoint and catalog files", () => {
+  test("announces the endpoint and catalog, readable only by the user", () => {
+    const endpoint = JSON.parse(readFileSync(path.join(home, "run/endpoint.json"), "utf8")) as Endpoint;
+    expect(endpoint).toMatchObject({ protocolVersion: 1, url: engine.url, token: engine.token, pid: process.pid });
+    if (process.platform !== "win32") expect(statSync(path.join(home, "run/endpoint.json")).mode & 0o777).toBe(0o600);
+    const catalog = JSON.parse(readFileSync(path.join(home, "catalog.json"), "utf8")) as Catalog;
+    expect(catalog.entries.map((entry) => entry.name)).toContain("status");
+  });
+
+  test("a second engine on the same home is refused", async () => {
+    await expect(startEngine({ home })).rejects.toBeInstanceOf(EngineRunningError);
+  });
+
+  test("closing removes the endpoint", async () => {
+    await engine.close();
+    expect(() => readFileSync(path.join(home, "run/endpoint.json"))).toThrow();
+    engine = await startEngine({ home, testEntries: true });
+  });
+});
+
+describe("protocol", () => {
+  test("health needs no token; everything else does", async () => {
+    expect((await fetch(`${engine.url}/v1/health`)).status).toBe(200);
+    const response = await fetch(`${engine.url}/v1/catalog`);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: "unauthorized", retryable: true } });
+  });
+
+  test("the catalog lists descriptors sorted by command, with JSON schemas", async () => {
+    const { body } = await request("/v1/catalog");
+    const catalog = body as unknown as Catalog;
+    const echo = catalog.entries.find((entry) => entry.name === "test_echo")!;
+    expect(echo).toMatchObject({ command: ["test", "echo"], risk: "read", positional: ["message"] });
+    expect((echo.input as { properties: Record<string, unknown> }).properties).toHaveProperty("tags");
+    const commands = catalog.entries.map((entry) => entry.command.join(" "));
+    expect(commands).toEqual([...commands].sort());
+  });
+
+  test("a call returns its result, with defaults applied and the caller's folder", async () => {
+    const { status, body } = await call("test_echo", { message: "hi" }, "", "/tmp/项目 one");
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ ok: true, result: { text: "hi", data: { input: { message: "hi", times: 1 }, cwd: "/tmp/项目 one" } } });
+  });
+
+  test("invalid input reports every problem at once", async () => {
+    const { status, body } = await call("test_echo", { message: "", times: 9, extra: 1 });
+    expect(status).toBe(400);
+    if (body.ok || !("error" in body)) throw new Error("expected an error");
+    expect(body.error.code).toBe("invalid_input");
+    expect(body.error.next).toBe("omg test echo --help");
+    expect(body.error.issues!.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("an unknown entry points to help", async () => {
+    const { status, body } = await call("nope", {});
+    expect(status).toBe(404);
+    expect(body).toMatchObject({ ok: false, error: { code: "not_found", next: "omg help" } });
+  });
+
+  test("errors keep their code and next step", async () => {
+    const { status, body } = await call("test_fail", { code: "auth_required" });
+    expect(status).toBe(401);
+    expect(body).toMatchObject({ ok: false, error: { code: "auth_required", next: "omg login", retryable: false } });
+  });
+});
+
+describe("jobs", () => {
+  test("a call slower than its wait returns a running job, which can be waited on", async () => {
+    const started = await call("test_slow", { ms: 400 }, "?wait=50");
+    expect(started.status).toBe(202);
+    if (!started.body.ok || !("job" in started.body)) throw new Error("expected a job");
+    const { id } = started.body.job;
+    const finished = await request(`/v1/jobs/${id}?wait=5000`);
+    expect(finished).toMatchObject({ status: 200, body: { ok: true, result: { text: "Done after 400 ms" } } });
+  });
+
+  test("cancelling stops a job and reports it", async () => {
+    const started = await call("test_slow", { ms: 5_000 }, "?wait=0");
+    if (!started.body.ok || !("job" in started.body)) throw new Error("expected a job");
+    const cancelled = await request(`/v1/jobs/${started.body.job.id}/cancel`, { method: "POST" });
+    expect(cancelled).toMatchObject({ status: 409, body: { ok: false, error: { code: "cancelled" } } });
+  });
+
+  test("only the last finished jobs are kept, running ones always", async () => {
+    const slow = await call("test_slow", { ms: 5_000 }, "?wait=0");
+    if (!slow.body.ok || !("job" in slow.body)) throw new Error("expected a job");
+    const running = slow.body.job.id;
+    for (let index = 0; index <= KEEP_FINISHED; index++) await call("test_echo", { message: `m${index}` });
+    await call("test_echo", { message: "last" });
+    const { jobs } = (await request("/v1/jobs")).body as unknown as { jobs: { id: string; subject?: string }[] };
+    expect(jobs.some((job) => job.id === running)).toBe(true);
+    expect(jobs.some((job) => job.subject === "m0")).toBe(false);
+    expect(jobs.length).toBeLessThanOrEqual(KEEP_FINISHED + 2);
+    await request(`/v1/jobs/${running}/cancel`, { method: "POST" });
+  });
+
+  test("jobs list through the catalog", async () => {
+    await call("test_echo", { message: "x" });
+    const { body } = await call("jobs_list", {});
+    expect(body).toMatchObject({ ok: true, result: { data: { jobs: expect.arrayContaining([expect.objectContaining({ entry: "test_echo", status: "succeeded", subject: "x" })]) } } });
+  });
+});
+
+describe("confirmation", () => {
+  test("a public entry previews until called with yes", async () => {
+    const preview = await call("test_publish", { title: "Tower" });
+    expect(preview).toMatchObject({ status: 428, body: { ok: false, confirm: { text: "Would publish “Tower” publicly." } } });
+    const done = await call("test_publish", { title: "Tower" }, "?yes=1");
+    expect(done).toMatchObject({ status: 200, body: { ok: true, result: { text: "Published “Tower”." } } });
+  });
+});
+
+describe("events", () => {
+  test("streams job events and resumes from an id", async () => {
+    await call("test_slow", { ms: 40 });
+    const controller = new AbortController();
+    const response = await fetch(`${engine.url}/v1/events?since=0`, { headers: { authorization: `Bearer ${engine.token}` }, signal: controller.signal });
+    const reader = response.body!.getReader();
+    let text = "";
+    while (!text.includes("job.finished")) text += new TextDecoder().decode((await reader.read()).value);
+    controller.abort();
+    const events = text.split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)) as EngineEvent);
+    expect(events.map((event) => event.type)).toEqual(expect.arrayContaining(["engine.ready", "job.started", "job.progress", "job.finished"]));
+    expect(events.map((event) => event.id)).toEqual(events.map((event) => event.id).toSorted((a, b) => a - b));
+  });
+
+  test("a stream says which run of the engine it is and the oldest event kept; a stalled one ends", async () => {
+    const client = new EngineClient({ url: engine.url, token: engine.token });
+    const opened: { boot: string; oldest: number }[] = [];
+    const received: EngineEvent[] = [];
+    // Nothing comes within 200 ms after the engine's first events (its keep-alive is every 15 s): the stream ends.
+    for await (const event of client.events({ stallMs: 200, onOpen: (info) => opened.push(info) })) received.push(event);
+    expect(opened).toEqual([{ boot: expect.stringMatching(/^[0-9a-f]{12}$/), oldest: 1 }]);
+    expect(received[0]).toMatchObject({ id: 1, type: "engine.ready" });
+    await engine.close();
+    engine = await startEngine({ home, testEntries: true });
+    const again = new EngineClient({ url: engine.url, token: engine.token });
+    for await (const _ of again.events({ stallMs: 100, onOpen: (info) => opened.push(info) }));
+    expect(opened[1]!.boot).not.toBe(opened[0]!.boot);
+  });
+});
+
+describe("catalog registration", () => {
+  const entry = (name: string, command: string[], input = Type.Object({})) =>
+    defineEntry({ name, command, summary: "", scope: "global", risk: "read", input, run: async () => ({ text: "" }) });
+
+  test("refuses commands and flags the CLI keeps for itself", () => {
+    const catalog = () => new EntryCatalog("x");
+    expect(() => catalog().register(entry("a", ["help"]))).toThrow(/reserved command/);
+    expect(() => catalog().register(entry("a", ["a"], Type.Object({ wait: Type.Number() })))).toThrow(/--wait/);
+    expect(() => catalog().register(entry("a", ["a"], Type.Object({ start: Type.Boolean() })))).toThrow(/--start/);
+    expect(() => catalog().register(entry("a", ["a"], Type.Object({ aspectRatio: Type.String(), aspect_ratio: Type.String() })))).toThrow(/share the flag --aspect-ratio/);
+    expect(() => catalog().register(entry("a", ["a", "b"]), entry("b", ["a"]))).toThrow(/overlaps/);
+  });
+
+  test("derives flags the way the CLI does", () => {
+    expect([flagName("aspectRatio"), flagName("aspect_ratio"), flagName("times")]).toEqual(["aspect-ratio", "aspect-ratio", "times"]);
+  });
+});
+
+describe("client", () => {
+  const client = () => new EngineClient({ url: engine.url, token: engine.token, cwd: "/tmp/项目" });
+
+  test("run waits through jobs and reports progress", async () => {
+    const seen: string[] = [];
+    const result = await client().run("test_slow", { ms: 300 }, { wait: 20, onProgress: (job) => seen.push(job.status) });
+    expect(result.text).toBe("Done after 300 ms");
+    expect(seen[0]).toBe("running");
+  });
+
+  test("run turns errors and previews into exceptions", async () => {
+    await expect(client().run("test_fail", { code: "conflict" })).rejects.toMatchObject({ name: "EngineCallError", body: { code: "conflict" } });
+    await expect(client().run("test_publish", { title: "Moon" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client().run("test_publish", { title: "Moon" }, { yes: true })).text).toContain("Published");
+  });
+
+  test("sends the working folder", async () => {
+    const result = await client().run("test_echo", { message: "x" });
+    expect(result.data).toMatchObject({ cwd: "/tmp/项目" });
+  });
+
+  test("streams events", async () => {
+    const controller = new AbortController();
+    const seen: string[] = [];
+    const reading = (async () => {
+      for await (const event of client().events({ signal: controller.signal })) {
+        seen.push(event.type);
+        if (event.type === "job.finished") controller.abort();
+      }
+    })();
+    await client().run("test_echo", { message: "x" });
+    await reading;
+    expect(seen).toEqual(expect.arrayContaining(["engine.ready", "job.started", "job.finished"]));
+  });
+
+  test("connectLocal finds the engine from its home", async () => {
+    const local = await connectLocal({ home, cwd: "/x" });
+    expect(local.url).toBe(engine.url);
+    const none = mkdtempSync(path.join(os.tmpdir(), "omg-none-"));
+    await expect(connectLocal({ home: none })).rejects.toThrow(/omg status/);
+    rmSync(none, { recursive: true });
+  });
+});
+
+describe("ui.sidebar", () => {
+  test("keeps the sidebar's order and hidden entries, each named once", async () => {
+    expect((await call("config_set", { key: "ui.sidebar", value: "projects,-community,plugin:notes:board,home" })).body).toMatchObject({ ok: true });
+    expect((await call("config_get", { key: "ui.sidebar" })).body).toMatchObject({ ok: true, result: { data: { value: "projects,-community,plugin:notes:board,home" } } });
+    expect((await call("config_set", { key: "ui.sidebar", value: "home,-home" })).body).toMatchObject({ ok: false, error: { code: "invalid_input", message: expect.stringContaining("once") } });
+    expect((await call("config_set", { key: "ui.sidebar", value: "home,settings" })).body).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+    await call("config_unset", { key: "ui.sidebar" });
+    expect((await call("config_get", { key: "ui.sidebar" })).body).toMatchObject({ ok: true, result: { text: "ui.sidebar is not set (omg config set ui.sidebar <value>)", data: { key: "ui.sidebar" } } });
+  });
+});
+
+describe("network.proxy", () => {
+  test("the engine's requests out go through it, and what it starts gets it; this computer's addresses don't", async () => {
+    const proxy = await fakeProxy({ [`/omg/${packageName()}.version`]: "99.0.0\n" });
+    const before = process.env.HTTPS_PROXY;
+    try {
+      expect((await call("config_set", { key: "network.proxy", value: "socks5://127.0.0.1:1080" })).body).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+      const address = new URL(proxy.url);
+      const set = await call("config_set", { key: "network.proxy", value: `http://pat:hunter2@${address.host}` });
+      expect(set.body).toMatchObject({ ok: true, result: { text: `network.proxy = http://pat:***@${address.host}` } });
+      expect(JSON.stringify((await call("config_list", {})).body)).not.toContain("hunter2");
+      expect([process.env.HTTPS_PROXY, process.env.NO_PROXY]).toEqual([`http://pat:hunter2@${address.host}`, expect.stringContaining("127.0.0.1")]);
+
+      // Plain http to a nearby address (the update source allows it): answered by the proxy, so it went through it.
+      await call("config_set", { key: "update.url", value: "http://10.255.255.1/omg" });
+      const checked = await call("update", { check: true });
+      expect(checked.body).toMatchObject({ ok: true, result: { data: { latest: "99.0.0" } } });
+      // https asks the proxy for a tunnel.
+      await call("config_set", { key: "update.url", value: "https://updates.example.test" });
+      // Not reached: the proxy is named, its password hidden, with where to change it.
+      expect((await call("update", { check: true })).body).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringContaining(`Requests go through the proxy http://pat:***@${address.host}; check it in Settings › Network.`) } });
+      expect(proxy.seen).toEqual([`GET http://10.255.255.1/omg/${packageName()}.version`, "CONNECT updates.example.test:443"]);
+
+      await call("config_unset", { key: "network.proxy" });
+      expect(process.env.HTTPS_PROXY).toBe(before);
+    } finally {
+      await proxy.close();
+    }
+  });
+});

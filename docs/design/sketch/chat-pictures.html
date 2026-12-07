@@ -1,0 +1,104 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Starfall · chat</title><link rel="stylesheet" href="sketch.css"><script src="theme.js"></script>
+<style>
+.panel.chat { display: flex; flex-direction: column; height: calc(100vh - 84px); position: sticky; top: 12px; }
+.chat-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; }
+.chat-head .pick { height: 28px; padding: 0 8px; border-radius: 7px; color: var(--text); display: flex; align-items: center; gap: 4px; }
+.chat-head .pick:hover { background: var(--hover); }
+.chat-head .grow { flex: 1; }
+.log { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px 12px; font-size: 13.5px; }
+.you { align-self: flex-end; max-width: 85%; background: var(--raised); border-radius: 10px; padding: 7px 11px; }
+.agent { white-space: pre-wrap; }
+.steps { color: var(--muted); font-size: 12.5px; }
+.steps summary { list-style: none; cursor: pointer; display: flex; gap: 6px; align-items: center; }
+.steps summary::before { content: "›"; display: inline-block; width: 10px; }
+.steps[open] summary::before { content: "⌄"; }
+.steps ul { margin: 4px 0 0 16px; padding: 0; list-style: none; display: grid; gap: 2px; }
+.steps .failed { color: var(--danger); }
+.ask { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.ask b { font-weight: 500; display: block; }
+.ask .why { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.ask .row { display: flex; gap: 6px; margin-top: 10px; justify-content: flex-end; }
+.ask .row button { height: 28px; font-size: 13px; padding: 0 10px; }
+.note { color: var(--muted); font-size: 12.5px; text-align: center; }
+.working { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; padding: 0 2px 8px; }
+.composer { display: flex; align-items: flex-end; gap: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 6px 6px 6px 10px; }
+.composer textarea { flex: 1; border: 0; background: transparent; color: var(--text); font: inherit; resize: none; height: 40px; outline: none; padding-top: 4px; }
+.composer button { width: 30px; height: 30px; padding: 0; border-radius: 8px; }
+.composer .stop { background: var(--text); color: var(--bg); }
+
+.chat-head .pick { white-space: nowrap; }
+.chat-head .pick b { font-weight: 500; }
+.chat-head .pick i { font-style: normal; color: var(--muted); }
+.menu { position: absolute; z-index: 2; left: 0; top: 32px; width: 250px; background: var(--surface); border-radius: 10px; outline: 1px solid var(--line); outline-offset: -1px; padding: 4px; font-size: 13px; }
+.menu .label { color: var(--muted); font-size: 12px; padding: 6px 8px 2px; }
+.menu .item { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 6px; }
+.menu .item:hover { background: var(--hover); }
+.menu .item span { flex: 1; }
+.menu .item em { font-style: normal; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.menu .item.on span::after { content: " ✓"; color: var(--muted); }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+.you .pics { display: flex; gap: 4px; justify-content: flex-end; margin-bottom: 6px; }
+.you .pics div { width: 72px; height: 72px; border-radius: 6px; background: var(--checker); background-size: 12px 12px; overflow: hidden; }
+.you .pics img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.composer { flex-direction: column; align-items: stretch; padding: 6px; }
+.composer .thumbs { display: flex; gap: 6px; padding: 2px 4px 6px; }
+.composer .thumbs div { position: relative; width: 52px; height: 52px; border-radius: 6px; outline: 1px solid var(--line); outline-offset: -1px; overflow: hidden; background: var(--checker); background-size: 12px 12px; }
+.composer .thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.composer .thumbs b { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--text); color: var(--bg); font-size: 11px; line-height: 16px; text-align: center; font-weight: 400; }
+.composer .line { display: flex; align-items: flex-end; gap: 6px; }
+.composer .line textarea { height: 40px; padding-left: 2px; }
+.composer .attach { background: transparent; color: var(--muted); }
+.composer .attach:hover { background: var(--hover); }
+.drop { position: absolute; inset: 0; border: 1.5px dashed var(--muted); border-radius: var(--radius); display: grid; place-items: center; color: var(--muted); font-size: 13px; background: color-mix(in srgb, var(--surface) 85%, transparent); }
+</style></head>
+<body><div class="page">
+  <div class="bar">
+    <div class="crumb">Projects / <b>Starfall</b></div>
+    <div class="grow"></div>
+    <button class="ghost small hide-narrow">Open in browser</button>
+    <button>Share</button>
+    <button class="primary">Playtest</button>
+  </div>
+  <div class="split">
+    <div>
+      <div class="stage" style="background-image:url(img/cover3.png)"></div>
+      <p class="crumb" style="font-size:12.5px;margin-top:14px">Right: the chat with the model menu open and two pictures attached. Below: the same panel while a picture is dragged over it.</p>
+    </div>
+    <div class="panel chat" style="position:relative">
+      <div class="tabs"><span class="on">Chat</span><span>Assets</span><span>Files</span></div>
+      <div class="chat-head" style="position:relative">
+        <span class="pick"><b>Claude Code</b><i>· Sonnet 5.5</i> ⌄</span><span class="pick" style="color:var(--muted)">Boss sprite ⌄</span><div class="grow"></div><button class="ghost small">New chat</button>
+        <div class="menu">
+          <div class="label">Model</div>
+          <div class="item"><span>Default (recommended)</span><em>Opus 5.5</em></div>
+          <div class="item"><span>Opus 5.5</span></div>
+          <div class="item"><span>Fable 5.2</span></div>
+          <div class="item on"><span>Sonnet 5.5</span></div>
+          <div class="item"><span>Haiku 5.5</span></div>
+          <div class="item"><span>claude-sonnet-5</span></div>
+        </div>
+      </div>
+      <div class="log">
+        <div class="you"><div class="pics"><div><img src="img/a-enemy.png"></div></div>Make the boss look like this, but bigger and darker</div>
+        <details class="steps"><summary>3 steps · Ran omg gen image "boss ship…"</summary></details>
+        <div class="agent">Done: assets/boss.png, in the same style as your picture.</div>
+      </div>
+      <div class="composer">
+        <div class="thumbs"><div><img src="img/a-player.png"><b>×</b></div><div><img src="img/a-bg.png"><b>×</b></div></div>
+        <div class="line">
+          <button class="attach" title="Add pictures"><svg viewBox="0 0 16 16" width="16" height="16"><rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="6" cy="7" r="1.2" fill="currentColor"/><path d="M3 12l3.5-3.5 2.5 2.5 2-2 2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+          <textarea placeholder="Ask Claude Code…">Use the first one for the player and the second as the background</textarea>
+          <button class="primary">↑</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="split" style="margin-top:24px">
+    <div></div>
+    <div class="panel chat" style="position:relative;height:260px">
+      <div class="tabs"><span class="on">Chat</span><span>Assets</span><span>Files</span></div>
+      <div class="drop">Drop pictures to send them</div>
+    </div>
+  </div>
+</div></body></html>

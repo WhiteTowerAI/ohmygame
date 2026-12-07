@@ -1,0 +1,30 @@
+{
+  "name": "@omg/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "node ../../node_modules/tsgo/bin/tsc -p ."
+  },
+  "dependencies": {
+    "@omg/client": "workspace:*",
+    "@omg/protocol": "workspace:*",
+    "@solar-icons/react": "2.1.0",
+    "@xyflow/react": "^13.0.3",
+    "mediabunny": "1.61.3",
+    "prismjs": "1.30.0",
+    "qrcode-generator": "2.0.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@ohmygame/plugin-ui": "2.39.0",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/three": "0.187.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "vite": "8.4.1"
+  }
+}

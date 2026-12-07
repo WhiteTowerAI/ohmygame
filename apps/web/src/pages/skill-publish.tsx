@@ -1,0 +1,217 @@
+// "Publish to Discover" on a Skill's page, as OhMyGame's: the person's own Skills go to a public repository of their
+// GitHub account (`skill_publish`), one as itself or several as a collection. Signing in is `github_login`.
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { copyText } from "../clipboard.ts";
+import type { projectClient } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { CircleCheck, ExternalLink, Spinner } from "../icons.ts";
+import { Alert, Avatar, Button, Checkbox, Dialog, Field, Input, Textarea } from "../ui/index.ts";
+
+interface Account {
+  login?: string;
+  signIn?: { code: string; url: string };
+  problem?: string;
+}
+
+interface Published {
+  id: string;
+  repository: string;
+  release?: string;
+  unchanged?: true;
+}
+
+const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+
+const readPicture = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
+/** `client` is the Skill's project's, for a project's own; `choices` are the person's own Skills beside it. */
+export function SkillPublish({ name, project, choices, client, onClose }: { name: string; project: boolean; choices: string[]; client: ReturnType<typeof projectClient>; onClose: () => void }): ReactNode {
+  const [account, setAccount] = useState<Account>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const [published, setPublished] = useState<Published>();
+  const [chosen, setChosen] = useState<string[]>([name]);
+  const [repository, setRepository] = useState("skills");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [cover, setCover] = useState<File>();
+  const coverInput = useRef<HTMLInputElement>(null);
+  const login = account?.login;
+  const waiting = Boolean(account?.signIn);
+  const many = chosen.length > 1;
+  const target = many ? repository.trim() : chosen[0]!;
+  const ready = chosen.length > 0 && (!many || (/^[A-Za-z0-9._-]+$/.test(target) && title.trim().length > 0));
+
+  const read = () => client.run("github_status", {}).then((result) => setAccount(result.data as Account));
+  useEffect(() => {
+    read().catch((cause: unknown) => setFailed(failure(cause)));
+  }, []);
+  // The engine hears from GitHub when the code is entered; until then, ask it again.
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => void read().catch(() => {}), 2000);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await action();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const openGitHub = (signIn: NonNullable<Account["signIn"]>) => {
+    void copyText(signIn.code);
+    window.open(signIn.url, "_blank", "noopener");
+  };
+  const signIn = () =>
+    run(async () => {
+      const next = (await client.run("github_login", { background: true })).data as Account;
+      setAccount(next);
+      if (next.signIn) openGitHub(next.signIn);
+    });
+  const signOut = () =>
+    run(async () => {
+      await client.run("github_logout", {});
+      await read();
+    });
+  const publish = () =>
+    run(async () => {
+      const input = many
+        ? { names: chosen, repository: target, title: title.trim(), description: description.trim(), ...(cover ? { cover: await readPicture(cover) } : {}) }
+        : { names: chosen };
+      setPublished((await client.run("skill_publish", { ...input, ...(project ? { project: true } : {}) }, { yes: true })).data as Published);
+    });
+
+  const footer = published ? (
+    <>
+      {published.release ? (
+        <Button icon={<ExternalLink size="sm" />} onClick={() => window.open(published.release, "_blank", "noopener")}>
+          {t("skillPublish.openRelease")}
+        </Button>
+      ) : null}
+      <Button variant="primary" onClick={onClose}>
+        {t("skillPublish.done")}
+      </Button>
+    </>
+  ) : (
+    <>
+      <Button variant="ghost" disabled={busy} onClick={onClose}>
+        {t("common.cancel")}
+      </Button>
+      {login ? (
+        <Button variant="primary" disabled={busy || !ready} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void publish()}>
+          {busy ? t("skillPublish.publishing") : t("skillPublish.publish")}
+        </Button>
+      ) : account?.signIn ? (
+        <Button variant="primary" icon={<ExternalLink size="sm" />} onClick={() => openGitHub(account.signIn!)}>
+          {t("skillPublish.openGitHub")}
+        </Button>
+      ) : account ? (
+        <Button variant="primary" disabled={busy} onClick={() => void signIn()}>
+          {t("skillPublish.signIn")}
+        </Button>
+      ) : null}
+    </>
+  );
+
+  return (
+    <Dialog open size="sm" title={t("skillPublish.title")} onClose={() => !busy && onClose()} footer={footer}>
+      <div className="plugin-publish skill-publish">
+        {published ? (
+          <div className="plugin-publish-done">
+            <CircleCheck size="lg" className="skill-publish-done-icon" />
+            <strong>{published.unchanged ? t("skillPublish.unchanged") : t("skillPublish.published", { name: many ? title.trim() : chosen[0]! })}</strong>
+            <p>{published.unchanged ? t("skillPublish.unchangedHint", { id: published.id }) : t("skillPublish.publishedHint", { id: published.id })}</p>
+          </div>
+        ) : !account ? (
+          failed ? null : (
+            <p role="status" className="plugin-publish-note">
+              <Spinner size="sm" />
+            </p>
+          )
+        ) : account.signIn ? (
+          <div className="plugin-publish-code">
+            <p>{t("skillPublish.enterCode")}</p>
+            <div className="settings-device-code">{account.signIn.code}</div>
+            <p role="status" className="plugin-publish-note">
+              <Spinner size="sm" /> {t("skillPublish.waiting")}
+            </p>
+          </div>
+        ) : login ? (
+          <>
+            <div className="plugin-publish-account">
+              <Avatar name={login} size={28} />
+              <span className="plugin-publish-login">{login}</span>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void signOut()}>
+                {t("skillPublish.signOut")}
+              </Button>
+            </div>
+            {choices.length > 1 ? (
+              <fieldset className="skill-publish-skills">
+                <legend>{t("skillPublish.skills")}</legend>
+                {choices.map((each) => (
+                  <Checkbox key={each} checked={chosen.includes(each)} disabled={busy} label={each} onChange={(on) => setChosen((now) => (on ? [...now, each] : now.filter((other) => other !== each)))} />
+                ))}
+              </fieldset>
+            ) : null}
+            {many ? (
+              <div className="skill-publish-fields">
+                <Field label={t("skillPublish.repository")}>{(props) => <Input {...props} prefix={`github.com/${login}/`} value={repository} disabled={busy} onChange={(event) => setRepository(event.target.value)} />}</Field>
+                <Field label={t("skillPublish.collectionTitle")}>
+                  {(props) => <Input {...props} value={title} disabled={busy} placeholder={t("skillPublish.collectionTitlePlaceholder")} onChange={(event) => setTitle(event.target.value)} />}
+                </Field>
+                <Field label={t("skillPublish.description")}>{(props) => <Textarea {...props} rows={3} value={description} disabled={busy} onChange={(event) => setDescription(event.target.value)} />}</Field>
+                <div className="plugin-file-picker">
+                  <span className="plugin-file-picker-label">{t("skillPublish.cover")}</span>
+                  <div className="plugin-file-picker-control">
+                    <button className="plugin-file-picker-button" type="button" disabled={busy} onClick={() => coverInput.current?.click()}>
+                      {t("skillPublish.chooseCover")}
+                    </button>
+                    <span className={`plugin-file-picker-name${cover ? "" : " is-empty"}`}>{cover?.name ?? t("skillPublish.noCover")}</span>
+                  </div>
+                  <input
+                    ref={coverInput}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    hidden
+                    onChange={(event) => {
+                      setCover(event.target.files?.[0]);
+                      event.target.value = "";
+                    }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <dl className="plugin-publish-facts">
+                <div>
+                  <dt>{t("skillPublish.repository")}</dt>
+                  <dd>
+                    github.com/{login}/{target}
+                  </dd>
+                </div>
+              </dl>
+            )}
+            <p className="plugin-publish-note">{t("skillPublish.summary")}</p>
+          </>
+        ) : (
+          <div className="plugin-publish-intro">
+            <p>{t("skillPublish.signInHint")}</p>
+            <p className="plugin-publish-note">{t("skillPublish.signInNote")}</p>
+          </div>
+        )}
+        {(failed ?? account?.problem) ? <Alert tone="danger" title={failed ?? account?.problem} /> : null}
+      </div>
+    </Dialog>
+  );
+}

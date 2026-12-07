@@ -1,0 +1,269 @@
+// The engine's settings: a few known keys in `<home>/config.json`, over the defaults a package was built with.
+import { readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Type } from "typebox";
+import { defineEntry, type Entry } from "./entry.ts";
+import { EngineError } from "./errors.ts";
+import { proxyProblem, shownProxy } from "./network.ts";
+import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "./stored.ts";
+
+interface KeySpec {
+  description: string;
+  /** Overrides the stored value when set. */
+  env?: string;
+  /** A path: relative values are resolved against the caller's folder. */
+  path?: boolean;
+  /** A package may ship a default for it (`defaults.json`). */
+  builtIn?: boolean;
+  /** Why a value can't be used, or undefined. */
+  check?: (value: string) => string | undefined;
+  /** The value as output shows it (a proxy's password hidden). */
+  show?: (value: string) => string;
+}
+
+export const CONFIG_KEYS = {
+  "gen.image": { description: "The model `omg gen image` uses when --model is left out, as `omg models image` names it" },
+  "gen.video": { description: "The model `omg gen video` uses when --model is left out" },
+  "gen.3d": { description: "The model `omg gen 3d` uses when --model is left out" },
+  "gen.audio": { description: "The model `omg gen audio` uses when --model is left out" },
+  "chat.agent": {
+    description: "The agent new chats use, as `omg agents` names it (claude, codex); the first one installed when unset or not installed",
+  },
+  "chat.instructions": {
+    description: "Your own instructions for every chat's agent, added after OhMyGame's (at most 4,000 characters); agents get changes when they next start",
+    check: (value: string) => (value.length > 4000 ? "chat.instructions is at most 4,000 characters" : undefined),
+  },
+  "cloud.url": {
+    description: "OhMyGame's cloud (publish API) address, where `omg share` uploads",
+    env: "OMG_CLOUD_URL",
+    builtIn: true,
+  },
+  "auth.url": {
+    description: "The sign-in service (Supabase Auth) address, e.g. https://<project>.supabase.co",
+    env: "OMG_AUTH_URL",
+    builtIn: true,
+  },
+  "auth.key": {
+    description: "The sign-in service's public (publishable) key",
+    env: "OMG_AUTH_KEY",
+    builtIn: true,
+  },
+  "games.url": {
+    description: "The game service shared games keep cloud saves and leaderboards on (the game SDK's `cloud`); https://games.ohmygame.ai/ when cloud.url is OhMyGame's own",
+    env: "OMG_GAMES_URL",
+    builtIn: true,
+  },
+  "examples.url": {
+    description: "Where `omg new --example` downloads example games: a manifest per catalog commit and archives named by their SHA-256",
+    env: "OMG_EXAMPLES_URL",
+  },
+  "update.url": {
+    description: "Where `omg update` downloads new versions, as install.sh does: a URL or a folder with omg-<os>-<arch>.tar.gz, its .sha256 and .version",
+    env: "OMG_DOWNLOAD_URL",
+    builtIn: true,
+  },
+  "network.proxy": {
+    description: "A proxy for reaching the internet, http://host:port (or with user:password@): generation, the cloud, updates and downloads go through it, and agents and plugins' programs get it as HTTPS_PROXY",
+    check: proxyProblem,
+    show: shownProxy,
+  },
+  "skills.url": {
+    description: "The Skills market's address (a pointer to its index); `off` turns the market off",
+    env: "OMG_SKILLS_URL",
+  },
+  "plugins.url": {
+    description: "The plugin index's address (a pointer to its index), for Discover; off until Next's index runs",
+    env: "OMG_PLUGINS_URL",
+  },
+  "plugins.download": {
+    description: "Where plugins from the index download from first: auto (the mirror in mainland China's time zones, else GitHub), mirror or github; the other is tried next",
+    check: (value: string) => (["auto", "mirror", "github"].includes(value) ? undefined : "plugins.download is auto, mirror or github"),
+  },
+  "projects.folder": {
+    description: "Where new projects go when no folder is given: Home and Projects in the web UI, and `omg import`; when unset, beside the newest project, else ~/Games",
+    path: true,
+  },
+  "mcp.server": {
+    description: "on (the default) lets outside agents use OhMyGame through `omg mcp`; off refuses their calls (a chat's own agents aren't affected)",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "mcp.server is on or off"),
+  },
+  "search.enabled": {
+    description: "on (the default) lets `omg search` look things up on the web; off turns it off",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "search.enabled is on or off"),
+  },
+  "search.provider": {
+    description: "Who `omg search` asks: auto (the default: Exa or Parallel, chosen for each chat), exa, parallel or custom (search.customUrl's MCP server)",
+    check: (value: string) => (["auto", "exa", "parallel", "custom"].includes(value) ? undefined : "search.provider is auto, exa, parallel or custom"),
+  },
+  "search.fallback": {
+    description: "on (the default): with search.provider auto, a search that fails asks the other one; off doesn't",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "search.fallback is on or off"),
+  },
+  "search.customName": { description: "What to call search.customUrl's server; Custom MCP when unset" },
+  "search.customUrl": {
+    description: "A web search MCP server's address (streamable HTTP), for search.provider custom; its key is `omg search-key custom`",
+    check: (value: string) => (/^https?:\/\/\S+$/.test(value) ? undefined : "search.customUrl is an http(s) address"),
+  },
+  "search.customTool": {
+    description: "The search tool of search.customUrl's server; web_search when unset. It must take a string query",
+    check: (value: string) => (/^[A-Za-z0-9_.-]{1,64}$/.test(value) ? undefined : "search.customTool is a tool's name"),
+  },
+  "files.historyDays": {
+    description: "Clear each project's file history older than this many days (7, 30, 90 or 365), at most once a day, when its agents are done; unset keeps it all. Those turns can no longer be undone",
+    check: (value: string) => (["7", "30", "90", "365"].includes(value) ? undefined : "files.historyDays is 7, 30, 90 or 365"),
+  },
+  "power.keepAwake": {
+    description: "on (the default) keeps a Mac from sleeping while an agent works (caffeinate; the display may still sleep); off lets it sleep. Other systems aren't kept awake",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "power.keepAwake is on or off"),
+  },
+  "ui.sidebar": {
+    description: "The web UI's sidebar entries in order, comma-separated, a leading - hiding one: home, projects, community, skills, plugins and plugin:<name>:<page>; ones left out show after, in their usual order",
+    check: sidebarProblem,
+  },
+} satisfies Record<string, KeySpec>;
+
+/** Why a sidebar order can't be used: each entry once, as words the web UI names its entries with. */
+function sidebarProblem(value: string): string | undefined {
+  const ids = value.split(",").map((each) => each.trim().replace(/^-/, ""));
+  if (ids.length > 64 || ids.some((id) => !/^(home|projects|community|skills|plugins|plugin:[a-z0-9-]+:[a-z0-9-]+)$/.test(id))) return "ui.sidebar lists home, projects, community, skills, plugins or plugin:<name>:<page>, comma-separated, each maybe after a -";
+  if (new Set(ids).size !== ids.length) return "ui.sidebar names each entry once";
+  return undefined;
+}
+
+export type ConfigKey = keyof typeof CONFIG_KEYS;
+const KEYS = Object.keys(CONFIG_KEYS) as ConfigKey[];
+export type ConfigDefaults = Partial<Record<ConfigKey, string>>;
+
+/** The file `bun run package` writes next to the bundled engine; none when running from source. */
+export const DEFAULTS_FILE = "defaults.json";
+
+/** Defaults the package was built with: `defaults.json` beside the engine, only for keys that allow one. */
+export function builtInDefaults(folder = import.meta.dirname): ConfigDefaults {
+  let values: Record<string, unknown>;
+  try {
+    values = JSON.parse(readFileSync(path.join(folder, DEFAULTS_FILE), "utf8")) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+  return Object.fromEntries(KEYS.filter((key) => (CONFIG_KEYS[key] as KeySpec).builtIn && typeof values[key] === "string" && values[key]).map((key) => [key, values[key] as string]));
+}
+
+export class Config {
+  readonly #file: string;
+  readonly #defaults: ConfigDefaults;
+  readonly #listeners = new Set<(key: ConfigKey) => void>();
+
+  constructor(home: string, defaults: ConfigDefaults = {}) {
+    this.#file = path.join(home, "config.json");
+    this.#defaults = defaults;
+  }
+
+  /** The settings as `{ version: 1, [key]: value }`. */
+  #read(): Stored<Partial<Record<ConfigKey, string>>> {
+    return readStored(this.#file, {}, ({ version, ...values }) => (version === 1 ? stringsOf(values) : undefined));
+  }
+
+  /** The value in effect, and where it comes from. */
+  get(key: ConfigKey): { value: string | undefined; from: "env" | "file" | "default" | "unset" } {
+    const env = (CONFIG_KEYS[key] as KeySpec).env;
+    if (env && process.env[env]) return { value: process.env[env], from: "env" };
+    const value = this.#read().value[key];
+    if (value !== undefined) return { value, from: "file" };
+    const fallback = this.#defaults[key];
+    return fallback === undefined ? { value: undefined, from: "unset" } : { value: fallback, from: "default" };
+  }
+
+  set(key: ConfigKey, value: string | undefined): void {
+    const stored = this.#read();
+    refuseUnreadable(stored, this.#file);
+    const values = { ...stored.value };
+    if (value === undefined) delete values[key];
+    else values[key] = value;
+    writeStored(this.#file, { version: 1, ...values }, 0o600);
+    for (const listener of this.#listeners) listener(key);
+  }
+
+  onChange(listener: (key: ConfigKey) => void): void {
+    this.#listeners.add(listener);
+  }
+}
+
+/** A value as output (and the diagnostics) may show it. */
+export const shown = (key: ConfigKey, value: string | undefined) => (value === undefined ? value : ((CONFIG_KEYS[key] as KeySpec).show?.(value) ?? value));
+
+export function configEntries(config: Config): Entry[] {
+  const key = Type.Union(KEYS.map((name) => Type.Literal(name)), { description: "The setting" });
+  return [
+    defineEntry({
+      name: "config_list",
+      command: ["config", "list"],
+      summary: "Show every setting and where its value comes from",
+      risk: "read",
+      scope: "global",
+      input: Type.Object({}),
+      async run() {
+        const settings = KEYS.map((name) => {
+          const { value, from } = config.get(name);
+          return { key: name, value: shown(name, value), from, description: CONFIG_KEYS[name].description };
+        });
+        const text = settings
+          .map((setting) => `${setting.key} = ${setting.value ?? "(unset)"}${setting.from === "env" ? `  (from ${(CONFIG_KEYS[setting.key] as KeySpec).env})` : setting.from === "default" ? "  (default)" : ""}`)
+          .join("\n");
+        return { text, data: { settings } };
+      },
+    }),
+    defineEntry({
+      name: "config_get",
+      command: ["config", "get"],
+      summary: "Print one setting",
+      risk: "read",
+      scope: "global",
+      positional: ["key"],
+      input: Type.Object({ key }),
+      async run(input) {
+        const { value, from } = config.get(input.key);
+        // A setting not set is an answer, not an error: pages read their settings this way on every load.
+        if (value === undefined) return { text: `${input.key} is not set (omg config set ${input.key} <value>)`, data: { key: input.key, from } };
+        return { text: shown(input.key, value)!, data: { key: input.key, value: shown(input.key, value), from } };
+      },
+    }),
+    defineEntry({
+      name: "config_set",
+      command: ["config", "set"],
+      summary: "Change a setting",
+      risk: "write",
+      scope: "global",
+      positional: ["key", "value"],
+      input: Type.Object({ key, value: Type.String({ minLength: 1, description: "The new value" }) }),
+      async run(input, context) {
+        const spec = CONFIG_KEYS[input.key] as KeySpec;
+        // A folder typed with ~, as people do (the web page has no shell to expand it).
+        const typed = spec.path && /^~(?=$|\/)/.test(input.value) ? path.join(os.homedir(), input.value.slice(1)) : input.value;
+        const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const problem = spec.check?.(value);
+        if (problem) throw new EngineError("invalid_input", problem);
+        config.set(input.key, value);
+        const shadowed = config.get(input.key).from === "env";
+        return {
+          text: `${input.key} = ${shown(input.key, value)}${shadowed ? ` (but ${spec.env} overrides it)` : ""}`,
+          data: { key: input.key, value: shown(input.key, value) },
+        };
+      },
+    }),
+    defineEntry({
+      name: "config_unset",
+      command: ["config", "unset"],
+      summary: "Remove a setting",
+      risk: "write",
+      scope: "global",
+      positional: ["key"],
+      input: Type.Object({ key }),
+      async run(input) {
+        config.set(input.key, undefined);
+        const { value, from } = config.get(input.key);
+        return { text: from === "default" ? `${input.key} back to its default, ${value}` : `${input.key} removed`, data: { key: input.key } };
+      },
+    }),
+  ];
+}

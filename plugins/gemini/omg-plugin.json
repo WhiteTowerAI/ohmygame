@@ -1,0 +1,12 @@
+{
+  "name": "gemini",
+  "displayName": "Gemini",
+  "version": "0.1.1",
+  "description": "Gemini image generation (Nano Banana), on your Google AI Studio account",
+  "try": [{"en": "Draw a cozy forest background for the first level, in the game's style.", "zh-CN": "照游戏的画风画一张第一关的温馨森林背景。"}],
+  "icon": "assets/icon.svg",
+  "secrets": {
+    "apiKey": { "about": "Gemini API key, from aistudio.google.com/apikey", "hosts": ["generativelanguage.googleapis.com"] }
+  },
+  "entries": "./entries.mjs"
+}

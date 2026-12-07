@@ -1,0 +1,12 @@
+{
+  "name": "tripo",
+  "displayName": "Tripo",
+  "version": "0.1.1",
+  "description": "Tripo 3D models from a prompt or pictures, on your Tripo account",
+  "try": [{"en": "Make a 3D model of a cartoon mushroom house.", "zh-CN": "做一个卡通蘑菇屋的 3D 模型。"}],
+  "icon": "assets/icon.svg",
+  "secrets": {
+    "apiKey": { "about": "Tripo API key, from platform.tripo3d.ai/api-keys", "hosts": ["openapi.tripo3d.ai"] }
+  },
+  "entries": "./entries.mjs"
+}

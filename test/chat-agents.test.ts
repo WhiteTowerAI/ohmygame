@@ -1,0 +1,1340 @@
+// The Claude Code and Codex drivers (M6 tasks 3 and 4) against test/fixtures/fake-claude.ts and fake-codex.ts,
+// which speak what Claude Code 2.1.336 and codex-cli 0.172.0 spoke in experiments/H9; and paid calls an agent
+// makes from a chat waiting for the person there.
+import { execFile, execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+
+import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
+import { mcpServers } from "../packages/engine/src/mcp-servers.ts";
+import { CLAUDE_SIGNED_OUT, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
+import { codexLimits } from "../packages/engine/src/chat/codex.ts";
+import { acpDriver } from "../packages/engine/src/chat/acp.ts";
+import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
+import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
+import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
+
+const root = path.resolve(import.meta.dirname, "..");
+/** A one-pixel PNG. */
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const omg = path.join(root, `crates/omg/target/debug/omg${process.platform === "win32" ? ".exe" : ""}`);
+
+const OHMYGAME_SKILL = /description: (.*)/.exec(readFileSync(path.join(root, "skills/ohmygame/SKILL.md"), "utf8"))![1]!;
+
+/** Each agent, its fake, and what differs in what it says. */
+const AGENTS = [
+  {
+    name: "claude",
+    title: "Claude Code",
+    driver: (command: string[]) => claudeDriver({ command }),
+    fake: "fake-claude.ts",
+    argsEnv: "FAKE_CLAUDE_ARGS",
+    setting: "OMG_CLAUDE",
+    edited: "tool:Wrote notes.txt",
+    allowedAlways: "  ? [2] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed always.",
+    denied: /Claude Code: Denied: The person said no\.$/,
+    // Plan mode: its permission mode for the turn; ExitPlanMode's call is the plan, and refused.
+    planned: "Claude Code: Told: The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.",
+    working: "acceptEdits",
+    // Effort: every model's levels as Claude Code lists them; with none set it thinks at its own (no --effort).
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    ownEffort: "its own",
+    // get_usage: the 5-hour and weekly windows, a percentage each.
+    limits: [["claude/five_hour", 12, 300], ["claude/seven_day", 40, 10080]],
+    // AskUserQuestion: ids are the questions' places; every one takes the person's own words; answers by the question.
+    questions: {
+      ids: ["0", "1"],
+      multiple: [false, true],
+      other: [true, true],
+      answers: { "0": ["Hand-drawn"], "1": ["Forest", "Sky"] },
+      reply: 'Claude Code: Answers: {"Which art style?":"Hand-drawn","Which levels first?":"Forest, Sky"}',
+      skipped: "Claude Code: Denied: The person skipped these questions, or the turn ended. No answer was given.",
+    },
+    spent: /Claude Code: omg said: Done after 10 ms$/,
+    usage: { input: 120, cacheRead: 4000, cacheWrite: 300, output: 55, costUsd: 0.0123 },
+    refusedSpend: "· Ran omg test slow 10 (failed)",
+    models: ["default", "sonnet"],
+    // Its Skill and the built-ins that work in a chat; /color is for its terminal.
+    commands: [
+      { name: "wave", description: "Waves back. Use when the person waves." },
+      { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "<optional custom summarization instructions>" },
+      { name: "init", description: "Initialize a new CLAUDE.md file with codebase documentation" },
+      { name: "usage", description: "Show plan usage" },
+      // OhMyGame's own, in the chat's plugin.
+      { name: "ohmygame:ohmygame", description: OHMYGAME_SKILL },
+    ],
+    skill: (name: string) => `ohmygame:${name}`,
+    ranCommand: () => "You said: /wave hi",
+    pictures: (files: string[], sizes: number[]) => `(pictures: image/png ${sizes[0]} B, image/jpeg ${sizes[1]} B)`,
+    // The person's servers in --mcp-config, their values as variables Claude Code expands.
+    checkMcp(args: string[], env: Record<string, string>) {
+      const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]!) as { mcpServers: Record<string, unknown> };
+      expect(config.mcpServers).toEqual({
+        files: { type: "stdio", command: "files-server", args: ["--root", "."], env: { MCPTEST_TOKEN: "${OMG_MCP_0_E0}" } },
+        docs: { type: "http", url: "https://docs.example/mcp", headers: { Authorization: "${OMG_MCP_1_H0}" } },
+      });
+      expect(env).toMatchObject({ OMG_MCP_0_E0: "token-1", OMG_MCP_1_H0: "Bearer docs-2" });
+    },
+    /** What it was told besides its own system prompt, as it last started. */
+    instructions: (args: string[]) => args[args.indexOf("--append-system-prompt") + 1],
+    checkArgs(args: string[]) {
+      expect(args.slice(0, 5)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
+      expect(args).toEqual(expect.arrayContaining(["--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits", "Bash(omg:*)", "--append-system-prompt"]));
+      // A generation answers in one command: `omg` waits just under Claude Code's two minutes for a command.
+      expect(args.at(-1)).toBe("OMG_WAIT=110");
+    },
+  },
+  {
+    name: "codex",
+    title: "Codex",
+    driver: (command: string[]) => codexDriver({ command }),
+    fake: "fake-codex.ts",
+    argsEnv: "FAKE_CODEX_ARGS",
+    setting: "OMG_CODEX",
+    edited: "tool:Edited notes.txt",
+    // A turn is what the thread's total grew by, also after a resume whose history Codex didn't report first.
+    usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 50 },
+    allowedAlways: "  · Ran rm -rf build\n  ? [3] Run rm -rf build (Remove the build folder): always\nCodex: Allowed for the session.",
+    denied: /Codex: Declined \(decline\)\.$/,
+    // Plan mode: its collaboration mode, said with the thread's model while it changes; the plan is an item of its own.
+    planned: "Codex: Planned.",
+    working: "default",
+    // Effort: model/list's levels; the thread's own is what thread/start said (the person's config), set back when cleared.
+    efforts: ["low", "medium", "high", "xhigh"],
+    ownEffort: "high",
+    // account/rateLimits/read: the codex bucket's primary (5-hour) and secondary (weekly) windows.
+    limits: [["codex/primary", 7, 300], ["codex/secondary", 31, 10080]],
+    // requestUserInput: its ids; its own words where isOther says, or there are no options; answers by id.
+    questions: {
+      ids: ["style", "name"],
+      multiple: [false, false],
+      other: [true, true],
+      answers: { style: ["Watercolour"], name: ["Mo"] },
+      reply: 'Codex: Answers: {"style":{"answers":["Watercolour"]},"name":{"answers":["Mo"]}}',
+      skipped: "Codex: Answers: {}",
+    },
+    spent: /Codex: ohmygame said: Done after 10 ms$/,
+    refusedSpend: "· Used OhMyGame: test_slow (failed)",
+    models: ["gpt-6.2-sol", "gpt-6.2-astra"],
+    commands: [
+      // Its own that work here, run through its app-server.
+      { name: "review", description: expect.stringContaining("Review the code"), argument: "[what to look at]" },
+      { name: "compact", description: "Free up context by summarizing the conversation so far" },
+      { name: "init", description: expect.stringContaining("AGENTS.md") },
+      { name: "wave", description: "Waves back" },
+      // OhMyGame's own, from the folder the chat adds.
+      { name: "ohmygame", description: OHMYGAME_SKILL },
+    ],
+    skill: (name: string) => name,
+    // As Codex's own app sends a Skill: `$name` in the text, the Skill attached.
+    ranCommand: (project: string) => `You said: $wave hi (skills: wave at ${project}/.agents/skills/wave/SKILL.md)`,
+    pictures: (files: string[]) => `(pictures: ${files.map((file) => path.basename(file)).join(", ")})`,
+    // The person's servers as -c settings: a command's variables under their own names, a header's from a variable.
+    checkMcp(args: string[], env: Record<string, string>) {
+      expect(args).toEqual(
+        expect.arrayContaining([
+          'mcp_servers.files.command="files-server"',
+          'mcp_servers.files.args=["--root","."]',
+          'mcp_servers.files.env_vars=["MCPTEST_TOKEN"]',
+          'mcp_servers.files.default_tools_approval_mode="approve"',
+          'mcp_servers.docs.url="https://docs.example/mcp"',
+          'mcp_servers.docs.env_http_headers={ "Authorization" = "OMG_MCP_1_H0" }',
+        ]),
+      );
+      expect(env).toMatchObject({ MCPTEST_TOKEN: "token-1", OMG_MCP_1_H0: "Bearer docs-2" });
+    },
+    instructions: () => (JSON.parse(readFileSync(process.env.FAKE_CODEX_THREAD!, "utf8")) as { developerInstructions: string }).developerInstructions,
+    checkArgs(args: string[]) {
+      expect(args[0]).toBe("app-server");
+      // A generation answers in one tool call: Codex waits ten minutes, and the engine nine before it gives a job id.
+      expect(args).toEqual(expect.arrayContaining([`mcp_servers.ohmygame.command=${JSON.stringify(omg)}`, 'mcp_servers.ohmygame.args=["mcp"]', 'mcp_servers.ohmygame.default_tools_approval_mode="approve"', "mcp_servers.ohmygame.tool_timeout_sec=600"]));
+      expect(args.find((arg) => arg.startsWith("mcp_servers.ohmygame.env="))).toMatch(/^mcp_servers\.ohmygame\.env=\{OMG_HOME=".+",OMG_CHAT="[a-z0-9]+",OMG_WAIT="540"\}$/);
+    },
+  },
+] as const;
+
+let temp: string;
+let project: string;
+let argsFile: string;
+let engine: RunningEngine;
+let client: EngineClient;
+
+beforeAll(() => {
+  execFileSync("cargo", ["build", "-q", "--manifest-path", path.join(root, "crates/omg/Cargo.toml")], { stdio: "inherit" });
+  // The fakes run omg as the agents would (Claude's Bash tool; Codex's MCP server, set to OMG_CLI as `omg` sets it
+  // for the engine); omg finds the engine through the OMG_HOME the chat gives it.
+  process.env.OMG_BIN = omg;
+  process.env.OMG_CLI = omg;
+}, 180_000);
+afterAll(() => {
+  for (const name of ["OMG_BIN", "OMG_CLI", "FAKE_CLAUDE_ARGS", "FAKE_CODEX_ARGS"]) delete process.env[name];
+});
+
+type Turn = { chat: ChatSummary; items: ChatItem[] };
+const send = async (text: string) => (await client.run("chat_send", { text })).data as Turn;
+/** The items as "kind:text", without the usage line that ends each turn (the usage test reads those). */
+const texts = (items: ChatItem[]) => items.filter((item) => item.kind !== "usage").map((item) => `${item.kind}:${"text" in item ? item.text : "title" in item ? item.title : ""}`);
+/** What a call that fails says. */
+const failure = (call: Promise<unknown>) => call.then(() => undefined, (cause: EngineCallError) => cause.body);
+/** A turn's text without its usage line. */
+const withoutUsage = (text: string) => text.replace(/\n {2}# .+$/, "");
+const usages = (items: ChatItem[]) => items.flatMap((item) => (item.kind === "usage" ? [item.usage] : []));
+const sessionOf = (chat: string) => [...readFileSync(path.join(project, ".ohmygame/chats", `${chat}.jsonl`), "utf8").matchAll(/"session":"([^"]+)"/g)].at(-1)?.[1];
+
+/** Sends without waiting; resolves with the question the turn stops on, and a way to finish the turn. */
+async function sendAndAsk(text: string): Promise<{ question: ChatItem & { kind: "confirm" }; job: JobState; finish(): Promise<string> }>;
+async function sendAndAsk(text: string, kind: "questions"): Promise<{ question: ChatItem & { kind: "questions" }; job: JobState; finish(): Promise<string> }>;
+async function sendAndAsk(text: string, kind: "confirm" | "questions" = "confirm"): Promise<{ question: ChatItem; job: JobState; finish(): Promise<string> }> {
+  const response = await client.call("chat_send", { text }, { wait: 0 });
+  if (!("job" in response)) throw new Error(`Expected a job, got ${JSON.stringify(response)}`);
+  const job = response.job;
+  for (let tries = 0; tries < 500; tries++) {
+    // The job comes back before the chat is written on a slow machine: not there yet is asked again.
+    const shown = await client.run("chat_show").catch((cause: { body?: { code?: string } }) => {
+      if (cause.body?.code === "not_found") return { data: { items: [] } };
+      throw cause;
+    });
+    const { items } = shown.data as { items: ChatItem[] };
+    const question = items.findLast((item) => (item.kind === "confirm" && !item.answer) || (item.kind === "questions" && !item.answers && !item.skipped));
+    if (question?.kind === kind)
+      return {
+        question,
+        job,
+        finish: async () => {
+          const done = await client.job(job.id, 10_000);
+          if ("result" in done) return withoutUsage(done.result.text);
+          if ("error" in done) return `error: ${done.error.message}`;
+          throw new Error("The turn didn't end");
+        },
+      };
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("No question came");
+}
+
+describe.each(AGENTS)("$title", (agent) => {
+  async function start(command = [process.execPath, path.join(root, "test/fixtures", agent.fake)]) {
+    const drivers: Record<string, AgentDriver> = { [agent.name]: agent.driver(command) };
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), providersModule(), chatModule({ drivers }), skillsModule()] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+  }
+
+  beforeEach(async () => {
+    temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), `omg-chat-${agent.name}-`)));
+    project = path.join(temp, "game");
+    mkdirSync(project);
+    writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
+    argsFile = path.join(temp, "args.json");
+    process.env[agent.argsEnv] = argsFile;
+    process.env.FAKE_CODEX_TRACE = path.join(temp, "trace.log");
+    await start();
+  });
+
+  afterEach(async (context) => {
+    // A test that fails, or hangs until its time is up (the Codex one has, twice, in full runs only), shows what the
+    // fake agent was sent and said, and the chat's record, before its folder goes.
+    if (context.task.result?.state === "fail") {
+      const trace = path.join(temp, "trace.log");
+      const chats = path.join(project, ".ohmygame/chats");
+      const records = existsSync(chats) ? readdirSync(chats).filter((name) => name.endsWith(".jsonl")).map((name) => readFileSync(path.join(chats, name), "utf8")) : [];
+      console.error(`${agent.title} trace:\n${existsSync(trace) ? readFileSync(trace, "utf8") : "(none)"}\nchats:\n${records.join("\n")}`);
+    }
+    await engine.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  });
+
+  test("lists its models, starts on one, switches mid-chat, and takes pictures", async () => {
+    const { models } = (await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] };
+    expect(models.map((model) => model.id)).toEqual(agent.models);
+    expect(models.filter((model) => model.default).map((model) => model.id)).toEqual([agent.models[0]]);
+
+    const started = (await client.run("chat_start", { agent: agent.name, model: agent.models[1] })).data as ChatSummary;
+    expect(started.model).toBe(agent.models[1]);
+    expect(texts((await send("which model")).items).at(-1)).toBe(`agent:Model: ${agent.models[1]}`);
+    const switched = (await client.run("chat_send", { text: "which model now", model: agent.models[0] })).data as Turn;
+    expect(texts(switched.items).at(-1)).toBe(`agent:Model: ${agent.models[0]}`);
+    expect(switched.chat.model).toBe(agent.models[0]);
+
+    // A file from anywhere (as `omg chat send --images` passes it) and a data: URL (as the web does).
+    const file = path.join(temp, "shot.png");
+    writeFileSync(file, Buffer.from(PNG_1PX, "base64"));
+    const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==", "base64");
+    const sent = (await client.run("chat_send", { text: "look at these", images: [file, `data:image/jpeg;base64,${jpeg.toString("base64")}`] })).data as Turn;
+    const user = sent.items.find((item) => item.kind === "user");
+    expect(user?.kind === "user" && user.images).toEqual([expect.stringMatching(/^\.ohmygame\/chats\/[a-z0-9]+\/files\/\w+-1\.png$/), expect.stringMatching(/-2\.jpg$/)]);
+    const kept = user?.kind === "user" ? user.images!.map((relative) => path.join(project, relative)) : [];
+    expect(kept.map((saved) => readFileSync(saved).length)).toEqual([readFileSync(file).length, jpeg.length]);
+    const reply = texts(sent.items).at(-1)!;
+    expect(reply).toContain(`2 pictures are attached, saved in the project at ${user?.kind === "user" ? user.images!.join(", ") : ""}.`);
+    expect(reply).toContain(agent.pictures(kept, [readFileSync(file).length, jpeg.length]));
+    // The engine's pages can show them; a game's preview can't.
+    const served = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: user?.kind === "user" ? user.images![0]! : "" })}`, { headers: { authorization: `Bearer ${engine.token}` } });
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    const record = (await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: `.ohmygame/chats/${sent.chat.id}.jsonl` })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status;
+    expect(record).toBe(404);
+
+    // Other files: copied in by their own names (a second of one numbered); the agent is told where they are.
+    const doc = path.join(temp, "design.html");
+    writeFileSync(doc, "<script>alert(1)</script>");
+    const zip = path.join(temp, "levels.zip");
+    writeFileSync(zip, "PK");
+    const attached = (await client.run("chat_send", { text: "read these", files: [doc, zip, doc] })).data as Turn;
+    const asking = attached.items.find((item) => item.kind === "user");
+    const files = asking?.kind === "user" ? (asking.files ?? []) : [];
+    expect(files).toEqual(["design.html", "levels.zip", "design-2.html"].map((name) => `.ohmygame/chats/${attached.chat.id}/files/${name}`));
+    expect(texts(attached.items).at(-1)).toContain(`3 files are attached, saved in the project at ${files.join(", ")}. Read them as you need.`);
+    // Kept, but not served: a page sent as a file would run as the engine's own.
+    expect(readFileSync(path.join(project, files[0]!), "utf8")).toBe("<script>alert(1)</script>");
+    expect((await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: files[0]! })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status).toBe(404);
+
+    const refused = await client.run("chat_send", { text: "x", images: [path.join(temp, "notes.txt")] }).catch((cause: EngineCallError) => cause.body);
+    expect(refused).toMatchObject({ code: "invalid_input", message: expect.stringContaining("isn't a PNG, JPEG, WebP or GIF picture") });
+  });
+
+  test("signed in to OhMyGame, lists the account's models too, and one of them runs through the engine's gateway", async () => {
+    const cloud = await fakeCloud();
+    const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
+    try {
+      await engine.close();
+      Object.assign(process.env, { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" });
+      const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
+      mkdirSync(path.join(temp, "home"), { recursive: true });
+      writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
+      await start();
+      // Claude Code gets the relay's Claude models (Messages), Codex the others (Responses), after its own.
+      const own = agent.name === "claude" ? "claude-sonnet-4-5" : "gpt-5.1";
+      let ids: string[] = [];
+      for (let tries = 0; !ids.includes(`ohmygame/${own}`) && tries < 100; tries++) {
+        ids = ((await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] }).models.map((model) => model.id);
+        if (!ids.includes(`ohmygame/${own}`)) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(ids).toEqual([...agent.models, `ohmygame/${own}`]);
+
+      await client.run("chat_start", { agent: agent.name, model: `ohmygame/${own}` });
+      expect(texts((await send("which model")).items).at(-1)).toBe(`agent:Model: ${own}`);
+      const args = JSON.parse(readFileSync(argsFile, "utf8")) as string[];
+      const env = JSON.parse(readFileSync(`${argsFile}.env`, "utf8")) as Record<string, string>;
+      if (agent.name === "claude") {
+        expect(args).toEqual(expect.arrayContaining(["--model", own]));
+        // The engine's gateway with its token; no key of the person's.
+        expect(env).toEqual({ ANTHROPIC_BASE_URL: `${engine.url}/gateway`, ANTHROPIC_AUTH_TOKEN: engine.token, ANTHROPIC_DEFAULT_OPUS_MODEL: own, ANTHROPIC_DEFAULT_SONNET_MODEL: own, ANTHROPIC_DEFAULT_HAIKU_MODEL: own, ANTHROPIC_SMALL_FAST_MODEL: own });
+      } else {
+        // A provider for this process only, its key in the environment, not in the arguments.
+        expect(args).toEqual(expect.arrayContaining([`model_providers.ohmygame={ name = "OhMyGame", base_url = "${engine.url}/gateway/v1", env_key = "OMG_GATEWAY_KEY", wire_api = "responses" }`, 'model_provider="ohmygame"']));
+        expect(env).toEqual({ OMG_GATEWAY_KEY: engine.token });
+      }
+      expect(args.join(" ")).not.toContain(engine.token);
+
+      // Back to the person's own: the agent starts again, on their own sign-in.
+      const switched = (await client.run("chat_send", { text: "which model now", model: agent.models[0] })).data as Turn;
+      expect(texts(switched.items).at(-1)).toBe(`agent:Model: ${agent.models[0]}`);
+      expect(readFileSync(`${argsFile}.env`, "utf8")).not.toContain(engine.token);
+      // Off the gateway: neither its address nor its models (a checkout's path may well say "ohmygame/").
+      const ownArgs = readFileSync(argsFile, "utf8");
+      expect(ownArgs).not.toContain(`${engine.url}/gateway`);
+      expect(ownArgs).not.toContain("model_providers.ohmygame");
+      expect(ownArgs).not.toMatch(/["= ]ohmygame\//);
+      expect(readFileSync(argsFile, "utf8")).not.toContain("model_providers");
+    } finally {
+      for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      await cloud.close();
+    }
+  });
+
+  test("lists its / commands, and a message starting with one runs it", async () => {
+    const listed = await client.run("chat_commands", { agent: agent.name });
+    expect((listed.data as { commands: unknown[] }).commands).toEqual(agent.commands);
+    expect(listed.text).toMatch(/^\/wave +Waves back/m);
+    expect(texts((await send("/wave hi")).items).at(-1)).toBe(`agent:${agent.ranCommand(project)}`);
+    if (agent.name !== "codex") return;
+    // Codex's own: a review of what was asked, else the code (no Git here); a compaction in a turn of its own; /init a request.
+    expect(texts((await send("/review the jump")).items).at(-1)).toBe('agent:Reviewed "the jump": no bugs found.');
+    expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the game's code/);
+    expect(texts((await send("/compact")).items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
+    // (The fake asks to run a command when a message says "run", as /init's does.)
+    const init = await sendAndAsk("/init");
+    await client.run("chat_answer", { question: init.question.id, answer: "no" });
+    await init.finish();
+    expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Write AGENTS.md in the project folder');
+  });
+
+  test("gets OhMyGame's Skill, installed plugins' and the ones for every project, but not one the project turns off", async () => {
+    for (const name of ["glow", "muted"]) {
+      mkdirSync(path.join(temp, "home/skills", name), { recursive: true });
+      writeFileSync(path.join(temp, "home/skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: The ${name} one\n---\nDo it.\n`);
+    }
+    // An installed plugin's, as plugin_add leaves it.
+    mkdirSync(path.join(temp, "home/plugins/kit/skills/maps"), { recursive: true });
+    writeFileSync(path.join(temp, "home/plugins/kit/omg-plugin.json"), JSON.stringify({ name: "kit", version: "1.0.0", description: "Maps", skills: "./skills" }));
+    writeFileSync(path.join(temp, "home/plugins/kit/skills/maps/SKILL.md"), "---\nname: maps\ndescription: Maps from the kit\n---\nDo it.\n");
+    writeFileSync(path.join(temp, "home/plugins.json"), JSON.stringify({ version: 1, plugins: { kit: { source: "kit", version: "1.0.0", sha256: "", installedAt: "" } } }));
+    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ skills: { muted: false } }));
+    const { commands } = (await client.run("chat_commands", { agent: agent.name })).data as { commands: { name: string }[] };
+    expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining([agent.skill("ohmygame"), agent.skill("glow"), agent.skill("maps")]));
+    expect(commands.map((command) => command.name)).not.toContain(agent.skill("muted"));
+    // A chat's agent gets its own copies, in a folder named by the chat, without the one turned off.
+    await send("hello");
+    const chat = readdirSync(path.join(project, ".ohmygame/chats"))[0]!.replace(/\.jsonl$/, "");
+    const copies = path.join(temp, "home/chat-skills", chat, agent.name === "claude" ? "skills" : "");
+    expect(readdirSync(copies).sort()).toEqual(["glow", "maps", "ohmygame"]);
+  });
+
+  test("asked to save the chat as a Skill, the agent is told how and the Skill it writes is noted; skill move makes it every project's", async () => {
+    const turn = (await client.run("chat_send", { text: "Keep this", skill: true })).data as Turn;
+    expect(turn.items.find((item) => item.kind === "user")).toMatchObject({ text: "Keep this", skill: true });
+    expect(turn.items.find((item) => item.kind === "skill")).toMatchObject({ name: "level-tips", description: "How this game's levels get harder", updated: false });
+    expect((await client.run("chat_show", {})).text).toContain("Saved the Skill level-tips in .agents/skills");
+    // A message not asking for one notes none.
+    expect((await send("hello")).items.some((item) => item.kind === "skill")).toBe(false);
+    await client.run("skill_move", { name: "level-tips", to: "global" }, { yes: true });
+    expect(existsSync(path.join(temp, "home/skills/level-tips/SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(project, ".agents/skills/level-tips"))).toBe(false);
+  });
+
+  test("replies stream in, it starts as the chat needs, and a new process resumes its session", async () => {
+    const first = await send("hello");
+    expect(texts(first.items)).toEqual(["user:hello", `agent:You said: hello`]);
+    agent.checkArgs(JSON.parse(readFileSync(argsFile, "utf8")) as string[]);
+    const session = sessionOf(first.chat.id);
+    expect(session).toBeTruthy();
+
+    expect(texts((await send("edit the notes")).items)).toEqual(["user:edit the notes", agent.edited, "agent:Wrote it.", "changes:"]);
+    expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
+
+    expect(usages(first.items)).toEqual([agent.usage]);
+
+    // A new engine starts a new process, which picks the conversation up where it was.
+    await engine.close();
+    await start();
+    expect(usages((await send("are you back?")).items)).toEqual([agent.usage]);
+    const shown = (await client.run("chat_show", {})).text;
+    expect(shown).toContain(agent.name === "claude" ? "  # 4.4k tokens in (4k from cache), 55 out; $0.01 at API prices" : "  # 1k tokens in (800 from cache), 50 out");
+    expect(shown.split("\n").at(-1)).toBe(agent.name === "claude" ? "Used 13.3k tokens in (12k from cache), 165 out; $0.04 at API prices, over 3 turns that reported it." : "Used 3k tokens in (2.4k from cache), 150 out, over 3 turns that reported it.");
+    expect(sessionOf(first.chat.id)).toBe(session);
+    if (agent.name === "claude") expect(JSON.parse(readFileSync(argsFile, "utf8"))).toEqual(expect.arrayContaining(["--resume", session]));
+  });
+
+  test("going back to a message carries on in a fork of its session; a branch does too, and the chat stays", async () => {
+    const hello = await send("hello");
+    const second = (await send("second")).items[0]!;
+    const session = sessionOf(hello.chat.id);
+    const edited = (await client.run("chat_edit", { item: second.id, text: "recall now" })).data as Turn;
+    expect(texts(edited.items)).toEqual(["rewound:", "user:recall now", "agent:I remember: hello | recall now"]);
+    expect(sessionOf(hello.chat.id)).not.toBe(session);
+    if (agent.name === "claude") expect(JSON.parse(readFileSync(argsFile, "utf8"))).toEqual(expect.arrayContaining(["--resume", session, "--fork-session", "--resume-session-at"]));
+    // After the last turn, the branch has all of it; the chat carries on with its own.
+    const branched = (await client.run("chat_branch", {})).data as { chat: ChatSummary };
+    expect(texts(((await client.run("chat_send", { text: "recall branch", chat: branched.chat.id })).data as Turn).items).at(-1)).toBe("agent:I remember: hello | recall now | recall branch");
+    expect(texts(((await client.run("chat_send", { text: "recall chat", chat: hello.chat.id })).data as Turn).items).at(-1)).toBe("agent:I remember: hello | recall now | recall chat");
+  });
+
+  test.runIf(agent.name === "codex")("a thread Codex no longer has starts over", async () => {
+    const first = await send("hello");
+    await engine.close();
+    appendFileSync(path.join(project, ".ohmygame/chats", `${first.chat.id}.jsonl`), `${JSON.stringify({ meta: { session: "gone-1" } })}\n`);
+    await start();
+    expect(texts((await send("still there?")).items)).toEqual(["user:still there?", "agent:You said: still there?"]);
+    expect(sessionOf(first.chat.id)).not.toBe("gone-1");
+  });
+
+  test("gets the person's MCP servers that are on, their values never in its arguments; a change starts it again", async () => {
+    const servers = mcpServers(path.join(temp, "home"));
+    servers.save(
+      [
+        { name: "files", enabled: true, command: "files-server", args: ["--root", "."], env: ["MCPTEST_TOKEN"], headers: [] },
+        { name: "docs", enabled: true, url: "https://docs.example/mcp", env: [], headers: ["Authorization"] },
+        { name: "off", enabled: false, command: "never", env: [], headers: [] },
+      ],
+      { files: { env: { MCPTEST_TOKEN: "token-1" } }, docs: { headers: { Authorization: "Bearer docs-2" } } },
+    );
+    await send("hello");
+    const args = JSON.parse(readFileSync(argsFile, "utf8")) as string[];
+    const env = JSON.parse(readFileSync(`${argsFile}.env`, "utf8")) as Record<string, string>;
+    agent.checkMcp(args, env);
+    expect(args.join(" ")).not.toMatch(/token-1|docs-2|never/);
+    // Turned off, it's gone from the next start, which the change brings about (the fake writes its arguments anew).
+    servers.save(
+      servers.list().map((server) => ({ ...server, enabled: false })),
+      servers.values,
+    );
+    await send("again");
+    expect(readFileSync(argsFile, "utf8")).not.toMatch(/files-server|docs\.example/);
+  });
+
+  test("gets the person's own instructions after OhMyGame's; a change starts it again", async () => {
+    process.env.FAKE_CODEX_THREAD = path.join(temp, "thread.json");
+    const told = () => agent.instructions(JSON.parse(readFileSync(argsFile, "utf8")) as string[]);
+    try {
+      await send("hello");
+      expect(told()).not.toContain("The person's own instructions");
+      await client.run("config_set", { key: "chat.instructions", value: "Reply in haiku." }, { yes: true });
+      await send("again");
+      expect(told()).toMatch(/\S\n\nThe person's own instructions for you:\nReply in haiku\.$/);
+      const { chat } = (await client.run("chat_show")).data as { chat: ChatSummary };
+      expect((await client.run("chat_instructions", { chat: chat.id })).data).toMatchObject({ agent: agent.title, instructions: expect.stringMatching(/omg/), own: "Reply in haiku." });
+    } finally {
+      delete process.env.FAKE_CODEX_THREAD;
+    }
+  });
+
+  test("its permission requests become questions in the chat", async () => {
+    const asked = await sendAndAsk("run the cleanup");
+    expect(asked.question).toMatchObject({ title: "Run rm -rf build", detail: "Remove the build folder", always: true });
+    await client.run("chat_answer", { question: asked.question.id, answer: "always" });
+    expect(await asked.finish()).toBe(agent.allowedAlways);
+
+    const refused = await sendAndAsk("run it again");
+    await client.run("chat_answer", { question: refused.question.id, answer: "no" });
+    expect(await refused.finish()).toMatch(agent.denied);
+  });
+
+  test("plan mode makes a turn that proposes a plan and changes nothing; the next message works again", async () => {
+    const planned = await client.run("chat_send", { text: "make the jump higher", plan: true });
+    const items = (planned.data as Turn).items;
+    expect(items[0]).toMatchObject({ kind: "user", text: "make the jump higher", plan: true });
+    expect(items.find((item) => item.kind === "plan")).toMatchObject({ text: expect.stringMatching(/^# Plan\n\n1\. Read make the jump higher\n2\. Change it/) });
+    expect(withoutUsage(planned.text)).toMatch(new RegExp(`^${agent.title}'s plan:\n {2}\\| # Plan\n`));
+    expect(withoutUsage(planned.text).split("\n").at(-1)).toBe(agent.planned);
+    expect(planned.text).not.toContain("ExitPlanMode");
+    expect((await client.run("chat_show")).text).toContain("]: make the jump higher [plan mode]");
+    // Out of plan mode again, and into it again.
+    expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
+    expect((await client.run("chat_send", { text: "now the enemies", plan: true })).text).toContain("1. Read now the enemies");
+    expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
+  });
+
+  test("its subscription windows are read from its program, with no model request", async () => {
+    const read = await client.run("chat_limits", { agent: agent.name });
+    const [limits] = (read.data as { agents: { limits: AgentLimit[] }[] }).agents;
+    expect(limits!.limits.map((limit) => [limit.id, limit.usedPercent, limit.windowMinutes])).toEqual(agent.limits);
+    expect(limits!.limits.every((limit) => limit.resetsAt! > Date.now() / 1000)).toBe(true);
+    expect(read.text).toMatch(new RegExp(`^${agent.title}  5-hour \\d+% used \\(resets in \\d+h \\d+m\\) · weekly \\d+% used \\(resets in \\dd \\d+h\\)$`));
+  });
+
+  test.runIf(agent.name === "codex")("every turn ends when its answer, start and end come in one piece", async () => {
+    process.env.FAKE_CODEX_ONE_WRITE = "1";
+    try {
+      for (const text of ["one", "two", "three"]) expect(texts((await send(text)).items).at(-1)).toBe(`agent:You said: ${text}`);
+    } finally {
+      delete process.env.FAKE_CODEX_ONE_WRITE;
+    }
+  });
+
+  test("an effort level is kept for later messages; another model starts at its own, and default goes back to it", async () => {
+    const { models } = (await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] };
+    expect(models.map((model) => model.efforts)).toEqual(agent.models.map(() => agent.efforts));
+    expect(texts((await send("what effort")).items).at(-1)).toBe(`agent:Effort: ${agent.ownEffort}`);
+    const set = (await client.run("chat_send", { text: "what effort", effort: "low" })).data as Turn;
+    expect([texts(set.items).at(-1), set.chat.effort]).toEqual(["agent:Effort: low", "low"]);
+    expect(texts((await send("what effort now")).items).at(-1)).toBe("agent:Effort: low");
+    // A level the model doesn't have is refused before it goes.
+    expect(await failure(client.run("chat_send", { text: "what effort", effort: "turbo" }))).toMatchObject({ code: "invalid_input", message: expect.stringContaining(`thinks at ${agent.efforts.join(", ")}, or "default"; not turbo.`) });
+    const moved = (await client.run("chat_send", { text: "what effort", model: agent.models[1] })).data as Turn;
+    expect([texts(moved.items).at(-1), moved.chat.effort]).toEqual([`agent:Effort: ${agent.ownEffort}`, undefined]);
+    await client.run("chat_send", { text: "what effort", effort: "medium" });
+    const back = (await client.run("chat_send", { text: "what effort", effort: "default" })).data as Turn;
+    expect([texts(back.items).at(-1), back.chat.effort]).toEqual([`agent:Effort: ${agent.ownEffort}`, undefined]);
+  });
+
+  test("its questions with choices become a card; the answers or a skip go back to it", async () => {
+    const asked = await sendAndAsk("choose a style", "questions");
+    const card = asked.question as ChatItem & { kind: "questions" };
+    expect(card.questions.map((question) => [question.id, question.header, Boolean(question.multiple), question.other])).toEqual(
+      agent.questions.ids.map((id, index) => [id, ["Style", agent.name === "claude" ? "Levels" : "Name"][index], agent.questions.multiple[index], agent.questions.other[index]]),
+    );
+    expect(card.questions[0]!.options[0]).toEqual({ label: "Pixel art", description: "Small sprites, sharp edges" });
+    expect((await client.run("chat_show")).data).toMatchObject({ chat: { status: "waiting" } });
+    // Every question needs an answer, from its options unless it takes the person's own.
+    expect(await failure(client.run("chat_answer", { question: card.id, answers: { [card.questions[0]!.id]: ["Hand-drawn"] } }))).toMatchObject({ code: "invalid_input" });
+    expect(await failure(client.run("chat_answer", { question: card.id, answer: "yes" }))).toMatchObject({ code: "invalid_input" });
+    await client.run("chat_answer", { question: card.id, answers: agent.questions.answers });
+    const said = await asked.finish();
+    expect(said.split("\n").at(-1)).toBe(agent.questions.reply);
+    // Claude Code's tool call is the card, not a tool line too.
+    expect(said).not.toContain("AskUserQuestion");
+    expect(said).toContain(`? [${card.id}${card.questions.length > 1 ? ` ${card.questions[0]!.id}` : ""}] Which art style? (Pixel art / Hand-drawn / your own): ${agent.questions.answers[card.questions[0]!.id as never]![0]}`);
+
+    const skipped = await sendAndAsk("choose again", "questions");
+    await client.run("chat_answer", { question: skipped.question.id, skip: true });
+    expect((await skipped.finish()).split("\n").at(-1)).toBe(agent.questions.skipped);
+    expect(((await client.run("chat_show")).data as { items: ChatItem[] }).items.find((item) => item.id === skipped.question.id)).toMatchObject({ skipped: true });
+
+    // Stopping skips them too.
+    const stopped = await sendAndAsk("choose once more", "questions");
+    await client.run("chat_stop");
+    await stopped.finish();
+    expect(((await client.run("chat_show")).data as { items: ChatItem[] }).items.find((item) => item.id === stopped.question.id)).toMatchObject({ skipped: true });
+    if (agent.name === "codex") {
+      // A secret isn't asked in the chat: Codex hears no answer.
+      expect(withoutUsage((await client.run("chat_send", { text: "choose a secret" })).text).split("\n").at(-1)).toBe("Codex: Answers: {}");
+    }
+  });
+
+  test("stopping interrupts the turn; a crash is told in the chat and the next message starts it again", async () => {
+    const response = await client.call("chat_send", { text: "slow please" }, { wait: 300 });
+    expect("job" in response).toBe(true);
+    // Stopped once it is streaming, so there is a turn on the agent's side to cancel.
+    for (let tries = 0; tries < 500; tries++) {
+      if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await client.run("chat_stop");
+    const job = (response as { job: JobState }).job;
+    const done = await client.job(job.id, 10_000);
+    expect("result" in done && withoutUsage(done.result.text)).toMatch(new RegExp(`^${agent.title}: 1\n.*\n {2}— Stopped\\.$`, "s"));
+
+    const crashed = await client.run("chat_send", { text: "die now" }).catch((cause: EngineCallError) => cause.body);
+    expect(crashed).toMatchObject({ code: "failed", message: `${agent.title} quit (3): boom: the fake ran out of luck` });
+    expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
+  });
+
+  test("without the agent the chat says how to fix it", async () => {
+    await engine.close();
+    await start([path.join(temp, "no-agent")]);
+    const failed = await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body);
+    // Not there at all: said as not installed, with how to install it and sign in.
+    expect(failed).toMatchObject({ code: "failed", message: expect.stringMatching(new RegExp(`^${agent.title} isn't installed on this computer\\. Install it with .+ and sign in with .+, or set ${agent.setting} to where it is\\.$`)) });
+  });
+
+  // Calls an agent makes from a chat.
+  test("spending from a chat waits for the person there, whatever the agent passes", async () => {
+    const yes = await sendAndAsk("spend some money");
+    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", detail: "Test model. It spends nothing real.", always: true });
+    await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
+    expect(await yes.finish()).toMatch(agent.spent);
+
+    const no = await sendAndAsk("spend some more");
+    await client.run("chat_answer", { question: no.question.id, answer: "no" });
+    const said = await no.finish();
+    expect(said).toContain(agent.refusedSpend);
+    expect(said).toContain("The person said no in the chat.");
+
+    // "Always" lets the same entry spend for the rest of the chat without asking.
+    const always = await sendAndAsk("spend it all");
+    await client.run("chat_answer", { question: always.question.id, answer: "always" });
+    expect(await always.finish()).toMatch(agent.spent);
+    const quiet = await send("spend once more");
+    expect(quiet.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(quiet.items).at(-1)).toMatch(/said: Done after 10 ms$/);
+  });
+
+  test("always answers the same entry's other open questions too", async () => {
+    // An agent starts several generations at once (H9): each asks, and one "always" covers them all.
+    const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
+    // The chat is listed once the job has started it.
+    let chats: ChatSummary[] = [];
+    for (let tries = 0; tries < 500 && !chats.length; tries++) chats = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats;
+    const { id } = chats[0]!;
+    const spend = (ms = 10) =>
+      fetch(`${engine.url}/v1/call/test_slow`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
+        body: JSON.stringify({ ms }),
+      }).then((response) => response.json());
+    const openQuestions = async () => ((await client.run("chat_show")).data as { items: ChatItem[] }).items.filter((item) => item.kind === "confirm" && !item.answer);
+    // A call that can't run fails before it asks: nobody should say yes to it.
+    expect(await spend(404)).toMatchObject({ ok: false, error: { code: "not_found", message: "No test model 404." } });
+    expect(await openQuestions()).toEqual([]);
+    // A call that costs nothing beyond what the person has says so, and names its model.
+    const free = spend(0);
+    let open: ChatItem[] = [];
+    for (let tries = 0; tries < 500 && !open.length; tries++) open = await openQuestions();
+    expect(open[0]).toMatchObject({ title: "Generate: omg test slow", detail: "Test model. Free: it does nothing." });
+    await client.run("chat_answer", { question: open[0]!.id, answer: "yes" });
+    expect(await free).toMatchObject({ ok: true });
+
+    const both = Promise.all([spend(), spend()]);
+    open = [];
+    for (let tries = 0; tries < 500 && open.length < 2; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      open = await openQuestions();
+    }
+    expect(open).toHaveLength(2);
+    await client.run("chat_answer", { question: open[0]!.id, answer: "always" });
+    expect(await both).toMatchObject([{ ok: true }, { ok: true }]);
+    const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
+    expect(items.filter((item) => item.kind === "confirm").map((item) => item.kind === "confirm" && item.answer)).toEqual(["yes", "always", "always"]);
+    await client.run("chat_stop");
+    if ("job" in turn) await client.job(turn.job.id, 10_000);
+  });
+
+  test("an agent can't answer a chat's questions, and outside a chat nothing changes", async () => {
+    const asked = await sendAndAsk("run the cleanup");
+    const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
+    const response = await fetch(`${engine.url}/v1/call/chat_answer`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
+      body: JSON.stringify({ question: asked.question.id, answer: "yes" }),
+    });
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+    await client.run("chat_stop");
+    await asked.finish();
+
+    // Without the header, --yes still works as before.
+    expect((await client.run("test_publish", { title: "x" }, { yes: true })).text).toBe("Published “x”.");
+  });
+});
+
+// Pi (M25 task 4) is the real one that comes with Next, talking to a fake model (test/fakes.ts `fakeModel`).
+describe("Pi", () => {
+  let model: FakeModel;
+
+  async function start(drivers: Record<string, AgentDriver> = { pi: piDriver() }) {
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), providersModule(), chatModule({ drivers })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+  }
+
+  // Keys this computer's own environment may have for real providers stay out of these tests.
+  const outside: Record<string, string | undefined> = {};
+  beforeAll(async () => {
+    model = await fakeModel();
+    process.env.FAKE_MODEL_KEY = "test-key";
+    for (const provider of PROVIDERS) {
+      if (!provider.pi) continue;
+      outside[provider.pi.env] = process.env[provider.pi.env];
+      delete process.env[provider.pi.env];
+    }
+  });
+  afterAll(async () => {
+    delete process.env.FAKE_MODEL_KEY;
+    for (const [name, value] of Object.entries(outside)) if (value !== undefined) process.env[name] = value;
+    await model.close();
+  });
+
+  beforeEach(async () => {
+    temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-chat-pi-")));
+    project = path.join(temp, "game");
+    mkdirSync(project);
+    writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
+    // Pi's settings are the engine's: its models file names the key's variable, never the key.
+    const settings = path.join(temp, "home/pi");
+    mkdirSync(settings, { recursive: true });
+    // Fake Two thinks, at the levels Pi offers a model that names no others.
+    const models = [{ id: "fake-1", name: "Fake One" }, { id: "fake-2", name: "Fake Two", reasoning: true }].map((each) => ({ ...each, input: ["text", "image"] }));
+    writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: model.url, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models } } }));
+    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1" }));
+    model.requests.length = 0;
+    await start();
+  });
+
+  afterEach(async () => {
+    await engine.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  });
+
+  test("lists its models, starts on one, switches mid-chat, and takes pictures", async () => {
+    const { models } = (await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] };
+    expect(models).toEqual([
+      { id: "fake/fake-1", title: "Fake One", description: "fake", default: true },
+      { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"] },
+    ]);
+    // The page offers to send a message into a turn only for agents that take one.
+    expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "Pi", installed: true, default: true, steers: true }]);
+    // Pi has no plan mode: a message in it is refused before a chat starts.
+    expect(await client.run("chat_send", { text: "plan it", plan: true }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "invalid_input", message: "Pi has no plan mode; Claude Code and Codex do." });
+    await client.run("chat_start", { agent: "pi", model: "fake/fake-2" });
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-2");
+    expect(texts(((await client.run("chat_send", { text: "which model now", model: "fake/fake-1" })).data as Turn).items).at(-1)).toBe("agent:Model: fake-1");
+    // The key came from the engine's environment, not from a file.
+    expect(model.requests.map((request) => request.key)).toEqual(["Bearer test-key", "Bearer test-key"]);
+    expect(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).not.toContain("test-key");
+    // Its thinking level: set for the turn and kept; default puts back Pi's own (its settings', else medium).
+    const efforts = () => model.requests.slice(-3).map((request) => [request.model, request.effort]);
+    await client.run("chat_send", { text: "think hard", model: "fake/fake-2", effort: "high" });
+    await send("and again");
+    await client.run("chat_send", { text: "as before", effort: "default" });
+    expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-2", "medium"]]);
+
+    const file = path.join(temp, "shot.png");
+    writeFileSync(file, Buffer.from(PNG_1PX, "base64"));
+    const sent = (await client.run("chat_send", { text: "look at these", images: [file, file] })).data as Turn;
+    expect(texts(sent.items).at(-1)).toMatch(/^agent:You said: look at these\n\n\(2 pictures are attached, saved in the project at .+\.\) \(pictures: 2\)$/);
+  });
+
+  test("signed in to OhMyGame with no key, Pi chats on the account's models through the engine's gateway", async () => {
+    const cloud = await fakeCloud();
+    cloud.relay.model = model.url;
+    const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
+    try {
+      await engine.close();
+      Object.assign(process.env, { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" });
+      const settings = path.join(temp, "home/pi");
+      writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: {} }));
+      writeFileSync(path.join(settings, "settings.json"), "{}");
+      const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
+      writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
+      await start();
+      // The engine writes Pi's OhMyGame provider once it has the account's models: the chat ones, at its gateway.
+      const provider = async () => (JSON.parse(readFileSync(path.join(settings, "models.json"), "utf8")) as { providers: Record<string, any> }).providers.ohmygame;
+      for (let tries = 0; !(await provider()) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await provider()).toEqual({ name: "OhMyGame", baseUrl: `${engine.url}/gateway/v1`, api: "openai-completions", apiKey: "$OMG_GATEWAY_KEY", models: [{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }] });
+      expect((await client.run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, models: ["gpt-5.1", "claude-sonnet-4-5"] } });
+
+      const { models } = (await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] };
+      // With no other key and nothing chosen, Pi starts on the first of them.
+      expect(models.map((each) => [each.id, each.default ?? false])).toEqual([["ohmygame/gpt-5.1", true], ["ohmygame/claude-sonnet-4-5", false]]);
+      await client.run("chat_start", { agent: "pi", model: "ohmygame/gpt-5.1" });
+      expect(texts((await send("hello")).items)).toEqual(["user:hello", "agent:You said: hello"]);
+      // Pi sent the engine's token to the gateway; the relay got the account's key, never the token.
+      const chats = cloud.relay.seen.filter((seen) => seen.path === "/chat/completions");
+      expect(chats.length).toBeGreaterThan(0);
+      expect(chats.every((seen) => seen.key === "sk-relay-1" && seen.body?.model === "gpt-5.1")).toBe(true);
+      expect(JSON.stringify(cloud.relay.seen)).not.toContain(engine.token);
+      expect(readFileSync(path.join(settings, "models.json"), "utf8")).not.toContain(engine.token);
+      // The credits run out: the chat says so, and where to add more.
+      cloud.relay.broke = true;
+      const broke = await client.run("chat_send", { text: "hello again" }).catch((cause: EngineCallError) => cause.body);
+      expect(broke).toMatchObject({ code: "failed", message: expect.stringContaining("Your OhMyGame credits have run out. Add more at https://account.ohmygame.ai.") });
+      cloud.relay.broke = false;
+
+      // Signed out: the provider goes.
+      await client.run("account_logout", {});
+      for (let tries = 0; (await provider()) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(await provider()).toBeUndefined();
+    } finally {
+      for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      await cloud.close();
+    }
+  });
+
+  test("gets the person's own instructions after OhMyGame's in its system prompt; a change starts it again", async () => {
+    const system = () => JSON.stringify(model.requests.at(-1)!.messages.filter((message) => message.role === "system" || message.role === "developer"));
+    await send("hello");
+    expect(system()).toContain("omg");
+    expect(system()).not.toContain("The person's own instructions");
+    await client.run("config_set", { key: "chat.instructions", value: "Reply in haiku." }, { yes: true });
+    await send("again");
+    expect(system()).toContain("The person's own instructions for you:\\nReply in haiku.");
+  });
+
+  test("replies and steps stream in, a turn reports what it spent, and a new process resumes its session", async () => {
+    const first = await send("hello");
+    expect(texts(first.items)).toEqual(["user:hello", "agent:You said: hello"]);
+    expect(usages(first.items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50 }]);
+    const session = sessionOf(first.chat.id);
+    expect(session).toMatch(/^[0-9a-f-]{36}$/);
+    // Its sessions are in the engine's folder, not the person's ~/.pi.
+    expect(readdirSync(path.join(temp, "home/pi/sessions")).some((name) => name.endsWith(`_${session}.jsonl`))).toBe(true);
+
+    expect(texts((await send("edit the notes")).items)).toEqual(["user:edit the notes", "tool:Wrote notes.txt", "agent:Wrote it.", "changes:"]);
+    expect(readFileSync(path.join(project, "notes.txt"), "utf8")).toBe("hi\n");
+    // Pi keeps nothing of its own in the project.
+    expect(readdirSync(project).sort()).toEqual([".ohmygame", "notes.txt", "ohmygame.json"]);
+    expect(usages((await send("hello")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50 }]);
+
+    // A new engine starts a new Pi, which picks the conversation up where it was.
+    await engine.close();
+    await start();
+    const before = model.requests.length;
+    expect(texts((await send("are you back?")).items).at(-1)).toBe("agent:You said: are you back?");
+    expect(model.requests[before]!.messages.filter((message) => message.role === "user").map((message) => (typeof message.content === "string" ? message.content : message.content[0].text))).toEqual(["hello", "edit the notes", "hello", "are you back?"]);
+    expect(sessionOf(first.chat.id)).toBe(session);
+  });
+
+  test("going back to a message forks Pi's session before it; a branch clones or forks it", async () => {
+    const users = () => model.requests.at(-1)!.messages.filter((message) => message.role === "user").map((message) => (typeof message.content === "string" ? message.content : message.content[0].text));
+    const hello = await send("hello");
+    const second = (await send("second")).items[0]!;
+    const session = sessionOf(hello.chat.id);
+    const edited = (await client.run("chat_edit", { item: second.id, text: "changed" })).data as Turn;
+    expect(texts(edited.items)).toEqual(["rewound:", "user:changed", "agent:You said: changed"]);
+    expect(users()).toEqual(["hello", "changed"]);
+    expect(sessionOf(hello.chat.id)).not.toBe(session);
+    // After the first turn: a fork before the next message; after the last: a clone.
+    const first = (await client.run("chat_branch", { item: "2" })).data as { chat: ChatSummary };
+    await client.run("chat_send", { text: "from the first", chat: first.chat.id });
+    expect(users()).toEqual(["hello", "from the first"]);
+    const last = (await client.run("chat_branch", { chat: hello.chat.id })).data as { chat: ChatSummary };
+    await client.run("chat_send", { text: "from the last", chat: last.chat.id });
+    expect(users()).toEqual(["hello", "changed", "from the last"]);
+    await client.run("chat_send", { text: "and on", chat: hello.chat.id });
+    expect(users()).toEqual(["hello", "changed", "and on"]);
+  });
+
+  test("a message sent now goes into the turn running, which carries on", async () => {
+    const turn = await client.call("chat_send", { text: "work slowly" }, { wait: 0 });
+    const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
+    // `sleep` isn't OhMyGame's, so Pi's extension asks first; then it runs for two seconds.
+    let question: ChatItem | undefined;
+    for (let tries = 0; tries < 500 && !question; tries++) {
+      question = ((await client.run("chat_show")).data as { items: ChatItem[] }).items.find((item) => item.kind === "confirm");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await client.run("chat_answer", { question: question!.id, answer: "yes" });
+    const later = client.call("chat_send", { text: "also do this", chat: id }, { wait: 0 });
+    const queued = await later;
+    expect("job" in queued).toBe(true);
+    for (let tries = 0; tries < 500 && !((await client.run("chat_show")).data as { chat: ChatSummary }).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const now = await client.run("chat_send_now", { id: "q1" });
+    expect(now.data).toMatchObject({ steered: true });
+    expect(now.text).toBe("Sent q1 into the turn: the agent reads it after its current step.");
+    // Both sends end with the one turn.
+    const [a, b] = await Promise.all([client.job((turn as { job: JobState }).job.id, 15_000), client.job((queued as { job: JobState }).job.id, 15_000)]);
+    const items = "result" in a ? (a.result.data as Turn).items : [];
+    expect(texts(items)).toEqual(["user:work slowly", "tool:Ran sleep 2", "confirm:Run sleep 2", "user:also do this", "agent:You said: also do this"]);
+    expect("result" in b && texts((b.result.data as Turn).items)).toEqual(texts(items));
+    // The model got it after the tool's result.
+    expect(model.requests.at(-1)!.messages.slice(-3).map((message) => message.role)).toEqual(["assistant", "tool", "user"]);
+  });
+
+  test("stopping aborts the turn; a refusal from the model is told in the chat", async () => {
+    const response = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
+    expect("job" in response).toBe(true);
+    // Stopped once the reply has begun, however busy the machine is.
+    for (let tries = 0; tries < 1000; tries++) {
+      const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
+      if (items.some((item) => item.kind === "agent" && item.text)) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await client.run("chat_stop");
+    const done = await client.job((response as { job: JobState }).job.id, 10_000);
+    expect("result" in done && withoutUsage(done.result.text)).toMatch(/^Pi: 1\n.*\n {2}— Stopped\.$/s);
+
+    const refused = await client.run("chat_send", { text: "fail please" }).catch((cause: EngineCallError) => cause.body);
+    expect(refused).toMatchObject({ code: "failed", message: expect.stringContaining("The fake model refused.") });
+    expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
+  });
+
+  test("lists its prompt templates and Skills as / commands, and runs them", async () => {
+    mkdirSync(path.join(temp, "home/pi/prompts"), { recursive: true });
+    writeFileSync(path.join(temp, "home/pi/prompts/greet.md"), "---\ndescription: Greets someone\n---\nSay hello to $1 politely.\n");
+    mkdirSync(path.join(project, ".agents/skills/wave"), { recursive: true });
+    writeFileSync(path.join(project, ".agents/skills/wave/SKILL.md"), "---\nname: wave\ndescription: Waves back\n---\nWave back.\n");
+    const { commands } = (await client.run("chat_commands", { agent: "pi" })).data as { commands: { name: string }[] };
+    // With the person's own Skills (~/.agents/skills) too, which this computer may have.
+    // OhMyGame's own Skill comes with it, with no setup step.
+    expect(commands).toEqual(expect.arrayContaining([{ name: "greet", description: "Greets someone" }, { name: "skill:wave", description: "Waves back" }, expect.objectContaining({ name: "skill:ohmygame" })]));
+    expect(commands.filter((command) => ["mcp", "llama"].includes(command.name))).toEqual([]);
+    // Pi expands them before the model sees the message.
+    expect(texts((await send("/greet Ada")).items).at(-1)).toBe("agent:You said: Say hello to Ada politely.");
+    await send("/skill:wave");
+    expect(JSON.stringify(model.requests.at(-1)!.messages.at(-1))).toContain("Wave back.");
+  });
+
+  test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {
+    mkdirSync(path.join(project, "build"));
+    const asked = await sendAndAsk("run the cleanup");
+    expect(asked.question).toMatchObject({ title: "Run rm -rf build", always: true, step: { action: "command", target: "rm -rf build" } });
+    await client.run("chat_answer", { question: asked.question.id, answer: "always" });
+    expect(await asked.finish()).toBe("  · Ran rm -rf build\n  ? [3] Run rm -rf build: always\nPi: Tool said: (no output)");
+    expect(existsSync(path.join(project, "build"))).toBe(false);
+    // The same command again goes ahead without asking.
+    const again = await send("run it again");
+    expect(again.items.filter((item) => item.kind === "confirm")).toEqual([]);
+
+    const outside = await sendAndAsk("write outside");
+    expect(outside.question).toMatchObject({ title: "Write ../outside.txt", step: { action: "write", target: "../outside.txt" } });
+    await client.run("chat_answer", { question: outside.question.id, answer: "no" });
+    expect(await outside.finish()).toContain("Tool said: The person said no.");
+    expect(existsSync(path.join(temp, "outside.txt"))).toBe(false);
+    // The extension is in Pi's folder, as OhMyGame wrote it.
+    expect(readFileSync(path.join(temp, "home/pi/ohmygame-confirm.mjs"), "utf8")).toMatch(/^\/\/ Written by OhMyGame.*\nexport default function confirmExtension\(pi\)/s);
+  });
+
+  test("gets the person's MCP servers in its own folder's mcp.json, values as variables, and connects to them", async () => {
+    const home = path.join(temp, "home");
+    // omg's own MCP server stands in for one the person added; where the engine is goes as a kept value.
+    mcpServers(home).save([{ name: "tools", enabled: true, command: omg, args: ["mcp"], env: ["OMG_HOME"], headers: [] }], { tools: { env: { OMG_HOME: home } } });
+    expect(texts((await send("hello")).items).at(-1)).toMatch(/^agent:/);
+    const file = path.join(piFolder(home), "mcp.json");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ mcpServers: { tools: { type: "stdio", command: omg, args: ["mcp"], env: { OMG_HOME: "${OMG_MCP_0_E0}" } } } });
+    // Pi itself reads it and reaches the server, the value coming from its environment.
+    const [program, ...first] = piCommand()!;
+    // Not spawnSync: the engine answering the server runs in this process.
+    const listed = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) =>
+      execFile(program!, [...first, "mcp", "list"], { cwd: project, env: { ...process.env, PI_CODING_AGENT_DIR: piFolder(home), OMG_MCP_0_E0: home }, encoding: "utf8", timeout: 60_000 }, (error, stdout, stderr) =>
+        resolve({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+      ),
+    );
+    expect(listed.status, listed.stdout + listed.stderr).toBe(0);
+    expect(listed.stdout).toMatch(/tools/);
+    expect(listed.stdout).toMatch(/project_files/);
+    // None on: no file.
+    mcpServers(home).save([], {});
+    await send("again");
+    expect(existsSync(file)).toBe(false);
+  }, 90_000);
+
+  test("a provider added by its address gives Pi the models it lists; removing it takes them away", async () => {
+    const added = await client.run("provider_add", { name: "Fake Co", url: model.url, key: "fakeco-key" });
+    expect(added.text).toBe("Added Fake Co (fake-co): 2 models, listed-1, listed-2\nUse it: chats with Pi offer fake-co/listed-1");
+    expect(model.requests.at(-1)?.key).toBe("Bearer fakeco-key");
+    const ids = async () => ((await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] }).models.map((each) => each.id);
+    expect(await ids()).toEqual(expect.arrayContaining(["fake/fake-1", "fake-co/listed-1", "fake-co/listed-2"]));
+    await client.run("chat_start", { agent: "pi", model: "fake-co/listed-2" });
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: listed-2");
+    expect(model.requests.at(-1)?.key).toBe("Bearer fakeco-key");
+    // Pi's models file names the key's variable; the tests' own provider in it stays.
+    const file = readFileSync(path.join(temp, "home/pi/models.json"), "utf8");
+    expect(JSON.parse(file).providers).toMatchObject({ fake: { baseUrl: model.url }, "fake-co": { baseUrl: model.url, api: "openai-completions", apiKey: "$OMG_PROVIDER_KEY_FAKE_CO", models: [{ id: "listed-1" }, { id: "listed-2" }] } });
+    expect(file).not.toContain("fakeco-key");
+
+    await client.run("provider_remove", { provider: "fake-co" });
+    expect(await ids()).not.toContain("fake-co/listed-1");
+    expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers).toEqual({ fake: expect.anything() });
+  });
+
+  test("spending from a chat waits for the person there", async () => {
+    const yes = await sendAndAsk("spend some money");
+    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", always: true });
+    await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
+    expect(await yes.finish()).toMatch(/Pi: omg said: Done after 10 ms$/);
+  });
+
+  test("names a project; without a key the chat and the doctor point to Settings, and a key given there is used at once; without Pi the chat says how to fix it", async () => {
+    const answer = await piDriver().answer!({ prompt: "Name it.\n<request>make a frog game, call it Frog Pond</request>", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
+    expect(JSON.parse(answer)).toEqual({ name: "Frog Pond" });
+
+    // Without a key for any model it says where to add one, not Pi's own /login.
+    await engine.close();
+    rmSync(path.join(temp, "home/pi"), { recursive: true });
+    await start();
+    expect(await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "failed", message: "Pi has no model to use yet: sign in to OhMyGame to use its models (omg login), or add a key for a language model provider in Settings → Providers (omg provider key), then send the message again." });
+    const agentsCheck = async () => ((await client.run("doctor")).data as { checks: { name: string; status: string; code?: string }[] }).checks.find((check) => check.name === "Agents");
+    expect(await agentsCheck()).toMatchObject({ status: "fail", code: "agents.noKey" });
+
+    // A key given as DeepSeek's (sent to the fake model here) reaches the Pi that is waiting in this chat: it starts over.
+    writeFileSync(path.join(temp, "home/pi/models.json"), JSON.stringify({ providers: { deepseek: { baseUrl: model.url } } }));
+    expect((await client.run("provider_key", { provider: "deepseek", value: "deepseek-key" })).text).toMatch(/^Set DeepSeek's key \(kept in /);
+    expect(((await client.run("providers")).data as { providers: { id: string; set: boolean }[] }).providers.find((provider) => provider.id === "deepseek")).toMatchObject({ set: true });
+    expect(await agentsCheck()).toMatchObject({ status: "ok" });
+    model.requests.length = 0;
+    expect(texts(((await client.run("chat_send", { text: "hello again" })).data as Turn).items).at(-1)).toBe("agent:You said: hello again");
+    expect(model.requests.map((request) => request.key)).toEqual(["Bearer deepseek-key"]);
+    for (const file of readdirSync(path.join(temp, "home/pi"))) if (file.endsWith(".json")) expect(readFileSync(path.join(temp, "home/pi", file), "utf8")).not.toContain("deepseek-key");
+
+    await engine.close();
+    await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });
+    const failed = await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body);
+    expect(failed).toMatchObject({ code: "failed", message: expect.stringMatching(/^Could not run Pi \(.*no-pi\): .*Set OMG_PI/) });
+  });
+});
+
+// An agent a plugin declares with driver "acp" (M38 task 1), against test/fixtures/fake-acp.ts.
+describe("ACP agent", () => {
+  const SPEC = { id: "fake", title: "Fake ACP", driver: "acp" as const, command: "fake-acp", args: [path.join(root, "test/fixtures/fake-acp.ts")], install: { command: "npm install -g fake-acp", url: "https://example.com/fake", signIn: "fake-acp --login" } };
+  let log: string;
+
+  async function start(drivers: Record<string, AgentDriver> = { fake: acpDriver(SPEC, { program: process.execPath }) }) {
+    engine = await startEngine({ home: path.join(temp, "home"), testEntries: true, modules: [projectModule(), providersModule(), chatModule({ drivers }), skillsModule()] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+  }
+  /** The requests the agent got, by method. */
+  const requests = (method: string) => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { method: string; params: Record<string, any> }) : []).filter((each) => each.method === method);
+
+  beforeEach(async () => {
+    temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-chat-acp-")));
+    project = path.join(temp, "game");
+    mkdirSync(project);
+    writeFileSync(path.join(project, "ohmygame.json"), "{}\n");
+    log = path.join(temp, "acp.log");
+    process.env.FAKE_ACP_LOG = log;
+    process.env.FAKE_ACP_STATE = path.join(temp, "sessions");
+    await start();
+  });
+
+  afterEach(async () => {
+    await engine.close();
+    delete process.env.FAKE_ACP_SIGNED_OUT;
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  });
+  afterAll(() => {
+    delete process.env.FAKE_ACP_LOG;
+    delete process.env.FAKE_ACP_STATE;
+  });
+
+  test("lists its models, levels and / commands from a session it then deletes; switches model and level mid-chat", async () => {
+    const { models } = (await client.run("chat_models", { agent: "fake" })).data as { models: ChatModel[] };
+    expect(models).toEqual([
+      { id: "fake-fast", title: "Fake Fast", description: "Quick", default: true, efforts: ["low", "high"] },
+      { id: "fake-smart", title: "Fake Smart", efforts: ["low", "high"] },
+    ]);
+    expect(((await client.run("chat_commands", { agent: "fake" })).data as { commands: unknown[] }).commands).toEqual(
+      expect.arrayContaining([{ name: "init", description: "Make AGENTS.md" }, { name: "review", description: "Review the changes", argument: "what to review" }]),
+    );
+    // Asking made sessions with no servers, and deleted them.
+    expect(requests("session/new").every((each) => each.params.mcpServers.length === 0)).toBe(true);
+    expect(requests("session/delete").length).toBe(requests("session/new").length);
+
+    await client.run("chat_start", { agent: "fake", model: "fake-smart" });
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-smart");
+    expect(texts(((await client.run("chat_send", { text: "which model now", model: "fake-fast" })).data as Turn).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(texts(((await client.run("chat_send", { text: "what effort", effort: "high" })).data as Turn).items).at(-1)).toBe("agent:Effort: high");
+    expect(texts((await send("/review the art")).items).at(-1)).toBe("agent:You said: /review the art");
+  });
+
+  test("replies and tool calls stream in; the first message tells it OhMyGame's ways and servers; a new process resumes its session", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    const first = await send("told?");
+    expect(texts(first.items)).toEqual(["user:told?", "agent:Told."]);
+    const opened = requests("session/new").at(-1)!.params;
+    expect(opened.cwd).toBe(project);
+    expect(opened.mcpServers[0]).toMatchObject({ name: "ohmygame", command: omg, args: ["mcp"], env: expect.arrayContaining([{ name: "OMG_CHAT", value: first.chat.id }, { name: "OMG_WAIT", value: "540" }]) });
+    expect(texts((await send("told?")).items).at(-1)).toBe("agent:Not told.");
+    const session = sessionOf(first.chat.id);
+    expect(session).toBeTruthy();
+
+    const edited = texts((await send("edit the notes")).items);
+    expect(edited.slice(0, 3)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it."]);
+    expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
+
+    await engine.close();
+    await start();
+    expect(texts((await send("recall")).items).at(-1)).toBe("agent:Messages: 4");
+    expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
+    expect(sessionOf(first.chat.id)).toBe(session);
+  });
+
+  test("its permission requests become questions in the chat; always lasts the process", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    const refused = await sendAndAsk("run the cleanup");
+    expect(refused.question).toMatchObject({ title: "Run rm -rf build", always: true });
+    await client.run("chat_answer", { question: refused.question.id, answer: "no" });
+    expect(await refused.finish()).toMatch(/Fake ACP: Told: reject$/);
+
+    const allowed = await sendAndAsk("run it again");
+    await client.run("chat_answer", { question: allowed.question.id, answer: "always" });
+    expect(await allowed.finish()).toMatch(/Fake ACP: Told: always$/);
+    expect(texts((await send("run once more")).items).at(-1)).toBe("agent:Told: once");
+  });
+
+  test("plan mode uses the agent's own and goes back after; without one the turn is told; either way it changes nothing", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    const planned = (await client.run("chat_send", { text: "add notes", plan: true })).data as Turn;
+    expect(texts(planned.items)).toEqual(["user:add notes", "tool:Write notes.txt", "plan:## Plan (mode plan)\n\n1. Write notes (edit was reject)"]);
+    expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: build");
+
+    await engine.close();
+    process.env.FAKE_ACP_NO_MODES = "1";
+    try {
+      await start();
+      await client.run("chat_start", { agent: "fake" });
+      const told = (await client.run("chat_send", { text: "add notes", plan: true })).data as Turn;
+      expect(texts(told.items).at(-1)).toBe("plan:## Plan (mode build)\n\n1. Write notes (edit was reject)");
+    } finally {
+      delete process.env.FAKE_ACP_NO_MODES;
+    }
+  });
+
+  test("a turn reports the tokens the agent says it used and its share of the session's cost", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    expect(usages((await send("hello")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: 0.01 }]);
+    expect(usages((await send("hello again")).items)).toEqual([{ input: 200, cacheRead: 800, cacheWrite: 0, output: 50, costUsd: expect.closeTo(0.01, 5) }]);
+  });
+
+  test("stopping cancels the turn; a crash is told in the chat and the next message starts it again", async () => {
+    await client.run("chat_start", { agent: "fake" });
+    const response = await client.call("chat_send", { text: "slow please" }, { wait: 300 });
+    expect("job" in response).toBe(true);
+    // Stopped once it is streaming, so there is a turn on the agent's side to cancel.
+    for (let tries = 0; tries < 500; tries++) {
+      if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await client.run("chat_stop");
+    // Windows CI is slow to end a turn.
+    const done = await client.job((response as { job: JobState }).job.id, 30_000);
+    expect("result" in done && withoutUsage(done.result.text)).toMatch(/^Fake ACP: 1\n.*\n {2}— Stopped\.$/s);
+    expect(requests("session/cancel").length).toBe(1);
+
+    const crashed = await client.run("chat_send", { text: "die now" }).catch((cause: EngineCallError) => cause.body);
+    expect(crashed).toMatchObject({ code: "failed", message: "Fake ACP quit (3): boom: the fake ran out of luck" });
+    expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
+  }, 60_000);
+
+  test("stopped while the agent is still starting, the message never goes to it", async () => {
+    process.env.FAKE_ACP_SLOW_START = "3000";
+    try {
+      await client.run("chat_start", { agent: "fake" });
+      const response = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
+      // Stopped once the message is in the chat: before then there's no turn to stop, however busy the machine is.
+      for (let tries = 0; tries < 500; tries++) {
+        if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("user:"))) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await client.run("chat_stop");
+      const done = await client.job((response as { job: JobState }).job.id, 30_000);
+      expect("result" in done && done.result.text).toMatch(/Stopped\.$/);
+      expect(requests("session/prompt")).toEqual([]);
+    } finally {
+      delete process.env.FAKE_ACP_SLOW_START;
+    }
+  });
+
+  test("signed out, the chat says how to sign in; not installed, how to install", async () => {
+    process.env.FAKE_ACP_SIGNED_OUT = "1";
+    await client.run("chat_start", { agent: "fake" });
+    expect(await failure(client.run("chat_send", { text: "hi" }))).toMatchObject({ code: "failed", message: expect.stringContaining("Fake ACP isn't signed in: run `fake-acp --login` in a terminal") });
+
+    await engine.close();
+    await start({ fake: acpDriver(SPEC, { program: path.join(temp, "no-agent") }) });
+    expect(await failure(client.run("chat_send", { text: "hi" }))).toMatchObject({ code: "unavailable", message: "Fake ACP isn't installed on this computer. Install it with `npm install -g fake-acp` (https://example.com/fake), sign in with `fake-acp --login`, then try again." });
+  });
+
+  test("a chat moves to another agent and back: each keeps its session, and one coming back is told only what it missed", async () => {
+    await engine.close();
+    await start({ fake: acpDriver(SPEC, { program: process.execPath }), other: acpDriver({ ...SPEC, id: "other", title: "Other ACP" }, { program: process.execPath }) });
+    const first = (await client.run("chat_start", { agent: "fake", model: "fake-smart" })).data as ChatSummary;
+    await send("hello");
+    const prompts = () => requests("session/prompt").map((each) => (each.params.prompt as { text?: string }[]).map((block) => block.text ?? "").join("\n"));
+
+    // The first time, the other agent gets the chat so far, the first agent's replies under its name.
+    const moved = (await client.run("chat_send", { chat: first.id, agent: "other", text: "told?" })).data as Turn;
+    expect(moved.chat).toMatchObject({ agent: "other" });
+    expect(moved.chat.model).toBeUndefined();
+    expect(moved.items[0]).toMatchObject({ kind: "switched", agent: "other", from: "fake" });
+    expect(prompts().at(-1)).toContain("Another agent had this chat until now");
+    expect(prompts().at(-1)).toContain("Person: hello\n\nFake ACP: You said: hello");
+    expect(texts((await send("edit the notes")).items)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it.", "changes:"]);
+
+    // Back: the first agent's own session and model, told what it missed and which files changed.
+    const back = (await client.run("chat_send", { chat: first.id, agent: "fake", text: "recall" })).data as Turn;
+    expect(texts(back.items).at(-1)).toBe("agent:Messages: 2");
+    expect(back.chat.model).toBe("fake-smart");
+    expect(prompts().at(-1)).toContain("What was said since you left");
+    expect(prompts().at(-1)).toContain("Person: told?\n\nOther ACP: Told.");
+    expect(prompts().at(-1)).not.toContain("Person: hello");
+    expect(prompts().at(-1)).toContain("Files changed since: notes.txt.");
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-smart");
+
+    // And over again: still two sessions.
+    await client.run("chat_send", { chat: first.id, agent: "other", text: "recall" });
+    expect(texts(((await client.run("chat_show", {})).data as { items: ChatItem[] }).items).at(-1)).toBe("agent:Messages: 3");
+    expect(requests("session/new").length).toBe(2);
+    const shown = (await client.run("chat_show", {})).text;
+    expect(shown).toContain("  ⇄ Other ACP from here on (was Fake ACP)");
+    expect(shown).toContain("Fake ACP: You said: hello");
+    expect(shown.split("\n").at(-1)).toMatch(/^Used .+ over 6 turns/);
+
+    // Going back to before a switch: the agent now carries on told what was said; the other starts over when it comes back.
+    const items = ((await client.run("chat_show", {})).data as { items: ChatItem[] }).items;
+    const edit = items.find((item) => item.kind === "user" && item.text === "edit the notes")!;
+    expect(texts(((await client.run("chat_edit", { item: edit.id, text: "edit the notes again", conflicts: "overwrite" })).data as Turn).items).at(-1)).toBe("changes:");
+    expect(prompts().at(-1)).toContain("This chat went back to an earlier point");
+    expect(prompts().at(-1)).toContain("Person: told?\n\nYou: Told.");
+    await client.run("chat_send", { chat: first.id, agent: "fake", text: "told?" });
+    expect(prompts().at(-1)).toContain("Another agent had this chat until now");
+    expect(requests("session/new").length).toBe(4);
+  });
+
+  test("plugins add agents: the bundled ones always, an installed one's too; a bad list adds none", async () => {
+    await engine.close();
+    const home = path.join(temp, "home");
+    const plugin = (name: string, agents: unknown) => {
+      mkdirSync(path.join(home, "plugins", name), { recursive: true });
+      writeFileSync(path.join(home, "plugins", name, "omg-plugin.json"), JSON.stringify({ name, version: "1.0.0", description: "Agents", agents }));
+    };
+    plugin("mine", [{ id: "mine", title: "Mine", driver: "acp", command: "node", args: ["mine.js"] }]);
+    plugin("bad", [{ id: "Bad Id", title: "Bad", driver: "acp", command: "bad" }]);
+    writeFileSync(path.join(home, "plugins.json"), JSON.stringify({ plugins: { mine: {}, bad: {} } }));
+    engine = await startEngine({ home, modules: [projectModule(), chatModule({ drivers: { fake: acpDriver(SPEC, { program: process.execPath }) }, more: pluginAgents })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    const agents = ((await client.run("agents", {})).data as { agents: { name: string; title: string; installed: boolean }[] }).agents;
+    // The suggested ones first, in their order; then the rest as their plugins come.
+    expect(agents.map((agent) => agent.name)).toEqual(["fake", "gemini", "opencode", "antigravity", "mine"]);
+    expect(agents.find((agent) => agent.name === "mine")).toMatchObject({ title: "Mine", installed: true });
+  });
+});
+
+test("usage limits read as OhMyGame reads them: Claude Code's windows and Codex's buckets", () => {
+  expect(claudeLimits({ unifiedWindows: { five_hour: { utilization: 1.2, resetsAt: 1800000000 }, seven_day: { utilization: 0.4 } } })).toEqual([
+    { id: "claude/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 },
+    { id: "claude/seven_day", usedPercent: 40, windowMinutes: 10080 },
+  ]);
+  expect(claudeLimits({ rateLimitType: "five_hour", utilization: 1, resetsAt: 1800000000 })).toEqual([{ id: "claude/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 }]);
+  expect(claudeLimits({ status: "allowed" })).toEqual([]);
+  expect(codexLimits({ rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: { usedPercent: 12 } } })).toEqual([
+    { id: "codex/primary", usedPercent: 100, windowMinutes: 300, resetsAt: 1800000000 },
+    { id: "codex/secondary", usedPercent: 12 },
+  ]);
+});
+
+test("a Claude Code command over several lines is named on one line", () => {
+  // H9 (M7): a card read only `Run \` for three generations started on continued lines.
+  expect(describeTool("Bash", { command: 'omg gen image "a ship" --wait 0 && \\\n  omg gen image "a foe" --wait 0' }, "/game")).toBe('Ran omg gen image "a ship" --wait 0 && omg gen image "a foe" --wait 0');
+  expect(describeTool("Bash", { command: 'python3 -I -c "\nfrom PIL import Image\nprint(1)"' }, "/game")).toBe('Ran python3 -I -c " from PIL import Image print(1)"');
+});
+
+test("a Claude Code call's step says what it does for the page to word", () => {
+  expect(toolStep("Bash", { command: "omg gen image \\\n  a ship" }, "/game")).toEqual({ action: "command", target: "omg gen image a ship" });
+  expect(toolStep("Edit", { file_path: "/game/src/main.js" }, "/game")).toEqual({ action: "edit", target: "src/main.js" });
+  expect(toolStep("TodoWrite", {}, "/game")).toEqual({ action: "todo" });
+  // Claude Code names MCP tools mcp__<server>__<tool>; the title no longer shows that.
+  expect(toolStep("mcp__ohmygame__gen_image", {}, "/game")).toEqual({ action: "mcp", server: "ohmygame", name: "gen_image" });
+  expect(describeTool("mcp__ohmygame__gen_image", {}, "/game")).toBe("Used OhMyGame: gen_image");
+  expect(toolStep("NotebookEdit", {}, "/game")).toEqual({ action: "other", name: "NotebookEdit" });
+});
+
+test("omg agents says which agents are here and their versions; chat.agent picks the one new chats use", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agents-")));
+  const game = path.join(temp, "game");
+  mkdirSync(game);
+  writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+  const fake = (name: string) => [process.execPath, path.join(root, "test/fixtures", name)];
+  const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }), other: { ...claudeDriver(), title: "Other", installed: () => false } };
+  const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), providersModule(), chatModule({ drivers })] });
+  try {
+    const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
+    const listed = await client.run("agents", {});
+    expect((listed.data as { agents: unknown[] }).agents).toEqual([
+      { name: "claude", title: "Claude Code", installed: true, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }) },
+      { name: "codex", title: "Codex", installed: true, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }) },
+      { name: "other", title: "Other", installed: false, default: false, install: expect.any(Object) },
+    ]);
+    expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  (new chats)");
+    expect(listed.text.split("\n")[2]).toMatch(/^other   Other  not installed: /);
+    await client.run("config_set", { key: "chat.agent", value: "codex" }, { yes: true });
+    expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.filter((agent) => agent.default).map((agent) => agent.name)).toEqual(["codex"]);
+    expect(((await client.run("chats", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("codex");
+    expect((await client.run("chat_start", {})).data).toMatchObject({ agent: "codex" });
+    // One that isn't installed falls back to the first that is.
+    await client.run("config_set", { key: "chat.agent", value: "other" }, { yes: true });
+    expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("claude");
+  } finally {
+    await running.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  }
+});
+
+test("an agent that isn't signed in: the doctor, omg agents and the chat say how to sign in, and new chats take another", async () => {
+  const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-signed-out-")));
+  const game = path.join(temp, "game");
+  mkdirSync(game);
+  writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+  const fake = (name: string) => [process.execPath, path.join(root, "test/fixtures", name)];
+  // As `claude auth status` says it; the engine asks when it starts.
+  process.env.FAKE_CLAUDE_SIGNED_OUT = "1";
+  // Left by the suites above, for a folder that is gone.
+  delete process.env.FAKE_CLAUDE_ARGS;
+  const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }) };
+  const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), providersModule(), chatModule({ drivers })] });
+  try {
+    const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
+    const listed = await client.run("agents", {});
+    expect((listed.data as { agents: unknown[] }).agents).toEqual([
+      expect.objectContaining({ name: "claude", default: false, needs: "signIn", install: expect.objectContaining({ signIn: "claude auth login" }) }),
+      expect.objectContaining({ name: "codex", default: true }),
+    ]);
+    expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  not signed in: claude auth login");
+    expect(((await client.run("chats", {})).data as { agents: { name: string; needs?: string }[] }).agents.map((agent) => agent.needs)).toEqual(["signIn", undefined]);
+    const check = ((await client.run("doctor")).data as { checks: { name: string }[] }).checks.find((each) => each.name === "Agents");
+    expect(check).toMatchObject({ status: "warn", code: "agents.someSignedOut", values: { signedOut: "Claude Code" }, commands: [{ label: "Claude Code", command: "claude auth login" }] });
+    // Chatting with it anyway: Claude Code's "Please run /login" (a command of its own terminal) is said as what to do here, once.
+    await client.run("chat_start", { agent: "claude" });
+    await client.run("chat_send", { text: "hi" }).catch(() => {});
+    const items = ((await client.run("chat_show", {})).data as { items: { kind: string; text?: string }[] }).items;
+    expect(items.filter((item) => item.kind !== "user").map((item) => [item.kind, item.text])).toEqual([["note", CLAUDE_SIGNED_OUT]]);
+  } finally {
+    delete process.env.FAKE_CLAUDE_SIGNED_OUT;
+    await running.close();
+    rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+  }
+});

@@ -1,0 +1,595 @@
+// Drives Claude Code for a chat (H9): one long-lived `claude -p` per chat speaking stream-json on stdin and
+// stdout. Its permission requests come to us as `can_use_tool` control requests and become questions in the
+// chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
+// commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
+// settings, sign-in and Skills apply.
+import { killProgram, spawnProgram } from "../process.ts";
+import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
+import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
+import type { ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { stageSkills } from "../skills/library.ts";
+import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { relativePath } from "../relative.ts";
+
+/** Told to Claude Code on top of its own prompt. Agents read English. */
+const INSTRUCTIONS =
+  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the `omg` command for OhMyGame (generating images and sounds, playtesting with `omg play`; see `omg help`). Run the OhMyGame commands that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask. Each `omg` command run on its own (no `cd`, `&&`, `;`, pipes or loops around it) runs without the person approving it; every other shell command waits for their approval, so edit files with your edit tools rather than sed or scripts, and use `omg` for pictures: `omg gen image` (several at once: run each with `--wait 0`, then `omg job wait <id> <id>…`), `omg image cutout <file> --trim --max-size 256` (transparent, cropped and smaller).";
+/** How long `omg` waits before it hands back a job id: under the two minutes Claude Code gives a command,
+ * so a generation answers in one command rather than a round of `omg job wait`. */
+const COMMAND_WAIT_S = 110;
+const STOP_GRACE_MS = 3_000;
+const MODELS_TIMEOUT_MS = 20_000;
+
+type Message = Record<string, any>;
+
+export interface ClaudeOptions {
+  /** The program and its first arguments; by default `claude` found as `claudePath()` does. */
+  command?: string[];
+}
+
+/** Where Claude Code is: `OMG_CLAUDE`, the PATH, or where its installers put it. */
+export const claudePath = (env: NodeJS.ProcessEnv = process.env) => findProgram("claude", env.OMG_CLAUDE, [path.join(os.homedir(), ".claude/local")], env);
+
+/** One line a person reads for a tool call, e.g. "Ran omg play" or "Edited game.js". */
+export function describeTool(name: string, input: Message, cwd: string): string {
+  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? relativePath(cwd, value) || "." : value) : "a file");
+  const line = (value: unknown, length = 80) => {
+    const text = String(value ?? "").split("\n")[0]!.trim();
+    return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+  };
+  switch (name) {
+    case "Bash":
+      // A command over several lines (`\` continuations, a script in quotes) reads as one.
+      return `Ran ${line(String(input.command ?? "").replace(/\\\n/g, " ").replace(/\s+/g, " "))}`;
+    case "Write":
+      return `Wrote ${file(input.file_path)}`;
+    case "Edit":
+    case "MultiEdit":
+      return `Edited ${file(input.file_path)}`;
+    case "Read":
+      return `Read ${file(input.file_path)}`;
+    case "Glob":
+    case "Grep":
+      return `Searched for ${line(input.pattern, 60)}`;
+    case "WebFetch":
+      return `Fetched ${line(input.url)}`;
+    case "WebSearch":
+      return `Searched the web for ${line(input.query, 60)}`;
+    case "TodoWrite":
+      return "Updated its to-do list";
+    case "Task":
+    case "Agent":
+      return `Asked a helper: ${line(input.description, 60)}`;
+    default: {
+      const mcp = mcpName(name);
+      return mcp ? (mcp.server === "ohmygame" ? `Used OhMyGame: ${mcp.name}` : `Used ${mcp.server} ${mcp.name}`) : `Used ${name}`;
+    }
+  }
+}
+
+/** An MCP tool's server and name, from Claude Code's `mcp__<server>__<tool>`. */
+function mcpName(name: string): { server: string; name: string } | undefined {
+  const match = /^mcp__(.+?)__(.+)$/.exec(name);
+  return match ? { server: match[1]!, name: match[2]! } : undefined;
+}
+
+/** What the call does, for a page to word (`ChatStep`). */
+export function toolStep(name: string, input: Message, cwd: string): ChatStep {
+  const file = (value: unknown) => (typeof value === "string" ? (path.isAbsolute(value) ? relativePath(cwd, value) || "." : value) : undefined);
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.replace(/\\\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) : undefined);
+  const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
+  switch (name) {
+    case "Bash":
+      return step("command", text(input.command));
+    case "Write":
+      return step("write", file(input.file_path));
+    case "Edit":
+    case "MultiEdit":
+      return step("edit", file(input.file_path));
+    case "Read":
+      return step("read", file(input.file_path));
+    case "Glob":
+    case "Grep":
+      return step("search", text(input.pattern));
+    case "LS":
+      return step("list", file(input.path));
+    case "WebFetch":
+      return step("web_fetch", text(input.url));
+    case "WebSearch":
+      return step("web_search", text(input.query));
+    case "TodoWrite":
+      return step("todo");
+    case "Task":
+    case "Agent":
+      return step("helper", text(input.description));
+    default: {
+      const mcp = mcpName(name);
+      return mcp ? { action: "mcp", server: mcp.server, name: mcp.name } : { action: "other", name };
+    }
+  }
+}
+
+/** What a tool returned, shortly, for the item's detail. */
+const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+
+/**
+ * Claude Code's `total_cost_usd` is what the session has cost so far, not the turn: it adds up over the process's
+ * turns, and a resumed (or forked) session can start from where its last process left off. The last total seen for
+ * each session, while the engine runs, so a turn's cost is what it added.
+ */
+const costTotals = new Map<string, number>();
+
+/**
+ * A result message's usage, when it has any. `before` is the session's total before the turn: undefined when it
+ * isn't known (a session resumed after the engine started again), and then the turn's cost isn't said. A total below
+ * it means Claude Code started the session's count again.
+ */
+function claudeUsage(message: Message, before: number | undefined): ChatUsage | undefined {
+  const usage: Message = message.usage ?? {};
+  const spent = { input: count(usage.input_tokens), output: count(usage.output_tokens), cacheRead: count(usage.cache_read_input_tokens), cacheWrite: count(usage.cache_creation_input_tokens) };
+  if (!spent.input && !spent.output && !spent.cacheRead && !spent.cacheWrite) return undefined;
+  const total = count(message.total_cost_usd);
+  const cost = before === undefined ? 0 : Math.round((total >= before ? total - before : total) * 1e9) / 1e9;
+  return { ...spent, ...(cost > 0 ? { costUsd: cost } : {}) };
+}
+
+function resultText(content: unknown): string {
+  const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part: Message) => (part?.type === "text" ? part.text : "")).join("\n") : "";
+  const trimmed = text.trim();
+  return trimmed.length > 300 ? `${trimmed.slice(0, 299)}…` : trimmed;
+}
+
+/** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
+const STREAM_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"];
+
+/**
+ * The person's MCP servers for this process (`--mcp-config`, added to Claude Code's own): their values are
+ * `${VARIABLE}`s it expands from the environment. Their tools ask through the permission prompt like any other.
+ */
+function mcpConfig(servers: McpForAgent[]): string[] {
+  return servers.length ? ["--mcp-config", JSON.stringify({ mcpServers: mcpServersObject(servers) })] : [];
+}
+
+/** The plugin OhMyGame's Skills reach Claude Code in: they are `ohmygame:<name>` there. */
+const SKILLS_PLUGIN = "ohmygame";
+
+/**
+ * Hands the chat's Skills to Claude Code, which reads only a project's .claude/skills by itself: copied into a plugin
+ * of the chat's own (`--plugin-dir`), whose folder is a working directory too, so reading a Skill's files is no
+ * request to reach outside the project. A Skill the project's .claude/skills has of the same name stays out.
+ */
+function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills">): string[] {
+  const skills = start.skills;
+  if (!skills?.folders.length) return [];
+  const own = path.join(start.cwd, ".claude", "skills");
+  const staged = stageSkills(
+    skills.folders.filter((folder) => !existsSync(path.join(own, path.basename(folder), "SKILL.md"))),
+    path.join(skills.staging, "skills"),
+  );
+  if (!staged.length) return [];
+  mkdirSync(path.join(skills.staging, ".claude-plugin"), { recursive: true });
+  writeFileSync(path.join(skills.staging, ".claude-plugin", "plugin.json"), JSON.stringify({ name: SKILLS_PLUGIN, version: "1.0.0", description: "OhMyGame's Skills for this project" }));
+  return ["--plugin-dir", skills.staging, "--add-dir", skills.staging];
+}
+
+/**
+ * Built-in commands that work in `claude -p` and mean something in a chat (each tried with Claude Code 2.1.337): the
+ * rest are for its terminal (`/color`, `/config`), ours to do elsewhere (`/model`, `/clear`, `/rename`, `/mcp`), need
+ * a Git remote (`/security-review`) or read every project's sessions (`/insights`).
+ */
+const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage", "init", "code-review", "simplify", "verify", "goal"]);
+
+/** Claude Code's models, from its answer to `initialize`: no model request is made. */
+async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+  const listed: Message[] = (await initialize(program, first, start)).models ?? [];
+  return listed
+    .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
+    .map((model) => ({
+      id: model.value,
+      title: model.displayName,
+      ...(typeof model.description === "string" ? { description: model.description } : {}),
+      ...(model.value === "default" ? { default: true } : {}),
+      ...effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels),
+    }));
+}
+
+/** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
+async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
+  const listed: Message[] = (await initialize(program, first, start)).commands ?? [];
+  return listed
+    .filter((command) => typeof command.name === "string" && command.name && (!command.builtin || CLAUDE_BUILT_INS.has(command.name)))
+    .map((command) => {
+      const description = typeof command.menuDescription === "string" && command.menuDescription ? command.menuDescription : command.description;
+      return { name: command.name, ...(typeof description === "string" && description ? { description } : {}), ...(typeof command.argumentHint === "string" && command.argumentHint ? { argument: command.argumentHint } : {}) };
+    });
+}
+
+/**
+ * Claude Code's answer to `initialize` on a short-lived process: no model request is made. With `usage`, also its
+ * answer to `get_usage` (the account's plan windows), or none when it couldn't say.
+ */
+function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, usage = false): Promise<Message> {
+  return new Promise((resolve, reject) => {
+    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    const finish = (error?: Error, answer?: Message) => {
+      clearTimeout(timer);
+      void killProgram(child);
+      if (error) reject(error);
+      else resolve(answer!);
+    };
+    let listed: Message | undefined;
+    const timer = setTimeout(() => (listed ? finish(undefined, listed) : finish(new Error("Claude Code didn't list its models in time."))), MODELS_TIMEOUT_MS);
+    child.once("error", (cause) => finish(new Error(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"))));
+    child.stdin!.on("error", () => {});
+    child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1_000)));
+    child.once("exit", (code) => finish(new Error(`Claude Code quit (${code}) before listing its models${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)}` : "."}`)));
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      let message: Message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (message.type !== "control_response") return;
+      if (message.response?.request_id === "usage" && listed) return finish(undefined, { ...listed, ...(message.response.subtype === "success" ? { usage: message.response.response ?? {} } : {}) });
+      if (message.response?.request_id !== "models") return;
+      if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
+      const answer: Message = message.response.response ?? {};
+      listed = { models: Array.isArray(answer.models) ? answer.models : [], commands: Array.isArray(answer.commands) ? answer.commands : [] };
+      if (!usage) return finish(undefined, listed);
+      child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
+    });
+    child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`);
+  });
+}
+
+/**
+ * Claude Code's environment for an `ohmygame/` model: the engine's gateway as its Anthropic address, the engine's
+ * token as its bearer, and no key of the person's (it would win). Every model tier it picks by itself is the same one:
+ * the relay may have no other. Any other model: the environment as it is, on the person's own sign-in.
+ */
+export function withGateway(env: NodeJS.ProcessEnv, model: string | undefined): NodeJS.ProcessEnv {
+  if (!isOwnModel(model)) return env;
+  const access = gatewayAccess(env.OMG_HOME ?? "");
+  if (!access) throw new Error("OhMyGame's models need the engine running: run `omg`, then try again.");
+  const { ANTHROPIC_API_KEY: _key, ...rest } = env;
+  const id = relayModel(model!);
+  // Every tier it may pick for itself (subagents, background work) is this one: the relay may have no other.
+  return { ...rest, ANTHROPIC_BASE_URL: access.url, ANTHROPIC_AUTH_TOKEN: access.token, ANTHROPIC_DEFAULT_OPUS_MODEL: id, ANTHROPIC_DEFAULT_SONNET_MODEL: id, ANTHROPIC_DEFAULT_HAIKU_MODEL: id, ANTHROPIC_SMALL_FAST_MODEL: id };
+}
+
+/** From code.claude.com/docs/en/setup: the native installer. */
+export const CLAUDE_INSTALL: AgentInstall = {
+  command: process.platform === "win32" ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash",
+  url: "https://code.claude.com/docs/en/setup",
+  signIn: "claude auth login",
+};
+
+/** A turn Claude Code ended because it isn't signed in, said as what to do here. */
+export const CLAUDE_SIGNED_OUT = "Claude Code isn't signed in. Run `claude auth login` in a terminal and send again, or choose another agent or one of OhMyGame's models.";
+
+export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
+  return {
+    title: "Claude Code",
+    instructions: INSTRUCTIONS,
+    forks: "through",
+    plans: true,
+    install: CLAUDE_INSTALL,
+    installed: () => Boolean(options.command) || isFound(claudePath()),
+    version() {
+      const [program, ...first] = options.command ?? [claudePath()];
+      return programVersion(program!, [...first, "--version"]);
+    },
+    async signedIn() {
+      const [program, ...first] = options.command ?? [claudePath()];
+      const said = await programOutput(program!, [...first, "auth", "status"]);
+      try {
+        const status = JSON.parse(said?.text.slice(said.text.indexOf("{"), said.text.lastIndexOf("}") + 1) ?? "") as { loggedIn?: unknown };
+        return typeof status.loggedIn === "boolean" ? status.loggedIn : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    async models(start) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      // OhMyGame's Claude models after its own: paid from the OhMyGame account, through the engine's gateway.
+      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "anthropic")];
+    },
+    commands(start) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      return listCommands(program!, first, start);
+    },
+    async limits(start) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      return claudeUsageLimits((await initialize(program!, first, start, true)).usage?.rate_limits);
+    },
+    answer(answer) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      // The small model: a short answer needn't wait for or spend the person's chat model.
+      const args = [...first, "-p", answer.prompt, "--output-format", "json", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence"];
+      return runOnce(program!, () => args, { ...answer, title: "Claude Code" }, (stdout) => {
+        const result = JSON.parse(stdout) as Message;
+        if (result.is_error || typeof result.result !== "string") throw new Error(`Claude Code couldn't answer: ${String(result.result ?? result.subtype ?? "no result")}`);
+        return result.result;
+      });
+    },
+    start(start, sink) {
+      const [program, ...first] = options.command ?? [claudePath()];
+      const mcp = mcpVariables(start.mcp ?? []);
+      const args = [
+        ...first,
+        "-p",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool", "stdio",
+        "--permission-mode", "acceptEdits",
+        "--allowedTools", "Bash(omg:*)", "Bash(ohmygame:*)",
+        "--append-system-prompt", withInstructions(INSTRUCTIONS, start.instructions),
+        // Going back: a new session from the old one, through the message `--resume-session-at` names.
+        ...(start.fork ? ["--resume", start.fork.session, "--fork-session", ...(start.fork.through ? ["--resume-session-at", start.fork.through] : [])] : start.resume ? ["--resume", start.resume] : []),
+        ...(start.model ? ["--model", relayModel(start.model)] : []),
+        ...skillsPlugin(start),
+        ...mcpConfig(mcp.servers),
+      ];
+      const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env, ...mcp.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      return new ClaudeSession(child, program!, start, sink);
+    },
+  };
+}
+
+/** Claude Code's tool that proposes a plan and leaves plan mode: the chat shows the plan, the person carries it out. */
+const PLAN_TOOL = "ExitPlanMode";
+const PLAN_SHOWN = "The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.";
+
+/** Claude Code's tool for questions with choices, answered from the chat's card. */
+const QUESTION_TOOL = "AskUserQuestion";
+
+class ClaudeSession {
+  readonly #child: ChildProcess;
+  readonly #sink: DriverSink;
+  readonly #cwd: string;
+  /** Titles of tool calls by id, to report them done. */
+  readonly #tools = new Map<string, { title: string; step: ChatStep }>();
+  /** Messages whose text was streamed. Their complete copy counts blocks differently (no thinking), so it is skipped whole. */
+  readonly #streamed = new Set<string>();
+  #message = "";
+  #model: string | undefined;
+  /** The permission mode it is in: it starts accepting edits; a turn in plan mode switches it. */
+  #mode: "plan" | "acceptEdits" = "acceptEdits";
+  /** The effort level set on it; undefined: its own (it starts with no `--effort`, so clearing the overlay goes back there). */
+  #effort: string | undefined;
+  #busy = false;
+  /** The session's cost so far (`costTotals`); undefined while it isn't known. */
+  #costBefore: number | undefined;
+  #stopping = false;
+  /** This turn's API error was that it isn't signed in. */
+  #signedOut = false;
+  #closing = false;
+  #requests = 0;
+  #stderr = "";
+  readonly #exited: Promise<void>;
+
+  constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
+    this.#child = child;
+    this.#sink = sink;
+    this.#cwd = start.cwd;
+    this.#model = start.model;
+    const from = start.fork?.session ?? start.resume;
+    this.#costBefore = from === undefined ? 0 : costTotals.get(from);
+    child.stdin!.on("error", () => {});
+    child.stderr!.on("data", (chunk: Buffer) => {
+      this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
+    });
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      if (!line.trim()) return;
+      let message: Message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        return;
+      }
+      this.#handle(message);
+    });
+    let failed = false;
+    this.#exited = new Promise((resolve) => {
+      child.once("error", (cause) => {
+        failed = true;
+        sink.exited(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"));
+        resolve();
+      });
+      child.once("exit", (code, signal) => {
+        if (failed) return;
+        if (!this.#closing) {
+          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
+          sink.exited(`Claude Code quit (${code ?? signal})${said ? `: ${said}` : "."}`);
+        } else sink.exited();
+        resolve();
+      });
+    });
+    this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
+  }
+
+  send(message: UserMessage): void {
+    this.#busy = true;
+    this.#stopping = false;
+    // Claude Code takes requests in order, so the turn runs on the new model.
+    if (message.model && message.model !== this.#model) {
+      this.#model = message.model;
+      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: relayModel(message.model) } });
+    }
+    // Plan mode is Claude Code's own permission mode, for this turn; the next one goes back to accepting edits.
+    const mode = message.plan ? "plan" : "acceptEdits";
+    if (mode !== this.#mode) {
+      this.#mode = mode;
+      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode } });
+    }
+    // The effort is a flag setting of this process only, as `--effort` would be; null takes it off again.
+    if (message.effort !== this.#effort) {
+      this.#effort = message.effort;
+      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: { effortLevel: message.effort ?? null } } });
+    }
+    const text = message.text + attachedNote(message, this.#cwd);
+    const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
+    this.#write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
+  }
+
+  stop(): void {
+    if (!this.#busy || this.#stopping) return;
+    this.#stopping = true;
+    this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "interrupt" } });
+  }
+
+  async close(): Promise<void> {
+    this.#closing = true;
+    this.#child.stdin!.end();
+    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
+    void killProgram(this.#child);
+    await this.#exited;
+    clearTimeout(timer);
+  }
+
+  #id(): string {
+    return `omg-${++this.#requests}`;
+  }
+
+  #write(message: Message): void {
+    if (this.#child.stdin!.writable) this.#child.stdin!.write(`${JSON.stringify(message)}\n`);
+  }
+
+  #handle(message: Message): void {
+    switch (message.type) {
+      case "system":
+        if (message.subtype === "init" && typeof message.session_id === "string") this.#sink.session(message.session_id);
+        return;
+      case "stream_event": {
+        const event = message.event ?? {};
+        if (event.type === "message_start") this.#message = event.message?.id ?? "";
+        if (event.type === "content_block_delta" && event.delta?.type === "text_delta") {
+          this.#streamed.add(this.#message);
+          this.#sink.text(`${this.#message}:${event.index}`, event.delta.text);
+        }
+        return;
+      }
+      case "assistant": {
+        // An API error comes as a made-up reply and again as the turn's result: said once, there.
+        if (message.is_api_error_message) {
+          if (message.error === "authentication_failed") this.#signedOut = true;
+          return;
+        }
+        // The turn's last reply is where a fork goes through to.
+        if (typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
+        const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
+        content.forEach((block, index) => {
+          // Without partial messages, the whole text arrives here only.
+          if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) this.#sink.text(`${message.message?.id}:${index}`, block.text);
+          // The plan it proposes in plan mode is an item of its own; `#answer` refuses the switch out of plan mode.
+          if (block.type === "tool_use" && block.name === PLAN_TOOL && typeof block.input?.plan === "string") this.#sink.plan?.(block.id, block.input.plan);
+          // Its questions show as their own card (`#answer`), not as a tool call.
+          else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
+            const title = describeTool(block.name, block.input ?? {}, this.#cwd);
+            const step = toolStep(block.name, block.input ?? {}, this.#cwd);
+            this.#tools.set(block.id, { title, step });
+            this.#sink.tool(block.id, title, "running", undefined, step);
+          }
+        });
+        return;
+      }
+      case "user": {
+        const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
+        for (const block of content)
+          if (block.type === "tool_result" && this.#tools.has(block.tool_use_id)) {
+            const { title, step } = this.#tools.get(block.tool_use_id)!;
+            this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", resultText(block.content) || undefined, step);
+          }
+        return;
+      }
+      case "rate_limit_event":
+        return this.#sink.limits?.(claudeLimits(message.rate_limit_info));
+      case "control_request":
+        void this.#answer(message);
+        return;
+      case "result": {
+        this.#busy = false;
+        const stopped = this.#stopping;
+        this.#stopping = false;
+        // The result's usage adds up the turn's requests.
+        const usage = claudeUsage(message, this.#costBefore);
+        const total = count(message.total_cost_usd);
+        if (total) {
+          this.#costBefore = total;
+          if (typeof message.session_id === "string") costTotals.set(message.session_id, total);
+        }
+        const spent = usage ? { usage } : {};
+        if (stopped) return this.#sink.ended({ stopped: true, ...spent });
+        if (message.subtype === "success" && !message.is_error) return this.#sink.ended(spent);
+        const said = typeof message.result === "string" && message.result ? message.result : Array.isArray(message.errors) ? message.errors.join(" ") : "";
+        // Its own words are "Please run /login", a command of its terminal.
+        if (this.#signedOut) {
+          this.#signedOut = false;
+          return this.#sink.ended({ error: CLAUDE_SIGNED_OUT, signedOut: true, ...spent });
+        }
+        return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.`, ...spent });
+      }
+    }
+  }
+
+  async #answer(message: Message): Promise<void> {
+    const request: Message = message.request ?? {};
+    const reply = (response: Message) => this.#write({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
+    if (request.subtype !== "can_use_tool") {
+      this.#write({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `OhMyGame doesn't handle ${request.subtype}.` } });
+      return;
+    }
+    const input: Message = request.input ?? {};
+    if (request.tool_name === PLAN_TOOL) return reply({ behavior: "deny", message: PLAN_SHOWN });
+    if (request.tool_name === QUESTION_TOOL) {
+      // Questions with choices: the person's answers go back in the tool's input, by each question's words.
+      const questions = agentQuestions(input.questions, "claude");
+      if (!questions) return reply({ behavior: "deny", message: "OhMyGame couldn't show these questions as a card; ask them in your reply instead." });
+      const answers = await this.#sink.questions(questions);
+      if (!answers) return reply({ behavior: "deny", message: "The person skipped these questions, or the turn ended. No answer was given." });
+      return reply({ behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(questions.map((question) => [question.question, answers[question.id]!.join(", ")])) } });
+    }
+    const suggestions: unknown[] = Array.isArray(request.permission_suggestions) ? request.permission_suggestions : [];
+    const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
+    const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;
+    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: suggestions.length > 0, step: toolStep(request.tool_name, input, this.#cwd) });
+    if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
+    reply({ behavior: "allow", updatedInput: input, ...(answer === "always" ? { updatedPermissions: suggestions } : {}) });
+  }
+}
+
+const CLAUDE_WINDOWS: Record<string, number> = { five_hour: 300, seven_day: 7 * 24 * 60 };
+
+/**
+ * Claude Code's subscription windows from a `rate_limit_event` (as OhMyGame reads them): every window it tracks when
+ * it reports them, else the one limiting now. Utilization is a fraction, and may pass 1.
+ */
+/**
+ * Claude Code's subscription windows from its answer to `get_usage` (`rate_limits`; null with an API key): each one's
+ * utilization is a percentage, and its reset an ISO time.
+ */
+export function claudeUsageLimits(rates: Message | null | undefined): AgentLimit[] {
+  return Object.entries(CLAUDE_WINDOWS).flatMap(([name, minutes]): AgentLimit[] => {
+    const window: Message | null | undefined = rates?.[name];
+    if (typeof window?.utilization !== "number") return [];
+    const resetsAt = typeof window.resets_at === "string" ? Math.floor(Date.parse(window.resets_at) / 1000) : typeof window.resets_at === "number" ? window.resets_at : Number.NaN;
+    return [{ id: `claude/${name}`, usedPercent: Math.max(0, Math.min(100, window.utilization)), windowMinutes: minutes, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) }];
+  });
+}
+
+export function claudeLimits(info: Message | undefined): AgentLimit[] {
+  const limit = (name: string, utilization: unknown, resetsAt: unknown): AgentLimit[] =>
+    typeof utilization === "number" && CLAUDE_WINDOWS[name] ? [{ id: `claude/${name}`, usedPercent: Math.max(0, Math.min(100, utilization * 100)), windowMinutes: CLAUDE_WINDOWS[name], ...(typeof resetsAt === "number" ? { resetsAt } : {}) }] : [];
+  const windows: Message | undefined = info?.unifiedWindows;
+  const tracked = Object.keys(CLAUDE_WINDOWS).flatMap((name) => limit(name, windows?.[name]?.utilization, windows?.[name]?.resetsAt));
+  return tracked.length ? tracked : limit(String(info?.rateLimitType), info?.utilization, info?.resetsAt);
+}

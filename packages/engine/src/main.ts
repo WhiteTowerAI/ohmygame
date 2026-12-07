@@ -1,0 +1,67 @@
+// `omg serve` runs this: `node main.ts serve [--home dir] [--port n] [--idle-timeout minutes]`.
+import { mcpModule } from "./mcp-servers.ts";
+import { searchModule } from "./search.ts";
+import os from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { EngineRunningError, startEngine } from "./engine.ts";
+import { claudeDriver } from "./chat/claude.ts";
+import { codexDriver } from "./chat/codex.ts";
+import { piDriver } from "./chat/pi.ts";
+import { pluginAgents } from "./chat/agents.ts";
+import { canvasModule } from "./canvas/module.ts";
+import { chatModule } from "./chat/module.ts";
+import { fakeDriver } from "./chat/fake.ts";
+import { importModule } from "./legacy/import.ts";
+import { imageModule } from "./image/module.ts";
+import { generateModule } from "./generate/module.ts";
+import { pluginsModule } from "./plugins/module.ts";
+import { skillsModule } from "./skills/module.ts";
+import { githubModule } from "./github/module.ts";
+import { previewModule } from "./preview/module.ts";
+import { projectModule } from "./project/module.ts";
+import { providersModule } from "./providers.ts";
+import { shareModule } from "./share/module.ts";
+
+const { positionals, values } = parseArgs({
+  allowPositionals: true,
+  options: {
+    home: { type: "string" },
+    port: { type: "string" },
+    "idle-timeout": { type: "string" },
+  },
+});
+
+if (positionals[0] !== "serve") {
+  process.stderr.write("Usage: main.ts serve [--home <dir>] [--port <n>] [--idle-timeout <minutes>]\n");
+  process.exit(2);
+}
+
+const home = values.home ?? (process.env.OMG_HOME || path.join(os.homedir(), ".ohmygame"));
+const idleMinutes = Number(values["idle-timeout"] ?? 0);
+
+// No top-level await: a CommonJS bundle (Node's single executables) must be able to run this.
+async function main(): Promise<void> {
+  const testEntries = process.env.OMG_TEST_ENTRIES === "1";
+  try {
+    const engine = await startEngine({
+      home,
+      port: values.port ? Number(values.port) : "last",
+      idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
+      testEntries,
+      modules: [projectModule(), importModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), claude: claudeDriver(), codex: codexDriver(), pi: piDriver() }, more: pluginAgents })],
+    });
+    process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
+    for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());
+    await engine.closed;
+    process.exit(0);
+  } catch (cause) {
+    if (cause instanceof EngineRunningError) {
+      process.stderr.write(`${cause.message}\n`);
+      process.exit(3);
+    }
+    throw cause;
+  }
+}
+
+void main();

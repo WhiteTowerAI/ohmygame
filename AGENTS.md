@@ -1,53 +1,81 @@
 # Repository instructions
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, verification, formatting, and
-the contribution workflow. [docs/README.md](docs/README.md) maps modules to
-their code, documentation, and tests.
+OhMyGame, rebuilt engine-first (it began as "OhMyGame Next"): the engine is the product, and the CLI, web
+UI, desktop shell, MCP adapter and third-party clients are equal frontends of
+one public command catalog. Before changing anything, read the progress table
+and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
+(§9 and its last `### M` section); open the rest when a task points there.
+
+- Compatibility follows [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md).
+  Until the first release, change formats, commands and the protocol freely;
+  internal code never keeps a wrapper or an old name. Stores go through
+  `packages/engine/src/stored.ts`.
+- No redundant code: before adding a helper, look for one that does it
+  (`git grep`); change every caller instead of adding a variant; delete what
+  a change leaves unused in the same commit.
+- Never touch real data: tests and trials use a test directory (`OMG_HOME`), never
+  `~/.ohmygame/`, nor the old Electron app's data directory except to read it in `omg import`.
+  Never share test games to the real cloud: sharing lists them in the
+  community. Use the fake cloud in `test/fakes.ts`.
+- Everything a frontend does goes through the catalog. A private route is a
+  bug, except for shell capabilities such as windows and dialogs. Secrets
+  never appear in output, logs or `--json`.
+- Each hypothesis keeps its scripts and results in `experiments/<id>/`.
+  Record decisions and their reasons in `docs/decisions.md`.
+- Code, comments and commit messages in English; plans and results in Chinese.
+- A correction becomes a rule here at once; a rule broken twice becomes a
+  test, check or hook, and its text goes ([docs/evolution.zh-CN.md](docs/evolution.zh-CN.md)).
+- Build UI from the tokens and components in `apps/web/src/ui/` and the page
+  classes in `apps/web/src/ohmygame.css` (taken over from the Electron app;
+  change them there); the web UI's own rules go in `apps/web/src/next.css`,
+  text through `t()`. Check dark, light and phone.
+- Read third-party Skills and guides online to learn from them; never
+  download or install them here.
+
+## Tests and documentation
+
+- Extend an existing test or guide before adding one. Merge tests only when
+  they share setup and inputs at the same boundary, and keep every assertion.
+- Test a behavior once, at the layer that proves it best. A capability change
+  in the engine needs an end-to-end case in `test/cli.test.ts`: the Rust CLI
+  and the TS engine only meet there.
+- Before removing a test, name the remaining test that guards its behavior or
+  say the behavior is gone. A passing suite is not proof. Diagnose slow and
+  flaky tests instead of deleting them or adding retries.
+- Keep each rule in one document and link to it from the others. Counts and
+  logs of one run go in `experiments/`, not in guides.
+
+## Checks
+
+- `bun run check` before calling work done; `bun run bench` when the CLI,
+  engine startup or the protocol changes. When a check decides the next step
+  (commit, amend), read its exit status: `cmd | tail` reports `tail`'s.
+- A web UI change: `bun run build:web && node experiments/web-shots.ts <out>
+  [path ...]` renders it signed in, light and dark, against sample projects;
+  look at both before calling it done. `node experiments/web-flows.ts <out>
+  [--lan]` clicks through it and fails on the first step that breaks.
+- `cargo test` does not rebuild `target/debug/omg`; run `cargo build` before
+  trying the binary by hand. A stale binary can start a stray engine.
+- Try things against real agents in a folder under the system temp
+  directory, never inside a git repository, with `OMG_KEYCHAIN=file` and
+  `OMG_LAN_ADDRESS=127.0.0.1`; stop the engine and delete the folder
+  afterwards (it may hold copied credentials). A real Claude Code run there
+  also leaves `~/.claude/projects/<temp folder's name>`: delete it. Programs
+  that keep data in `~/Library` (WebKit, so the desktop shell) get a profile
+  in the temp folder.
+- On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
+  compare paths use `realpathSync` on them.
+- `sdk/` is its own workspace (`cd sdk && bun install && bun run check`); its
+  packages are released on their own, see [sdk/README.md](sdk/README.md).
 
 ## Git
 
-- Keep PRs focused on one feature, bug fix, documentation change, chore, or refactor.
-- Start contribution branches from `dev` and target ordinary PRs at `dev`.
-  `main` receives maintainer release PRs from `dev`.
-- Never open a PR whose head branch is `dev` or `main`. The repository deletes
-  head branches after merge, and deleting `dev` closes or retargets every PR
-  based on it. Release and synchronization PRs use a temporary `chore/` branch
-  pushed from the source branch; see
-  [release preparation](docs/maintaining.md#release-preparation).
-- Use `feat/<short-name>`, `fix/<short-name>`, `chore/<short-name>`,
-  `refactor/<short-name>`, or `docs/<short-name>` for contribution branches.
-- Use Conventional Commit PR titles, for example
-  `feat(editor): add marquee selection`, `fix(runtime): handle missing tween state`,
-  or `docs(agents): update collaboration rules`.
-- PR descriptions must say what changed, why it changed, and how it was checked.
-
-## Changes and verification
-
-- Match existing style and keep unrelated formatting cleanup in a separate PR.
-- Update relevant documentation when public behavior or file contracts change.
-- Follow [compatibility](docs/compatibility.md) when changing stored data or a
-  public contract: migrate where it loads, never overwrite what you can't
-  read, and mark compatibility code with when it goes.
-- `README.md` is the source for `README.zh-CN.md` and `README.ja.md`. Update
-  all three in the same PR, keeping sections, media, and links aligned; say so
-  in the PR if a translation's wording must follow later.
-- Add new UI text to both `src/renderer/locales/en.ts` and `zh-CN.ts` in the
-  same PR, and keep text sent to the agent in English. See
-  [UI languages](docs/ui-languages.md).
-- Follow [design](docs/design.md) for renderer look and behaviour: read the
-  tokens and `src/renderer/ui/` components, and render a visual change in dark
-  and light before calling it done.
-- Use the [checks guidance](CONTRIBUTING.md#make-and-check-your-change) for the
-  change type. Record skipped checks and manual validation still needed.
-- Extend existing tests and guides before adding new ones. Follow
-  [focused tests and documentation](CONTRIBUTING.md#keep-tests-and-documentation-focused)
-  before merging or removing either.
-- Work on letting agent CLIs answer outside chat (canvas, naming, plugin models
-  and panel assistants) follows
-  [docs/agent-models-plan.zh-CN.md](docs/agent-models-plan.zh-CN.md). Implement
-  one PR from it at a time, keep to its scope, and confirm scope changes with a
-  maintainer before changing the plan.
-- Work on community Skills on Discover (publishing from GitHub, `publisher/name`
-  ids) and the Skills and plugin user docs follows
-  [docs/skills-community-plan.zh-CN.md](docs/skills-community-plan.zh-CN.md)
-  the same way.
+- Start branches from `dev`, named `feat/`, `fix/`, `chore/`, `refactor/` or
+  `docs/<short-name>`, and target pull requests at `dev`; `main` receives the
+  maintainers' release pull requests from `dev`.
+- Never open a pull request whose head is `dev` or `main`: head branches are
+  deleted after merge, and deleting `dev` closes every pull request on it.
+  Release and sync pull requests use a temporary `chore/` branch.
+- One feature, fix, docs change, chore or refactor per pull request, with a
+  Conventional Commit title such as `fix(chat): keep the queue after a stop`.
+  The description says what changed, why, and how it was checked.

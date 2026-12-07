@@ -1,0 +1,268 @@
+//! `omg mcp`: the catalog as an MCP server over stdio, for agents that can't
+//! reach the engine themselves (Codex's sandbox blocks localhost). Each tool
+//! call is one engine call; slow ones come back as jobs, waited on with
+//! `job_wait`, like `omg job wait`.
+
+use crate::client::{Client, Reply};
+use crate::engine;
+use crate::output::display_path;
+use crate::protocol::{risk_note, Catalog, Entry};
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Below Codex's 60 s tool timeout. A client with a longer one (the chat sets Codex's) says so in
+/// `OMG_WAIT`, in seconds: a generation then answers in one call, without the agent asking again.
+const WAIT: Duration = Duration::from_secs(45);
+const PROTOCOL: &str = "2025-06-18";
+/// Entries that make no sense for an agent to call.
+const HIDDEN: [&str; 1] = ["engine_stop"];
+
+fn instructions(wait: Duration) -> String {
+    format!(
+        "OhMyGame tools for making games: generate images, video, 3D and audio with the person's configured models, and manage the project in the working folder.
+Run project tools in a project folder; if one says the folder is not a project, call `init` first.
+A tool that takes longer than {} seconds returns a job id; call `job_wait` with it until it finishes, and never start the same generation again.
+Tools marked as costing money spend the person's credits: make each call count.
+Public actions only preview unless you pass yes: true; show the preview to the person first.",
+        wait.as_secs()
+    )
+}
+
+struct State {
+    home: PathBuf,
+    wait: Duration,
+    /// The name the client gave in `initialize`, sent with each call so Settings › MCP Server can list it.
+    client: Mutex<Option<String>>,
+    catalog: Mutex<Option<Catalog>>,
+    out: Mutex<std::io::Stdout>,
+}
+
+pub fn serve(home: &Path) -> i32 {
+    let wait = crate::env_wait(WAIT);
+    let state = Arc::new(State { home: home.to_owned(), wait, client: Mutex::new(None), catalog: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
+    let stdin = std::io::stdin();
+    let mut workers = Vec::new();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let message: Value = match serde_json::from_str(&line) {
+            Ok(message) => message,
+            Err(cause) => {
+                send(&state, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("Parse error: {cause}") } }));
+                continue;
+            }
+        };
+        // Tool calls can take 45 s; answer everything else meanwhile.
+        if message["method"] == "tools/call" {
+            let state = Arc::clone(&state);
+            workers.push(std::thread::spawn(move || handle(&state, &message)));
+        } else {
+            handle(&state, &message);
+        }
+        workers.retain(|worker| !worker.is_finished());
+    }
+    for worker in workers {
+        let _ = worker.join();
+    }
+    0
+}
+
+fn send(state: &State, message: &Value) {
+    let mut out = state.out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _ = writeln!(out, "{message}");
+    let _ = out.flush();
+}
+
+fn handle(state: &State, message: &Value) {
+    let Some(id) = message.get("id").cloned() else { return }; // A notification.
+    let params = &message["params"];
+    let result = match message["method"].as_str().unwrap_or("") {
+        "initialize" => Ok({
+            let name = params["clientInfo"]["name"].as_str().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("MCP client");
+            *state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.chars().take(80).collect());
+            json!({
+            "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
+            "capabilities": { "tools": { "listChanged": false } },
+            "serverInfo": { "name": "ohmygame", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": instructions(state.wait),
+            })
+        }),
+        "ping" => Ok(json!({})),
+        "tools/list" => tools(state).map(|tools| json!({ "tools": tools })),
+        "tools/call" => Ok(call(state, params["name"].as_str().unwrap_or(""), params.get("arguments").cloned().unwrap_or(json!({})))),
+        "resources/list" => Ok(json!({ "resources": [] })),
+        "prompts/list" => Ok(json!({ "prompts": [] })),
+        method => Err((-32601, format!("Method not found: {method}"))),
+    };
+    send(
+        state,
+        &match result {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
+        },
+    );
+}
+
+/// `gen image` is the tool `gen_image`.
+fn tool_name(entry: &Entry) -> String {
+    entry.command.join("_").replace('-', "_")
+}
+
+fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
+    let mut cached = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if refresh || cached.is_none() {
+        // Always ask the engine: the cached file may be from an older engine.
+        let catalog = crate::catalog_for(true, &state.home, |_| false).map_err(|error| error.message)?;
+        *cached = Some(catalog);
+    }
+    Ok(cached.clone().expect("set above"))
+}
+
+fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
+    let catalog = catalog(state, true).map_err(|message| (-32603, message))?;
+    let mut tools: Vec<Value> = catalog
+        .entries
+        .iter()
+        .filter(|entry| !HIDDEN.contains(&entry.name.as_str()))
+        .map(|entry| {
+            let mut schema = entry.input.clone();
+            if entry.risk == "public" {
+                if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+                    properties.insert("yes".into(), json!({ "type": "boolean", "description": "Do it; without this the tool only previews" }));
+                }
+            }
+            let mut description = entry.description.clone().unwrap_or_else(|| entry.summary.clone());
+            if entry.risk != "read" {
+                description.push_str(&format!(" [{}]", risk_note(&entry.risk)));
+            }
+            let mut tool = json!({ "name": tool_name(entry), "description": description, "inputSchema": schema });
+            if entry.risk == "read" {
+                tool["annotations"] = json!({ "readOnlyHint": true });
+            }
+            tool
+        })
+        .collect();
+    let job = |name: &str, description: &str| {
+        json!({ "name": name, "description": description, "inputSchema": { "type": "object", "properties": { "job_id": { "type": "string", "description": "The job id a tool returned" } }, "required": ["job_id"], "additionalProperties": false } })
+    };
+    tools.push(job("job_wait", &format!("Wait up to {} seconds for a job to finish and return its result; call again while it is still running.", state.wait.as_secs())));
+    tools.push(job("job_get", "Report a job's status, with its result once finished, without waiting."));
+    tools.push(job("job_cancel", "Cancel a running job. A provider may still charge for work it already started."));
+    Ok(tools)
+}
+
+fn call(state: &State, name: &str, mut arguments: Value) -> Value {
+    let named = || state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let connect = || engine::connect(&state.home, true).map(|endpoint| Client::new(endpoint, state.wait).for_mcp_client(named())).map_err(|error| error.message);
+    if let Some(action) = name.strip_prefix("job_") {
+        let Some(id) = arguments["job_id"].as_str().map(str::to_owned) else { return failure("job_id is required", None) };
+        let client = match connect() {
+            Ok(client) => client,
+            Err(message) => return failure(&format!("{message} Jobs end when the engine stops."), None),
+        };
+        let reply = match action {
+            "wait" => client.job(&id, state.wait),
+            "get" => client.job(&id, Duration::ZERO),
+            "cancel" => client.cancel(&id),
+            _ => return failure(&format!("Unknown tool {name}"), None),
+        };
+        return answer(reply, "read", state);
+    }
+    let find = |catalog: &Catalog| catalog.entries.iter().find(|entry| tool_name(entry) == name && !HIDDEN.contains(&entry.name.as_str())).cloned();
+    let entry = match catalog(state, false).ok().and_then(|catalog| find(&catalog)).or_else(|| catalog(state, true).ok().and_then(|catalog| find(&catalog))) {
+        Some(entry) => entry,
+        None => return failure(&format!("Unknown tool {name}"), None),
+    };
+    let yes = entry.risk == "public" && arguments.get("yes").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(object) = arguments.as_object_mut() {
+        if entry.risk == "public" {
+            object.remove("yes");
+        }
+    }
+    let mut client = match connect() {
+        Ok(client) => client,
+        Err(message) => return failure(&message, None),
+    };
+    let mut reply = client.call(&entry.name, &arguments, yes, state.wait);
+    let retry = match &reply {
+        Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
+        Reply::NotSent(_) => true,
+        Reply::Lost(_) => entry.risk == "read",
+        Reply::Answer(..) => false,
+    };
+    if retry {
+        match engine::reconnect(&state.home) {
+            Ok(endpoint) => client.set_endpoint(endpoint),
+            Err(error) => return failure(&error.message, None),
+        }
+        reply = client.call(&entry.name, &arguments, yes, state.wait);
+    }
+    answer(reply, &entry.risk, state)
+}
+
+fn answer(reply: Reply, risk: &str, state: &State) -> Value {
+    match reply {
+        Reply::Answer(_, body) => {
+            if let Some(result) = body.get("result") {
+                let text = result["text"].as_str().unwrap_or("");
+                let mut lines: Vec<String> = if text.is_empty() { Vec::new() } else { vec![text.to_owned()] };
+                // A file or link the text already gives isn't said twice.
+                for key in ["files", "links"] {
+                    lines.extend(result[key].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|item| !text.contains(item) && !text.contains(&display_path(item))).map(str::to_owned));
+                }
+                let mut value = json!({ "content": [{ "type": "text", "text": lines.join("\n") }] });
+                if result["data"].is_object() {
+                    value["structuredContent"] = result["data"].clone();
+                }
+                value
+            } else if let Some(job) = body.get("job") {
+                let id = job["id"].as_str().unwrap_or("?");
+                let progress = job["progress"]["message"].as_str().map(|message| format!(" ({message})")).unwrap_or_default();
+                json!({ "content": [{ "type": "text", "text": format!("Still running as job {id}{progress}. Call job_wait with {{\"job_id\":\"{id}\"}} for the result; do not start it again.") }] })
+            } else if let Some(confirm) = body.get("confirm") {
+                let text = confirm["text"].as_str().unwrap_or("This needs confirmation.");
+                json!({ "content": [{ "type": "text", "text": format!("Preview only, nothing was done: {text}\nShow this to the person; call again with yes: true to do it.") }] })
+            } else {
+                let error = &body["error"];
+                let mut message = error["message"].as_str().unwrap_or("Failed").to_owned();
+                for issue in error["issues"].as_array().into_iter().flatten() {
+                    message.push_str(&format!("\n  {} {}", issue["path"].as_str().unwrap_or("/"), issue["message"].as_str().unwrap_or("")));
+                }
+                failure(&message, error["next"].as_str().map(|next| next_step(next, state)))
+            }
+        }
+        Reply::NotSent(message) => failure(&format!("Could not reach the engine: {message}"), None),
+        Reply::Lost(message) if risk == "read" => failure(&format!("Lost the engine's answer: {message}"), None),
+        Reply::Lost(message) => failure(
+            &format!("Lost the engine's answer ({message}). It may have run; check with the jobs tool before calling it again."),
+            None,
+        ),
+    }
+}
+
+/// An error's `next` is a command; in MCP, name the tool instead when there is one.
+fn next_step(next: &str, state: &State) -> String {
+    let Some(command) = next.strip_prefix("omg ") else { return next.to_owned() };
+    if command.ends_with("--help") {
+        return "check the tool's input schema".to_owned();
+    }
+    let words: Vec<&str> = command.split_whitespace().take_while(|word| !word.starts_with('-') && !word.starts_with('<')).collect();
+    let catalog = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    match catalog.and_then(|catalog| catalog.entries.into_iter().find(|entry| entry.command.iter().map(String::as_str).eq(words.iter().copied()))) {
+        Some(entry) => format!("call the {} tool", tool_name(&entry)),
+        None => format!("run `{next}` in a terminal"),
+    }
+}
+
+fn failure(message: &str, next: Option<String>) -> Value {
+    let text = match next {
+        Some(next) => format!("{message}\nNext: {next}"),
+        None => message.to_owned(),
+    };
+    json!({ "content": [{ "type": "text", "text": text }], "isError": true })
+}

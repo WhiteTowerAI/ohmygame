@@ -1,0 +1,60 @@
+import type { EntryCatalog } from "./catalog.ts";
+import type { EntryDescriptor, EventType } from "@omg/protocol";
+import type { Config } from "./config.ts";
+import type { AccountAccess } from "./account.ts";
+import type { LanAccess } from "./lan.ts";
+import type { AskInChat, RouteHandler } from "./server.ts";
+
+/** One line of `omg doctor`: something this computer has or lacks, and how to fix it. */
+export interface Check {
+  name: string;
+  status: "ok" | "warn" | "fail";
+  detail: string;
+  /** What to do about it, in words. */
+  fix?: string;
+  /** Commands that fix it, to copy; `label` says which, when there are several. */
+  commands?: { label?: string; command: string }[];
+  /** Which sentence `detail` is (and `fix`, when the check has one), with its parts: a page words it in its own language. */
+  code?: string;
+  values?: Record<string, string>;
+}
+
+/** What a module gets from the engine it extends. */
+export interface ModuleContext {
+  home: string;
+  catalog: EntryCatalog;
+  config: Config;
+  /** Goes to the engine's log. */
+  log(message: string): void;
+  /** Marks entries still loading; `GET /v1/catalog?settle=ms` waits for them. */
+  loading(work: Promise<unknown>): void;
+  /** Puts an event on the stream every frontend follows. */
+  publish(type: EventType, data: unknown): void;
+  /** Counts as use, so the engine doesn't stop for being idle (e.g. a preview being played). */
+  activity(): void;
+  /** Hears every call as it starts (after its input is checked), with the caller's folder. */
+  onCall(listener: (entry: EntryDescriptor, cwd: string | undefined) => void): void;
+  /** Adds a read-only `GET /v1/<name>` route, signed in like the rest. Part of the protocol: document it. */
+  route(name: string, handler: RouteHandler): void;
+  /** Answers paid and public calls made from a chat (the chat module). */
+  askInChat(handler: AskInChat): void;
+  /** Asks the person in a chat, as for an agent's paid call there; false when no chat module answers. */
+  ask: AskInChat;
+  /** The local network listener, for serving paired devices too. */
+  lan: LanAccess;
+  /** The signed-in account, for calling the cloud. */
+  account: AccountAccess;
+  /** Adds checks to `omg doctor`, run each time it is asked. */
+  check(source: () => Check[] | Promise<Check[]>): void;
+  /**
+   * Called before a project's folder is renamed or the project forgotten: let go of what this module holds for it
+   * (a preview server, an idle agent), or return why it can't now ("an agent is working in it").
+   */
+  onRelease(holder: (root: string) => Promise<string | undefined> | string | undefined): void;
+  /** Asks every module to let go of the project; a conflict error says why one can't. */
+  releaseProject(root: string): Promise<void>;
+}
+
+/** A part of the engine that adds entries and may own processes, such as plugins. */
+/** `closing` runs as the engine starts to close, before its running jobs are cancelled. */
+export type EngineModule = (context: ModuleContext) => { closing?(): void; stop(): Promise<void> };

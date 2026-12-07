@@ -1,0 +1,5 @@
+{
+  "title": "Phaser + Tiled",
+  "description": "A 2D platformer whose level is a Tiled map (maps/level.tmj): collisions from tile properties, the player and coins placed as objects.",
+  "vendor": { "vendor/phaser.js": "phaser/dist/phaser.esm.min.js" }
+}

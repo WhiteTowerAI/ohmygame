@@ -1,0 +1,77 @@
+//! The engine protocol as the CLI sees it. Mirrors `packages/protocol`; the
+//! end-to-end tests in `test/cli.test.ts` keep the two in step.
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+pub const PROTOCOL_VERSION: u64 = 1;
+pub const ENDPOINT_FILE: &str = "run/endpoint.json";
+/// Held by the running engine; it goes last, once the engine has let go of everything else.
+pub const LOCK_FILE: &str = "run/engine.lock";
+pub const CATALOG_FILE: &str = "catalog.json";
+pub const CWD_HEADER: &str = "x-omg-cwd";
+/// Names the engine chat an agent runs in (from `OMG_CHAT`): its paid and public calls wait for the person there.
+pub const CHAT_HEADER: &str = "x-omg-chat";
+/// Names the outside MCP client `omg mcp` serves, percent-encoded: Settings › MCP Server lists them.
+pub const MCP_CLIENT_HEADER: &str = "x-omg-mcp-client";
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Endpoint {
+    #[serde(rename = "protocolVersion")]
+    pub protocol_version: u64,
+    pub url: String,
+    pub token: String,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Catalog {
+    #[serde(rename = "protocolVersion")]
+    pub protocol_version: u64,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Entry {
+    pub name: String,
+    pub command: Vec<String>,
+    pub summary: String,
+    pub description: Option<String>,
+    pub risk: String,
+    #[allow(dead_code)]
+    pub scope: String,
+    #[serde(default)]
+    pub positional: Vec<String>,
+    pub input: Value,
+    #[serde(default)]
+    pub experimental: bool,
+}
+
+impl Entry {
+    pub fn path(&self) -> String {
+        self.command.join(" ")
+    }
+
+    pub fn properties(&self) -> Map<String, Value> {
+        self.input.get("properties").and_then(Value::as_object).cloned().unwrap_or_default()
+    }
+
+    pub fn required(&self) -> Vec<String> {
+        self.input
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// What a risk class means, for help and confirmation text.
+pub fn risk_note(risk: &str) -> &'static str {
+    match risk {
+        "read" => "read: only looks",
+        "write" => "write: changes files or settings on this machine",
+        "paid" => "paid: spends provider or account credits",
+        "public" => "public: visible to other people; previews unless --yes",
+        "secret" => "secret: handles credentials; never echoed",
+        _ => "unknown risk",
+    }
+}

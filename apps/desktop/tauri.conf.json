@@ -1,0 +1,8 @@
+{
+  "productName": "OhMyGame",
+  "version": "0.0.0-beta.6",
+  "identifier": "ai.ohmygame.desktop",
+  "build": { "frontendDist": "page" },
+  "app": { "windows": [], "security": { "csp": null } },
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

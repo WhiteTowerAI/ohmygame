@@ -1,0 +1,112 @@
+---
+name: ohmygame
+description: Make games with OhMyGame from the command line. Generates images, sprites, video, 3D models and audio with the person's own configured models, and keeps them in the game project. Use when asked to make a game or game assets, or when the working folder is an OhMyGame project (has ohmygame.json).
+---
+
+# OhMyGame
+
+`omg` is OhMyGame's command line. It starts its engine by itself; never start
+it in the background yourself.
+
+If you have `ohmygame` MCP tools (sandboxed agents such as Codex do), use
+them instead of running `omg`: each command below is a tool named by its
+words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
+`job_wait`), taking the same arguments by their full names.
+
+## Start
+
+1. `omg status` shows the engine and the folder you are in.
+2. A new game: `omg new <folder>` makes a small playable start (index.html,
+   game.js) to replace. An existing folder: run `omg init` in it once; it is
+   harmless when the folder is already a project.
+3. `omg --help` lists every command; `omg <command> --help` gives a
+   command's arguments, defaults and risk. Read it before the first use of a
+   command instead of guessing flags.
+
+## Make assets
+
+- See what will be used: `omg models image` (also `audio`, `video`, `3d`). Pick a different model only when the person asks or the
+  default can't do the job.
+- Generate: `omg gen image "pixel-art spaceship, side view, transparent background" --aspect-ratio 1:1`.
+  Also `omg gen audio`, `omg gen video`, `omg gen 3d`.
+- Sprites need transparency: add `--transparent` (the model draws on plain
+  magenta, which is then removed on this computer for free). For a picture
+  you already have on a flat color, `omg image cutout <file> --trim`.
+- Put the result where the game loads it with `--save-as`:
+  `omg gen image "…" --save-as assets/ship.png`. The output names both files;
+  the extension follows the real file type, so use the name it prints.
+- Several assets: start each with `--wait 0` (each prints a job id at once),
+  then one `omg job wait <id> <id> …` for all of them. They generate side by side.
+- Objects (for example a specific model) go in as JSON:
+  `--input '{"imageModel":{"provider":"…","id":"…"}}'`.
+
+Generation spends the person's credits or quota and takes from seconds to
+minutes. Write one good prompt, generate once, look at the result, and only
+then decide on another. Never run the same generation twice to "make sure".
+
+## Playtest
+
+`omg play` opens the game in a headless browser, acts like a player and
+reports screenshots, page errors, console errors and failed loads. Use it
+after every real change instead of assuming the game works, and look at the
+screenshots it lists (read them as images).
+
+    omg play --step "press Enter" --step "hold Space+ArrowLeft 1500" --step shot --step "hold right 800"
+
+Steps run in order: `wait <ms>` or `wait <selector>`, `press <key>`, `hold <keys> <ms>`,
+`click <x> <y>` or `click <selector>`, `type <text>`, `shot`. A screenshot is
+always taken at the end. Click buttons by their text (`click text=Start`)
+rather than guessing coordinates. A step that can't be done stops the rest
+and the report says why; the last screenshot shows where it stopped. A heavy
+game may need more than the default second to load: `--settle 3000`. Mouse
+look in pointer-lock first-person games can't be playtested yet.
+`omg preview` prints an address to open the game in a normal browser.
+
+Let the game report its own state, so a playtest can check more than
+pixels. In the game's code:
+
+    window.__OHMYGAME_PLAYTEST__ = () => ({ scene, score, lives, player: { x, y } });
+
+`omg play` prints what it returns after the last step ("Game state: ...").
+Keep it small, plain data and cheap to compute.
+
+A multiplayer game: `omg play --players 2` plays it in two separate browsers
+(two guests). `2: click text=Join` is one player's step, a step without a
+number is everyone's at once, and `2: type {{1:#code}}` types what player
+1's page shows at `#code`, such as an invite code. The report says whether
+every page saw the same room. Don't install Playwright or open browsers of
+your own for this.
+
+## Online play, saves and leaderboards
+
+Never write a server or networking of your own for a game. OhMyGame's game
+SDK does it, on this computer while you preview and online once the game is
+shared, with the same code:
+
+- Players together in rooms: `omg multiplayer setup <rules>`. Rules are
+  `gomoku`, `stones`, `arena` or `roam` (built in); `custom`, the game's
+  own rules in `server/rules.js` (`.ts` if the game has a build step); or
+  `owner`, where each page runs its own player (casual, co-op, physics).
+  It includes `omg sdk setup`. Test custom rules with `omg multiplayer test`.
+- Saves, leaderboards and player sign-in only: `omg sdk setup`.
+
+Both print how to use them; the SDK's guide is `ohmygame/AGENT_GUIDE.md`.
+
+## Long work, results and errors
+
+- Commands wait up to 45 seconds (just under two minutes in an OhMyGame
+  chat). If work takes longer, `omg` exits 5 and prints a job id: run
+  `omg job wait <id>` (repeat while it exits 5). Do not start the command
+  again.
+- Exit codes: 0 done, 1 failed, 2 wrong arguments, 3 engine unavailable,
+  4 sign-in needed, 5 still running, 6 outcome unknown (check `omg jobs`
+  before retrying), 7 needs `--yes`.
+- Errors end with `next:`, a command that fixes or explains the problem. Run
+  it or tell the person.
+- Add `--json` when you need to parse a result.
+
+## Rules
+
+- Anything public (publishing, sharing) only previews without `--yes`. Show
+  the person the preview and get their go-ahead before adding `--yes`.
+- Never print or ask for API keys; the person sets providers up in OhMyGame.
