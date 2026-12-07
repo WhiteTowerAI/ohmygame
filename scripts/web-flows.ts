@@ -3163,7 +3163,7 @@ try {
     const history = page.locator("#chat-history-popover");
     for (const title of ["Rocks and stars", "fix the door", "hello there"]) await history.locator(`.conversation-option:has-text('${title}')`).waitFor();
     await history.locator(".conversation-option:has-text('Rocks and stars')").click();
-    await page.locator("text=Brought over from the OhMyGame app.").waitFor();
+    await page.locator("text=Brought over from the old OhMyGame app.").waitFor();
     await page.locator(".user-message:has-text('add stars')").waitFor();
     await page.locator(".assistant-message:has-text('Stars added.')").waitFor();
     if (await page.locator("text=an old idea").count()) throw new Error("The branch the app had left shows");
