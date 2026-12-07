@@ -4,6 +4,12 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.5.15] - 2026-12-08
+
+### Added
+
+- OhMyGame is a new program from beta.6. Each time this version opens, it says so and installs and opens the new one with one button, using the new OhMyGame's own installer; the new one's Home offers to bring your projects and settings over. This version stays installed, so you can come back to it. On Linux, where the new OhMyGame runs in the browser, the button goes to the website.
+
 ## [0.0.0-beta.5.14] - 2026-12-04
 
 ### Added
