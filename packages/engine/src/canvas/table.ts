@@ -1,6 +1,6 @@
-// Tables on the canvas, kept as the OhMyGame app keeps them: canvas/tables/<id>.json holds the title, the columns
+// Tables on the canvas, kept as the OhMyGame app keeps them: .ohmygame/canvas/tables/<id>.json holds the title, the columns
 // (each with an id, a title and a type: text, number or true/false) and the rows (each with an id and its cells by
-// column id); canvas/index.json lists each table's id and title. A table node's data names its table (`tableId`).
+// column id); .ohmygame/canvas/index.json lists each table's id and title. A table node's data names its table (`tableId`).
 // Agents give a table as column titles and rows of cells; ids are made here, and kept for what stays.
 import { randomUUID } from "node:crypto";
 import type { CanvasCell, CanvasTable } from "@omg/protocol";

@@ -1182,7 +1182,7 @@ function typedCell(text: string, type: CanvasTable["columns"][number]["type"]): 
 }
 
 /**
- * A table (canvas/tables/<id>.json): read in the node; once selected, a cell or a column's title is written by
+ * A table (.ohmygame/canvas/tables/<id>.json): read in the node; once selected, a cell or a column's title is written by
  * clicking it, and the footer adds rows and columns or removes the chosen cell's. Each change is one to undo. What an
  * agent writes meanwhile shows, unless a cell is being written.
  */

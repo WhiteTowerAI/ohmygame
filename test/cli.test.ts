@@ -383,9 +383,9 @@ describe("with the engine", () => {
     const documentNode = /Added (document-\w+)/.exec(imported.stdout)![1]!;
     const edited = run({ home, cwd: game }, ["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "document", id: documentNode, title: "Ship notes", markdown: "# Ship\n\nThree lives." }] })]);
     expect(edited).toMatchObject({ code: 0, stdout: expect.stringContaining("1 edit applied.") });
-    const index = JSON.parse(readFileSync(path.join(game, "canvas/index.json"), "utf8"));
+    const index = JSON.parse(readFileSync(path.join(game, ".ohmygame/canvas/index.json"), "utf8"));
     expect(index.documents).toEqual([{ id: expect.any(String), title: "Ship notes" }]);
-    expect(readFileSync(path.join(game, "canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
+    expect(readFileSync(path.join(game, ".ohmygame/canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
     // The only document is the game's main design, which agents read by its id or as --main.
     expect(run({ home, cwd: game }, ["canvas", "documents", "--main"]).stdout).toBe("# Ship notes\n\n# Ship\n\nThree lives.");
     expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nFour lives."]).stdout).toBe(`Document ${index.documents[0].id} "Ship notes": saved.`);
@@ -481,14 +481,14 @@ describe("with the engine", () => {
       writeFileSync(path.join(game, file), text);
     };
     // Travels: the game, its canvas, chats and generated media. Stays: dependencies, history, keys, running state.
-    for (const file of ["canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", ".ohmygame/assets.json", ".env.example"]) put(file);
+    for (const file of [".ohmygame/canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", ".ohmygame/assets.json", ".env.example"]) put(file);
     for (const file of ["node_modules/lib/index.js", ".git/HEAD", ".env", ".env.local", ".ohmygame/jobs/j1.json", ".ohmygame/playtest/1/shot.png", ".ohmygame/share.json", "assets/.DS_Store"]) put(file);
     const exported = run({ home, cwd: game }, ["export", "--json"]);
     expect(exported.code).toBe(0);
     expect(JSON.parse(exported.stdout).result.data).toMatchObject({ file: path.join(home, "packed.zip"), files: 9 });
     const unpacked = path.join(home, "packed-unzipped");
     expect((await unzip(readFileSync(path.join(home, "packed.zip")), unpacked, { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual([
-      ".env.example", ".gitignore", ".ohmygame/assets.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", "canvas/index.json", "game.js", "index.html", "ohmygame.json",
+      ".env.example", ".gitignore", ".ohmygame/assets.json", ".ohmygame/canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", "game.js", "index.html", "ohmygame.json",
     ]);
     expect(run({ home, cwd: game }, ["export"])).toMatchObject({ code: 1, stderr: expect.stringContaining("packed.zip is already there; give another name.") });
 

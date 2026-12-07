@@ -1,6 +1,6 @@
 // The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
 // `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -32,8 +32,8 @@ const job = (id: string, nodeId: string, status: string, createdAt: string, extr
 
 /** A canvas as the legacy daemon left it after an H9 run: two images on a board, one made, one failing. */
 function seed() {
-  write("canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }, { id: "second", name: "Levels" }], documents: [] });
-  write(`canvas/boards/${BOARD}.json`, {
+  write(".ohmygame/canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }, { id: "second", name: "Levels" }], documents: [] });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, {
     version: 2,
     viewport: { width: 1280, height: 720 },
     nodes: [image("ship", "Player ship", "asset-ship"), image("enemy", "Enemy ship"), { id: "note", type: "text", position: { x: 0, y: 400 }, width: 240, height: 120, data: { text: "Enemies come down" } }],
@@ -97,24 +97,24 @@ test("reads a board whole: nodes, lines, the files they made, their latest runs 
 });
 
 test("a board's document nodes come with their documents' Markdown", async () => {
-  write("canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [{ id: "design", title: "Design" }, { id: "gone", title: "Gone" }] });
-  write("canvas/documents/design.md", "# Meteor Run\n\nDodge the rocks.");
+  write(".ohmygame/canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [{ id: "design", title: "Design" }, { id: "gone", title: "Gone" }] });
+  write(".ohmygame/canvas/documents/design.md", "# Meteor Run\n\nDodge the rocks.");
   const doc = (id: string, documentId: string) => ({ id, type: "document", position: { x: 0, y: 0 }, data: { documentId } });
-  write(`canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [doc("d1", "design"), doc("d2", "gone"), doc("d3", "../escape")], edges: [] });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [doc("d1", "design"), doc("d2", "gone"), doc("d3", "../escape")], edges: [] });
   expect((await board()).data.documents).toEqual({ design: { title: "Design", markdown: "# Meteor Run\n\nDodge the rocks." }, gone: { title: "Gone" } });
 
   // A new document, then each changed in place: its file and the index's title, which the node shows too.
   const made = await edit([{ op: "add", type: "document", id: "d4", title: "Plan", markdown: "# Plan" }]);
   expect(made.text).toContain('Added d4 (document "Plan")');
-  const planId = file(`canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.documentId;
+  const planId = file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes.find((node: { id: string }) => node.id === "d4").data.documentId;
   await edit([
     { op: "document", id: "d1", markdown: "# Meteor Run\n\nDodge the rocks. Grab the stars." },
     { op: "document", id: "d4", title: " Levels " },
     { op: "document", id: "d2", title: "Back", markdown: "Found again" },
   ]);
-  expect(readFileSync(path.join(project, "canvas/documents/design.md"), "utf8")).toBe("# Meteor Run\n\nDodge the rocks. Grab the stars.");
-  expect(readFileSync(path.join(project, `canvas/documents/${planId}.md`), "utf8")).toBe("# Plan");
-  expect(file("canvas/index.json").documents).toEqual([{ id: "design", title: "Design" }, { id: "gone", title: "Back" }, { id: planId, title: "Levels" }]);
+  expect(readFileSync(path.join(project, ".ohmygame/canvas/documents/design.md"), "utf8")).toBe("# Meteor Run\n\nDodge the rocks. Grab the stars.");
+  expect(readFileSync(path.join(project, `.ohmygame/canvas/documents/${planId}.md`), "utf8")).toBe("# Plan");
+  expect(file(".ohmygame/canvas/index.json").documents).toEqual([{ id: "design", title: "Design" }, { id: "gone", title: "Back" }, { id: planId, title: "Levels" }]);
   const shown = await board();
   expect(shown.data.board!.nodes.find((node) => node.id === "d4")?.title).toBe("Levels");
   expect(shown.data.documents).toMatchObject({ design: { markdown: "# Meteor Run\n\nDodge the rocks. Grab the stars." }, gone: { title: "Back", markdown: "Found again" }, [planId]: { title: "Levels", markdown: "# Plan" } });
@@ -124,19 +124,19 @@ test("a board's document nodes come with their documents' Markdown", async () =>
   await expect(edit([{ op: "update", id: "d1", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("update doesn't change markdown") } });
 
   // A very long one comes cut short, and says so: the page doesn't offer to edit it.
-  write("canvas/documents/design.md", "x".repeat(250_000));
+  write(".ohmygame/canvas/documents/design.md", "x".repeat(250_000));
   const long = (await board()).data.documents.design!;
   expect(long.truncated).toBe(true);
   expect(long.markdown!.length).toBeLessThan(250_000);
 
   // The main design document (OhMyGame's mainDocumentId): the first until another is chosen; read and changed by id.
-  expect(file("canvas/index.json").mainDocumentId).toBe("design");
+  expect(file(".ohmygame/canvas/index.json").mainDocumentId).toBe("design");
   expect((await board()).data.mainDocument).toBe("design");
   const listed = await client.run("canvas_documents", {});
   expect(listed.text).toBe(`Documents (3):\n  design  "Design"  (main design) on board ${BOARD}\n  gone  "Back" on board ${BOARD}\n  ${planId}  "Levels" on board ${BOARD}`);
   const changed = await client.run("canvas_document", { document: planId, title: "Game design", markdown: "# Levels\n\nThree.", main: true });
   expect(changed.text).toBe(`Document ${planId} "Game design": renamed, saved, made the main design document.`);
-  expect(file("canvas/index.json")).toMatchObject({ mainDocumentId: planId, documents: [{ id: "design" }, { id: "gone" }, { id: planId, title: "Game design" }] });
+  expect(file(".ohmygame/canvas/index.json")).toMatchObject({ mainDocumentId: planId, documents: [{ id: "design" }, { id: "gone" }, { id: planId, title: "Game design" }] });
   expect((await board()).data.mainDocument).toBe(planId);
   const main = await client.run("canvas_documents", { main: true });
   expect(main.text).toBe("# Game design\n\n# Levels\n\nThree.");
@@ -144,39 +144,39 @@ test("a board's document nodes come with their documents' Markdown", async () =>
   await expect(client.run("canvas_document", { document: "nope", main: true })).rejects.toMatchObject({ body: { code: "not_found" } });
   await expect(client.run("canvas_document", { document: "design" })).rejects.toMatchObject({ body: { message: "Give --title, --markdown or --main." } });
   // A main that names a document no longer there falls back to the first.
-  write("canvas/index.json", { ...file("canvas/index.json"), mainDocumentId: "removed" });
+  write(".ohmygame/canvas/index.json", { ...file(".ohmygame/canvas/index.json"), mainDocumentId: "removed" });
   expect((await client.run("canvas_documents", {})).data).toMatchObject({ main: "design" });
 });
 
 test("tables: made from columns and rows, changed whole or in part, imported from CSV, read by agents", async () => {
-  write("canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [] });
+  write(".ohmygame/canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [] });
   const made = await edit([
     { op: "add", type: "table", id: "t1", title: "Enemies", columns: ["Name", { title: "HP", type: "number" }, { title: "Flies", type: "boolean" }], rows: [["Slime", "3", "no"], ["Bat", 2, true]] },
     { op: "add", type: "table", id: "t2" },
   ]);
   expect(made.text).toContain('Added t1 (table "Enemies")');
-  const nodes = file(`canvas/boards/${BOARD}.json`).nodes;
+  const nodes = file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes;
   const tableId = nodes[0].data.tableId as string;
-  const table = file(`canvas/tables/${tableId}.json`);
+  const table = file(`.ohmygame/canvas/tables/${tableId}.json`);
   expect(table).toMatchObject({ version: 1, id: tableId, title: "Enemies" });
   expect(table.columns.map((column: { title: string; type: string }) => `${column.title}:${column.type}`)).toEqual(["Name:text", "HP:number", "Flies:boolean"]);
   const [name, hp, flies] = table.columns.map((column: { id: string }) => column.id);
   expect(table.rows.map((row: { cells: Record<string, unknown> }) => row.cells)).toEqual([{ [name]: "Slime", [hp]: 3, [flies]: false }, { [name]: "Bat", [hp]: 2, [flies]: true }]);
   // A table node without columns is the app's new table: three text columns, three empty rows.
-  const empty = file(`canvas/tables/${nodes[1].data.tableId}.json`);
+  const empty = file(`.ohmygame/canvas/tables/${nodes[1].data.tableId}.json`);
   expect([empty.title, empty.columns.map((column: { title: string }) => column.title), empty.rows.length]).toEqual(["Untitled table", ["Name", "Value", "Notes"], 3]);
-  expect(file("canvas/index.json").tables).toEqual([{ id: tableId, title: "Enemies" }, { id: nodes[1].data.tableId, title: "Untitled table" }]);
+  expect(file(".ohmygame/canvas/index.json").tables).toEqual([{ id: tableId, title: "Enemies" }, { id: nodes[1].data.tableId, title: "Untitled table" }]);
 
   // Changed: a column added (the others kept by id, with their cells), then the rows by column id, then the title.
   await edit([{ op: "table", id: "t1", columns: [{ id: name, title: "Name" }, { id: hp, title: "HP" }, "Speed"] }]);
-  let now = file(`canvas/tables/${tableId}.json`);
+  let now = file(`.ohmygame/canvas/tables/${tableId}.json`);
   expect(now.columns.map((column: { title: string }) => column.title)).toEqual(["Name", "HP", "Speed"]);
   expect(now.rows[0].cells).toEqual({ [name]: "Slime", [hp]: 3 });
   const speed = now.columns[2].id;
   await edit([{ op: "table", id: "t1", title: "Monsters", rows: [{ id: now.rows[0].id, cells: { [name]: "Slime", [hp]: 4, [speed]: "slow" } }] }]);
-  now = file(`canvas/tables/${tableId}.json`);
+  now = file(`.ohmygame/canvas/tables/${tableId}.json`);
   expect(now.rows).toEqual([{ id: table.rows[0].id, cells: { [name]: "Slime", [hp]: 4, [speed]: "slow" } }]);
-  expect(file("canvas/index.json").tables[0].title).toBe("Monsters");
+  expect(file(".ohmygame/canvas/index.json").tables[0].title).toBe("Monsters");
   const data = (await board()).data;
   expect(data.board!.nodes.find((node) => node.id === "t1")?.title).toBe("Monsters");
   expect(data.tables[tableId]).toEqual(now);
@@ -186,12 +186,12 @@ test("tables: made from columns and rows, changed whole or in part, imported fro
   await expect(edit([{ op: "table", id: "t1", rows: [["a", 1, "x", "extra"]] }])).rejects.toMatchObject({ body: { message: expect.stringContaining("Row 1 has 4 cells for 3 columns") } });
   await expect(edit([{ op: "table", id: "t1", columns: [] }])).rejects.toMatchObject({ body: { message: expect.stringContaining("1 to 100 columns") } });
   await expect(edit([{ op: "update", id: "t1", rows: [] }])).rejects.toMatchObject({ body: { message: expect.stringContaining("update doesn't change rows") } });
-  expect(file(`canvas/tables/${tableId}.json`)).toEqual(now);
+  expect(file(`.ohmygame/canvas/tables/${tableId}.json`)).toEqual(now);
 
   // Agents read it: its size in the list, its cells when asked about it.
   const listed = await client.run("canvas_read", {});
   expect(listed.text).toContain(`- t1 table "Monsters": table ${tableId} "Monsters" (3 columns × 1 row)`);
-  expect(listed.text).toContain(`Tables: ${tableId} "Monsters" (canvas/tables/${tableId}.json)`);
+  expect(listed.text).toContain(`Tables: ${tableId} "Monsters" (.ohmygame/canvas/tables/${tableId}.json)`);
   const one = await client.run("canvas_read", { nodes: ["t1"] });
   expect(one.text).toContain("  3 columns × 1 row:\n  Name\tHP (number)\tSpeed\n  Slime\t4\tslow");
 
@@ -206,10 +206,10 @@ test("tables: made from columns and rows, changed whole or in part, imported fro
   expect(csv.rows.map((row) => csv.columns.map((column) => row.cells[column.id]))).toEqual([["Sword", "10", "sharp, shiny"], ["Shield", "8", "two\nlines"]]);
 
   // A broken table file is said, not shown.
-  write(`canvas/tables/${tableId}.json`, { version: 1, id: tableId });
+  write(`.ohmygame/canvas/tables/${tableId}.json`, { version: 1, id: tableId });
   const broken = (await board()).data;
   expect(broken.tables[tableId]).toBeUndefined();
-  expect(broken.issues).toContain(`canvas/tables/${tableId}.json isn't a table this version knows.`);
+  expect(broken.issues).toContain(`.ohmygame/canvas/tables/${tableId}.json isn't a table this version knows.`);
 });
 
 test("no canvas yet, an unknown board, files from an older OhMyGame and files it can't read", async () => {
@@ -222,34 +222,51 @@ test("no canvas yet, an unknown board, files from an older OhMyGame and files it
   expect(missing).toMatchObject({ code: "not_found", message: `The canvas has no board nope; its boards: ${BOARD}, second.` });
 
   // A newer board and a broken registry: what can be read still is, and the problems are said.
-  write(`canvas/boards/${BOARD}.json`, { version: 3, viewport: { width: 1280, height: 720 }, nodes: [image("ship", "Player ship", "asset-ship"), "junk"], edges: [] });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 3, viewport: { width: 1280, height: 720 }, nodes: [image("ship", "Player ship", "asset-ship"), "junk"], edges: [] });
   write(".ohmygame/assets.json", "{ not json");
   const odd = await board();
   expect(odd.data.board?.nodes.map((node) => node.id)).toEqual(["ship"]);
   expect(odd.data.assets).toEqual({});
   expect(odd.data.issues).toEqual([
-    `canvas/boards/${BOARD}.json is version 3, from a newer OhMyGame; some of it may be missing here.`,
+    `.ohmygame/canvas/boards/${BOARD}.json is version 3, from a newer OhMyGame; some of it may be missing here.`,
     ".ohmygame/assets.json can't be read (not valid JSON); fix or remove it first.",
   ]);
 
-  // As the app wrote them before beta.9 updated them: a version 1 board with its places in canvas/editor/, asset
-  // records by path, and the canvas's media named in canvas/assets.json. Read as they are now; the next edit writes that.
-  write(`canvas/boards/${BOARD}.json`, { version: 1, viewport: { width: 1280, height: 720 }, nodes: [image("ship", "Player ship", "asset-ship"), image("enemy", "Enemy ship", "asset-enemy")], edges: [] });
-  write(`canvas/editor/${BOARD}.json`, { version: 1, nodes: { ship: { x: 10, y: 20 } }, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" });
+  // As the app wrote them before beta.9 updated them: a version 1 board with its places in .ohmygame/canvas/editor/, asset
+  // records by path, and the canvas's media named in .ohmygame/canvas/assets.json. Read as they are now; the next edit writes that.
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 1, viewport: { width: 1280, height: 720 }, nodes: [image("ship", "Player ship", "asset-ship"), image("enemy", "Enemy ship", "asset-enemy")], edges: [] });
+  write(`.ohmygame/canvas/editor/${BOARD}.json`, { version: 1, nodes: { ship: { x: 10, y: 20 } }, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" });
   write(".ohmygame/assets.json", { version: 1, prompts: { "enemy.png": "a red saucer" }, origins: { "enemy.png": "generated" } });
-  write("canvas/assets.json", { version: 1, assets: { "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png", libraryAssetId: "lib-1" } } });
+  write(".ohmygame/canvas/assets.json", { version: 1, assets: { "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png", libraryAssetId: "lib-1" } } });
   const old = await board();
   expect(old.data.issues).toEqual([]);
   expect(old.data.board?.nodes.map((node) => [node.id, node.position])).toEqual([["ship", { x: 10, y: 20 }], ["enemy", { x: 570, y: 96 }]]);
   expect(old.data.assets).toEqual({ "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png" } });
   await edit([{ op: "update", id: "enemy", title: "Saucer" }]);
-  expect(file(`canvas/boards/${BOARD}.json`)).toMatchObject({ version: 2, nodes: [{ id: "ship", position: { x: 10, y: 20 } }, { id: "enemy", title: "Saucer", position: { x: 570, y: 96 } }] });
-  write(`canvas/boards/${BOARD}.json`, { version: 1, nodes: [image("ship", "Player ship")], edges: [] });
-  write(`canvas/editor/${BOARD}.json`, "{ not json");
-  expect((await board()).data.issues).toEqual([`canvas/boards/${BOARD}.json can't be read (canvas/boards/${BOARD}.json is from an older OhMyGame and canvas/editor/${BOARD}.json can't be read, so both were left as they are.).`]);
+  expect(file(`.ohmygame/canvas/boards/${BOARD}.json`)).toMatchObject({ version: 2, nodes: [{ id: "ship", position: { x: 10, y: 20 } }, { id: "enemy", title: "Saucer", position: { x: 570, y: 96 } }] });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 1, nodes: [image("ship", "Player ship")], edges: [] });
+  write(`.ohmygame/canvas/editor/${BOARD}.json`, "{ not json");
+  expect((await board()).data.issues).toEqual([`.ohmygame/canvas/boards/${BOARD}.json can't be read (.ohmygame/canvas/boards/${BOARD}.json is from an older OhMyGame and .ohmygame/canvas/editor/${BOARD}.json can't be read, so both were left as they are.).`]);
 
-  write("canvas/index.json", "[]");
-  expect((await board()).data).toMatchObject({ boards: [], issues: ["canvas/index.json can't be read (not a canvas index)."] });
+  write(".ohmygame/canvas/index.json", "[]");
+  expect((await board()).data).toMatchObject({ boards: [], issues: [".ohmygame/canvas/index.json can't be read (not a canvas index)."] });
+
+  // The app kept the canvas in the project's own canvas/: the first read moves it into .ohmygame, whole.
+  rmSync(path.join(project, ".ohmygame/canvas"), { recursive: true });
+  seed();
+  renameSync(path.join(project, ".ohmygame/canvas"), path.join(project, "canvas"));
+  expect((await board()).data.boards.map((each) => each.id)).toEqual([BOARD, "second"]);
+  expect([existsSync(path.join(project, "canvas")), existsSync(path.join(project, `.ohmygame/canvas/boards/${BOARD}.json`))]).toEqual([false, true]);
+  // A game's own canvas/ (no index of the app's), or one beside a canvas already moved, is left alone.
+  write("canvas/index.json", { boards: "not the app's" });
+  await board();
+  write("canvas/index.json", { version: 1, boards: [], documents: [] });
+  await board();
+  expect(existsSync(path.join(project, "canvas/index.json"))).toBe(true);
+  rmSync(path.join(project, ".ohmygame/canvas"), { recursive: true });
+  write("canvas/index.json", { boards: "not the app's" });
+  expect((await board()).data.boards).toEqual([]);
+  expect(existsSync(path.join(project, "canvas/index.json"))).toBe(true);
 });
 
 test("canvas.changed follows the files after a read, whoever writes them", async () => {
@@ -273,7 +290,7 @@ test("canvas.changed follows the files after a read, whoever writes them", async
   events.length = 0;
 
   // One board's file: the event names it, once for a burst of writes.
-  for (const title of ["a", "b", "c"]) write(`canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [image("ship", title)], edges: [] });
+  for (const title of ["a", "b", "c"]) write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [image("ship", title)], edges: [] });
   await until(1);
   expect(events[0]).toEqual({ project, board: BOARD });
 
@@ -284,7 +301,7 @@ test("canvas.changed follows the files after a read, whoever writes them", async
 
   // Files that aren't the canvas's say nothing, nor OhMyGame's temporary files before they're renamed.
   write("index.html", "<p>hi</p>");
-  write(`canvas/boards/${BOARD}.json.0b1c.tmp`, "{}");
+  write(`.ohmygame/canvas/boards/${BOARD}.json.0b1c.tmp`, "{}");
   write(".ohmygame/chats/x.jsonl", "{}\n");
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(events).toHaveLength(2);
@@ -304,11 +321,11 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
     { op: "add", type: "asset", id: "ref", path: "hero.png" },
     { op: "connect", from: "ref", to: "hero" },
   ]);
-  const index = file("canvas/index.json");
+  const index = file(".ohmygame/canvas/index.json");
   expect(index).toMatchObject({ version: 1, boards: [{ name: "Untitled" }], documents: [] });
   const id = index.boards[0].id;
   expect(made.text).toBe(`Board ${id}: 5 edits applied.\nAdded note (text)\nAdded hero (image "Hero")\nAdded ref (asset)`);
-  const board = file(`canvas/boards/${id}.json`);
+  const board = file(`.ohmygame/canvas/boards/${id}.json`);
   expect(board).toMatchObject({ id, version: 2, viewport: { width: 1280, height: 720 }, edges: [] });
   const hero = board.nodes.find((node: { id: string }) => node.id === "hero");
   // The app's defaults, what the edit gave, and what it reads.
@@ -320,29 +337,29 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
   expect(file(".ohmygame/assets.json").assets[asset.assetId]).toEqual({ name: "hero.png", path: "hero.png", origin: "workspace" });
 
   // One bad edit and none apply.
-  const before = readFileSync(path.join(project, `canvas/boards/${id}.json`), "utf8");
+  const before = readFileSync(path.join(project, `.ohmygame/canvas/boards/${id}.json`), "utf8");
   await expect(edit([{ op: "update", id: "hero", title: "Knight" }, { op: "update", id: "nope", title: "x" }])).rejects.toMatchObject({ body: { code: "invalid_input", message: "No edit was applied: The board has no node nope. Fix that edit and send the whole list again." } });
   await expect(edit([{ op: "add", type: "image", width: 300 }])).rejects.toMatchObject({ body: { message: expect.stringContaining("image nodes size to their content") } });
   // Sized as the app sizes them: 100 to 4096, and back to the default size when the size is taken off.
   await edit([{ op: "add", type: "text", id: "sized", data: { text: "x" } }, { op: "update", id: "sized", width: 420, height: 260, position: { x: 10, y: 20 } }]);
-  expect(file(`canvas/boards/${id}.json`).nodes.find((node: { id: string }) => node.id === "sized")).toMatchObject({ width: 420, height: 260, position: { x: 10, y: 20 } });
+  expect(file(`.ohmygame/canvas/boards/${id}.json`).nodes.find((node: { id: string }) => node.id === "sized")).toMatchObject({ width: 420, height: 260, position: { x: 10, y: 20 } });
   await expect(edit([{ op: "update", id: "sized", width: 50 }])).rejects.toMatchObject({ body: { message: expect.stringContaining("Node sized: its width is 100 to 4096") } });
   await expect(edit([{ op: "update", id: "sized", height: 5000 }])).rejects.toMatchObject({ body: { message: expect.stringContaining("its height is 100 to 4096") } });
   await edit([{ op: "update", id: "sized", width: null, height: null }]);
-  expect(file(`canvas/boards/${id}.json`).nodes.find((node: { id: string }) => node.id === "sized").width).toBeUndefined();
+  expect(file(`.ohmygame/canvas/boards/${id}.json`).nodes.find((node: { id: string }) => node.id === "sized").width).toBeUndefined();
   await edit([{ op: "remove", id: "sized" }]);
   await expect(edit([{ op: "connect", from: "note", to: "ref" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("asset node can't read a text node") } });
-  expect(readFileSync(path.join(project, `canvas/boards/${id}.json`), "utf8")).toBe(before);
+  expect(readFileSync(path.join(project, `.ohmygame/canvas/boards/${id}.json`), "utf8")).toBe(before);
 
   // Grouping, then removing the note: the image stops reading it and the group keeps what it held.
   await edit([{ op: "group", ids: ["hero", "ref"], name: "Characters", id: "chars" }, { op: "remove", id: "note" }]);
-  const after = file(`canvas/boards/${id}.json`);
+  const after = file(`.ohmygame/canvas/boards/${id}.json`);
   expect(after.nodes.map((node: { id: string; parentId?: string }) => `${node.id}${node.parentId ? `<${node.parentId}` : ""}`)).toEqual(["chars", "hero<chars", "ref<chars"]);
   expect(after.nodes[1].data.promptSource).toBeUndefined();
   expect(after.nodes[0]).toMatchObject({ type: "group", data: { name: "Characters" }, width: expect.any(Number), height: expect.any(Number) });
   // Nothing but the canvas's own files was written, and no temporary file was left.
-  expect(readdirSync(path.join(project, "canvas/boards"))).toEqual([`${id}.json`]);
-  expect(existsSync(path.join(project, "canvas/documents"))).toBe(false);
+  expect(readdirSync(path.join(project, ".ohmygame/canvas/boards"))).toEqual([`${id}.json`]);
+  expect(existsSync(path.join(project, ".ohmygame/canvas/documents"))).toBe(false);
 });
 
 test("canvas boards adds, renames, moves and removes boards as the app does", async () => {
@@ -351,15 +368,15 @@ test("canvas boards adds, renames, moves and removes boards as the app does", as
   const added = await boards({ add: "  Bosses " });
   const id = (added.data as { board: string }).board;
   expect(added.text).toBe(`Added board ${id} "Bosses".`);
-  expect(file(`canvas/boards/${id}.json`)).toEqual({ id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
+  expect(file(`.ohmygame/canvas/boards/${id}.json`)).toEqual({ id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
   expect((await boards({ board: id, move: "up" })).text).toBe(`Moved board ${id} "Bosses" to 2 of 3.`);
   expect((await boards({ board: id, rename: " " })).text).toBe(`Renamed board ${id} "Untitled".`);
-  expect(file("canvas/index.json").boards.map((option: { name: string }) => option.name)).toEqual(["Untitled", "Untitled", "Levels"]);
+  expect(file(".ohmygame/canvas/index.json").boards.map((option: { name: string }) => option.name)).toEqual(["Untitled", "Untitled", "Levels"]);
   // Removing one leaves the rest of the canvas: its jobs, documents and files.
-  write("canvas/editor/second.json", {});
+  write(".ohmygame/canvas/editor/second.json", {});
   expect((await boards({ board: "second", remove: true })).text).toBe('Removed board second "Levels".');
-  expect(existsSync(path.join(project, "canvas/boards/second.json"))).toBe(false);
-  expect(existsSync(path.join(project, "canvas/editor/second.json"))).toBe(false);
+  expect(existsSync(path.join(project, ".ohmygame/canvas/boards/second.json"))).toBe(false);
+  expect(existsSync(path.join(project, ".ohmygame/canvas/editor/second.json"))).toBe(false);
   expect(existsSync(path.join(project, ".ohmygame/jobs/other-board.json"))).toBe(true);
   await boards({ board: id, remove: true });
   await expect(boards({ board: BOARD, remove: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "The canvas keeps at least one board." } });
@@ -367,7 +384,7 @@ test("canvas boards adds, renames, moves and removes boards as the app does", as
   await expect(boards({ rename: "x" })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
   await expect(boards({ board: "nope", move: "down" })).rejects.toMatchObject({ body: { code: "not_found" } });
   // Up to a hundred, as the app allows.
-  write("canvas/index.json", { version: 1, boards: Array.from({ length: 100 }, (_, n) => ({ id: `b${n}`, name: `B${n}` })), documents: [] });
+  write(".ohmygame/canvas/index.json", { version: 1, boards: Array.from({ length: 100 }, (_, n) => ({ id: `b${n}`, name: `B${n}` })), documents: [] });
   await expect(boards({ add: "One more" })).rejects.toMatchObject({ body: { message: "The canvas holds up to 100 boards." } });
 });
 

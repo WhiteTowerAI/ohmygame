@@ -152,8 +152,8 @@ describe("with plugins", () => {
 describe("on the canvas", () => {
   const json = (name: string) => JSON.parse(readFileSync(path.join(game, name), "utf8"));
   const boardFile = () => {
-    const index = json("canvas/index.json");
-    return json(`canvas/boards/${index.boards[0].id}.json`) as { nodes: { id: string; type: string; data: Record<string, any> }[] };
+    const index = json(".ohmygame/canvas/index.json");
+    return json(`.ohmygame/canvas/boards/${index.boards[0].id}.json`) as { nodes: { id: string; type: string; data: Record<string, any> }[] };
   };
 
   test("gen puts what it makes on the canvas, as a node with its prompt, model and file", async () => {

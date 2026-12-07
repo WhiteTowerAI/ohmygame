@@ -131,9 +131,9 @@ describe("chats", () => {
   });
 
   test("a message about the open canvas board tells the agent the board and the selected nodes", async () => {
-    mkdirSync(path.join(project, "canvas/boards"), { recursive: true });
-    writeFileSync(path.join(project, "canvas/index.json"), JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels" }], documents: [] }));
-    writeFileSync(path.join(project, "canvas/boards/b1.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes: [{ id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} }, { id: "note", type: "text", position: { x: 0, y: 0 }, data: {} }], edges: [] }));
+    mkdirSync(path.join(project, ".ohmygame/canvas/boards"), { recursive: true });
+    writeFileSync(path.join(project, ".ohmygame/canvas/index.json"), JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels" }], documents: [] }));
+    writeFileSync(path.join(project, ".ohmygame/canvas/boards/b1.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes: [{ id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} }, { id: "note", type: "text", position: { x: 0, y: 0 }, data: {} }], edges: [] }));
     const turn = await send("make it bigger", { board: "b1", nodes: ["hero", "gone"] });
     expect(turn.items[0]).toMatchObject({ kind: "user", text: "make it bigger", canvas: { name: "Levels", selected: 1 } });
     expect(texts(turn.items)[1]).toBe('agent:You said: make it bigger\n\n(The person has canvas board "Levels" (b1) open, with this node selected: hero "Hero" (image). The selection shows what the message is about; it doesn\'t limit the work. canvas_read (`omg canvas read --board b1`) reads it.)');
@@ -143,19 +143,19 @@ describe("chats", () => {
     expect(texts(gone.items)[1]).toBe("agent:You said: and now?");
 
     // The main design document: told when new to the agent and when it changes, not every turn.
-    mkdirSync(path.join(project, "canvas/documents"), { recursive: true });
-    writeFileSync(path.join(project, "canvas/index.json"), JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels" }], documents: [{ id: "gdd", title: "Meteor Run" }, { id: "notes", title: "Notes" }] }));
-    writeFileSync(path.join(project, "canvas/documents/gdd.md"), "# Meteor Run\n\nDodge the rocks.");
-    writeFileSync(path.join(project, "canvas/documents/notes.md"), "Faster rocks.");
-    const told = '\n\n(The game\'s main design document is "Meteor Run", canvas/documents/gdd.md (`omg canvas documents --main` reads it). Follow it where the work touches the game\'s design.)';
+    mkdirSync(path.join(project, ".ohmygame/canvas/documents"), { recursive: true });
+    writeFileSync(path.join(project, ".ohmygame/canvas/index.json"), JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels" }], documents: [{ id: "gdd", title: "Meteor Run" }, { id: "notes", title: "Notes" }] }));
+    writeFileSync(path.join(project, ".ohmygame/canvas/documents/gdd.md"), "# Meteor Run\n\nDodge the rocks.");
+    writeFileSync(path.join(project, ".ohmygame/canvas/documents/notes.md"), "Faster rocks.");
+    const told = '\n\n(The game\'s main design document is "Meteor Run", .ohmygame/canvas/documents/gdd.md (`omg canvas documents --main` reads it). Follow it where the work touches the game\'s design.)';
     expect(texts((await send("one")).items)[1]).toBe(`agent:You said: one${told}`);
     expect(texts((await send("two")).items)[1]).toBe("agent:You said: two");
-    writeFileSync(path.join(project, "canvas/documents/gdd.md"), "# Meteor Run\n\nDodge the rocks. Grab the stars.");
-    expect(texts((await send("three")).items)[1]).toContain("canvas/documents/gdd.md (changed since you were last told; ");
+    writeFileSync(path.join(project, ".ohmygame/canvas/documents/gdd.md"), "# Meteor Run\n\nDodge the rocks. Grab the stars.");
+    expect(texts((await send("three")).items)[1]).toContain(".ohmygame/canvas/documents/gdd.md (changed since you were last told; ");
     // A document sent with the message: a copy as it was, and the chat names it.
     const sent = await send("tighten these", { document: "notes" });
     expect(sent.items[0]).toMatchObject({ document: "Notes" });
-    expect(texts(sent.items)[1]).toContain('(The person sent the canvas document "Notes" (canvas/documents/notes.md) with this message; here it is as it was when sent.');
+    expect(texts(sent.items)[1]).toContain('(The person sent the canvas document "Notes" (.ohmygame/canvas/documents/notes.md) with this message; here it is as it was when sent.');
     expect(texts(sent.items)[1]).toMatch(/\n\nFaster rocks\.\)$/);
     await expect(send("and this", { document: "nope" })).rejects.toThrow("There is no document nope.");
     // Saving the selected pictures' style as a Skill.
