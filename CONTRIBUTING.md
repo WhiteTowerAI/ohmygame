@@ -117,12 +117,14 @@ classes in `apps/web/src/ohmygame.css`; text goes through `t()` with English
 and Chinese. The look is flat (no shadows, outlined fields) with no motion by
 default.
 
-The [CI workflow](.github/workflows/ci.yml) runs `bun run check` on Ubuntu,
-macOS, and Windows for every PR, plus the SDK's checks; the Windows package,
-the desktop shell, and the speed targets run when a PR changes what they
-cover. Docs-only changes skip CI. A new push to a PR cancels its older run.
-Pushes to `dev` run Ubuntu and the Windows package; pushes to `main` run
-everything. Actions are pinned to commit SHAs, which Dependabot raises.
+The [CI workflow](.github/workflows/ci.yml) runs `bun run check` on Ubuntu
+and Windows for every PR, plus the SDK's checks. macOS runners often queue for
+long, so a PR runs macOS only when it touches what differs there (the CLI, the
+desktop shell, packaging, or a line naming `darwin` or `process.platform`);
+every push to `dev` runs macOS. The Windows package, the desktop shell, and the
+speed targets run when a PR changes what they cover. Docs-only changes skip CI.
+A new push to a PR cancels its older run. Pushes to `dev` also run Ubuntu and
+the Windows package; pushes to `main` run everything. Actions are pinned to commit SHAs, which Dependabot raises.
 
 ### Keep tests and documentation focused
 
