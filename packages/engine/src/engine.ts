@@ -7,7 +7,7 @@ import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
 import { Account, accountEntries } from "./account/module.ts";
 import { EntryCatalog } from "./core/catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./core/config.ts";
-import { coreEntries } from "./core/status.ts";
+import { coreEntries, othersRunning } from "./core/status.ts";
 import { type CheckSource, doctorBundleRoute, doctorEntry } from "./core/doctor.ts";
 import { testEntries } from "./core/testing.ts";
 import { installedVersion, installRoot, updateEntries } from "./update/module.ts";
@@ -60,6 +60,8 @@ export interface RunningEngine {
   /** Resolves once the engine has stopped. */
   closed: Promise<void>;
   close(): Promise<void>;
+  /** Set when the engine stopped for an update: the new package's `omg`, which `omg serve` runs to start it again. */
+  readonly relaunch: string | undefined;
 }
 
 export class EngineRunningError extends Error {}
@@ -96,8 +98,18 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   };
   const root = "installRoot" in options ? options.installRoot : installRoot();
   const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
-  const updates = updateEntries({ config, root, stop: () => void close(), log });
-  catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, stop: () => void close(), update: updates.available }));
+  let relaunch: string | undefined;
+  const updates = updateEntries({
+    config,
+    root,
+    stop: () => void close(),
+    log,
+    others: (self) => othersRunning(jobs, self),
+    relaunch: (omg) => (relaunch = omg),
+    hold: (message) => jobs.refuse(message),
+    changed: (event) => void events.publish("update.changed", event),
+  });
+  catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, stop: () => void close(), update: updates.available, downloaded: updates.downloaded }));
   catalog.register(...updates.entries);
   catalog.register(...configEntries(config));
   if (options.testEntries) catalog.register(...testEntries(events));
@@ -208,6 +220,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       loading,
       publish: (type, data) => void events.publish(type, data),
       activity: () => touch(),
+      job: (entry, about, work) => void jobs.start(entry, (signal) => work(signal), about),
       onCall: (listener) => void callListeners.push(listener),
       route: (name, handler) => void routes.set(name, handler),
       askInChat: (handler) => void (asker = handler),
@@ -268,7 +281,16 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     resolveClosed();
   }
 
-  return { url, token, catalog, closed, close };
+  return {
+    url,
+    token,
+    catalog,
+    closed,
+    close,
+    get relaunch() {
+      return relaunch;
+    },
+  };
 }
 
 /** Atomic write, readable only by this user. */

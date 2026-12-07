@@ -135,10 +135,17 @@ export const EVENT_TYPES = [
   "project.renamed",
   "plugin.changed",
   "providers.changed",
+  "update.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
 /** A project's folder took a new name: `omg project rename`, or its first chat message named it. Absolute paths. */
+/** The engine found a newer omg, downloaded one, or has none to offer any more. */
+export interface UpdateChangedEvent {
+  available?: string;
+  downloaded?: string;
+}
+
 export interface ProjectRenamedEvent {
   from: string;
   to: string;

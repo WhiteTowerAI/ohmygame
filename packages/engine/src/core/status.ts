@@ -10,10 +10,12 @@ export interface CoreOptions {
   stop: () => void;
   /** A newer version found for this installed package, if any. */
   update?: () => string | undefined;
+  /** That version, when it is downloaded and waits to be put in place. */
+  downloaded?: () => string | undefined;
 }
 
 /** Running jobs other than the caller's own. */
-function othersRunning(jobs: Jobs, self: string | undefined): number {
+export function othersRunning(jobs: Jobs, self: string | undefined): number {
   return jobs.list().filter((job) => job.status === "running" && job.id !== self).length;
 }
 
@@ -37,9 +39,11 @@ export function coreEntries(options: CoreOptions): Entry[] {
       async run(_input, context) {
         const running = othersRunning(options.jobs, context.jobId);
         const update = options.update?.();
+        const downloaded = options.downloaded?.();
         const data = {
           engineVersion: options.version,
           ...(update ? { updateAvailable: update } : {}),
+          ...(downloaded ? { updateDownloaded: downloaded } : {}),
           pid: process.pid,
           platform: process.platform,
           uptimeMs: Date.now() - options.startedAt,

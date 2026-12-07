@@ -1,21 +1,25 @@
 // `omg update`: replaces the installed package with the newest from where install.sh downloads it (a URL or a
 // folder), as install.sh does: omg-<os>-<arch>.tar.gz, its .sha256, and its .version (which `bun run package`
-// writes). The download is checked, unpacked beside the install and swapped in by renaming, so a failure leaves the
-// install as it was; then the engine stops, and the next command starts the new one. Windows won't rename a folder
+// writes). The download is checked and unpacked beside the install (`--download` stops there, as the sidebar's
+// Update does while work goes on), then swapped in by renaming once nothing else runs, so a failure leaves the
+// install as it was; then the engine stops and starts again from the new package. Windows won't rename a folder
 // while a program in it runs (this engine's node.exe, the omg.exe waiting for the answer) but will rename the running
 // file itself, so there a folder that won't move goes a file at a time, and what is still running stays in the old
 // copy until the next update clears it. Running from the source repository there is nothing to replace. Signing the package is the maintainer's (it needs their certificate).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { Type } from "typebox";
 import type { Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
 import { netFetch } from "../core/network.ts";
+import type { UpdateChangedEvent } from "@omg/protocol";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
 export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/latest", "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"];
@@ -100,10 +104,21 @@ function inFolder(source: string, name: string): string {
   return file;
 }
 
-/** A file from the download place: fetched, or read from a folder. */
-async function fetchFile(source: string, name: string, target: string, signal?: AbortSignal): Promise<void> {
-  if (isUrl(source)) await writeFile(target, new Uint8Array(await (await download(source, name, signal)).arrayBuffer()));
-  else await copyFile(inFolder(source, name), target);
+/** A file from the download place: fetched (saying how much of it has come, when its size is known), or read from a folder. */
+async function fetchFile(source: string, name: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<void> {
+  if (!isUrl(source)) return copyFile(inFolder(source, name), target);
+  const response = await download(source, name, signal);
+  const total = Number(response.headers.get("content-length")) || 0;
+  let received = 0;
+  const counting = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      received += chunk.length;
+      if (total) onProgress?.(Math.min(received / total, 1));
+      done(null, chunk);
+    },
+  });
+  if (!response.body) throw new EngineError("unavailable", `${source} sent no ${name}.`);
+  await pipeline(Readable.fromWeb(response.body as import("node:stream/web").ReadableStream), counting, createWriteStream(target), ...(signal ? [{ signal }] : []));
 }
 
 /** A small text file from the download place, kept in memory: nothing is left behind if the engine stops meanwhile. */
@@ -145,29 +160,63 @@ export async function newest(sources: string[], signal?: AbortSignal): Promise<{
   throw failure;
 }
 
-/**
- * Downloads and checks the package, then puts it in `root`'s place; the old one is removed. Returns the version
- * installed. Nothing in `root` changes until the new package is whole.
- */
-export async function applyUpdate(root: string, source: string, signal?: AbortSignal): Promise<string> {
+/** A package downloaded, checked and unpacked beside the install, waiting to be put in its place. */
+export interface Staged {
+  version: string;
+  /** The work folder beside the install; the package is `folder`/unpacked/<name>. */
+  folder: string;
+}
+
+/** Downloads and checks the package and unpacks it beside `root`; nothing in `root` changes. */
+export async function stageUpdate(root: string, source: string, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<Staged> {
   const name = packageName();
-  // What an earlier update on Windows couldn't remove while it ran.
+  // What an earlier update left: on Windows what it couldn't remove while it ran, or a download not put in place.
   for (const entry of await readdir(path.dirname(root))) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(path.dirname(root), entry), { recursive: true, force: true }).catch(() => {});
   // Beside the install, so the swap is a rename on the same disk.
-  const work = await mkdtemp(path.join(path.dirname(root), UPDATE_PREFIX));
+  const folder = await mkdtemp(path.join(path.dirname(root), UPDATE_PREFIX));
   try {
     const version = await readText(source, `${name}.version`, signal);
-    const archive = path.join(work, `${name}.tar.gz`);
-    await fetchFile(source, `${name}.tar.gz`, archive, signal);
+    const archive = path.join(folder, `${name}.tar.gz`);
+    await fetchFile(source, `${name}.tar.gz`, archive, signal, onProgress);
     const expected = (await readText(source, `${name}.tar.gz.sha256`, signal)).split(/\s+/)[0];
     if ((await sha256(archive)) !== expected) throw new EngineError("failed", "The download is damaged (its SHA-256 doesn't match). Nothing was changed.");
-    const unpacked = path.join(work, "unpacked");
+    const unpacked = path.join(folder, "unpacked");
     await mkdir(unpacked);
     await untar(archive, unpacked);
-    const fresh = path.join(unpacked, name);
-    if (!existsSync(path.join(fresh, "bin", `omg${EXE}`))) throw new EngineError("failed", `The download has no bin/omg${EXE}. Nothing was changed.`);
+    await rm(archive, { force: true });
+    if (!existsSync(path.join(unpacked, name, "bin", `omg${EXE}`))) throw new EngineError("failed", `The download has no bin/omg${EXE}. Nothing was changed.`);
     signal?.throwIfAborted();
-    const old = path.join(work, "old");
+    // Last, so a folder with it is a whole download: `findStaged` picks it up after the engine starts again.
+    await writeFile(path.join(folder, "version"), `${version}\n`);
+    return { version, folder };
+  } catch (cause) {
+    await rm(folder, { recursive: true, force: true }).catch(() => {});
+    throw cause;
+  }
+}
+
+/** A whole download an earlier engine left beside `root`, to put in place without downloading it again. */
+export function findStaged(root: string): Staged | undefined {
+  const name = packageName();
+  for (const entry of readdirSync(path.dirname(root))) {
+    if (!entry.startsWith(UPDATE_PREFIX)) continue;
+    const folder = path.join(path.dirname(root), entry);
+    try {
+      const version = readFileSync(path.join(folder, "version"), "utf8").trim();
+      if (version && existsSync(path.join(folder, "unpacked", name, "bin", `omg${EXE}`))) return { version, folder };
+    } catch {
+      // Not a whole download.
+    }
+  }
+  return undefined;
+}
+
+/** Puts a staged package in `root`'s place; the old one is removed. Returns the version installed. */
+export async function installStaged(root: string, staged: Staged): Promise<string> {
+  const fresh = path.join(staged.folder, "unpacked", packageName());
+  if (!existsSync(path.join(fresh, "bin", `omg${EXE}`))) throw new EngineError("failed", "The downloaded update is gone; download it again.");
+  try {
+    const old = path.join(staged.folder, "old");
     await move(root, old);
     try {
       await move(fresh, root);
@@ -176,11 +225,16 @@ export async function applyUpdate(root: string, source: string, signal?: AbortSi
       await move(old, root);
       throw cause;
     }
-    return version;
+    return staged.version;
   } finally {
     // On Windows the programs still running from the old copy keep it; the next update removes it.
-    await rm(work, { recursive: true, force: true }).catch(() => {});
+    await rm(staged.folder, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/** Downloads and checks the package, then puts it in `root`'s place. Nothing in `root` changes until the new package is whole. */
+export async function applyUpdate(root: string, source: string, signal?: AbortSignal): Promise<string> {
+  return installStaged(root, await stageUpdate(root, source, signal));
 }
 
 /** Renames `from` to `to`; on Windows, a folder a running program keeps from moving goes one entry at a time. */
@@ -199,7 +253,20 @@ async function move(from: string, to: string): Promise<void> {
 }
 
 /** `omg update`, and a look for a newer version once a day while an installed engine runs. */
-export function updateEntries(options: { config: Config; root: string | undefined; stop: () => void; log: (message: string) => void }): { entries: Entry[]; available: () => string | undefined; stop(): void } {
+export function updateEntries(options: {
+  config: Config;
+  root: string | undefined;
+  stop: () => void;
+  log: (message: string) => void;
+  /** How many calls other than `self` are running: the update waits for them before it swaps the package. */
+  others: (self: string | undefined) => number;
+  /** Asks for the new package's `omg` to be run once the engine has stopped, which starts it again. */
+  relaunch: (omg: string) => void;
+  /** Refuses new calls while set (`Jobs.refuse`): nothing starts while the package is swapped. */
+  hold: (message: string | undefined) => void;
+  /** Tells frontends what there is to offer (`update.changed`). */
+  changed: (event: UpdateChangedEvent) => void;
+}): { entries: Entry[]; available: () => string | undefined; downloaded: () => string | undefined; stop(): void } {
   const { config, root } = options;
   const current = installedVersion(root);
   const sources = () => {
@@ -207,10 +274,20 @@ export function updateEntries(options: { config: Config; root: string | undefine
     return chosen ? [chosen] : DEFAULT_DOWNLOADS;
   };
   let available: string | undefined;
+  // A download an earlier run of the engine made and didn't put in place.
+  let staged = root ? findStaged(root) : undefined;
+  if (staged && !newer(staged.version, current)) staged = undefined;
+  let installing = false;
+  const offer = (next: { available: string | undefined; staged: Staged | undefined }) => {
+    const changed = next.available !== available || next.staged?.version !== staged?.version;
+    available = next.available;
+    staged = next.staged;
+    if (changed) options.changed({ ...(available ? { available } : {}), ...(staged ? { downloaded: staged.version } : {}) });
+  };
   const look = async () => {
     try {
       const { version } = await newest(sources());
-      available = newer(version, current) ? version : undefined;
+      offer({ available: newer(version, current) ? version : undefined, staged });
     } catch (cause) {
       options.log(`update check: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
@@ -227,26 +304,71 @@ export function updateEntries(options: { config: Config; root: string | undefine
     command: ["update"],
     agents: false,
     summary: "Update omg to the newest version",
-    description: `Downloads the newest package for this computer from where install.sh does (the update.url setting; OhMyGame's mirror, else the latest GitHub release, by default), checks its SHA-256 and puts it in place of this one; the engine then stops, and the next command starts the new version. --check only says whether there is one. Your games and settings stay as they are.`,
+    description: `Downloads the newest package for this computer from where install.sh does (the update.url setting; OhMyGame's mirror, else the latest GitHub release, by default), checks its SHA-256 and puts it in place of this one once nothing else is running (it waits for chats and generations to finish); the engine then starts again with it. --download only downloads it, to put in place later. --check only says whether there is one. Your games and settings stay as they are.`,
     risk: "write",
     scope: "global",
-    input: Type.Object({ check: Type.Boolean({ default: false, description: "Only say whether a newer version is there" }) }),
+    input: Type.Object({
+      check: Type.Boolean({ default: false, description: "Only say whether a newer version is there" }),
+      download: Type.Boolean({ default: false, description: "Only download it, to put in place later" }),
+    }),
     async run(input, context) {
-      const { version: latest, source } = await newest(sources(), context.signal);
+      const install = !input.check && !input.download;
+      let found: { version: string; source: string } | undefined;
+      try {
+        found = await newest(sources(), context.signal);
+      } catch (cause) {
+        // Offline, with a whole download here: that goes in place.
+        if (!install || !root || !staged || !existsSync(staged.folder)) throw cause;
+      }
+      const latest = found?.version ?? staged!.version;
       const later = newer(latest, current);
-      available = later ? latest : undefined;
+      offer({ available: later ? latest : undefined, staged });
       if (input.check || !later) {
         const text = later ? `omg ${latest} is available (this is ${current}). \`omg update\` installs it.` : `omg ${current} is the newest version.`;
-        return { text, data: { current, latest, available: later, installed: Boolean(root) } };
+        return { text, data: { current, latest, available: later, installed: Boolean(root), ...(staged ? { downloaded: staged.version } : {}) } };
       }
       if (!root) throw new EngineError("invalid_input", `omg ${latest} is available, but this engine runs from the source repository; update that with git, or install the package with install.sh.`);
-      context.progress(`Downloading omg ${latest}`);
-      const version = await applyUpdate(root, source, context.signal);
-      available = undefined;
-      // After the answer is on its way: the next command starts the new engine.
-      setTimeout(options.stop, 300).unref();
-      return { text: `Updated omg ${current} → ${version}. The engine restarts with it on the next command.`, data: { current, latest: version, updated: true } };
+      if (install && installing) throw new EngineError("conflict", "OhMyGame is already being updated.");
+      installing = install;
+      try {
+        if (found && (staged?.version !== latest || !existsSync(staged.folder))) {
+          offer({ available, staged: undefined });
+          let shown = -1;
+          context.progress(`Downloading omg ${latest}`, 0);
+          offer({
+            available,
+            staged: await stageUpdate(root, found.source, context.signal, (fraction) => {
+              const percent = Math.floor(fraction * 100);
+              if (percent !== shown) context.progress(`Downloading omg ${latest}`, (shown = percent) / 100);
+            }),
+          });
+        }
+        if (input.download) return { text: `Downloaded omg ${latest}. \`omg update\` puts it in place and starts the engine again.`, data: { current, latest, downloaded: latest } };
+        // Chats and generations finish first: their programs run from the package being replaced. From the moment
+        // none runs, none starts until the engine has stopped.
+        for (let running = options.others(context.jobId); running > 0; running = options.others(context.jobId)) {
+          context.progress(`Waiting for ${running} running task${running === 1 ? "" : "s"} to finish`);
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          context.signal.throwIfAborted();
+        }
+        options.hold(`OhMyGame is updating to ${latest} and starts again in a moment.`);
+        context.progress(`Installing omg ${latest}`);
+        let version: string;
+        try {
+          version = await installStaged(root, staged!);
+        } catch (cause) {
+          options.hold(undefined);
+          throw cause;
+        }
+        offer({ available: undefined, staged: undefined });
+        options.relaunch(path.join(root, "bin", `omg${EXE}`));
+        // After the answer is on its way.
+        setTimeout(options.stop, 300).unref();
+        return { text: `Updated omg ${current} → ${version}. The engine starts again with it.`, data: { current, latest: version, updated: true } };
+      } finally {
+        if (install) installing = false;
+      }
     },
   });
-  return { entries: [entry], available: () => available, stop: () => clearInterval(timer) };
+  return { entries: [entry], available: () => available, downloaded: () => staged?.version, stop: () => clearInterval(timer) };
 }

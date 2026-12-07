@@ -226,7 +226,9 @@ describe("chats", () => {
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
 
     // Stopped straight away, while the files are noted and the agent hasn't the message yet: it stops once it has it.
+    // Once the message is in the chat: on a busy machine the stop could otherwise come before the job reached it.
     const early = await sendLater("slow from the start");
+    await eventsUntil((event) => itemOf("user")(event) && (event.data as { item: { text?: string } }).item.text === "slow from the start");
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     expect((await finished(early)).text).toMatch(/— Stopped\.$/);
   });
@@ -504,6 +506,8 @@ describe("chats", () => {
     for (let tries = 0; tries < 100 && !texts((await shown()).items).includes("agent:You said: later on"); tries++) await sleep(50);
     expect(texts((await shown()).items).slice(-2)).toEqual(["user:later on", "agent:You said: later on"]);
     expect((await shown()).later).toEqual([]);
+    // It went as a job, as `chat send` does: an update waits for it, and stopping the job stops the turn.
+    expect(((await client.run("jobs_list", {})).data as { jobs: { entry: string; subject?: string }[] }).jobs).toContainEqual(expect.objectContaining({ entry: "chat_send", subject: "later on" }));
 
     // Without words it asks to carry on; taken out, it doesn't go.
     const out = ((await client.run("chat_later", { when: "2h" })).data as { later: Later }).later;

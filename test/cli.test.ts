@@ -666,9 +666,11 @@ describe("with the engine", () => {
       expect(omg("config", "set", "update.url", "http://10.255.255.1/omg").code).toBe(0);
       // Async: the proxy answers from this process.
       expect(await runAsync({ home }, ["update", "--check"])).toMatchObject({ code: 0, stdout: expect.stringContaining("omg 99.0.0 is available") });
+      // The web UI's download step, through the CLI too; an engine run from source only reports.
+      expect(await runAsync({ home }, ["update", "--download"])).toMatchObject({ code: 2, stderr: expect.stringContaining("runs from the source repository") });
       expect(omg("config", "set", "update.url", "https://updates.example.test").code).toBe(0);
       expect((await runAsync({ home }, ["update", "--check"])).code).not.toBe(0);
-      expect(proxy.seen).toEqual([`GET http://10.255.255.1/omg/${packageName()}.version`, "CONNECT updates.example.test:443"]);
+      expect(proxy.seen).toEqual([`GET http://10.255.255.1/omg/${packageName()}.version`, `GET http://10.255.255.1/omg/${packageName()}.version`, "CONNECT updates.example.test:443"]);
     } finally {
       omg("config", "unset", "network.proxy");
       omg("config", "unset", "update.url");

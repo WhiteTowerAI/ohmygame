@@ -1,6 +1,8 @@
 // `omg serve` runs this: `node main.ts serve [--home dir] [--port n] [--idle-timeout minutes]`.
 import { mcpModule } from "./mcp/module.ts";
 import { searchModule } from "./search/module.ts";
+import { spawn } from "node:child_process";
+import { mkdirSync, openSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -54,6 +56,14 @@ async function main(): Promise<void> {
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());
     await engine.closed;
+    // Stopped for an update: the new package's omg starts its engine as this one ran (home, port, idle timeout), now
+    // that this one has let go of the home. Its log goes where the CLI's autostart puts it.
+    if (engine.relaunch) {
+      mkdirSync(path.join(home, "run"), { recursive: true });
+      const log = openSync(path.join(home, "run", "engine.log"), "a");
+      const args = ["serve", "--home", path.resolve(home), ...(values.port ? ["--port", values.port] : []), ...(idleMinutes > 0 ? ["--idle-timeout", String(idleMinutes)] : [])];
+      spawn(engine.relaunch, args, { cwd: path.resolve(home), detached: true, stdio: ["ignore", "ignore", log], windowsHide: true }).unref();
+    }
     process.exit(0);
   } catch (cause) {
     if (cause instanceof EngineRunningError) {

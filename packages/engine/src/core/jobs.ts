@@ -20,6 +20,7 @@ interface Job {
  */
 export class Jobs {
   readonly #jobs = new Map<string, Job>();
+  #refusing: string | undefined;
 
   readonly events: EventLog;
   readonly now: () => number;
@@ -29,11 +30,17 @@ export class Jobs {
     this.now = now;
   }
 
+  /** While set, new jobs fail with this: an update is putting the new version in place. */
+  refuse(message: string | undefined): void {
+    this.#refusing = message;
+  }
+
   start(
     entry: string,
     work: (signal: AbortSignal, progress: (message: string, fraction?: number) => void, id: string) => Promise<CallResult>,
     about: Pick<JobState, "cwd" | "subject"> = {},
   ): JobState {
+    if (this.#refusing) throw new EngineError("unavailable", this.#refusing);
     this.#prune();
     const controller = new AbortController();
     const state: JobState = { id: randomUUID(), entry, status: "running", ...about, startedAt: new Date(this.now()).toISOString() };
