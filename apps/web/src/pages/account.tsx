@@ -100,7 +100,7 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
     </>
   );
   // As OhMyGame's account menu: signed out it leads with signing in; signing out is on the Account page. Its "My
-  // games" opened the community profile; Next's games are on the Account page, so the Account entry stands for both.
+  // games" opened the community profile; here games are on the Account page, so the Account entry stands for both.
   const settings: MenuEntry = { label: t("account.settings"), icon: <Settings size="md" />, shortcut: shortcut(","), onSelect: () => navigate("/settings") };
   const about: MenuEntry = { label: t("sidebar.about"), icon: <InfoCircle size="md" />, onSelect: () => navigate("/settings/about") };
   const items: MenuEntry[] = user

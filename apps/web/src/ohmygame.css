@@ -1,5 +1,5 @@
 /* The Electron app's page styles as of 375a53f61, only the rules the web UI uses. Ours since the switch
-   (2026-12-07): change them here; rules of the web UI's own go in next.css. */
+   (2026-12-07): change them here; rules of the web UI's own go in app.css. */
 /*  app-sidebar.css  */.page-frame {
   --sidebar-width: 232px;
   display: grid;
@@ -3555,26 +3555,13 @@
     max-width: none;
   }
 }
-.settings-body :is(.settings-detail-section, .provider-models) > h4 {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-1);
-  color: var(--color-text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-}
+
 .settings-body .settings-count {
   color: var(--color-text-tertiary);
   font-size: inherit;
   font-weight: var(--weight-regular);
 }
-.settings-body :is(.provider-models-heading-actions, .provider-models-controls) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
+
 .settings-body .settings-detail-hint {
   margin: 0;
   padding: 0 var(--space-1);
@@ -3582,45 +3569,7 @@
   font-size: var(--text-sm);
   line-height: 1.5;
 }
-.settings-body :is(.provider-models-list, .settings-provider-connection, .settings-method-list, .cloud-quota-details) {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  overflow: hidden;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
-}
-.settings-body :is(.provider-models-list, .settings-provider-connection, .settings-method-list, .cloud-quota-details) > * + * {
-  border-top: 0;
-  box-shadow: inset 0 1px 0 var(--color-border);
-}
-.settings-body :is(.settings-detail-field, .settings-search-fields > label) {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.settings-body :is(.settings-search-input, .provider-model-form input, .provider-model-form select) {
-  height: 32px;
-  min-width: 0;
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-md);
-  outline: none;
-  background: var(--color-stage);
-  box-shadow: inset 0 0 0 1px var(--color-border);
-  color: var(--color-text);
-  font: inherit;
-  font-size: var(--text-md);
-  transition: box-shadow var(--duration-fast);
-}
-.settings-body :is(.settings-search-input, .provider-model-form input, .provider-model-form select):hover {
-  box-shadow: inset 0 0 0 1px var(--color-border-strong);
-}
-.settings-body :is(.settings-search-input, .provider-model-form input, .provider-model-form select):focus {
-  box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
-}
+
 .settings-body .settings-error {
   margin: 0;
   padding: var(--space-2) var(--space-3);
@@ -5498,11 +5447,7 @@ button {
   font-size: var(--text-sm);
   font-weight: var(--weight-regular);
 }
-:is(.canvas-media-node, .design-document-node, .canvas-plugin-node) > .canvas-node-label {
-  width: calc(100% * var(--canvas-zoom, 1));
-  transform-origin: left bottom;
-  scale: var(--canvas-chrome-scale, 1);
-}
+
 .canvas-node.is-selected .canvas-media-node-label {
   color: var(--color-text);
 }
@@ -5541,11 +5486,7 @@ button {
   width: 100%;
   height: 100%;
 }
-:is(.canvas-generation-media-node, .canvas-library-asset-node)
-  > .canvas-media-stage
-  > :is(img, video) {
-  object-fit: contain;
-}
+
 .canvas-media-audio {
   position: relative;
   padding: 0;
@@ -5556,10 +5497,7 @@ button {
 .canvas-media-audio > audio {
   display: none;
 }
-.canvas-media-stage.is-generating
-  > :is(img, video, .model-preview, .canvas-inline-video-controls, .canvas-media-audio) {
-  opacity: 0.4;
-}
+
 .canvas-media-empty {
   display: flex;
   align-items: center;
@@ -5594,14 +5532,7 @@ button {
   background: var(--color-surface-raised);
   box-shadow: var(--menu-shadow);
 }
-:root[data-appearance="light"] :is(.canvas-media-composer, .canvas-text-composer) {
-  border-color: transparent;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-float);
-}
-:is(.canvas-media-reference-add, .canvas-media-reference-slot) > span {
-  font-size: var(--text-xs);
-}
+
 .canvas-media-composer textarea {
   display: block;
   width: 100%;
@@ -5841,10 +5772,7 @@ button {
   color: var(--color-text-tertiary);
   opacity: 1;
 }
-:is(.pane-header-action, .design-header-actions > .icon-button):hover:not(:disabled) {
-  background: var(--color-hover);
-  color: #e5e7eb;
-}
+
 .agent-body {
   display: flex;
   flex: 1;
@@ -6609,9 +6537,7 @@ summary.work-summary:hover {
   grid-template-columns: minmax(0, 1fr);
   cursor: default;
 }
-.work-summary-active:not(.work-summary-thinking) {
-  grid-template-columns: minmax(0, 1fr);
-}
+
 .work-summary::-webkit-details-marker {
   display: none;
 }
@@ -6738,16 +6664,7 @@ summary.work-summary:hover {
   color: var(--color-text-tertiary);
   transition: transform 120ms ease;
 }
-:is(.tool-activity-details, .image-read-details, .compaction-details, .questionnaire-outcome) .tool-detail-chevron {
-  opacity: 0;
-  transition:
-    color 120ms ease,
-    opacity 120ms ease,
-    transform 120ms ease;
-}
-:is(.tool-activity-details, .image-read-details, .compaction-details, .questionnaire-outcome) > summary:hover .tool-detail-chevron, :is(.tool-activity-details, .image-read-details, .compaction-details, .questionnaire-outcome) > summary:focus-visible .tool-detail-chevron {
-  opacity: 1;
-}
+
 .tool-activity-details > summary:hover .tool-label,
 .tool-activity-details > summary:focus-visible .tool-label {
   color: var(--color-text);
@@ -8362,13 +8279,7 @@ summary.work-summary:hover {
 :root[data-appearance="light"] :is(body, #root) {
   background: var(--color-stage);
 }
-:root[data-appearance="light"] :is(.pane-header-action, .design-header-actions > .icon-button) {
-  color: var(--color-text-secondary);
-}
-:root[data-appearance="light"] :is(.pane-header-action, .design-header-actions > .icon-button):hover:not(:disabled) {
-  background: var(--color-hover);
-  color: var(--color-text);
-}
+
 :root[data-appearance="light"] .project-switcher-search {
   border-color: #d7d9d6;
   background: #f7f7f7;
@@ -8394,14 +8305,7 @@ summary.work-summary:hover {
 :root[data-appearance="light"] .workspace-code {
   color: #343434;
 }
-:root[data-appearance="light"]
-  :is(
-    .preview-location-trigger,
-    .preview-location-option,
-    .file-tree-node
-  ) {
-  color: var(--color-text-secondary);
-}
+
 .prompt-box-home .send-button:disabled,
 .prompt-box-project .send-button:disabled {
   background: var(--color-hover);
@@ -8415,21 +8319,11 @@ summary.work-summary:hover {
 :root[data-appearance="light"] .viewer-stage {
   border-color: var(--color-border);
 }
-:is(
-  .project-switcher-popover,
-  .conversation-popover,
-  .project-settings-dialog,
-  .library-dialog
-) {
-  border: 1px solid color-mix(in srgb, var(--color-border) 72%, transparent);
-}
+
 /*  styles/additions.css  */
 .cloud-quota-meter { height: 3px; overflow: hidden; border-radius: 2px; background: var(--color-border); }
 .cloud-quota-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--color-text-secondary); }
-:is(.agent-account-trigger-usage, .agent-account-row-usage, .agent-account-window).is-warning { --usage-color: var(--color-warning); }
-:is(.agent-account-trigger-usage, .agent-account-row-usage, .agent-account-window).is-danger { --usage-color: var(--color-danger); }
-:is(.agent-account-trigger-usage, .agent-account-row-usage):is(.is-warning, .is-danger) { color: var(--usage-color); }
-:is(.agent-account-menu, .agent-account-peek) { --agent-account-track: color-mix(in srgb, var(--color-text-tertiary) 35%, transparent); }
+
 .plugin-capability-list {
   display: grid;
   margin: var(--space-2) 0 0;
@@ -8527,60 +8421,7 @@ summary.work-summary:hover {
   color: var(--color-danger);
   font-size: var(--text-sm);
 }
-:is(.file-open-menu, .canvas-context-menu, .canvas-context-submenu, .canvas-context-branch-menu, .library-dialog-actions-menu, .canvas-add-node-menu, .canvas-add-node-submenu, .selected-text-menu, .canvas-chip-menu) {
-  padding: var(--space-1);
-  border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-float);
-}
-:is(
-  .file-open-menu,
-  .canvas-context-menu,
-  .canvas-context-submenu,
-  .canvas-context-branch-menu,
-  .library-dialog-actions-menu,
-  .canvas-add-node-menu,
-  .canvas-add-node-submenu
-) {
-  & [role^="menuitem"] {
-    min-height: 30px;
-    gap: var(--space-2);
-    padding: 0 var(--space-2);
-    border-radius: var(--radius-md);
-    color: var(--color-text);
-    font-size: var(--text-md);
-  }
 
-  & [role^="menuitem"]:is(:hover, :focus-visible):not(:disabled) {
-    outline: 0;
-    background: var(--color-hover);
-    color: var(--color-text);
-  }
-
-  & [role^="menuitem"] > svg {
-    color: var(--color-text-secondary);
-  }
-
-  & [role="menuitem"]:is(.is-danger, .library-action-delete):not(:disabled),
-  & [role="menuitem"]:is(.is-danger, .library-action-delete):not(:disabled):is(:hover, :focus-visible),
-  & [role="menuitem"]:is(.is-danger, .library-action-delete):not(:disabled) > svg {
-    color: var(--color-danger);
-  }
-
-  & [role="menuitem"]:is(.is-danger, .library-action-delete):not(:disabled):is(:hover, :focus-visible) {
-    background: color-mix(in srgb, var(--color-danger) 10%, transparent);
-  }
-
-  & > hr {
-    height: 1px;
-    margin: var(--space-1) 0;
-    border: 0;
-    background: var(--color-border);
-  }
-}
-/*  game-design.css  */
-:is(.design-document-node-footer, .design-expanded-toolbar, .design-ai-result) button:hover { background: var(--color-hover); color: var(--color-text); }
 .canvas-node-label > svg {
   flex-shrink: 0;
 }

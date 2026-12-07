@@ -481,7 +481,7 @@ export function useChecks(): Check[] | undefined {
   return checks;
 }
 
-/** A notice when this computer lacks something Next needs (`omg doctor`'s ✗), leading to the settings that say what. */
+/** A notice when this computer lacks something OhMyGame needs (`omg doctor`'s ✗), leading to the settings that say what. */
 export function Missing({ checks }: { checks: Check[] | undefined }) {
   const missing = checks?.filter((check) => check.status === "fail") ?? [];
   if (!missing.length) return null;

@@ -31,7 +31,7 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   test, check or hook, and its text goes.
 - Build UI from the tokens and components in `apps/web/src/ui/` and the page
   classes in `apps/web/src/ohmygame.css` (taken over from the Electron app;
-  change them there); the web UI's own rules go in `apps/web/src/next.css`,
+  change them there); the web UI's own rules go in `apps/web/src/app.css`,
   text through `t()`. Check dark and light.
 - Read third-party Skills and guides online to learn from them; never
   download or install them here.

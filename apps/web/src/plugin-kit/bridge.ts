@@ -1,5 +1,5 @@
 // What OhMyGame's page components (@ohmygame/plugin-ui, ui/1) import as their host bridge, put in its place when the
-// web UI bundles them for a plugin's page (vite.config.ts). Next's pages talk to it with `{ omg: "call" }` messages
+// web UI bundles them for a plugin's page (vite.config.ts). OhMyGame's pages talk to it with `{ omg: "call" }` messages
 // (pages/plugin-panel.tsx), so `<omg-command-button command="<entry>">` runs one of the plugin's entries, or one its
 // manifest uses; what else the old bridge did (the project's files, progress) isn't here, and says so.
 let asked = 0;

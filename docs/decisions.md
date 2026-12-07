@@ -90,7 +90,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
   with `git show`: `ui/`, the icons, the logo and fonts as they are, and of the
   page styles only the rules whose classes the web UI names (`ohmygame.css`,
   about a tenth of them). Copied files are never edited, so running it again
-  takes the app's newer look; Next's own rules go in `next.css`. Text goes
+  takes the app's newer look; Next's own rules go in `next.css` (now `app.css`). Text goes
   through `t()` with the app's keys, English only for now.
 
 - **The canvas uses OhMyGame's own canvas files unchanged, and the legacy
