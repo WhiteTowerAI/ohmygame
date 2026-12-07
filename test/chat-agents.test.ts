@@ -34,7 +34,7 @@ const AGENTS = [
     argsEnv: "FAKE_CLAUDE_ARGS",
     setting: "OMG_CLAUDE",
     edited: "tool:Wrote notes.txt",
-    allowedAlways: "  ? [2] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed always.",
+    allowedAlways: "  ? [6] Run rm -rf build (Remove the build folder): always\n  · Ran rm -rf build\nClaude Code: Allowed.",
     denied: /Claude Code: Denied: The person said no\.$/,
     // Plan mode: its permission mode for the turn; ExitPlanMode's call is the plan, and refused.
     planned: "Claude Code: Told: The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.",
@@ -97,7 +97,7 @@ const AGENTS = [
     edited: "tool:Edited notes.txt",
     // A turn is what the thread's total grew by, also after a resume whose history Codex didn't report first.
     usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 50 },
-    allowedAlways: "  · Ran rm -rf build\n  ? [3] Run rm -rf build (Remove the build folder): always\nCodex: Allowed for the session.",
+    allowedAlways: "  · Ran rm -rf build\n  ? [8] Run rm -rf build (Remove the build folder): always\nCodex: Allowed.",
     denied: /Codex: Declined \(decline\)\.$/,
     // Plan mode: its collaboration mode, said with the thread's model while it changes; the plan is an item of its own.
     planned: "Codex: Planned.",
@@ -484,15 +484,27 @@ describe.each(AGENTS)("$title", (agent) => {
     }
   });
 
-  test("its permission requests become questions in the chat", async () => {
-    const asked = await sendAndAsk("run the cleanup");
-    expect(asked.question).toMatchObject({ title: "Run rm -rf build", detail: "Remove the build folder", always: true });
-    await client.run("chat_answer", { question: asked.question.id, answer: "always" });
-    expect(await asked.finish()).toBe(agent.allowedAlways);
-
-    const refused = await sendAndAsk("run it again");
+  test("its permission requests become questions in the chat; always lasts the chat, and the agent is told yes once", async () => {
+    const refused = await sendAndAsk("run the cleanup");
+    expect(refused.question).toMatchObject({ title: "Run rm -rf build", detail: "Remove the build folder", always: true });
     await client.run("chat_answer", { question: refused.question.id, answer: "no" });
     expect(await refused.finish()).toMatch(agent.denied);
+
+    const asked = await sendAndAsk("run it again");
+    await client.run("chat_answer", { question: asked.question.id, answer: "always" });
+    expect(await asked.finish()).toBe(agent.allowedAlways);
+    const again = await send("run it once more");
+    expect(again.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(again.items).at(-1)).toBe(`agent:Allowed.`);
+
+    // It covers that whole command only: one that reads the same as far as a card shows it still asks.
+    const long = `echo ${"x".repeat(300)}`;
+    const first = await sendAndAsk(`run: ${long}`);
+    await client.run("chat_answer", { question: first.question.id, answer: "always" });
+    await first.finish();
+    const more = await sendAndAsk(`run: ${long}; rm -rf ../other`);
+    await client.run("chat_answer", { question: more.question.id, answer: "no" });
+    expect(await more.finish()).toMatch(agent.denied);
   });
 
   test("plan mode makes a turn that proposes a plan and changes nothing; the next message works again", async () => {
@@ -1129,7 +1141,7 @@ describe("ACP agent", () => {
     expect(sessionOf(first.chat.id)).toBe(session);
   });
 
-  test("its permission requests become questions in the chat; always lasts the process", async () => {
+  test("its permission requests become questions in the chat; always lasts the chat", async () => {
     await client.run("chat_start", { agent: "fake" });
     const refused = await sendAndAsk("run the cleanup");
     expect(refused.question).toMatchObject({ title: "Run rm -rf build", always: true });
@@ -1138,8 +1150,10 @@ describe("ACP agent", () => {
 
     const allowed = await sendAndAsk("run it again");
     await client.run("chat_answer", { question: allowed.question.id, answer: "always" });
-    expect(await allowed.finish()).toMatch(/Fake ACP: Told: always$/);
-    expect(texts((await send("run once more")).items).at(-1)).toBe("agent:Told: once");
+    expect(await allowed.finish()).toMatch(/Fake ACP: Told: once$/);
+    const again = await send("run once more");
+    expect(again.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(again.items).at(-1)).toBe("agent:Told: once");
   });
 
   test("plan mode uses the agent's own and goes back after; without one the turn is told; either way it changes nothing", async () => {

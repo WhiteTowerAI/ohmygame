@@ -499,16 +499,19 @@ class CodexSession {
     const params: Message = message.params ?? {};
     const reply = (result: Message) => this.#process.write({ id: message.id, result });
     const decisions: unknown[] = Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline"];
-    const always = decisions.includes("acceptForSession");
-    const ask = async (title: string, step?: ChatStep) => {
-      const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always, ...(step ? { step } : {}) });
-      return answer === "no" ? "decline" : answer === "always" ? "acceptForSession" : "accept";
+    // "Always" is the chat's to keep (`Chats.ask`) and Codex is told yes for this once, so it needs only "accept", and
+    // a key saying exactly what is asked.
+    const ask = async (title: string, key: string | undefined, step?: ChatStep) => {
+      const answer = await this.#sink.confirm({ title, ...(params.reason ? { detail: String(params.reason) } : {}), always: decisions.includes("accept") && Boolean(key), ...(key ? { key } : {}), ...(step ? { step } : {}) });
+      return answer === "no" ? "decline" : "accept";
     };
     switch (message.method) {
       case "item/commandExecution/requestApproval":
-        return reply({ decision: await ask(`Run ${command(params.command)}`, commandStep(params.command)) });
+        // The command where it runs; a request without one (network access) is yes or no only.
+        return reply({ decision: await ask(`Run ${command(params.command)}`, typeof params.command === "string" ? `codex\0command\0${JSON.stringify([params.command, params.cwd ?? null])}` : undefined, commandStep(params.command)) });
       case "item/fileChange/requestApproval":
-        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
+        // Without a folder it doesn't say which files: yes or no only.
+        return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? `codex\0files\0${params.grantRoot}` : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
       case "item/tool/requestUserInput": {
         // Questions with choices: answered by each question's id; none when the person skips them.
         const questions = agentQuestions(params.questions, "codex");

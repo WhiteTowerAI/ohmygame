@@ -28,6 +28,8 @@ export interface ChatMeta {
   handoff?: string | null;
   /** Auto: the agent's questions and OhMyGame's spending are answered yes without asking (not publishing); null once off. */
   auto?: boolean | null;
+  /** What the person answered "always" for in this chat, by the key its question had (`Chats.ask`). */
+  allowed?: string[];
   /** When the person archived it; null once brought back. */
   archived?: string | null;
   /**
