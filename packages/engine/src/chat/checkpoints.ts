@@ -13,6 +13,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
 import { projectFiles } from "../project/contents.ts";
+import { movedCanvasFile } from "../legacy/old-canvas.ts";
 
 export const CHECKPOINTS_FOLDER = path.join(".ohmygame", "checkpoints");
 /** Larger files aren't kept, so a turn's change to one can't be undone. */
@@ -232,7 +233,7 @@ export async function clearHistory(root: string, before: number): Promise<{ turn
 export interface ApplyResult {
   /** Files written or removed. */
   changed: string[];
-  /** Files edited since, left as they are. */
+  /** Files edited since, or in the canvas's old folder after it moved: left as they are. */
   kept: string[];
 }
 
@@ -245,7 +246,12 @@ export async function applyCheckpoint(root: string, id: string, direction: "undo
   const stored = await readCheckpoint(root, id);
   const [from, to] = direction === "undo" ? [stored.after, stored.before] : [stored.before, stored.after];
   const plan: { path: string; target?: string; conflict: boolean }[] = [];
+  const kept: string[] = [];
   for (const { path: file } of diff(stored.before, stored.after)) {
+    if (movedCanvasFile(root, file)) {
+      kept.push(file);
+      continue;
+    }
     const now = await currentHash(root, file);
     if (now === to[file]) continue;
     const info = await lstat(path.join(root, file)).catch(() => undefined);
@@ -255,7 +261,6 @@ export async function applyCheckpoint(root: string, id: string, direction: "undo
   if (conflicting.length && !conflicts)
     throw new EngineError("conflict", `${conflicting.length === 1 ? "This file was" : "These files were"} changed after the turn: ${conflicting.join(", ")}. Keep ${conflicting.length === 1 ? "it" : "them"} (--conflicts keep) or overwrite (--conflicts overwrite).`);
   const changed: string[] = [];
-  const kept: string[] = [];
   for (const step of plan) {
     const file = path.join(root, step.path);
     if (step.conflict && conflicts === "keep") {

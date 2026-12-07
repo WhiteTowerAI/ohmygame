@@ -21,13 +21,22 @@ export async function moveOldCanvas(root: string): Promise<void> {
   const now = path.join(root, CANVAS_FOLDER);
   if (existsSync(now) || !existsSync(path.join(old, "index.json"))) return;
   const index = await readJson(path.join(old, "index.json")).catch(() => undefined);
-  if (!isRecord(index) || !Array.isArray(index.boards)) return;
+  // The app's index exactly, beside its boards: a game's own canvas/ stays where it is.
+  if (!isRecord(index) || index.version !== 1 || !Array.isArray(index.documents) || !Array.isArray(index.boards) || !index.boards.length) return;
+  if (!index.boards.every((board) => isRecord(board) && typeof board.id === "string") || !existsSync(path.join(old, "boards"))) return;
   await mkdir(path.dirname(now), { recursive: true });
   // Two reads at once: one moves it, the other finds it moved.
   await rename(old, now).catch((cause: unknown) => {
     if (!existsSync(now)) throw cause;
   });
 }
+
+/**
+ * A checkpoint file in the canvas's old folder, after the move: undo and redo leave it, since the canvas moved and
+ * checkpoints don't cover .ohmygame. Writing it back would start a stray canvas/ among the game's files.
+ */
+export const movedCanvasFile = (root: string, file: string) =>
+  file.startsWith("canvas/") && !existsSync(path.join(root, "canvas")) && existsSync(path.join(root, CANVAS_FOLDER));
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 

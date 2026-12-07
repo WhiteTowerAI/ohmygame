@@ -266,7 +266,19 @@ test("no canvas yet, an unknown board, files from an older OhMyGame and files it
   rmSync(path.join(project, ".ohmygame/canvas"), { recursive: true });
   write("canvas/index.json", { boards: "not the app's" });
   expect((await board()).data.boards).toEqual([]);
+  write("canvas/index.json", { version: 1, boards: [{ id: "level-1", name: "Level 1" }], documents: [] }); // no boards/ beside it
+  expect((await board()).data.boards).toEqual([]);
   expect(existsSync(path.join(project, "canvas/index.json"))).toBe(true);
+
+  // Media imported before any read: the app's media list moves first, so its records stay.
+  rmSync(path.join(project, "canvas"), { recursive: true });
+  rmSync(path.join(project, ".ohmygame/assets.json"));
+  write("canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [] });
+  write(`canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
+  write("canvas/assets.json", { version: 1, assets: { "legacy-hero": { name: "hero.png", path: "hero.png" } } });
+  writeFileSync(path.join(project, "jump.wav"), "wav");
+  await client.run("canvas_import", { files: ["jump.wav"] });
+  expect(Object.keys(file(".ohmygame/assets.json").assets)).toContain("legacy-hero");
 });
 
 test("canvas.changed follows the files after a read, whoever writes them", async () => {

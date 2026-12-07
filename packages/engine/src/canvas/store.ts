@@ -223,6 +223,8 @@ export async function readTable(root: string, id: string): Promise<CanvasTable |
 }
 
 export async function readAssets(root: string): Promise<Record<string, Asset>> {
+  // The app's canvas media list is read from where the move puts it.
+  await moveOldCanvas(root);
   const value = (await readJson(assetsFile(root))) as { version?: number; assets?: Record<string, Asset> } | undefined;
   if (value?.version === 2 && typeof value.assets === "object" && value.assets) return value.assets;
   const old = value === undefined || value.version === 1 ? await assetsFromV1(root, value) : undefined;
