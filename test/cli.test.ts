@@ -577,7 +577,7 @@ describe("with the engine", () => {
     run({ home, cwd: after }, ["preview", "--stop"]);
   });
 
-  test("omg project cover and icon name a picture in ohmygame.json, keeping the rest; --auto and --clear take it out", () => {
+  test("omg project cover, icon and models are kept in ohmygame.json, keeping the rest; --auto and --clear take them out", () => {
     expect(omg("new", "covered").code).toBe(0);
     const root = path.join(home, "covered");
     const inGame = (...args: string[]) => run({ home, cwd: root }, args);
@@ -629,6 +629,10 @@ describe("with the engine", () => {
     expect(inGame("project", "icon", "--clear").stdout).toBe("The icon is now the default leaf on background 1.");
     expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general" });
     expect(listed()?.symbol).toBeUndefined();
+    // The project's own models, the same way: only one there is is kept, and --clear leaves the rest as it was.
+    expect(inGame("project", "models", "image", "acme/x")).toMatchObject({ code: 1, stderr: expect.stringContaining("No image model acme/x.") });
+    expect(inGame("project", "models", "--clear")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^image: this computer's.*\nvideo: /) });
+    expect(JSON.parse(readFileSync(projectFile, "utf8"))).toEqual({ type: "general" });
     // What can't be read isn't written over.
     writeFileSync(projectFile, "{ not json");
     expect(inGame("project", "cover", "art/moved.png")).toMatchObject({ code: 1, stderr: expect.stringContaining("isn't JSON") });

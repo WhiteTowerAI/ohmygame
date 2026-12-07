@@ -1,6 +1,6 @@
 // Where projects are: a folder with ohmygame.json, found from any folder inside it.
 import { existsSync } from "node:fs";
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
@@ -56,7 +56,7 @@ export async function chosenSymbol(root: string): Promise<{ icon?: string; tone?
 }
 
 /** What ohmygame.json says under `key`. */
-async function projectSetting(root: string, key: string): Promise<unknown> {
+export async function projectSetting(root: string, key: string): Promise<unknown> {
   const text = await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined);
   try {
     return text === undefined ? undefined : (JSON.parse(text) as Record<string, unknown>)[key];
@@ -81,4 +81,21 @@ async function chosenPicture(root: string, key: "cover" | "icon"): Promise<strin
   if (typeof picture !== "string" || !COVER_IMAGE.test(picture)) return undefined;
   const file = path.resolve(root, picture);
   return file.startsWith(`${root}${path.sep}`) && existsSync(file) ? file : undefined;
+}
+
+/** Changes ohmygame.json: only a file that reads as an object is written back, with everything else in it kept. */
+export async function changeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
+  const file = path.join(root, PROJECT_FILE);
+  const text = await readFile(file, "utf8").catch(() => {
+    throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
+  });
+  let settings: Record<string, unknown>;
+  try {
+    settings = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
+  }
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
+  change(settings);
+  await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
 }

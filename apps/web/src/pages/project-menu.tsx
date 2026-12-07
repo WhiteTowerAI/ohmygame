@@ -1,19 +1,19 @@
 // The menu every project has wherever it shows (its card, its page's title), as OhMyGame's (project-card.tsx): open
-// (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its file
-// history, and remove it
-// from the list. Renaming and removing ask first; a project's page follows its project to the new name, or back to
+// (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its icon, the
+// models it generates with, its file history, and remove it from the list. Renaming and removing ask first; a project's page follows its project to the new name, or back to
 // the list. Removing leaves the folder, as OhMyGame's does for a project outside its own folder.
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
-import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Trash2 } from "../icons.ts";
+import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Sparkles, Trash2 } from "../icons.ts";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 import { projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
-import { Button, Dialog, Input, type MenuEntry, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Button, Dialog, Input, type MenuEntry, Select, useConfirm, useToast } from "../ui/index.ts";
+import { ProviderMark } from "./model-picker.tsx";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const refresh = () => listProjects().then(publishProjects, () => {});
@@ -27,6 +27,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const [renaming, setRenaming] = useState(false);
   const [history, setHistory] = useState(false);
   const [choosingIcon, setChoosingIcon] = useState(false);
+  const [choosingModels, setChoosingModels] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const here = () => decodeURIComponent(location.pathname) === decodeURIComponent(projectPath(project));
@@ -90,6 +91,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
     { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: exportZip },
     { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
+    { label: t("projectMenu.models"), icon: <Sparkles size="sm" />, onSelect: () => setChoosingModels(true) },
     { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
     "separator",
     forgetItem,
@@ -110,6 +112,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       ) : null}
       {history ? <FileHistoryDialog project={project} onClose={() => setHistory(false)} /> : null}
       {choosingIcon ? <IconDialog project={project} onClose={() => setChoosingIcon(false)} /> : null}
+      {choosingModels ? <ModelsDialog project={project} onClose={() => setChoosingModels(false)} /> : null}
       {confirmDialog}
     </>
   );
@@ -189,6 +192,61 @@ function IconDialog({ project, onClose }: { project: Project; onClose: () => voi
           ))}
         </div>
       </div>
+    </Dialog>
+  );
+}
+
+interface MediaModels {
+  media: "image" | "video" | "3d" | "audio";
+  models: { name: string; label?: string }[];
+  /** The project's own default. */
+  project?: string;
+  /** This computer's, which the project follows without its own. */
+  computer?: string;
+}
+
+/** The models `omg gen` uses in this project (`omg project models`), each kind following this computer's until chosen. */
+function ModelsDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [lists, setLists] = useState<MediaModels[]>();
+  const [failed, setFailed] = useState<string>();
+  const client = projectClient(project.root);
+  const load = () =>
+    client.run("models", {}).then(
+      (result) => setLists((result.data as { media: MediaModels[] }).media),
+      (cause: unknown) => setFailed(failure(cause)),
+    );
+  useEffect(() => void load(), [project.root]);
+  const choose = async (media: MediaModels["media"], model: string) => {
+    try {
+      await client.run("project_models", model ? { media, model } : { media, clear: true }, { yes: true });
+      setFailed(undefined);
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  const labelOf = (list: MediaModels, name: string) => list.models.find((model) => model.name === name)?.label ?? name;
+  // A kind shows once some model makes it, or the project chose one since gone.
+  const shown = lists?.filter((list) => list.models.length || list.project);
+  return (
+    <Dialog open onClose={onClose} size="sm" title={t("projectMenu.models")} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      {shown && !shown.length ? <p className="settings-meta">{t("projectMenu.modelsNone")}</p> : null}
+      {shown?.map((list) => (
+        <div key={list.media} className="ui-field">
+          <Select
+            size="sm"
+            label={t(`settings.media.${list.media}`)}
+            value={list.project ?? ""}
+            options={[
+              { value: "", label: list.computer ? t("projectMenu.modelsComputer", { model: labelOf(list, list.computer) }) : t("settings.automatic") },
+              ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} /> })),
+              ...(list.project && !list.models.some((model) => model.name === list.project) ? [{ value: list.project, label: list.project }] : []),
+            ]}
+            onChange={(next) => void choose(list.media, next)}
+          />
+        </div>
+      ))}
     </Dialog>
   );
 }
