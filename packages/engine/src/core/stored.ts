@@ -82,3 +82,16 @@ export function replaceWith(temporary: string, file: string): void {
     }
   }
 }
+
+/** A lock per key (a project's folder, say): each `work` starts once the earlier ones with its key are done. */
+export function keyedLock(): <T>(key: string, work: () => Promise<T>) => Promise<T> {
+  const locks = new Map<string, Promise<unknown>>();
+  return (key, work) => {
+    const before = locks.get(key) ?? Promise.resolve();
+    const run = before.then(work, work);
+    const settled = run.catch(() => {});
+    locks.set(key, settled);
+    void settled.then(() => locks.get(key) === settled && locks.delete(key));
+    return run;
+  };
+}

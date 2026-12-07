@@ -368,9 +368,10 @@ export interface GenerateOptions {
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
-  return ({ catalog, config }) => {
-    const codex = codexFound(options.codex ?? {});
-    const codexOn = () => codex && config.get("gen.codex-image").value !== "off";
+  return ({ catalog, config, publish }) => {
+    // Looked for each time: Codex installed while the engine runs counts at once.
+    const codex = () => codexFound(options.codex ?? {});
+    const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
     /** The models there are for `media`, in the order the default is taken from. */
     const listed = (media: GenMedia) =>
       entryModels(catalog, media)
@@ -542,7 +543,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               [`${media}:`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}`) : ["  none"])].join("\n"),
             )
             .join("\n");
-          return { text, data: { media: lists, ...(codex ? { codexImage: codexOn() } : {}) } };
+          return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}) } };
         },
       }),
       defineEntry({
@@ -574,6 +575,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               if (Object.keys(gen).length) settings.gen = gen;
               else delete settings.gen;
             });
+            // Pages listing models (the canvas's) mark the default anew.
+            publish("providers.changed", { project: root });
           }
           const chosen = await projectDefaults(root);
           const lines = GEN_MEDIA.map((media) => {

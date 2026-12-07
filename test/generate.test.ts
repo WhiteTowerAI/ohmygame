@@ -96,6 +96,10 @@ describe("with plugins", () => {
     await expect(client().run("project_models", { media: "image", model: "acme/x" })).rejects.toMatchObject({ body: { code: "not_found" } });
     expect((await client().run("project_models", { clear: true })).text).toMatch(/^image: this computer's \(pics\/paint\)\n/);
     expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).gen).toBeUndefined();
+    // Two at once both stay.
+    await Promise.all([client().run("project_models", { media: "image", model: "pics/sketch" }), client().run("project_models", { media: "audio", model: "pics/beep" })]);
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).gen).toEqual({ image: "pics/sketch", audio: "pics/beep" });
+    await client().run("project_models", { clear: true });
 
     // Turned off, Codex Image isn't a model at all.
     await client().run("config_unset", { key: "gen.image" });
@@ -293,6 +297,10 @@ describe("Codex Image", () => {
       engine = await startEngine({ home, modules: [projectModule(), canvasModule(), pluginsModule(), generateModule({})] });
       await client().run("plugin_add", { source: path.join(home, "pics") }, { yes: true });
       expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+      // Codex installed while the engine runs counts at once.
+      process.env.OMG_CODEX = path.join(home, "codex");
+      expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image  (default)\n  pics/sketch\n  pics/paint");
+      process.env.OMG_CODEX = "no-codex-here";
       await engine!.close();
       engine = await startEngine({ home, modules: [projectModule(), generateModule({})] });
       await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toMatchObject({

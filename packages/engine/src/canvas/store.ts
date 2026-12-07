@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { keyedLock } from "../core/stored.ts";
 import type { CanvasTable } from "@omg/protocol";
 import { defaults, mergePatch, nextPlace, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";
@@ -45,17 +46,8 @@ export interface JobRecord {
   by?: "agent";
 }
 
-const locks = new Map<string, Promise<unknown>>();
-
 /** Runs `work` once the project's earlier canvas changes are done. */
-export function withCanvasLock<T>(root: string, work: () => Promise<T>): Promise<T> {
-  const before = locks.get(root) ?? Promise.resolve();
-  const run = before.then(work, work);
-  const settled = run.catch(() => {});
-  locks.set(root, settled);
-  void settled.then(() => locks.get(root) === settled && locks.delete(root));
-  return run;
-}
+export const withCanvasLock = keyedLock();
 
 export async function readJson(file: string): Promise<unknown> {
   try {

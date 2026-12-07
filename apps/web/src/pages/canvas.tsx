@@ -30,7 +30,7 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
+import { fileUrl, isLocal, onEvents, onNewEvents, projectClient, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, Skill, Star, Trash2, Type, Undo2, Upload } from "../icons.ts";
 import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
@@ -324,6 +324,17 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       );
     },
     [client],
+  );
+  // A provider connected or a default changed: the lists shown are asked for again, kept until the new ones come.
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type !== "providers.changed") return;
+        const shown = [...asked.current];
+        asked.current.clear();
+        for (const media of shown) loadModels(media);
+      }),
+    [loadModels],
   );
 
   const run = useCallback(

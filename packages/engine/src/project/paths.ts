@@ -4,6 +4,7 @@ import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
+import { keyedLock } from "../core/stored.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
 /** What `init` writes. The old app reads the same file and calls a web game "general". */
@@ -83,8 +84,17 @@ async function chosenPicture(root: string, key: "cover" | "icon"): Promise<strin
   return file.startsWith(`${root}${path.sep}`) && existsSync(file) ? file : undefined;
 }
 
-/** Changes ohmygame.json: only a file that reads as an object is written back, with everything else in it kept. */
-export async function changeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
+const settingsLock = keyedLock();
+
+/**
+ * Changes ohmygame.json: only a file that reads as an object is written back, with everything else in it kept. Changes
+ * to one project wait for each other, so two at once both stay.
+ */
+export function changeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
+  return settingsLock(root, () => writeSettings(root, change));
+}
+
+async function writeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
   const file = path.join(root, PROJECT_FILE);
   const text = await readFile(file, "utf8").catch(() => {
     throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
