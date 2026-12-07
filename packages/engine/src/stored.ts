@@ -64,5 +64,21 @@ export function writeStored(file: string, value: unknown, mode?: number): void {
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, mode === undefined ? undefined : { mode });
-  renameSync(temporary, file);
+  replaceWith(temporary, file);
+}
+
+/**
+ * Renames `temporary` over `file`. Windows refuses for a moment while another program (an antivirus scan, the search
+ * indexer) has the file open, so there it tries again for up to half a second.
+ */
+export function replaceWith(temporary: string, file: string): void {
+  for (let tries = 0; ; tries++) {
+    try {
+      return renameSync(temporary, file);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || tries >= 20 || !(code === "EPERM" || code === "EACCES" || code === "EBUSY")) throw cause;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
 }
