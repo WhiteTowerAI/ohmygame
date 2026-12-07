@@ -1,0 +1,35 @@
+{
+  "name": "ohmygame-sdk",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "node": ">=22.19.0",
+    "bun": ">=1.4.5"
+  },
+  "workspaces": [
+    "game-sdk",
+    "plugin-ui",
+    "server",
+    "games"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "bun run --cwd game-sdk build",
+    "check": "bun run typecheck && bun run test && bun run build"
+  },
+  "devDependencies": {
+    "@colyseus/sdk": "^0.18.5",
+    "@ohmygame/game-sdk": "workspace:*",
+    "@ohmygame/games": "workspace:*",
+    "@ohmygame/server": "workspace:*",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.3.0",
+    "esbuild": "0.28.2",
+    "jose": "^6.2.12",
+    "typescript": "^5.9.2",
+    "vite": "8.4.1",
+    "vitest": "5.0.5"
+  }
+}

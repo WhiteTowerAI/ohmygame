@@ -33,26 +33,20 @@ jobs:
         with:
           bun-version: 1.4.5
       - name: Validate version and changelog
-        working-directory: packages/game-sdk
+        working-directory: sdk/game-sdk
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
-        run: node ../../scripts/release-notes.mjs --check "${RELEASE_TAG:-game-sdk-v$(node -p 'require("./package.json").version')}"
+        run: node ../scripts/release-notes.mjs --check "${RELEASE_TAG:-game-sdk-v$(node -p 'require("./package.json").version')}"
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run lint
-      # The SDK's own tests, the service it talks to, and its public API report.
-      - run: >-
-          bun run test --
-          test/multiplayer-protocol.test.ts test/multiplayer-client.test.ts
-          test/multiplayer-server.test.ts test/multiplayer-host.test.ts
-          test/multiplayer-workspace.test.ts test/built-in-rules.test.ts
-          test/cloud-saves.test.ts test/game-data.test.ts test/game-sign-in.test.ts
-          test/local-accounts.test.ts
+        working-directory: sdk
+      # Typecheck, the SDK's tests and the service it talks to, and the build.
+      - run: bun run check
+        working-directory: sdk
       - name: Pack without publishing
         if: github.event_name != 'push'
-        working-directory: packages/game-sdk
+        working-directory: sdk/game-sdk
         run: npm publish --dry-run
       - name: Publish
         if: github.event_name == 'push'
-        working-directory: packages/game-sdk
+        working-directory: sdk/game-sdk
         run: npm publish --provenance --access public
