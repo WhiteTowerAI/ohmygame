@@ -28,7 +28,11 @@ export interface DriverSink {
   /** Optional: the plan a turn in plan mode proposes (Markdown), as an item of its own (`item` as for `text`). */
   plan?(item: string, text: string): void;
   /** Needs a person's yes; resolves with the answer, or "no" if the turn is stopped first. */
-  confirm(request: { title: string; detail?: string; always: boolean; step?: ChatStep }): Promise<ChatAnswer>;
+  /**
+   * `key` says exactly what is asked, from the agent's own request (the whole command, the tool and its file), never
+   * from what a person reads: "always" can only be offered with one, and covers what has the same key.
+   */
+  confirm(request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep }): Promise<ChatAnswer>;
   /** The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the turn stops first. */
   questions(questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined>;
   /** Optional: the account's usage limits as the agent reported them; each by `id`, replacing what it said before. */

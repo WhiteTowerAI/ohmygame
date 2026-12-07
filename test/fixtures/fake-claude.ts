@@ -2,7 +2,7 @@
 // 2.1.336 sent. What it does depends on words in the message:
 //   edit   writes notes.txt (no question: the chat runs in acceptEdits)
 //   as a Skill   writes the Skill level-tips in the project's .agents/skills
-//   run    asks to run a command (can_use_tool) and says what it was told
+//   run    asks to run a command (can_use_tool), `rm -rf build` or what follows `run: `, and says what it was told
 //   what mode  says its permission mode (from --permission-mode, then set_permission_mode)
 // In plan mode (set_permission_mode plan) any message gets a plan: ExitPlanMode's tool call and its permission
 // request, then what it was told.
@@ -187,8 +187,9 @@ async function turn(text: string, pictures: string[]): Promise<void> {
     return done();
   }
   if (text.includes("run")) {
-    const input = { command: "rm -rf build", description: "Remove the build folder" };
-    const answer = await ask({ tool_name: "Bash", display_name: "Bash", input, description: "Remove the build folder", permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf build" }], behavior: "allow", destination: "session" }], tool_use_id: "toolu_ask" });
+    const command = /run: (.+)$/s.exec(text)?.[1] ?? "rm -rf build";
+    const input = { command, description: "Remove the build folder" };
+    const answer = await ask({ tool_name: "Bash", display_name: "Bash", input, description: "Remove the build folder", permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: command }], behavior: "allow", destination: "session" }], tool_use_id: "toolu_ask" });
     if (interrupted) return done("error_during_execution");
     if (answer.behavior === "allow") tool("Bash", answer.updatedInput, "");
     say(answer.behavior === "allow" ? `Allowed${answer.updatedPermissions ? " always" : ""}.` : `Denied: ${answer.message}`);

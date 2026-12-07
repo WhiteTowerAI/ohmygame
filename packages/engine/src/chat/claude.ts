@@ -508,7 +508,9 @@ class ClaudeSession {
     }
     const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
     const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;
-    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, step: toolStep(request.tool_name, input, this.#cwd) });
+    // The key: the whole command, or the file the tool works on, or else all of its input.
+    const exact = typeof input.command === "string" ? input.command : typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : JSON.stringify(input);
+    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, key: `claude\0${request.tool_name}\0${exact}`, step: toolStep(request.tool_name, input, this.#cwd) });
     if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
     // "Always" is the chat's to keep (`Chats.ask`): Claude Code is told yes for this once, and keeps no rule of its own.
     reply({ behavior: "allow", updatedInput: input });

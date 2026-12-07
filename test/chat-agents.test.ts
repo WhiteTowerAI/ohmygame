@@ -496,6 +496,15 @@ describe.each(AGENTS)("$title", (agent) => {
     const again = await send("run it once more");
     expect(again.items.filter((item) => item.kind === "confirm")).toEqual([]);
     expect(texts(again.items).at(-1)).toBe(`agent:Allowed.`);
+
+    // It covers that whole command only: one that reads the same as far as a card shows it still asks.
+    const long = `echo ${"x".repeat(300)}`;
+    const first = await sendAndAsk(`run: ${long}`);
+    await client.run("chat_answer", { question: first.question.id, answer: "always" });
+    await first.finish();
+    const more = await sendAndAsk(`run: ${long}; rm -rf ../other`);
+    await client.run("chat_answer", { question: more.question.id, answer: "no" });
+    expect(await more.finish()).toMatch(agent.denied);
   });
 
   test("plan mode makes a turn that proposes a plan and changes nothing; the next message works again", async () => {

@@ -505,7 +505,8 @@ class PiSession {
     const { title, step } = describe(question.tool, question, this.#cwd);
     const asked = title.replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Used /, "Use ");
     // "Always" is the chat's to keep (`Chats.ask`): Pi is told yes for this once.
-    reply((await this.#sink.confirm({ title: asked, always: true, step })) !== "no");
+    const exact = question.command ?? question.path;
+    reply((await this.#sink.confirm({ title: asked, always: exact !== undefined, ...(exact !== undefined ? { key: `pi\0${question.tool}\0${exact}` } : {}), step })) !== "no");
   }
 
   /** A tool call's item id: providers' call ids needn't differ between turns. */

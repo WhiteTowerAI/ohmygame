@@ -947,11 +947,11 @@ export class Chats {
   /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
   /**
    * Asks the person in the chat. A question that can be answered "always" has a key, the same for the same thing asked
-   * again: the entry, or else what the agent does and to what (its step). "Always" holds for the rest of the chat,
-   * whatever the agent, and the chat answers it from then on: agents are only ever told yes for this once.
+   * again: the entry, or what the agent's request does exactly (`DriverSink.confirm`). "Always" holds for the rest of
+   * the chat, whatever the agent, and the chat answers it from then on: agents are only ever told yes for this once.
    */
   ask(chat: Chat, request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep; publishes?: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
-    const key = !request.always ? undefined : (request.key ?? (request.step ? `${request.step.action}\0${request.step.target ?? request.title}` : undefined));
+    const key = request.always ? request.key : undefined;
     if (key && chat.allowed.has(key)) return Promise.resolve("always");
     if (!chat.turn || signal?.aborted) return Promise.resolve("no");
     if (chat.meta.auto && !request.publishes) {

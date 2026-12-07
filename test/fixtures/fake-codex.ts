@@ -2,7 +2,8 @@
 // generated types (`codex app-server generate-ts`). What a turn does depends on words in the message:
 //   edit   changes notes.txt (a fileChange item)
 //   as a Skill   writes the Skill level-tips in the project's .agents/skills
-//   run    asks to run a command (item/commandExecution/requestApproval) and says what it was told
+//   run    asks to run a command (item/commandExecution/requestApproval), `rm -rf build` or what follows `run: `, and
+//          says what it was told
 //   what mode  says the thread's collaboration mode (turn/start's collaborationMode, which stays)
 // In plan mode any message gets a plan item, which says the model collaborationMode named.
 //   choose asks two questions (item/tool/requestUserInput: a style, or its own; a name, its own only) and says the
@@ -197,7 +198,7 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
   }
   // The word, not a path's (C:\Users\runneradmin\… on CI).
   if (/\brun\b/.test(text)) {
-    const item = { type: "commandExecution", id: `exec_${++items}`, command: "/bin/zsh -lc 'rm -rf build'", cwd, commandActions: [] };
+    const item = { type: "commandExecution", id: `exec_${++items}`, command: `/bin/zsh -lc '${/run: (.+)$/s.exec(text)?.[1] ?? "rm -rf build"}'`, cwd, commandActions: [] };
     notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress" } });
     const answer = await ask("item/commandExecution/requestApproval", { kind: "command", threadId, turnId, itemId: item.id, reason: "Remove the build folder", command: item.command, cwd, availableDecisions: ["accept", "acceptForSession", "decline", "cancel"] });
     const allowed = answer.decision === "accept" || answer.decision === "acceptForSession";
