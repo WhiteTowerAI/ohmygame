@@ -10,7 +10,7 @@ import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../en
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ChatSquare, Check, ClipboardList, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, FileText, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Bolt, ChatSquare, Check, ClipboardList, ChevronRight, Clock, Copy, CornerDownRight, DangerCircle, ExternalLink, FileText, GitBranch, type IconComponent, InfoCircle, Layers3, MessageSquarePlus, Skill as SkillMark, MousePointer2, Pencil, Plus, RotateCcw, Spinner, Stop, Terminal, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { CopyCommand } from "./parts.tsx";
@@ -156,7 +156,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
         if (event.type === "chat.changed") {
           const { summary } = data as ChatChangedEvent;
           // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
-          if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
+          if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
           else {
             setChats((list) => list?.filter((chat) => chat.id !== data.chat));
             if (data.chat === currentRef.current) setCurrent(undefined);
@@ -285,6 +285,18 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     planning: planning && plans,
     plans,
     setPlanning,
+    /** Auto (`chat_auto`): the open chat answers its agent's questions and spending yes; publishing still asks. */
+    auto: Boolean(chat?.auto),
+    setAuto: (on: boolean) => {
+      if (!current) return;
+      void client
+        .run("chat_auto", { chat: current, state: on ? "on" : "off" })
+        .then((result) => {
+          const updated = (result.data as { chat: ChatSummary }).chat;
+          setChats((list) => list?.map((each) => (each.id === updated.id ? { ...each, auto: updated.auto } : each)));
+        })
+        .catch(fail);
+    },
     ready,
     checkAgain,
     chats,
@@ -1748,7 +1760,9 @@ function Composer({ state, busy, blocked, placeholder, focus, picks, asks }: { s
               items={[
                 { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: pictures.length >= MAX_PICTURES, onSelect: () => setPicking(true) },
                 { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, onSelect: () => picker.current?.click() },
-                ...(state.plans ? (["separator", { label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: state.planning, onSelect: () => state.setPlanning(!state.planning) }] as const) : []),
+                ...(state.plans || state.chat ? (["separator"] as const) : []),
+                ...(state.plans ? ([{ label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: state.planning, onSelect: () => state.setPlanning(!state.planning) }] as const) : []),
+                ...(state.chat ? ([{ label: t("autoMode.mode"), icon: <Bolt size="sm" />, checked: state.auto, onSelect: () => state.setAuto(!state.auto) }] as const) : []),
               ]}
               trigger={(props) => (
                 <button {...props} className="icon-button composer-attach-button" type="button" aria-label={t("chat.addFiles")} title={t("chat.addFiles")}>
@@ -1761,6 +1775,15 @@ function Composer({ state, busy, blocked, placeholder, focus, picks, asks }: { s
                 <ClipboardList size="sm" aria-hidden="true" />
                 <span className="composer-plan-mode-label">{t("planMode.mode")}</span>
                 <button type="button" onClick={() => state.setPlanning(false)} title={t("planMode.exit")} aria-label={t("planMode.exit")}>
+                  <X size="xs" aria-hidden="true" />
+                </button>
+              </span>
+            ) : null}
+            {state.auto ? (
+              <span className="composer-plan-mode" aria-label={t("autoMode.active")} title={t("autoMode.active")}>
+                <Bolt size="sm" aria-hidden="true" />
+                <span className="composer-plan-mode-label">{t("autoMode.mode")}</span>
+                <button type="button" onClick={() => state.setAuto(false)} title={t("autoMode.exit")} aria-label={t("autoMode.exit")}>
                   <X size="xs" aria-hidden="true" />
                 </button>
               </span>

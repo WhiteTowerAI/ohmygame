@@ -26,6 +26,8 @@ export interface ChatMeta {
   fork?: { session: string; through?: string; before?: string } | null;
   /** Told to the agent with the next message: the conversation so far, for a session that starts without it. */
   handoff?: string | null;
+  /** Auto: the agent's questions and OhMyGame's spending are answered yes without asking (not publishing); null once off. */
+  auto?: boolean | null;
   /** When the person archived it; null once brought back. */
   archived?: string | null;
   /**

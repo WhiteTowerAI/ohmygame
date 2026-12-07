@@ -225,6 +225,8 @@ const zhCN: typeof en = {
       sendKey: "发送消息",
       sendEnterHint: "Enter 发送，Shift + Enter 换行。",
       sendModEnterHint: "{{mod}} + Enter 发送，Enter 换行。",
+      autoChats: "新对话默认自动",
+      autoChatsHint: "Agent 跑命令、花费前不再询问，发布仍会询问。",
       projects: "项目",
       projectLocation: "项目位置",
       projectLocationDefault: "最新项目的旁边，没有就是 ~/Games",
@@ -1265,6 +1267,11 @@ const zhCN: typeof en = {
     xhigh: "极高",
     max: "最高",
     ultra: "超高",
+  },
+  autoMode: {
+    active: "自动：跑命令、花费前不再询问，发布仍会询问",
+    exit: "关闭自动",
+    mode: "自动",
   },
   planMode: {
     active: "规划模式已开启",

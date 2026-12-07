@@ -30,6 +30,10 @@ export const CONFIG_KEYS = {
   "chat.agent": {
     description: "The agent new chats use, as `omg chat agents` names it (claude, codex); the first one installed when unset or not installed",
   },
+  "chat.auto": {
+    description: "on: new chats start in auto, answering their agents' questions and OhMyGame's spending yes by themselves (publishing still asks); off (the default): they ask",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "chat.auto is on or off"),
+  },
   "chat.instructions": {
     description: "Your own instructions for every chat's agent, added after OhMyGame's (at most 4,000 characters); agents get changes when they next start",
     check: (value: string) => (value.length > 4000 ? "chat.instructions is at most 4,000 characters" : undefined),

@@ -684,3 +684,7 @@ Next 换成 OhMyGame 以后，实验期的东西不再往下写：计划（里�
 ## 2026-12-07 命令改成「名词 + 动词」，发版前一次改完
 
 架构评审第 1 块定的。顶层 53 个词里，同一件事拆在几个词上（`share`、`shares`、`share-name`、`unshare`），单复数各一个（`chat`、`chats`）。照 gh、docker 的做法改成一个名词下放动词：`account login|logout|status|usage`、`share publish|list|rename|remove`、`device pair|list|remove`、`chat list|agents|usage`、`project list`、`provider list`。目录本来就不许一个命令是另一个命令的开头（参数会有歧义），所以发布也进了组，是 `omg share publish`。还没发版，不留旧名。条目的名字（`share`、`shares`、`whoami`）不变，页面照旧用它们；MCP 工具名跟着命令走。`omg help` 一组只占一行，组里的命令用 `omg <组>` 看，从 130 行变成约 40 行，Agent 读帮助也省。没动的：`jobs`、`search-key`、`mcp-clients`、`templates`、`examples`、`playtests`，要改就和内置的 `omg job`、`omg mcp` 或带参数的 `omg search`、`omg new`、`omg play` 抢名字。
+
+## 2026-12-07 对话的「自动」：引擎在一处答应，不去切各家 Agent 的模式
+
+架构评审第 1 块定的。想放手让 Agent 干的人原来得一张张点卡片；「总是」只管一个条目，引擎重启就忘。现在每个对话有「自动」开关（`omg chat auto on|off`、输入框的 + 菜单，新对话按 `chat.auto` 设置）：Agent 要跑命令、改文件，和它调用 OhMyGame 时花钱、要确认的条目，都直接答应；分享、发布这些公开的操作照样问，因为发出去收不回。打开时已经在等的问题一起答应，发布的除外。Claude Code、Codex、Pi 和走 ACP 的 Agent 的提问本来都经过对话的同一个地方，所以在这里答应，不去改它们自己的权限模式：Codex 的沙箱照样在，新加的 Agent 也自动适用，关掉立刻恢复询问。替代评审时说的「切到各家的全自动模式」。

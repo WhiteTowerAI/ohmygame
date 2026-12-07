@@ -127,7 +127,10 @@ publishes, whatever flags it passes. Codex (`--agent codex`, or at
 the engine, so it gets `omg mcp` for this chat, and the same questions come
 to the chat. An agent can't answer a chat's questions. Answering `always` to
 a spending question lets that command spend for the rest of the chat (until
-the engine restarts); publishing asks every time.
+the engine restarts); publishing asks every time. `omg chat auto on` (the
+chat's + menu, or the `chat.auto` setting for new chats) answers the agent's
+questions and spending yes without asking, whichever agent it is; publishing
+still asks.
 
 Pi (`--agent pi`) comes with OhMyGame and runs as `pi --mode rpc` with its
 settings, models and sessions in the engine's `pi/` folder, not your own

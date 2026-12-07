@@ -664,6 +664,41 @@ describe.each(AGENTS)("$title", (agent) => {
     if ("job" in turn) await client.job(turn.job.id, 10_000);
   });
 
+  test("auto answers the agent's questions and spending yes, and leaves publishing to the person", async () => {
+    // A question already open is answered when auto turns on.
+    const open = await sendAndAsk("spend some money");
+    expect(((await client.run("chat_auto", { state: "on" })).data as { chat: ChatSummary }).chat).toMatchObject({ auto: true });
+    expect(await open.finish()).toMatch(agent.spent);
+    const quiet = await send("spend some more");
+    expect(quiet.items.filter((item) => item.kind === "confirm")).toEqual([]);
+    expect(texts(quiet.items).at(-1)).toMatch(/said: Done after 10 ms$/);
+
+    // Publishing still asks.
+    const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
+    const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
+    const published = fetch(`${engine.url}/v1/call/test_publish`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", "x-omg-cwd": encodeURIComponent(project), "x-omg-chat": id },
+      body: JSON.stringify({ title: "Moon" }),
+    }).then((response) => response.json());
+    let asked: ChatItem | undefined;
+    for (let tries = 0; tries < 500 && !asked; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      asked = ((await client.run("chat_show")).data as { items: ChatItem[] }).items.find((item) => item.kind === "confirm" && !item.answer);
+    }
+    expect(asked).toMatchObject({ title: 'Make public: omg test publish "Moon"' });
+    await client.run("chat_answer", { question: asked!.id, answer: "no" });
+    expect(await published).toMatchObject({ ok: false });
+    await client.run("chat_stop");
+    if ("job" in turn) await client.job(turn.job.id, 10_000);
+
+    // Off again, it asks.
+    await client.run("chat_auto", { state: "off" });
+    const again = await sendAndAsk("spend it all");
+    await client.run("chat_answer", { question: again.question.id, answer: "yes" });
+    expect(await again.finish()).toMatch(agent.spent);
+  });
+
   test("an agent can't answer a chat's questions, and outside a chat nothing changes", async () => {
     const asked = await sendAndAsk("run the cleanup");
     const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;

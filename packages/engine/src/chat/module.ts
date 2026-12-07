@@ -137,6 +137,8 @@ class Chat {
   readonly allowed = new Set<string>();
   /** Open questions that "always" covers together: question id → the entry it is for. */
   readonly groups = new Map<string, string>();
+  /** Open questions about publishing, which auto doesn't answer. */
+  readonly publishing = new Set<string>();
   /** Messages sent while the agent was busy, first to go first. */
   queue: Waiting[] = [];
   queued = 0;
@@ -316,6 +318,16 @@ export class Chats {
     this.#context.publish("chat.changed", { chat: chat.meta.id, project: chat.project, ...(deleted ? { deleted: true as const } : { summary: chat.summary() }) } satisfies ChatChangedEvent);
   }
 
+  /** Auto on or off: the agent's questions and spending answered yes without asking, publishing still asked. */
+  setAuto(chat: Chat, on: boolean): void {
+    if (Boolean(chat.meta.auto) === on) return;
+    chat.meta.auto = on || null;
+    appendMeta(chat.project, chat.meta.id, { auto: on || null });
+    // Questions open now are answered as auto would have; publishing waits for the person.
+    if (on) for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id)) this.#answer(chat, id, "yes", resolve);
+    this.#changed(chat);
+  }
+
   rename(chat: Chat, title: string): void {
     const named = title.replace(/\s+/g, " ").trim().slice(0, TITLE_LENGTH);
     if (!named) throw new EngineError("invalid_input", "A chat's name can't be empty.");
@@ -434,7 +446,8 @@ export class Chats {
   start(project: string, agent = this.defaultAgent, title = "", model?: string): Chat {
     this.#driver(agent);
     const id = randomBytes(4).toString("hex");
-    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}) });
+    const auto = this.#context.config.get("chat.auto").value === "on";
+    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}) });
     const chat = new Chat(project, meta, [], meta.createdAt);
     this.#chats.set(key(project, id), chat);
     this.#ensureAgent(chat);
@@ -864,6 +877,7 @@ export class Chats {
       createdAt: now(),
       ...(chat.meta.model ? { model: chat.meta.model } : {}),
       ...(chat.meta.effort ? { effort: chat.meta.effort } : {}),
+      ...(chat.meta.auto ? { auto: true } : {}),
       ...from,
     });
     // Numbered again from 1: a chat numbers what it adds after what it has.
@@ -947,14 +961,19 @@ export class Chats {
   }
 
   /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
-  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; group?: string; step?: ChatStep }, signal?: AbortSignal): Promise<ChatAnswer> {
+  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; group?: string; step?: ChatStep; publishes?: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
     if (request.group && chat.allowed.has(request.group)) return Promise.resolve("always");
     if (!chat.turn || signal?.aborted) return Promise.resolve("no");
+    if (chat.meta.auto && !request.publishes) {
+      chat.turn.progress(`Allowed in auto: ${request.title}`);
+      return Promise.resolve("yes");
+    }
     this.#flush(chat);
     const item = this.#add(chat, { kind: "confirm", title: request.title, always: request.always, ...(request.detail ? { detail: request.detail } : {}), ...(request.step ? { step: request.step } : {}) });
     this.#status(chat, "waiting");
     chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
     if (request.group) chat.groups.set(item.id, request.group);
+    if (request.publishes) chat.publishing.add(item.id);
     return new Promise<ChatAnswer>((resolve) => {
       chat.confirms.set(item.id, resolve);
       signal?.addEventListener("abort", () => chat.confirms.has(item.id) && this.#answer(chat, item.id, "no", resolve), { once: true });
@@ -1061,6 +1080,7 @@ export class Chats {
 
   #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
     chat.confirms.delete(id);
+    chat.publishing.delete(id);
     const group = chat.groups.get(id);
     chat.groups.delete(id);
     const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
@@ -1384,8 +1404,8 @@ function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, effort, title, createdAt, archived } = meta;
-  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(archived ? { archivedAt: archived } : {}) };
+  const { id, agent, model, effort, title, createdAt, archived, auto } = meta;
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}) };
 }
 
 /** An element picked in the game preview, as the preview's bridge describes it (OhMyGame's preview pick). */
@@ -1708,7 +1728,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       const known = chats.find(await project(request.cwd), request.chat);
       if (!known) return false;
       const paid = request.entry.risk === "paid";
-      const answer = await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: paid, ...(paid ? { group: request.entry.name } : {}) }, request.signal);
+      const answer = await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: paid, ...(paid ? { group: request.entry.name } : {}), publishes: request.entry.risk === "public" }, request.signal);
       return answer !== "no";
     });
     const named = async (cwd: string | undefined, id: string | undefined) => {
@@ -2086,6 +2106,22 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chat = await named(call.cwd, input.chat);
           const { queued: moved, steered } = await chats.sendNow(chat, input.id);
           return { text: steered ? `Sent ${moved.id} into the turn: the agent reads it after its current step.` : `Stopping the turn; ${moved.id} goes next.`, data: { queued: moved, steered, chat: chat.summary() } };
+        },
+      }),
+      defineEntry({
+        name: "chat_auto",
+        command: ["chat", "auto"],
+        agents: false,
+        summary: "Turn auto on or off: the chat answers its agent's questions and spending yes by itself; publishing still asks",
+        description: "In auto, what the agent asks to do (run a command, change files) and the OhMyGame tools it runs that spend go ahead without a question; open questions are answered yes when it turns on. Sharing and publishing still ask. New chats start as the chat.auto setting says.",
+        risk: "write",
+        scope: "project",
+        positional: ["state"],
+        input: Type.Object({ state: Type.Union([Type.Literal("on"), Type.Literal("off")], { description: "on or off" }), chat: chatInput }),
+        async run(input, call) {
+          const chat = await named(call.cwd, input.chat);
+          chats.setAuto(chat, input.state === "on");
+          return { text: input.state === "on" ? `Chat ${chat.meta.id} is in auto: its agent's questions and spending are answered yes; publishing still asks.` : `Chat ${chat.meta.id} asks again.`, data: { chat: chat.summary() } };
         },
       }),
       defineEntry({

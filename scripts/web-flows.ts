@@ -537,6 +537,35 @@ try {
   step("Chat: plan mode from + or /plan shows beside +; the plan is a card of its own, and its button carries it out out of plan mode (dark, light, phone)");
 
   {
+    // Auto from the + menu: a chip beside +, and the agent's question is answered without a card; × asks again.
+    const chip = page.locator(".composer-plan-mode:has-text('Auto')");
+    await page.click(".composer-attach-button");
+    await page.getByRole("menuitemcheckbox", { name: "Auto" }).click();
+    await chip.waitFor();
+    await page.fill(field, "ask before writing");
+    await page.press(field, "Enter");
+    await page.waitForSelector("text=Got yes.");
+    if (await page.locator(".approval-card").count()) throw new Error("Auto still showed a question");
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `chat-auto-${scheme}.png`) });
+    }
+    const wide = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-auto-phone.png") });
+    await page.setViewportSize(wide);
+    await chip.getByRole("button", { name: "Turn auto off" }).click();
+    await chip.waitFor({ state: "detached" });
+    await page.fill(field, "ask once more");
+    await page.press(field, "Enter");
+    await page.locator(".approval-card").getByRole("button", { name: "Allow", exact: true }).click();
+    await page.waitForFunction('document.body.innerText.split("Got yes.").length > 2');
+  }
+  step("Chat: auto from + shows beside +; the agent's question goes without a card, and × asks again (dark, light, phone)");
+
+  {
     // The model menu's thinking section, for a model with levels (Fake Large): the level shows by the model's name
     // and stays for later messages; Default goes back to the agent's own.
     await page.click("button[aria-label=Model]");
