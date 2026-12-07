@@ -277,7 +277,7 @@ export async function importChat(chat: OldChat, project: string): Promise<string
     agent,
     title: words.length > TITLE_LENGTH ? `${words.slice(0, TITLE_LENGTH - 1)}…` : words,
     createdAt: createdAt || items[0]?.at || new Date().toISOString(),
-    handoff: handoffOf(items, "This chat was brought over from the OhMyGame app, and you start it without its conversation", "The project's files are as they are now."),
+    handoff: handoffOf(items, "This chat was brought over from the old OhMyGame app, and you start it without its conversation", "The project's files are as they are now."),
     ...(chat.archived ? { archived: lastAt || createdAt } : {}),
   });
   const noted: ChatItem[] = [
@@ -285,7 +285,7 @@ export async function importChat(chat: OldChat, project: string): Promise<string
       id: "i0",
       at: meta.createdAt,
       kind: "note",
-      text: `Brought over from the OhMyGame app${runtime && !AGENTS[runtime] ? `, where it was with ${runtime.replace(/-cli$/, "")}; Pi carries on` : ""}.`,
+      text: `Brought over from the old OhMyGame app${runtime && !AGENTS[runtime] ? `, where it was with ${runtime.replace(/-cli$/, "")}; Pi carries on` : ""}.`,
     },
     ...items,
   ];

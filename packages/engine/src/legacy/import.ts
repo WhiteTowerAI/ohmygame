@@ -32,9 +32,9 @@ export function importModule(): EngineModule {
       defineEntry({
         name: "app_import",
         command: ["import"],
-        summary: "Bring the OhMyGame app's projects over",
+        summary: "Bring the old OhMyGame app's projects over",
         description:
-          "Copies the projects the app kept in its own folder into ordinary folders and lists the ones in your own folders where they are. Shows what it would do without --yes. Each project's chats in the app come as chats (what was said, steps and pictures; not the file history), and the agent gets a chat's conversation with the next message. The app's folder is only read; importing again only brings what is new. Provider keys, custom providers and a set proxy come over where Next has none of its own; sign-ins stay behind.",
+          "Copies the projects the app kept in its own folder into ordinary folders and lists the ones in your own folders where they are. Shows what it would do without --yes. Each project's chats in the app come as chats (what was said, steps and pictures; not the file history), and the agent gets a chat's conversation with the next message. The app's folder is only read; importing again only brings what is new. Provider keys, custom providers and a set proxy come over where there are none here yet; sign-ins stay behind.",
         risk: "write",
         scope: "global",
         input: Type.Object({

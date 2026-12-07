@@ -387,7 +387,7 @@ export function pluginsModule(): EngineModule {
         } else {
           const match = GITHUB.exec(source.replace(/^market:/, ""));
           if (!match)
-            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with Next, a folder, a plugin in the index nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
+            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, a plugin in the index nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
           // owner/name from the index when it has it: signed, from its mirror or GitHub; else a GitHub release.
           const listed = match[3] || !index ? undefined : await fromIndex(`${match[1]}/${match[2]}`, source.startsWith("market:"));
           if (listed) {
@@ -433,7 +433,7 @@ export function pluginsModule(): EngineModule {
     const describe = (manifest: Manifest, source: string, earlier: Installed | undefined) =>
       [
         // A bundled plugin's source is its name; a folder's is a path, a release's owner/repo.
-        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with Next" : source.startsWith("market:") ? ` from the plugin index (${source.slice("market:".length)}, checked and signed)` : ` from ${source}`}: ${manifest.description}`,
+        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with OhMyGame" : source.startsWith("market:") ? ` from the plugin index (${source.slice("market:".length)}, checked and signed)` : ` from ${source}`}: ${manifest.description}`,
         `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${about}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
         ...(manifest.uses?.length ? [`Calls: ${usesOf(manifest).map((each) => (each.command ? `omg ${each.command}` : `${each.name} (not in this engine)`)).join(", ")}`] : []),
         ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${about})`).join("; ")}, in the project's folder`] : []),
@@ -488,7 +488,7 @@ export function pluginsModule(): EngineModule {
           }
           // What comes with Next is known without fetching anything.
           if (source === name && !newer(bundled.get(name)?.version ?? "0", installed.version)) {
-            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this Next.` });
+            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this OhMyGame.` });
             continue;
           }
           // Without a name, one from the index updates when the index as last read has a newer version.
@@ -501,7 +501,7 @@ export function pluginsModule(): EngineModule {
           const next = staged.manifest;
           if (next.name !== name || !newer(next.version, installed.version)) {
             await staged.cleanup();
-            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this Next" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
+            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
             continue;
           }
           const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
@@ -538,7 +538,7 @@ export function pluginsModule(): EngineModule {
       const { secrets, keyHosts, programs, uses } = plan.changes;
       const keys = plan.staged.manifest.secrets;
       return [
-        `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with Next" : ` from ${plan.source}`}: ${plan.staged.manifest.description}`,
+        `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with OhMyGame" : ` from ${plan.source}`}: ${plan.staged.manifest.description}`,
         ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${keys[key]!.about}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
         ...Object.entries(keyHosts).map(([key, hosts]) => `${key} is now also sent to ${hosts.join(", ")}`),
         ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
@@ -737,12 +737,12 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_add",
         command: ["plugin", "add"],
-        summary: "Install a plugin that comes with Next (by name), from a folder, from the plugin index (owner/name) or from a GitHub release (owner/repo[@tag])",
-        description: "Shows the keys the plugin keeps and where each goes, and installs it with --yes. owner/name comes from the plugin index when it has it (checked and signed; omg plugin market lists it), else from GitHub. Installing one with the same name replaces it, except that one from the index and one from elsewhere don't replace each other: remove the other first. omg plugin list --all lists the ones that come with Next.",
+        summary: "Install a plugin that comes with OhMyGame (by name), from a folder, from the plugin index (owner/name) or from a GitHub release (owner/repo[@tag])",
+        description: "Shows the keys the plugin keeps and where each goes, and installs it with --yes. owner/name comes from the plugin index when it has it (checked and signed; omg plugin market lists it), else from GitHub. Installing one with the same name replaces it, except that one from the index and one from elsewhere don't replace each other: remove the other first. omg plugin list --all lists the ones that come with OhMyGame.",
         risk: "write",
         scope: "global",
         positional: ["source"],
-        input: Type.Object({ source: Type.String({ minLength: 1, description: "A plugin's name (one that comes with Next), a folder, a plugin in the index (owner/name), or a GitHub owner/repo with an optional @tag" }) }),
+        input: Type.Object({ source: Type.String({ minLength: 1, description: "A plugin's name (one that comes with OhMyGame), a folder, a plugin in the index (owner/name), or a GitHub owner/repo with an optional @tag" }) }),
         preview: async (input, context) => {
           const staged = await stage(input.source, context.cwd);
           try {
@@ -791,13 +791,13 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_update",
         command: ["plugin", "update"],
-        summary: "Update plugins: the ones that come with Next to the version this Next has, a GitHub one to its latest release",
+        summary: "Update plugins: the ones that come with OhMyGame to the version this OhMyGame has, a GitHub one to its latest release",
         description:
-          "Without a name, updates every plugin that comes with Next and has a newer version here (after `omg update`, say); with one, also a plugin from GitHub, to its latest release. A plugin installed from a folder is updated by adding the folder again. Shows what changes (version, new keys or hosts a key goes to, programs) and updates with --yes; its keys and settings stay.",
+          "Without a name, updates every plugin that comes with OhMyGame and has a newer version here (after `omg update`, say); with one, also a plugin from GitHub, to its latest release. A plugin installed from a folder is updated by adding the folder again. Shows what changes (version, new keys or hosts a key goes to, programs) and updates with --yes; its keys and settings stay.",
         risk: "write",
         scope: "global",
         positional: ["name"],
-        input: Type.Object({ name: Type.Optional(Type.String({ minLength: 1, description: "The plugin; every one that comes with Next by default" })) }),
+        input: Type.Object({ name: Type.Optional(Type.String({ minLength: 1, description: "The plugin; every one that comes with OhMyGame by default" })) }),
         preview: async (input, context) => {
           const plans = await updates(input.name, context.cwd);
           try {
@@ -824,7 +824,7 @@ export function pluginsModule(): EngineModule {
               updated.push({ name: plan.name, from: plan.from, to: plan.to });
               lines.push(result.text.replace(`Installed ${plan.name} `, `Updated ${plan.name} ${plan.from} → `));
             }
-            const none = Object.keys((await readState()).plugins).length ? "None of the installed plugins comes with Next; name one to update it from GitHub (omg plugin update <name>)." : "No plugins installed.";
+            const none = Object.keys((await readState()).plugins).length ? "None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>)." : "No plugins installed.";
             return { text: lines.join("\n") || none, data: { updated } };
           } finally {
             await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
@@ -886,9 +886,9 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_publish",
         command: ["plugin", "publish"],
-        summary: "Publish a plugin's folder to GitHub from your account, as a release Next's plugin index can list",
+        summary: "Publish a plugin's folder to GitHub from your account, as a release OhMyGame's plugin index can list",
         description:
-          "Checks the folder as omg plugin check does (and stops at any problem), then puts its files (hidden ones and node_modules aside) in the public repository <your GitHub login>/<name> (--repository for another name), adds the ohmygame-next-plugin topic, and makes the release v<version> with the plugin packed as <name>-<version>.tar.gz. omg plugin add <login>/<repository> installs it from there; Next's plugin index, once it runs, lists it as <login>/<name>. A version is published once: raise \"version\" to publish again. A repository of that name that isn't this plugin is left alone. Needs omg github login.",
+          "Checks the folder as omg plugin check does (and stops at any problem), then puts its files (hidden ones and node_modules aside) in the public repository <your GitHub login>/<name> (--repository for another name), adds the ohmygame-next-plugin topic, and makes the release v<version> with the plugin packed as <name>-<version>.tar.gz. omg plugin add <login>/<repository> installs it from there; OhMyGame's plugin index, once it runs, lists it as <login>/<name>. A version is published once: raise \"version\" to publish again. A repository of that name that isn't this plugin is left alone. Needs omg github login.",
         risk: "public",
         scope: "global",
         positional: ["folder"],
@@ -902,7 +902,7 @@ export function pluginsModule(): EngineModule {
           const { manifest, files, size } = await checked(input.folder, context);
           const repository = `github.com/${login}/${input.repository ?? manifest.name}`;
           return {
-            text: `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and Next's plugin index lists it as ${login.toLowerCase()}/${manifest.name} once it runs.`,
+            text: `Publish ${manifest.name} ${manifest.version} to the public repository ${repository} (${size}) with the release v${manifest.version}; omg plugin add ${login}/${input.repository ?? manifest.name} installs it, and OhMyGame's plugin index lists it as ${login.toLowerCase()}/${manifest.name} once it runs.`,
             data: { login, repository: `https://${repository}`, id: `${login.toLowerCase()}/${manifest.name}`, name: manifest.name, version: manifest.version, files: files.length },
           };
         },
@@ -1008,10 +1008,10 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_list",
         command: ["plugin", "list"],
-        summary: "List installed plugins, their entries and which keys are set; --all adds the ones that come with Next",
+        summary: "List installed plugins, their entries and which keys are set; --all adds the ones that come with OhMyGame",
         risk: "read",
         scope: "global",
-        input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with Next and aren't installed" })) }),
+        input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with OhMyGame and aren't installed" })) }),
         run: async (input) => {
           const state = await readState();
           const setKeys = readKeys();
@@ -1088,10 +1088,10 @@ export function pluginsModule(): EngineModule {
             const needs = [...Object.keys(plugin.keyNotes), ...plugin.programs.map((program) => `${program.name}${program.found ? "" : " (not found)"}`)];
             return `  ${plugin.name}  ${plugin.description}${needs.length ? `  needs ${needs.join(", ")}` : ""}`;
           });
-          const offer = offered.length ? ["", "Come with Next (omg plugin add <name>):", ...offered] : [];
+          const offer = offered.length ? ["", "Come with OhMyGame (omg plugin add <name>):", ...offered] : [];
           if (!plugins.length)
             return {
-              text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with Next; omg plugin add <name | folder | owner/repo> installs one.", ...offer].join("\n"),
+              text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with OhMyGame; omg plugin add <name | folder | owner/repo> installs one.", ...offer].join("\n"),
               data: { plugins, ...extra },
             };
           const lines = plugins.map((plugin) => {
@@ -1099,7 +1099,7 @@ export function pluginsModule(): EngineModule {
             return [
               `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
-              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") ? "is in the plugin index" : "comes with this Next"}: omg plugin update ${plugin.name}`] : []),
+              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
@@ -1111,13 +1111,13 @@ export function pluginsModule(): EngineModule {
         command: ["plugin", "market"],
         summary: "List the plugins in the plugin index (plugins.url): checked, signed releases from GitHub, newest version of each",
         description:
-          "Off until Next's plugin index runs (plugins.url). The last index read serves for half an hour, and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
+          "Off until OhMyGame's plugin index runs (plugins.url). The last index read serves for half an hour, and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
         risk: "read",
         scope: "global",
         input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the index again now" })) }),
         run: async (input) => {
           const url = indexUrl(config.get("plugins.url").value);
-          if (!url) return { text: "The plugin index is off: Next's index doesn't run yet (plugins.url). The plugins that come with Next: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
+          if (!url) return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
           const { index, saved, problem } = await readIndex(home, url, input.refresh === true);
           const state = await readState();
           const installed = new Map(Object.entries(state.plugins).filter(([, each]) => each.source.startsWith("market:")).map(([name, each]) => [each.source.slice("market:".length).toLowerCase(), { name, version: each.version }]));
