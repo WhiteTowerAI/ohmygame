@@ -167,6 +167,8 @@ export interface ChatSummary {
   createdAt: string;
   updatedAt: string;
   status: ChatStatus;
+  /** Auto (`chat_auto`): the agent's questions and spending are answered yes without asking; publishing still asks. */
+  auto?: true;
   /** Messages waiting for the agent's turn to end, first to go first; absent when none wait. */
   queued?: ChatQueued[];
   /** When it was archived: out of the list until brought back (`chat_archive --restore`, or a message sent to it). */

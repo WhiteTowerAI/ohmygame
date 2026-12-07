@@ -224,6 +224,8 @@ export default {
       sendKey: "Send messages with",
       sendEnterHint: "Enter sends, Shift + Enter starts a new line.",
       sendModEnterHint: "{{mod}} + Enter sends, Enter starts a new line.",
+      autoChats: "New chats in auto",
+      autoChatsHint: "Agents run commands and spend without asking. Publishing still asks.",
       projects: "Projects",
       projectLocation: "Project location",
       projectLocationDefault: "Beside the newest project, or ~/Games",
@@ -1264,6 +1266,11 @@ export default {
     xhigh: "xHigh",
     max: "Max",
     ultra: "Ultra",
+  },
+  autoMode: {
+    active: "Auto: no questions before commands or spending; publishing still asks",
+    exit: "Turn auto off",
+    mode: "Auto",
   },
   planMode: {
     active: "Plan mode active",
