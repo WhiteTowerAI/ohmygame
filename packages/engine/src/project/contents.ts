@@ -48,6 +48,11 @@ const EDITOR_CACHES: { marker: (names: string[]) => boolean; folders: string[] }
   { marker: (names) => names.some((name) => name.endsWith(".uproject")), folders: ["Binaries", "Intermediate", "Saved", "DerivedDataCache"] },
 ];
 
+/** The files under one of the project's folders that `projectFiles` leaves out, such as .ohmygame/canvas. */
+export async function filesUnder(root: string, folder: string): Promise<ProjectFile[]> {
+  return (await walk(root, folder, MAX_FILES, (name) => name === ".DS_Store")).files;
+}
+
 /** The project's files, and its folders (empty ones too) for a tree. */
 export async function projectFiles(root: string, limit = MAX_FILES): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
   const top = await readdir(root).catch(() => [] as string[]);
