@@ -59,14 +59,17 @@ change to it takes effect once it reaches `main`. Pi
 (`@earendil-works/pi-coding-agent`) and `typebox` move together: the engine
 drives Pi over its RPC, so run the chat tests on a Pi update.
 
-Dependabot does not open security updates for Bun. Run `bun audit` and raise
-the package by hand.
+Dependabot does not open security updates for Bun, and does not cover Cargo
+dependencies (`crates/omg`, `apps/desktop`). Run `bun audit` and raise Bun or
+Rust packages by hand.
 
 ## Release preparation
 
 1. In a `chore/<short-name>` PR into `dev`, set the version in
    `packages/engine/src/version.ts`, `crates/omg/Cargo.toml`, and the desktop
-   shell's `apps/desktop/Cargo.toml` and `tauri.conf.json`, and add the
+   shell's `apps/desktop/Cargo.toml` and `tauri.conf.json` (`scripts/release.ts`
+   verifies the engine and CLI versions against the tag, so double-check the two
+   desktop files too), and add the
    release's section to [CHANGELOG.md](../CHANGELOG.md):
    `## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item
    linking its PRs. Ordinary PRs do not update the changelog. List compat code

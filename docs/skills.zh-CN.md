@@ -1,6 +1,6 @@
 # Skill
 
-Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SKILL.md`（开头写 `name` 和 `description`），加上它要用的文件。OhMyGame 把 Skill 交给对话里的每个 Agent（Claude Code、Codex、Pi）。来历和取舍见[旧版的技能](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/skills.zh-CN.md)。
+Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SKILL.md`（开头写 `name` 和 `description`），加上它要用的文件。OhMyGame 把 Skill 交给对话里的每个 Agent（Claude Code、Codex、Pi 以及 ACP Agent）。来历和取舍见[旧版的技能](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/skills.zh-CN.md)。
 
 ## 装在哪
 
@@ -26,6 +26,7 @@ Agent 每一步都带着所有 Skill 的名字和说明，正文用到才读（�
 - **Claude Code**：做成这个对话自己的插件 `ohmygame`，`/` 菜单里是 `/ohmygame:<名>`。
 - **Codex**：复制到一个文件夹，用 `skills/extraRoots/set` 告诉它；项目的 `.agents/skills` 它自己读。
 - **Pi**：每个 `--skill <文件夹>`。
+- **ACP Agent**（Gemini CLI、OpenCode、Antigravity 等）：复制到临时目录，通过会话的 `additionalDirectories` 交给支持它的 Agent。
 
 ## 命令
 

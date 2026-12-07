@@ -21,7 +21,7 @@ bun install --frozen-lockfile
 bun run omg open       # 编译命令行、启动引擎、在浏览器里打开
 ```
 
-需要 Git、Bun 1.4.5+、Node.js 22.18+ 和 Rust。引擎的数据默认在 `~/.ohmygame`；试的时候用 `OMG_HOME="$(mktemp -d)" OMG_KEYCHAIN=file` 换一个临时目录，用完 `bun run omg stop` 再删掉，别动自己的真实数据。
+需要 Git、Bun 1.4.5+、Node.js 22.18+ 和 Rust。引擎的数据默认在 `~/.ohmygame`；试的时候用 `OMG_HOME="$(mktemp -d)" OMG_KEYCHAIN=file` 换一个临时目录（Windows PowerShell 下设 `$env:OMG_HOME` 和 `$env:OMG_KEYCHAIN = "file"`），用完 `bun run omg stop` 再删掉，别动自己的真实数据。
 
 做界面和跑检查不需要账号、云端权限或模型密钥：测试用假的 Agent 和假的云端（`test/fakes.ts`）。要试真的 Agent 对话，装好并登录 Claude Code、Codex 等，或者在「设置 → 服务商」里给内置的 Pi 填一个密钥。不要把测试游戏分享到真的社区。
 

@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 276" width="880" height="276" role="img" aria-label="OhMyGame architecture: one local engine connecting Desktop, Web UI, CLI, Phone, and MCP to coding agents, bundled plugins, Skills, and Game SDK">
+  <defs>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="0.85" fill="#dcdcdc"/>
+    </pattern>
+    <clipPath id="hub-clip">
+      <rect x="298" y="44" width="258" height="202" rx="8"/>
+    </clipPath>
+  </defs>
+  <style>
+    .bg { fill: #fafafa; stroke: #e2e2e2; }
+    .card { fill: #ffffff; stroke: #dddddd; }
+    .hub { fill: #ffffff; stroke: #bdbdbd; }
+    .hub-bar { fill: #f3f3f3; }
+    .chip { fill: #f7f7f7; stroke: #e2e2e2; }
+    .label { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; fill: #737373; }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12.5px; font-weight: 600; fill: #181818; }
+    .hub-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 15px; font-weight: 600; fill: #111111; }
+    .sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 11px; fill: #666666; }
+    .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 9.8px; fill: #666666; }
+    .mono-bright { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 10.5px; fill: #333333; }
+    .wire { fill: none; stroke: #d4d4d4; stroke-width: 1.25; }
+    .pulse { fill: none; stroke: #2563eb; stroke-width: 1.6; stroke-linecap: round; stroke-dasharray: 10 150; animation: flow 3.6s linear infinite; }
+    .pulse-r { fill: none; stroke: #2f855a; stroke-width: 1.6; stroke-linecap: round; stroke-dasharray: 10 150; animation: flow 3.2s linear infinite; }
+    .live { fill: #2f855a; animation: blink 2.6s ease-in-out infinite; }
+    .d1 { animation-delay: 0s; }
+    .d2 { animation-delay: -0.7s; }
+    .d3 { animation-delay: -1.4s; }
+    .d4 { animation-delay: -2.1s; }
+    .d5 { animation-delay: -2.8s; }
+    @keyframes flow {
+      from { stroke-dashoffset: 160; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse, .pulse-r, .live { animation: none; }
+      .pulse, .pulse-r { stroke-dasharray: none; opacity: 0; }
+    }
+  </style>
+
+  <!-- Canvas background -->
+  <rect class="bg" x="0.5" y="0.5" width="879" height="275" rx="10"/>
+  <rect x="1" y="1" width="878" height="274" rx="9.5" fill="url(#grid)"/>
+
+  <!-- Column headers -->
+  <text class="label" x="24" y="30">FRONTENDS</text>
+  <text class="label" x="298" y="30">LOCAL ENGINE</text>
+  <text class="label" x="644" y="30">AGENTS &amp; ECOSYSTEM</text>
+
+  <!-- Wires: Frontends -> Engine -->
+  <path class="wire" d="M 210 61 C 254 61, 254 104, 298 104"/>
+  <path class="wire" d="M 210 103 C 254 103, 254 124, 298 124"/>
+  <path class="wire" d="M 210 145 L 298 145"/>
+  <path class="wire" d="M 210 187 C 254 187, 254 166, 298 166"/>
+  <path class="wire" d="M 210 229 C 254 229, 254 186, 298 186"/>
+
+  <path class="pulse d1" d="M 210 61 C 254 61, 254 104, 298 104"/>
+  <path class="pulse d2" d="M 210 103 C 254 103, 254 124, 298 124"/>
+  <path class="pulse d3" d="M 210 145 L 298 145"/>
+  <path class="pulse d4" d="M 210 187 C 254 187, 254 166, 298 166"/>
+  <path class="pulse d5" d="M 210 229 C 254 229, 254 186, 298 186"/>
+
+  <!-- Wires: Engine -> Agents & Ecosystem -->
+  <path class="wire" d="M 556 114 C 600 114, 600 75, 644 75"/>
+  <path class="wire" d="M 556 145 L 644 145"/>
+  <path class="wire" d="M 556 176 C 600 176, 600 215, 644 215"/>
+
+  <path class="pulse-r d1" d="M 556 114 C 600 114, 600 75, 644 75"/>
+  <path class="pulse-r d3" d="M 556 145 L 644 145"/>
+  <path class="pulse-r d5" d="M 556 176 C 600 176, 600 215, 644 215"/>
+
+  <!-- Left column: 5 equal frontends -->
+  <g>
+    <rect class="card" x="24" y="44" width="186" height="34" rx="6"/>
+    <text class="title" x="38" y="65">Desktop app</text>
+    <text class="mono" x="196" y="65" text-anchor="end">macOS · Win</text>
+
+    <rect class="card" x="24" y="86" width="186" height="34" rx="6"/>
+    <text class="title" x="38" y="107">Web UI</text>
+    <text class="mono" x="196" y="107" text-anchor="end">omg open</text>
+
+    <rect class="card" x="24" y="128" width="186" height="34" rx="6"/>
+    <text class="title" x="38" y="149">CLI</text>
+    <text class="mono" x="196" y="149" text-anchor="end">omg &lt;cmd&gt;</text>
+
+    <rect class="card" x="24" y="170" width="186" height="34" rx="6"/>
+    <text class="title" x="38" y="191">Phone</text>
+    <text class="mono" x="196" y="191" text-anchor="end">omg pair</text>
+
+    <rect class="card" x="24" y="212" width="186" height="34" rx="6"/>
+    <text class="title" x="38" y="233">MCP server</text>
+    <text class="mono" x="196" y="233" text-anchor="end">omg mcp</text>
+  </g>
+
+  <!-- Center hub: Local Engine -->
+  <g>
+    <g clip-path="url(#hub-clip)">
+      <rect class="hub" x="298" y="44" width="258" height="202" rx="8"/>
+      <rect class="hub-bar" x="298" y="44" width="258" height="28"/>
+      <line x1="298" y1="72" x2="556" y2="72" stroke="#e2e2e2" stroke-width="1"/>
+    </g>
+    <rect fill="none" stroke="#bdbdbd" x="298" y="44" width="258" height="202" rx="8"/>
+    <circle class="live" cx="314" cy="58" r="3.5"/>
+    <text class="mono-bright" x="325" y="61.5">127.0.0.1 · HTTP + SSE</text>
+
+    <text class="hub-title" x="316" y="100">OhMyGame Engine</text>
+    <text class="sub" x="316" y="118">One public command catalog</text>
+
+    <!-- 2x2 capability chips -->
+    <rect class="chip" x="316" y="134" width="107" height="30" rx="5"/>
+    <circle cx="329" cy="149" r="3.2" fill="#4f6fb8"/>
+    <text class="title" x="339" y="153">Canvas</text>
+
+    <rect class="chip" x="431" y="134" width="107" height="30" rx="5"/>
+    <circle cx="444" cy="149" r="3.2" fill="#b86b3a"/>
+    <text class="title" x="454" y="153">Media gen</text>
+
+    <rect class="chip" x="316" y="172" width="107" height="30" rx="5"/>
+    <circle cx="329" cy="187" r="3.2" fill="#2f855a"/>
+    <text class="title" x="339" y="191">Playtest</text>
+
+    <rect class="chip" x="431" y="172" width="107" height="30" rx="5"/>
+    <circle cx="444" cy="187" r="3.2" fill="#2b7a94"/>
+    <text class="title" x="454" y="191">Publish</text>
+
+    <line x1="316" y1="216" x2="538" y2="216" stroke="#eaeaea" stroke-width="1"/>
+    <text class="mono" x="427" y="233" text-anchor="middle">Local files · Keys stay on machine</text>
+  </g>
+
+  <!-- Right column: Agents, Plugins, Skills & SDK -->
+  <g>
+    <rect class="card" x="644" y="44" width="212" height="62" rx="6"/>
+    <circle cx="658" cy="64" r="3.2" fill="#7c5cbf"/>
+    <text class="title" x="668" y="68">Coding agents</text>
+    <text class="mono" x="658" y="85">Claude · Codex · Gemini</text>
+    <text class="mono" x="658" y="98">OpenCode · Antigravity · Pi</text>
+
+    <rect class="card" x="644" y="114" width="212" height="62" rx="6"/>
+    <circle cx="658" cy="134" r="3.2" fill="#b86b3a"/>
+    <text class="title" x="668" y="138">Bundled plugins</text>
+    <text class="mono" x="658" y="155">Godot · Unity · Unreal</text>
+    <text class="mono" x="658" y="168">Blender · Aseprite · Tiled</text>
+
+    <rect class="card" x="644" y="184" width="212" height="62" rx="6"/>
+    <circle cx="658" cy="204" r="3.2" fill="#2f855a"/>
+    <text class="title" x="668" y="208">Skills &amp; Game SDK</text>
+    <text class="mono" x="658" y="225">Agent Skills · Multiplayer</text>
+    <text class="mono" x="658" y="238">Saves · Sign-in · Rooms</text>
+  </g>
+
+  <!-- Connection port dots -->
+  <circle cx="210" cy="61" r="2.5" fill="#c0c0c0"/>
+  <circle cx="210" cy="103" r="2.5" fill="#c0c0c0"/>
+  <circle cx="210" cy="145" r="2.5" fill="#c0c0c0"/>
+  <circle cx="210" cy="187" r="2.5" fill="#c0c0c0"/>
+  <circle cx="210" cy="229" r="2.5" fill="#c0c0c0"/>
+  <circle cx="298" cy="104" r="2.5" fill="#a8a8a8"/>
+  <circle cx="298" cy="124" r="2.5" fill="#a8a8a8"/>
+  <circle cx="298" cy="145" r="2.5" fill="#a8a8a8"/>
+  <circle cx="298" cy="166" r="2.5" fill="#a8a8a8"/>
+  <circle cx="298" cy="186" r="2.5" fill="#a8a8a8"/>
+  <circle cx="556" cy="114" r="2.5" fill="#a8a8a8"/>
+  <circle cx="556" cy="145" r="2.5" fill="#a8a8a8"/>
+  <circle cx="556" cy="176" r="2.5" fill="#a8a8a8"/>
+  <circle cx="644" cy="75" r="2.5" fill="#c0c0c0"/>
+  <circle cx="644" cy="145" r="2.5" fill="#c0c0c0"/>
+  <circle cx="644" cy="215" r="2.5" fill="#c0c0c0"/>
+</svg>

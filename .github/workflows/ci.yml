@@ -85,7 +85,7 @@ jobs:
           OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL || vars.VITE_SUPABASE_URL }}
           OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
           OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL || 'https://cloud.ohmygame.ai' }}
-      # The package to hand to someone trying Next on Windows: unzip, double-click install.cmd.
+      # The package to hand to someone trying OhMyGame on Windows: unzip, double-click install.cmd.
       - name: Package to hand out
         shell: bash
         run: |

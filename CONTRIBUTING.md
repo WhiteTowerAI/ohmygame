@@ -69,6 +69,15 @@ bun run omg open
 bun run omg stop       # when done, then delete the folder
 ```
 
+On Windows (PowerShell):
+
+```powershell
+$env:OMG_HOME = Join-Path $env:TEMP ("omg-trial-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+$env:OMG_KEYCHAIN = "file"
+bun run omg open
+bun run omg stop       # when done, then delete the folder
+```
+
 No account, cloud access, or model keys are needed to work on the interface
 or run the checks: tests use fake agents, a fake cloud (`test/fakes.ts`), and
 test-only entries. To try real agents, have Claude Code, Codex, or another
@@ -113,9 +122,9 @@ suite. Run one test file with `bunx vitest run test/preview.test.ts`.
 trying the binary by hand.
 
 UI work uses the tokens and components in `apps/web/src/ui/` and the page
-classes in `apps/web/src/ohmygame.css`; text goes through `t()` with English
-and Chinese. The look is flat (no shadows, outlined fields) with no motion by
-default.
+classes in `apps/web/src/ohmygame.css`, with web-UI-specific rules in
+`apps/web/src/next.css`; text goes through `t()` with English and Chinese.
+The look is flat (no shadows, outlined fields) with no motion by default.
 
 The [CI workflow](.github/workflows/ci.yml) runs `bun run check` on Ubuntu,
 macOS, and Windows for every PR and push to `dev` and `main`, plus the SDK's

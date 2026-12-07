@@ -1,5 +1,5 @@
 # TapTap Maker
 
-Make TapTap Maker games (UrhoX and Lua) in OhMyGame Next with Maker's own CLI (`@taptap/maker`, pinned): connect a
+Make TapTap Maker games (UrhoX and Lua) in OhMyGame with Maker's own CLI (`@taptap/maker`, pinned): connect a
 Maker project, run it in Maker Runtime's window, use Maker's tools and submit builds. Needs a Maker account and
-Python 3.8 or later. See docs/plugins.zh-CN.md in the Next repository.
+Python 3.8 or later. See [docs/plugins.zh-CN.md](../../docs/plugins.zh-CN.md).

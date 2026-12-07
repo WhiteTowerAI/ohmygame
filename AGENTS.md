@@ -26,7 +26,9 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   bug, except for shell capabilities such as windows and dialogs. Secrets
   never appear in output, logs or `--json`.
 - Record decisions and their reasons in `docs/decisions.md`.
-- Code, comments and commit messages in English; guides in Chinese.
+- Code, comments, commit messages, and English public guides (`README.md`,
+  `CONTRIBUTING.md`, `docs/engine.md`, `docs/maintaining.md`) in English;
+  Chinese guides (`*.zh-CN.md`) in Chinese.
 - A correction becomes a rule here at once; a rule broken twice becomes a
   test, check or hook, and its text goes.
 - Build UI from the tokens and components in `apps/web/src/ui/` and the page

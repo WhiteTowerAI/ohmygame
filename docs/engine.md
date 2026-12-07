@@ -22,8 +22,9 @@ opens the dev server instead of the engine's page.
 `bun run package` builds one folder for this platform, and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
 nothing else installed. It then tries the result in a temp home. Set
-`OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY` and `OMG_DEFAULT_CLOUD_URL`
-while building to give the package defaults for the three settings below.
+`OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
+(optionally) `OMG_DEFAULT_GAMES_URL` while building to give the package defaults
+for the settings below.
 
 `bun run package --desktop` adds the desktop shell (`apps/desktop`, Tauri):
 `OhMyGame.app` on macOS, `bin\omg-desktop.exe` on Windows (a release
@@ -59,25 +60,33 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/health` | No token needed |
 | `GET /v1/catalog` | Every entry: command, risk, input schema |
 | `POST /v1/call/<entry>?wait=<ms>&yes=1` | A result, a running job, a preview to confirm, or an error |
+| `GET /v1/jobs` | Every running and recent job |
 | `GET /v1/jobs/<id>?wait=<ms>` | The job, once done or when the wait ends |
 | `POST /v1/jobs/<id>/cancel` | Cancels it |
 | `GET /v1/events?since=<id>` | Server-sent events; `x-omg-boot` names this run of the engine (ids start at 1 again in the next) and `x-omg-oldest` the oldest event still kept. While one is open the engine doesn't stop for being idle |
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
+| `GET /v1/example-cover?id=` | An example game's cover image |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
+| `GET /v1/doctor-bundle` | Diagnostics ZIP (`omg doctor --bundle`), for Settings to download |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
 | `POST /v1/pair` | Trades `omg pair`'s code for a paired device's cookie (network listener only) |
 | `GET /auth/callback/<id>` | Where the browser comes back after `omg login github` (this computer only) |
+| `/gateway/v1/*` | Local model relay gateway for OhMyGame credits (this computer only; swaps the engine token for the account's relay key) |
 
 Signing in and sharing need three settings, the public values OhMyGame's
-builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`. A
+builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …` (plus
+`games.url …` when pointing multiplayer/cloud saves at a custom game service). A
 package built with defaults has them already; `omg config set` still wins,
 and `omg config unset` goes back to the default.
 
 The sign-in is kept in the system's keychain (macOS Keychain, or the Secret
 Service through `secret-tool` on Linux), one item per engine home, else in
-`<home>/account.json` readable only by you. `OMG_KEYCHAIN=file` keeps it in
-the file; `OMG_KEYCHAIN=<path>` uses that macOS keychain file.
+`<home>/account.json` readable only by you (Windows always uses the private
+file in `<home>`). `OMG_KEYCHAIN=file` keeps it in the file;
+`OMG_KEYCHAIN=<path>` uses that macOS keychain file.
+
+## Agents and chats
 
 Chats with coding agents: `omg chat send "<message>"` talks
 to the project's latest chat; `omg chats`, `omg chat show`, `stop` and
@@ -131,6 +140,8 @@ levels and `/` commands are what the agent lists; plan mode uses the agent's
 own when it has one. `OMG_<ID>` (such as `OMG_GEMINI`) points at another copy
 of the program.
 
+## Providers
+
 Providers are the companies whose keys give OhMyGame its models: `omg
 providers` lists them, `omg provider key <provider> <key>` sets one (Settings →
 Providers does the same). A language model's key goes to Pi through its
@@ -143,6 +154,8 @@ Pi's models, taking the models it lists when none are named; an image one
 (`openai-images`) becomes `omg <id> image` and a model `omg gen image` can use.
 `omg provider remove <id>` takes it out again.
 
+## Canvas
+
 The canvas keeps the old app's `canvas/` files, so a project made there opens
 as it was. `omg canvas read` summarizes the canvas, `omg canvas
 edit` changes boards, `omg canvas boards` adds, renames, moves and removes
@@ -152,6 +165,8 @@ follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gi
 (nodes, lines, the files they made, each node's latest run), and from then on
 `canvas.changed` says when the project's canvas files change, whoever changed
 them.
+
+## Exit codes
 
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

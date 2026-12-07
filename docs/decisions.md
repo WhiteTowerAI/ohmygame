@@ -1,6 +1,151 @@
 # Decisions
 
-Newest first. Each entry: the decision, why, and what it replaces.
+Newest first. Each entry: the decision, why, and what it replaces. Entries written before 2026-12-07 use "Next" for this rebuild (now OhMyGame) and "旧版" or "OhMyGame" for the earlier Electron app.
+
+## 2026-12-07 文档：换过来以后删掉实验期的计划、回顾、调研和实验
+
+Next 换成 OhMyGame 以后，实验期的东西不再往下写：计划（里程碑和任务）、回顾、对照表、真机记录、调研（`docs/research/`）、M3 的界面设计和草图、`experiments/` 都删掉，要查的在合并提交 [`5aaea739`](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739) 里。还在用的脚本（量速度、长跑、大项目、网页截图和点一遍）挪进 `scripts/`。留下的是还在管事的：这份决策记录、[插件](plugins.zh-CN.md)、[Skill](skills.zh-CN.md)、[兼容](compatibility.zh-CN.md)、[大块的设计](foundation.zh-CN.md)。这里之前的条目里说的 Next 就是现在的 OhMyGame，「旧版」是 Electron 的那个应用。
+
+## 2026-12-07 转正：用 Next 替换旧版；名字、id 和旧版一样；版本接着旧版；数据在 `~/.ohmygame`
+
+维护者定的：OhMyGame 就用 Next 的方案，合进 `WhiteTowerAI/ohmygame` 的 `dev`，两边的提交都留着（合并提交，不压成一个）。应用名 `OhMyGame`、id `ai.ohmygame.desktop` 和旧版一样，系统把它当同一个应用（程序坞、开始菜单、给过的权限）。版本接着旧版的 `0.0.0-beta.5.14` 往上，这一版是 `0.0.0-beta.6`；预发布号照 semver 比（`beta.10` 在 `beta.6` 后面）。数据目录不和旧版共用：旧版在 Electron 的目录里、格式也不一样，Next 只从那里读着搬；Next 自己的从 `~/.ohmygame-next` 改成 `~/.ohmygame`，钥匙串的服务名从「OhMyGame Next」改成「OhMyGame」（旧版不用钥匙串，不会撞）。改名前只有维护者和同事在试，不写迁移：试过的人重新登录、重新搬一次。下载地址换成 `WhiteTowerAI/ohmygame` 的 Release。插件市场的 topic `ohmygame-next-plugin` 这次不动，跟插件换仓库一起定。Linux 不做桌面壳，用 `omg open` 在浏览器里开。
+
+## 2026-12-07 Windows：包还是 `.tar.gz`；路径用 `/`；系统的标题栏；钥匙串用文件
+
+M40 定的。Windows 的包和别的系统一样是 `.tar.gz`：Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的 tar 把 `C:` 当远程主机），不另做 zip。项目里的相对路径不管在哪个系统都用 `/` 写、存、显示（`relative.ts`，网页的 `paths.ts`），Windows 的绝对路径照它自己的写法。桌面壳在 Windows 上用系统的标题栏，窗口里一个只有「文件」「显示」的菜单；旧版把窗口按钮画进页面，要的时候再做。Windows 上秘密存在用户目录下的文件里（Windows 默认只有本人能读），不接凭据管理器，等有人要。测试都在 GitHub Actions 的 Windows 机器上跑，真机走一遍等维护者有 Windows 电脑。
+
+## 2026-12-06 换过来：先放 `next` 分支；插件直接换掉旧的；导入到期删；去背景不留；Windows 要做
+
+和维护者定的。仓库先推到公开的 `WhiteTowerAI/ohmygame` 的 `next` 分支，`main`、`dev` 不动，替换的方案定了再说；名字还是 OhMyGame。插件少，替换时 Next 的直接换掉 `ohmygame-plugins` 里旧的，不留旧格式的兼容。从旧版搬数据本来就是兼容代码，照旧版的规则写成 [兼容](compatibility.zh-CN.md)：替换的那一版起往后两个系列、并且 90 天后删（比旧版的 30 天长，因为旧版最后一次更新带人过来，很久不开的人也要能搬）。旧版的「去除背景」是服务商的付费抠图，Next 只是桥接，旧版一停就没了；本机的 `cutout` 和生成时 `--transparent` 够做游戏素材，不再单独做。Windows 版要做，在 GitHub Actions 的 Windows 机器上测（不装虚拟机，CrossOver 是 Wine 不算）。见计划的 M39、M40。
+
+## 2026-12-06 Agent：主流三个用原生驱动，其他的走 ACP，都由插件清单声明
+
+M38 前和维护者定的（[调研](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/agents.zh-CN.md)）。Claude Code、Codex、Pi 保持原生驱动：官方的 ACP 转接程序底下也是 Agent SDK、App Server，换过去只少东西（订阅额度、按轮分叉、每轮费用）、多一层进程、多带一份 CLI，跟着第三方转接程序和还在 Preview 的 ACP v2 走。Gemini CLI、Antigravity（agy）、OpenCode 和更多的 Agent 走引擎里一个通用的 ACP 驱动：Gemini CLI、agy 的 ACP 就是它们最完整的接口，OpenCode 少的（撤回）不关键；以后哪家用的人多、ACP 缺的东西碰得到、原生接口又稳，再给它加原生驱动。解耦在引擎内部的 Agent 接口上，不在「全部讲 ACP」上：插件清单的 `agents` 声明一个 Agent 用哪种驱动（`claude`、`codex`、`pi` 或带命令的 `acp`），设置、模型菜单、启动引导只看清单；换 Agent、交接这类跨 Agent 的事对接口写一遍。推荐列表按用的人定，不按驱动定：Claude Code、Codex、Gemini CLI、OpenCode、agy 加上自带的 Pi；六个的清单都预装，本机装了 CLI 就能用，没装的在启动引导和「添加 Agent」里给装法，Pi 照旧随包带。对话中能换到别的 Agent：同一个对话里每个 Agent 一个会话，第一次换过去带上交接，换回来接着它自己的会话，补上离开后说的和改了的文件；回到某条消息、分支跨过换 Agent 的地方时，走新会话加交接。替代「Agent 写死在引擎里、一个对话只有一个 Agent」。
+
+## 2026-12-06 桌面先用系统 WebView，游戏在壳的独立视图里；以后切 Tauri 3 的 CEF，不走 Electron
+
+M37 和维护者一起定的（[实验](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/experiments/webview-vs-chromium/RESULT.md)）。WebKit 把没交互过的跨源 iframe 压到 30 帧，iframe 又和页面共用主线程（Chromium 的 iframe 也共用），所以桌面版的游戏是壳放在面板上的独立 WebView（`game_view.rs`），和旧版的 WebContentsView 一样；浏览器里照旧是 iframe。和 Electron 比，启动和内存差不多，Electron 多下载约 125 MB，好处是三个系统同一个 Chromium。维护者想把 OhMyGame 做成找游戏、玩游戏的平台，但 Linux 不急，Mac 上 WebKit 的毛病已经补上，Windows 的 WebView2 本来就是 Chromium，所以先不换。等 Tauri 3 的 CEF 运行时出正式版，或者「Chrome 里正常、Next 里不正常」反复出现又补不了，或者要做 Linux，Mac 和 Linux 换成 CEF，留着 Rust 壳和游戏视图的接口（放置、消息、截图）。不 fork 框架，遇到上游的问题用小补丁并报给上游。手机上的 OhMyGame 界面不再投入，手机扫码玩游戏留着；以后的手机端是玩游戏的原生应用，另做。替代 H8 里「壳里的游戏跑在 WebKit 上」的代价说明：现在它有自己的视图，不再在页面的 iframe 里。
+
+## 2026-12-06 登录问 Agent 自己；出错在一处翻译；打断的回复在关的时候补；对话框不用 autoFocus
+
+M35 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/first-run.zh-CN.md)）。Claude Code、Codex 登录了没有，照旧版问它们自己（`claude auth status`、`codex login status`），不读凭据文件；答「登录了」记一分钟，「没登录」记 5 秒，一轮里说没登录时马上记下。写不进文件（`EACCES`、`EPERM`、`EROFS`、`ENOSPC`）和设了代理时连不上，在 `errorBody` 一处说成人话，命令行和网页一样；对话的一轮出任何错都结束，不让对话一直算在忙。回复到一半引擎关了，在关的时候（取消 job 之前）给对话补说明并列出没发的消息，而不是下次启动时补：排队只在内存里；被强杀时不补。读没设过的设置是正常的回答，不是 404。对话框里的输入框不用 `autoFocus`，由对话框聚焦第一个，关的时候焦点才回得去。
+
+## 2026-12-06 主设计文档用旧版的字段，只在变了时说路径；录屏在预览的桥里；`try` 只放进输入框
+
+M34 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/gaps.zh-CN.md)）。主设计文档是 `canvas/index.json` 的 `mainDocumentId`，和旧版读写同一个字段；没有或指向没了的文档时第一份算主的。Agent 只在主设计文档新给这个对话、换了或改了（标题和内容的哈希）时，在下一条消息里收到路径和 `omg canvas documents --main`，不带全文；要带全文的是人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 自己看图定，引擎不分析图片。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio 的声音，`MediaRecorder`，先 MP4 后 WebM），canvas 上面的 HTML 不录，要带的用 `omg play --record`。插件清单的 `try` 最多 3 句，「试一试」把一句放进所选项目新对话的输入框，不替人发。新项目沿用最近的布局，但不沿用插件项目的。
+
+## 2026-12-06 旧版的对话照当前那条枝搬，交给新会话；Windows 等；Claude Code 的费用按每轮多出来的算
+
+M33 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/chat-import.zh-CN.md)）。`omg import` 把旧版每个项目的对话搬成 Next 的对话，只搬旧版显示的那条枝；思考、文件改动和撤销、别的枝不搬，模型不带（旧版的名字 Next 未必认），OpenCode 的换成 Pi。不接旧版的 Claude Code 会话和 Codex 线程：它们是旧应用的进程、旧版的系统提示建的；照 M30 把之前的对话交给新会话，三个 Agent 一样走。搬过的不再搬，旧版里后来又聊的留在旧版。Windows 等有 Windows 用户要换、有一台能长期用的 Windows 电脑再排（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/windows.zh-CN.md)：约两个里程碑，大多只能真机验）。Claude Code 的 `total_cost_usd` 是会话的累计（`--resume` 也接着算），一轮的费用是累计长了多少；不知道之前是多少时（引擎重启后接回的会话的第一轮）不写，不乱写。
+
+## 2026-12-06 对话的细节：照各 Agent 自己的机制，只在变了时说
+
+M32 任务 4 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/replacement.zh-CN.md)）。提问卡、计划模式、思考强度、额度都不在引擎里模拟，用每个 Agent 自己的：Claude Code 的 `AskUserQuestion` 和 `ExitPlanMode` 经 `can_use_tool` 回答或拒掉，`set_permission_mode`、`apply_flag_settings`、`get_usage` 是控制请求；Codex 的 `requestUserInput`、`collaborationMode`、`turn/start.effort`、`account/rateLimits/read`；Pi 没有提问和计划，用 RPC 的 `set_thinking_level`。模式和档位记在对话上，驱动只在变了时发给 Agent，回到默认就交还 Agent 自己的设置。附件进对话自己的文件夹 `.ohmygame/chats/<id>/files/`，告诉 Agent 路径，不塞进消息；那里的文件引擎只当图片给网页看，别的类型不在引擎的地址上打开（会执行）。额度引擎一分钟最多问一次，此外用 Agent 自己报的；用 API key 的没有额度，不显示。
+
+## 2026-12-06 设置和素材：小设置记在浏览器，文件历史一直留，素材来源由插件声明，选来的文件复制进项目
+
+M31 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/settings-assets.zh-CN.md)）。照旧版，打开时去哪、发送键、通知和提示音、对话字体记在这台浏览器；要引擎做的才进引擎设置（`projects.folder`、`power.keepAwake`、`files.historyDays`、`search.*`、`chat.instructions`）。文件历史就是每轮的快照，不再只留 30 轮，照旧版一直留，人看了大小自己清，或设成自动清；清的时候不删别的轮次还用着的内容。联网搜索照旧版走 Exa、Parallel 的公开 MCP 端点，不带 key 也能用，key 放机密；只交给 Pi（写在它的说明里），Claude Code、Codex 用自己的搜索。素材来源全由插件的 `sources` 声明，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg；剪好的是旁边的新文件，原文件不动。媒体选择器里从别的项目或电脑来的，复制进 `.ohmygame/media/imported/`，重名加序号，本项目的原地用。用量不另存：从对话记录里每轮的用量算，按浏览器的时区分天；用量那一条从此记下当时选的模型。
+
+## 2026-12-06 对话和代码：从某轮接着，删除能撤销，Git 只读，MCP 的值只走环境变量
+
+M30 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/chat-code.zh-CN.md)）。改已发的消息、从某条重来、分支，都让 Agent 在自己的会话里从那一轮接着（每轮记下它自己的位置：Pi 的 entry、Claude Code 的消息 uuid、Codex 的 turn id）；记不到的开新会话，把之前的对话交给它。之后的轮次不删，收成「之前的版本」；文件用每轮的撤销从新到旧撤回。代码面板的删除进项目的 `.ohmygame/trash/`，7 天内能恢复（导出不带）。Git 只读：不暂存、不提交，git 不加可选的锁、不带人的 `GIT_*`；项目在别的仓库里面不算仓库。MCP 连接存在引擎目录，值在机密里，只在这次进程里经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`、`env_http_headers`，Pi 引擎自己的 `pi/mcp.json`），不改人自己的配置；Codex 的 MCP 工具不经它再问（它的问法 Next 还接不住，服务器是人自己加的），Claude Code 和 Pi 照旧在对话里问。
+
+## 2026-12-06 订阅：引擎上的网关接云端已有的中转
+
+M29 任务 2 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/subscription.zh-CN.md)）。云端已经有中转（New API，`api.ohmygame.ai`），`POST /api/credential` 用账号令牌换出这个账号的 key。Next 不把这个 key 交给任何 Agent：引擎在自己的本机端口上开 `/gateway/v1/*`，认引擎发的本机 key，转发时换上中转的 key。Pi、Claude Code、Codex 都指向网关（Pi 的 `models.json`、`ANTHROPIC_BASE_URL`、Codex 的 `-c model_providers`），只在用额度时给，不改人自己的配置。引擎端口每次启动不同，所以终端里的 Agent 用 `omg` 的启动器，不写进它们的配置文件。
+
+M29 做完时补的：网关认的就是引擎的令牌，没另发 `omg-gw-` key（令牌已经只在本机、每次启动换，多一个 key 只多一处要管）。启动器叫 `omg claude` 和 `omg codex`（Pi 在对话里已经用上，不要启动器）。Claude Code 走网关时所有档位的默认模型都设成选的那个：它会自己挑 Opus、Sonnet、Haiku 去做子任务，中转未必有。额度用完的 403 由网关改写成一句「去 account.ohmygame.ai 充值」，三个 Agent 都原样说出来，不用各自认错误码。
+
+## 2026-12-05 插件生态：自己的索引，GitHub 发布，插件项目，插件能起程序和 MCP 服务器
+
+M28 定的（研究见 [plugin-ecosystem](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/plugin-ecosystem.zh-CN.md)，写法见[插件](plugins.zh-CN.md)）：
+
+- **索引照旧版 v2 的形状，但是 Next 自己的**：topic `ohmygame-next-plugin`、单独的公钥，`plugins.url` 默认关着，等维护者在 `ohmygame-plugins` 起 Next 的索引任务。下载照旧版先镜像或先 GitHub，大小和 sha256 对上签名才装。不做多索引、打分、锁文件。
+- **发布到作者自己的 GitHub 仓库**：`v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一个版本再发拒绝；不发 npm。
+- **密钥绑主机，插件不绑**：`secrets: { 名: { about, hosts } }`，密钥只进发往这些主机的请求；不带密钥能去任意 https。
+- **`uses` 和 `host.call`**：插件代码和页面同一套规则，只能调自己的和声明过的；只读直接跑，写的只在这次调用的项目里，比插件自己的条目说的更多的（花钱、对外、要确认的）问人。
+- **项目文件夹**：在项目里跑时插件进程能读写这个项目（每个项目一个进程，Node 的权限模型）。
+- **页面组件用旧版发到 npm 的 `@ohmygame/plugin-ui`**，页面写法和旧版一样两行，桥换成 Next 的。
+- **作者工具是条目**：`omg plugin new|check|dev|publish`；插件项目是一种项目（`ohmygame.json` 的 `plugin`），打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。
+- **插件能起自己的程序**：`programs` 的 `@node`（跑 Next 的 Node）和 `@data/<路径>`（插件下载到自己数据目录的），`host.run` 分开给 `stdout`、`stderr`、能不报进度；`host.mcp` 让插件和 stdio 的 MCP 服务器说 `tools/list`、`tools/call`，引擎管起停（闲 10 分钟停），服务器的 stderr 不出引擎。插件条目能是 `public`，确认文字引擎替它写。TapTap Maker 就这样包着 Maker 自己的命令行。
+
+## 2026-12-05 GitHub 登录：引擎自己的，设备码，用旧版的 OAuth App
+
+发布 Skill（M27 任务 8）要 GitHub 账号，Next 原来没有。照旧版插件构建器的做法：GitHub 的设备码登录，用同一个 OAuth App（WhiteTowerAI 的「OhMyGame Plugin Publisher」，设备码不要密钥），只要 `public_repo`；令牌和账号名是引擎目录的一份机密（钥匙串或只有自己能读的文件），条目的输出里没有它；GitHub 不认这个令牌时自动退出。`omg github login|status|logout` 是条目，网页、命令行、Agent 同一套；`login` 默认等人输完码（`--wait` 是 CLI 自己的参数），`--background` 立刻给码，网页用这个再轮询 `status`。M28 的插件发布也用它。测试和截图用本机端口上的假 GitHub（`test/fixtures/fake-github.ts`，`OMG_GITHUB_API`、`OMG_GITHUB_LOGIN`）。
+
+## 2026-12-05 Skill 的 token：说明每一步都算，正文用到才算
+
+M27 任务 9 量的（[`experiments/skill-tokens.ts`](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/experiments/skill-tokens.ts)：真 Claude Code 2.1.337 和 Codex 0.172.0 各答一句话，读它们报的输入 token；Skill 照 Next 的给法，Claude Code 用对话自己的插件，Codex 用项目的 `.agents/skills`）：
+
+| 这一步的输入 | Claude Code | Codex |
+| --- | --- | --- |
+| 没有 Skill | 22,213–22,253 | 17,491 |
+| 自带的 `ohmygame` | +85（说明约 330 字符） | +142 |
+| 再加 10 个短说明（110 字符） | 每个 +55 | 每个 +44 |
+| 再加 10 个长说明（1,000 字符） | 每个 +317 | 每个 +241 |
+
+两次「没有」差 40 以内。Agent 每一步（不是每一轮，一轮往往十几步）都带着所有 Skill 的名字和说明；`SKILL.md` 的正文、别的文件只在用到时读（`ohmygame` 的正文 5.9 KB，约 1,500 token），读了就留在这个对话里。Pi 没量（要模型的 key），它也是把名字和说明放进系统提示。
+
+于是：
+
+- **说明写一两句、300 字符内**：做什么、什么时候用。市场允许 1,024 字符，但写满的一个每步约 300 token，十个就是基线的一成多。对话里「存成技能」给 Agent 的说明里写了这个上限。
+- **正文写步骤和规则，细节放旁边的文件**，`SKILL.md` 里用相对路径指过去，用到才读。
+- **只对一个游戏有用的装到项目**（`.agents/skills`，随项目走），多数项目都用得上的才给所有项目：给所有项目的每个都跟着每个项目的每一步。二十个短说明大约 1,000 token，是基线的 5%，可以接受；长说明的或很少用的放进项目，或者在项目的 `ohmygame.json` 里关掉。
+- 自带的 `ohmygame` 一直带着（不到 150 token）。
+
+## 2026-12-05 面板和插件页面：照旧版的四个区，插件用 `pages` 说放在哪
+
+项目页照旧版的四个区（左、中、右、下），布局是数据，按项目存在浏览器里（`ohmygame:layout:<根目录>`，还有一份「最近的」），读不懂就用默认，不迁移。面板挪区搬节点（`moveBefore`），游戏不重新加载；没有 `moveBefore` 的 WebView 退回 `append`，游戏会重新加载，可以接受。对话面板看不见时对话浮在前面的区上，只在电脑上：手机上对话本来就是一个标签。旧版对话标题旁的「+」是添加面板的菜单，不另做多开对话。
+
+插件清单的 `pages: [{ id, place, file, title?, area? }]` 取代 `ui`：`place` 是 `sidebar`（一整页）、`settings`（设置里一节）、`project`（项目页「+」里的面板）、`home`（首页卡片）。旧的 `ui` 装时报错并给出新写法，不兼容（实验规则）。页面都在同一个沙箱 iframe 里，只能调本插件的条目；项目外的页面只能用 `scope: "global"` 的条目。只有密钥的插件不写设置页，密钥在「设置 › 服务商 › 插件密钥」里。
+
+侧边栏的入口（首页、项目、社区、技能、插件、插件的侧边栏页）能隐藏、排序，记在引擎设置 `ui.sidebar` 里（不是浏览器里），桌面壳和浏览器共用；外观、语言仍记在浏览器里，因为首屏要在引擎回答前画出来。
+
+## 2026-12-05 等待：`OMG_WAIT` 让对话里的调用一次等完
+
+调用超过等待时间就给任务号，Agent 再问一次 `job wait`，每问一次都是一整轮请求（M24 任务 15 量的：生成一张图多一次就多 2 万多 token）。命令行默认等 45 秒，`omg mcp` 也是 45 秒（Codex 默认 60 秒工具超时）。环境变量 `OMG_WAIT`（秒，最多 3600）改这个默认，命令行和 MCP 都认，`--wait` 仍然优先。对话起 Agent 时按它能等多久设：Codex 的工具超时设 600 秒，`OMG_WAIT=540`；Claude Code 一条命令默认最多两分钟，`OMG_WAIT=110`。不去改 Claude Code 的命令超时：别的命令卡住也会跟着等更久。
+
+## 2026-12-05 新建项目：首页三种起点，项目不记类型，模板不当入口
+
+维护者验收后定的（M24）。首页照旧版放三张带插图的卡：网页游戏、通用游戏、素材画布；点一下就在最近项目旁边（默认 `~/Games`）建一个这种项目并打开，光标停在对话框里，提示语按种类（旧版的卡先弹出描述框，Next 少这一步；首页顶部的对话框比过，没做：两个入口、要在首页就定 Agent 和模型）。种类只在新建时起作用（`omg new --kind web|general|assets`），做三件看得见的事：起点文件（网页游戏是默认的小游戏，另外两种只有 `ohmygame.json`），给 Agent 的说明写进 `AGENTS.md`（`CLAUDE.md` 用 `@AGENTS.md` 引它；Claude Code、Codex 每次对话都读，人也看得到、能改），先开的面板（素材画布先开画布）。项目不记种类，之后界面看文件夹里有什么。旧版把类型写死在应用里、存进项目，加一种改一次应用、删一种写一次迁移；插件以后照这个办法给「起点」（文件、说明、面板），不加类型。
+
+模板和示例不当新建的入口：新建对话框只留 ZIP 或文件夹；`omg new --template`、`--example` 先留给 Agent。插件里的模板之后移除，模板以后做成 Remix 的市场。设置照旧版是独立整页，左边分栏；「游戏」标签照旧版一直在。
+
+## 2026-12-05 外观：记在浏览器里，桌面壳的标题栏跟着
+
+设置页「外观」三选一：跟随系统、浅色、深色，存在这个浏览器的 localStorage（`omg.appearance`），不进引擎设置：手机和电脑可以各用各的。index.html 第一段脚本在画第一帧前读它，所以打开页面不会先闪另一种；切换时那一帧关掉过渡，颜色不渐变。桌面壳加载完页面给它标上 `data-shell`，页面就用一次被取消的导航（`omg-appearance:<选择>`）告诉壳，壳用 `set_theme` 让窗口标题栏一致；`bun run check:desktop` 查页面确实告诉了壳。不做旧版的配色（中性、暖调、高对比）和插件主题。（2026-12-05 M24 任务 3 照旧版补上了三种配色，存 `omg.palette`，同样只在这个浏览器里；插件主题仍不做。）
+
+## 2026-12-05 网络代理：一个设置，引擎自己的请求和它起的程序都走
+
+`omg config set network.proxy http://主机:端口`（可带 `用户:密码@`；只认 http/https 代理，不做 SOCKS）。引擎往外的请求（插件的 `host.fetch`、云端、登录、更新、示例和插件下载）都经 `netFetch`（network.ts）：Node 上用 undici 的 `ProxyAgent`（http 直接转发，https 走 CONNECT），开发时引擎跑在 Bun 上就用 Bun fetch 的 `proxy`。本机地址（localhost、127.0.0.1、::1）不走代理。设置一变就写进引擎进程的 `HTTP(S)_PROXY`、`NO_PROXY`（本机地址加上原来的），所以之后起的 Agent、插件程序、游戏构建都继承；清掉就恢复引擎启动时的值。插件的 Node 子进程环境是空的，它的请求本来就走 `host.fetch`。密码不出现在输出、设置页和诊断包里（`config` 的 `show`）。不读系统代理设置：要读就得按平台分别实现，先看有没有人需要。
+
+## 2026-12-05 示例游戏：用旧版发布的那份，Vite 游戏由引擎构建
+
+`omg new --example` 和新建对话框的「示例」用 OhMyGame 已经发布的示例（`updates.ohmygame.ai/desktop/examples-v1/<提交>/`：清单给出每个包的 SHA-256 和大小，包按 SHA-256 命名），不另起一套发布：目录和封面跟着引擎走，固定在一个提交；游戏文件第一次用时下载，校验大小和 SHA-256，解到 `<home>/examples/<提交>/` 留着下次用，换了提交就删旧的。解压只认存储和 deflate，逐个校验 CRC，拒绝绝对路径、`..`、链接和 zip64，有文件数和总大小上限。下载失败什么都不留，也不建文件夹。设置 `examples.url` 可以换地方（测试用假的）。
+
+四个示例用 Vite 构建。不要求先装依赖才能看：它们的「play」包就是构建好的游戏，放进项目的 `dist/` 并标成和最新的文件一样新，所以一建好就能玩。为此预览和 `omg play` 认带构建脚本的 `package.json`：玩 `dist/`、`build/` 或 `out/` 里的构建，项目改过就先跑构建（没装依赖时先 install，按锁文件选 npm、pnpm、yarn、bun），和分享一直以来的做法一样；以前预览对这类项目直接给源码，打不开。比较新旧用整毫秒：`utimes` 设的时间读回来可能少 0.001 毫秒，文件系统的时钟也可能比 `Date.now()` 快一毫秒。
+
+## 2026-12-05 插件起程序：在 manifest 里列出来，由引擎起
+
+引擎类插件（Godot）要起这台电脑上的程序，而插件的进程在 Node 权限模型里起不了子进程。不放开权限，而是加 `programs`：插件写出程序的名字和去哪找，`host.run` 让引擎在项目文件夹里起它（参数是数组，不经 shell；环境去掉 `OMG_*`；有超时、能取消、输出截断）。装的时候预览写明会起什么。程序本身不受限制，这一点和旧版一样，靠的是人看过预览再装。同时加 `web`：插件说明哪种项目（根上有某个文件）从哪个文件夹玩、哪个条目构建，预览、试玩、分享在项目改过后先构建；判断「改过」只看非点开头的文件比构建的 `index.html` 新，Godot 的 `.godot/` 缓存不算。Godot 的网页导出模板放在插件自己的文件夹，导出时把 Godot 的 HOME 和 XDG 目录指过去，不碰这个人的 Godot 文件夹。
+
+## 2026-12-05 自己更新：和 install.sh 同一个地方，整个目录换掉
+
+`omg update` 从 `install.sh` 下载的地方（设置 `update.url`，默认 GitHub Releases 的 latest）拿 `omg-<系统>-<架构>.version`，比当前的 `lib/omg/VERSION` 新才下 `.tar.gz` 和 `.sha256`；校验通过后解到安装目录旁边，两次改名换上，失败就原样不动。换完引擎自己停，下一条命令起新的。只换安装目录：游戏和 `~/.ohmygame-next` 不动。从源码跑的引擎只报告，不更新（用 git）。装好的引擎每天看一次，结果放进 `omg status` 和设置页；不弹窗，不自己装。不做增量包和回滚版本：包只有几十 MB，坏了重装。签名要维护者的证书，没做。下载只走 HTTPS，本机和局域网可以 http（真机测试用）。
+
+## 2026-12-05 游戏 SDK：用 npm 上的包，分享时只改上传的那份
+
+游戏 SDK 不在 Next 里重写：引擎依赖 npm 上的 `@ohmygame/game-sdk`（0.0.1），`omg sdk setup` 把它的浏览器客户端（`dist/browser/client.js`，一个文件、不要构建）和给 Agent 的指南复制进游戏，再放一个 `{}` 的 `manifest.json`。分享时，引擎先建游戏拿到 id，再在**上传的副本**里写 `cloud`（游戏服务，OhMyGame 自己的云对应 `https://games.ohmygame.ai/`，或者设置 `games.url`）和 `account`（登录，云地址是 HTTPS 时），指向本机的条目去掉；项目里的文件不动（旧版改的是构建出来的文件夹）。没做：多人房间（要把规则登记到游戏服务）。
+
+2026-12-05（M23 任务 2）：分享前走本机的游戏服务。预览发 `manifest.json` 时在 `cloud`、`account` 里写本机服务（引擎第一次需要时起，跟着引擎停，内存里的存档、排行榜、按名字登录，代码是从旧版复制的 `packages/game-server`），文件不动；游戏写 `init({ allowLocalhost: true })`，分享的副本换成云端的，所以同一份代码两边都能跑。SDK 只认 localhost 的 http，所以手机经局域网打开预览时存档只在浏览器里。
+
+2026-12-05（M23 任务 3）：`omg multiplayer setup <rules>` 照旧版的 `multiplayer_setup`（内置 gomoku、stones、arena、roam，`custom` 游戏自己的规则，`owner` 没规则；人数 2–8、部署名的写法、`drop-in`、`lockstep` 和 `host` 的选法都照旧），包含 `omg sdk setup`，再加房间客户端和规则要 import 的 SDK 文件，在 `manifest.json` 里写 `multiplayer`。和旧版不同的：不写 `multiplayer.json`（旧版因为发布会改 `manifest.json` 才留第二份，Next 只改上传的副本）；文件里的端口不用对，预览发出去时写现在的地址并登记部署；规则用 Node 自己读 TypeScript，在 worker 里 import（`./x.js`、`./x` 找 `./x.ts`，SDK 的入口指到引擎带的那份），不带 esbuild；没有构建的游戏，浏览器直接读规则文件，所以规则要写成 `server/rules.js`。规则测试是 `omg multiplayer test`（旧版的 `multiplayer_rules_test`），有失败就退出 1。
+
+2026-12-05（M23 任务 5）：`omg share`、`publish` 时，上传的 `manifest.json` 里本机的 `multiplayer` 照旧版向游戏服务登记（`POST /v1/games/:gameId/deployments`，发布者的令牌，同样的设置得到同一个部署），换成返回的部署；回答对不上、被拒或连不上都停下不传。这个云没有游戏服务（不是 OhMyGame 的云，也没设 `games.url`）时说清楚、不传。项目里的文件不动，`omg export` 不登记。
+
+## 2026-12-05 对话撤销：两份文件清单，不做版本库
+
+旧版为每轮的撤销写了一个类 git 的存储（`checkpoints*.ts`，约 4,000 行：提交、树、逐行差异、中断恢复）。Next 只留人用到的：每轮开始前、结束后各记一次项目文件（和 `omg project files` 一样排除 .git、node_modules、dist、.vite、.ohmygame）的 SHA-256，内容按哈希存一份在 `.ohmygame/checkpoints/objects/`，保留最近 30 轮。撤销只动「还是这轮留下的样子」的文件；之后又改过的先列出来，人选保留或覆盖，不选就什么都不动。起初没有逐行差异；M14 加上了（2026-12-05）：前后两份内容本来就存着，比较用旧版的 `line-diff.ts`（Myers，带上限），由引擎算好给网页和 `omg chat diff`，二进制和超过 1 MB 的只说大小。代码在 `packages/engine/src/chat/checkpoints.ts`（约 200 行）。
 
 ## 2026-12-05
 
@@ -73,7 +218,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
   shows the hosts, secrets and riskiest entry and needs `--yes`. Why: the 39
   plugins in the plugin repository use 13 of the old system's contribution
   points, four of them for two thirds of the uses, and all of those fit
-  (experiments/H10/RESULT.md). Model abilities come from a `models` entry, not
+  ([H10](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/experiments/H10/RESULT.md)). Model abilities come from a `models` entry, not
   the manifest. Coding agents, hooks, themes and the unused preview and canvas
   points are left out. Replaces nothing yet; old plugins still work through the
   bridge.
@@ -103,7 +248,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
   `generate_canvas_media`; Next adds only `canvas_board` (a structured read of
   the files for the UI) and a `canvas.changed` event from watching the
   folder, which catches every writer. Next takes over writing, with the
-  ported `canvas-core`, when it has its own generation (`docs/canvas.zh-CN.md`).
+  ported `canvas-core`, when it has its own generation ([canvas](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/canvas.zh-CN.md)).
 - **The web canvas uses React Flow (`@xyflow/react`).** The old editor does;
   panning, zooming, edges and selection aren't worth writing again.
 
@@ -488,7 +633,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
 - **Claude owns the project.** The maintainer handed every decision and
   long-term upkeep to Claude. Plan questions are now settled here, not asked.
 - **The CLI is Rust; engine, SDK and web stay TypeScript.** Measured in
-  `experiments/cli-runtime`: Rust p50 1.6 ms at 0.8 MB, Go 3 ms at 5.7 MB, a
+  [experiments/cli-runtime](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739/experiments/cli-runtime): Rust p50 1.6 ms at 0.8 MB, Go 3 ms at 5.7 MB, a
   Bun-compiled binary 11 ms at 62 MB, bundled Node 20–37 ms. The CLI is
   catalog-driven, so new capabilities need no CLI code. A second language also
   keeps the protocol language-agnostic, which third-party frontends need.
@@ -524,150 +669,3 @@ Newest first. Each entry: the decision, why, and what it replaces.
   (anthropics/claude-code#57830 closed as not planned).
 - **PawKit's rules for UI, with the maintainer's overrides.** Flat surfaces
   without soft shadows, outlined fields.
-
-## 2026-12-05 对话撤销：两份文件清单，不做版本库
-
-旧版为每轮的撤销写了一个类 git 的存储（`checkpoints*.ts`，约 4,000 行：提交、树、逐行差异、中断恢复）。Next 只留人用到的：每轮开始前、结束后各记一次项目文件（和 `omg project files` 一样排除 .git、node_modules、dist、.vite、.ohmygame）的 SHA-256，内容按哈希存一份在 `.ohmygame/checkpoints/objects/`，保留最近 30 轮。撤销只动「还是这轮留下的样子」的文件；之后又改过的先列出来，人选保留或覆盖，不选就什么都不动。起初没有逐行差异；M14 加上了（2026-12-05）：前后两份内容本来就存着，比较用旧版的 `line-diff.ts`（Myers，带上限），由引擎算好给网页和 `omg chat diff`，二进制和超过 1 MB 的只说大小。代码在 `packages/engine/src/chat/checkpoints.ts`（约 200 行）。
-
-## 2026-12-05 游戏 SDK：用 npm 上的包，分享时只改上传的那份
-
-游戏 SDK 不在 Next 里重写：引擎依赖 npm 上的 `@ohmygame/game-sdk`（0.0.1），`omg sdk setup` 把它的浏览器客户端（`dist/browser/client.js`，一个文件、不要构建）和给 Agent 的指南复制进游戏，再放一个 `{}` 的 `manifest.json`。分享时，引擎先建游戏拿到 id，再在**上传的副本**里写 `cloud`（游戏服务，OhMyGame 自己的云对应 `https://games.ohmygame.ai/`，或者设置 `games.url`）和 `account`（登录，云地址是 HTTPS 时），指向本机的条目去掉；项目里的文件不动（旧版改的是构建出来的文件夹）。没做：多人房间（要把规则登记到游戏服务）。
-
-2026-12-05（M23 任务 2）：分享前走本机的游戏服务。预览发 `manifest.json` 时在 `cloud`、`account` 里写本机服务（引擎第一次需要时起，跟着引擎停，内存里的存档、排行榜、按名字登录，代码是从旧版复制的 `packages/game-server`），文件不动；游戏写 `init({ allowLocalhost: true })`，分享的副本换成云端的，所以同一份代码两边都能跑。SDK 只认 localhost 的 http，所以手机经局域网打开预览时存档只在浏览器里。
-
-2026-12-05（M23 任务 3）：`omg multiplayer setup <rules>` 照旧版的 `multiplayer_setup`（内置 gomoku、stones、arena、roam，`custom` 游戏自己的规则，`owner` 没规则；人数 2–8、部署名的写法、`drop-in`、`lockstep` 和 `host` 的选法都照旧），包含 `omg sdk setup`，再加房间客户端和规则要 import 的 SDK 文件，在 `manifest.json` 里写 `multiplayer`。和旧版不同的：不写 `multiplayer.json`（旧版因为发布会改 `manifest.json` 才留第二份，Next 只改上传的副本）；文件里的端口不用对，预览发出去时写现在的地址并登记部署；规则用 Node 自己读 TypeScript，在 worker 里 import（`./x.js`、`./x` 找 `./x.ts`，SDK 的入口指到引擎带的那份），不带 esbuild；没有构建的游戏，浏览器直接读规则文件，所以规则要写成 `server/rules.js`。规则测试是 `omg multiplayer test`（旧版的 `multiplayer_rules_test`），有失败就退出 1。
-
-2026-12-05（M23 任务 5）：`omg share`、`publish` 时，上传的 `manifest.json` 里本机的 `multiplayer` 照旧版向游戏服务登记（`POST /v1/games/:gameId/deployments`，发布者的令牌，同样的设置得到同一个部署），换成返回的部署；回答对不上、被拒或连不上都停下不传。这个云没有游戏服务（不是 OhMyGame 的云，也没设 `games.url`）时说清楚、不传。项目里的文件不动，`omg export` 不登记。
-
-## 2026-12-05 自己更新：和 install.sh 同一个地方，整个目录换掉
-
-`omg update` 从 `install.sh` 下载的地方（设置 `update.url`，默认 GitHub Releases 的 latest）拿 `omg-<系统>-<架构>.version`，比当前的 `lib/omg/VERSION` 新才下 `.tar.gz` 和 `.sha256`；校验通过后解到安装目录旁边，两次改名换上，失败就原样不动。换完引擎自己停，下一条命令起新的。只换安装目录：游戏和 `~/.ohmygame-next` 不动。从源码跑的引擎只报告，不更新（用 git）。装好的引擎每天看一次，结果放进 `omg status` 和设置页；不弹窗，不自己装。不做增量包和回滚版本：包只有几十 MB，坏了重装。签名要维护者的证书，没做。下载只走 HTTPS，本机和局域网可以 http（真机测试用）。
-
-## 2026-12-05 插件起程序：在 manifest 里列出来，由引擎起
-
-引擎类插件（Godot）要起这台电脑上的程序，而插件的进程在 Node 权限模型里起不了子进程。不放开权限，而是加 `programs`：插件写出程序的名字和去哪找，`host.run` 让引擎在项目文件夹里起它（参数是数组，不经 shell；环境去掉 `OMG_*`；有超时、能取消、输出截断）。装的时候预览写明会起什么。程序本身不受限制，这一点和旧版一样，靠的是人看过预览再装。同时加 `web`：插件说明哪种项目（根上有某个文件）从哪个文件夹玩、哪个条目构建，预览、试玩、分享在项目改过后先构建；判断「改过」只看非点开头的文件比构建的 `index.html` 新，Godot 的 `.godot/` 缓存不算。Godot 的网页导出模板放在插件自己的文件夹，导出时把 Godot 的 HOME 和 XDG 目录指过去，不碰这个人的 Godot 文件夹。
-
-## 2026-12-05 示例游戏：用旧版发布的那份，Vite 游戏由引擎构建
-
-`omg new --example` 和新建对话框的「示例」用 OhMyGame 已经发布的示例（`updates.ohmygame.ai/desktop/examples-v1/<提交>/`：清单给出每个包的 SHA-256 和大小，包按 SHA-256 命名），不另起一套发布：目录和封面跟着引擎走，固定在一个提交；游戏文件第一次用时下载，校验大小和 SHA-256，解到 `<home>/examples/<提交>/` 留着下次用，换了提交就删旧的。解压只认存储和 deflate，逐个校验 CRC，拒绝绝对路径、`..`、链接和 zip64，有文件数和总大小上限。下载失败什么都不留，也不建文件夹。设置 `examples.url` 可以换地方（测试用假的）。
-
-四个示例用 Vite 构建。不要求先装依赖才能看：它们的「play」包就是构建好的游戏，放进项目的 `dist/` 并标成和最新的文件一样新，所以一建好就能玩。为此预览和 `omg play` 认带构建脚本的 `package.json`：玩 `dist/`、`build/` 或 `out/` 里的构建，项目改过就先跑构建（没装依赖时先 install，按锁文件选 npm、pnpm、yarn、bun），和分享一直以来的做法一样；以前预览对这类项目直接给源码，打不开。比较新旧用整毫秒：`utimes` 设的时间读回来可能少 0.001 毫秒，文件系统的时钟也可能比 `Date.now()` 快一毫秒。
-
-## 2026-12-05 网络代理：一个设置，引擎自己的请求和它起的程序都走
-
-`omg config set network.proxy http://主机:端口`（可带 `用户:密码@`；只认 http/https 代理，不做 SOCKS）。引擎往外的请求（插件的 `host.fetch`、云端、登录、更新、示例和插件下载）都经 `netFetch`（network.ts）：Node 上用 undici 的 `ProxyAgent`（http 直接转发，https 走 CONNECT），开发时引擎跑在 Bun 上就用 Bun fetch 的 `proxy`。本机地址（localhost、127.0.0.1、::1）不走代理。设置一变就写进引擎进程的 `HTTP(S)_PROXY`、`NO_PROXY`（本机地址加上原来的），所以之后起的 Agent、插件程序、游戏构建都继承；清掉就恢复引擎启动时的值。插件的 Node 子进程环境是空的，它的请求本来就走 `host.fetch`。密码不出现在输出、设置页和诊断包里（`config` 的 `show`）。不读系统代理设置：要读就得按平台分别实现，先看有没有人需要。
-
-## 2026-12-05 外观：记在浏览器里，桌面壳的标题栏跟着
-
-设置页「外观」三选一：跟随系统、浅色、深色，存在这个浏览器的 localStorage（`omg.appearance`），不进引擎设置：手机和电脑可以各用各的。index.html 第一段脚本在画第一帧前读它，所以打开页面不会先闪另一种；切换时那一帧关掉过渡，颜色不渐变。桌面壳加载完页面给它标上 `data-shell`，页面就用一次被取消的导航（`omg-appearance:<选择>`）告诉壳，壳用 `set_theme` 让窗口标题栏一致；`bun run check:desktop` 查页面确实告诉了壳。不做旧版的配色（中性、暖调、高对比）和插件主题。（2026-12-05 M24 任务 3 照旧版补上了三种配色，存 `omg.palette`，同样只在这个浏览器里；插件主题仍不做。）
-
-## 2026-12-05 新建项目：首页三种起点，项目不记类型，模板不当入口
-
-维护者验收后定的（M24）。首页照旧版放三张带插图的卡：网页游戏、通用游戏、素材画布；点一下就在最近项目旁边（默认 `~/Games`）建一个这种项目并打开，光标停在对话框里，提示语按种类（旧版的卡先弹出描述框，Next 少这一步；首页顶部的对话框比过，没做：两个入口、要在首页就定 Agent 和模型）。种类只在新建时起作用（`omg new --kind web|general|assets`），做三件看得见的事：起点文件（网页游戏是默认的小游戏，另外两种只有 `ohmygame.json`），给 Agent 的说明写进 `AGENTS.md`（`CLAUDE.md` 用 `@AGENTS.md` 引它；Claude Code、Codex 每次对话都读，人也看得到、能改），先开的面板（素材画布先开画布）。项目不记种类，之后界面看文件夹里有什么。旧版把类型写死在应用里、存进项目，加一种改一次应用、删一种写一次迁移；插件以后照这个办法给「起点」（文件、说明、面板），不加类型。
-
-模板和示例不当新建的入口：新建对话框只留 ZIP 或文件夹；`omg new --template`、`--example` 先留给 Agent。插件里的模板之后移除，模板以后做成 Remix 的市场。设置照旧版是独立整页，左边分栏；「游戏」标签照旧版一直在。
-
-## 2026-12-05 等待：`OMG_WAIT` 让对话里的调用一次等完
-
-调用超过等待时间就给任务号，Agent 再问一次 `job wait`，每问一次都是一整轮请求（M24 任务 15 量的：生成一张图多一次就多 2 万多 token）。命令行默认等 45 秒，`omg mcp` 也是 45 秒（Codex 默认 60 秒工具超时）。环境变量 `OMG_WAIT`（秒，最多 3600）改这个默认，命令行和 MCP 都认，`--wait` 仍然优先。对话起 Agent 时按它能等多久设：Codex 的工具超时设 600 秒，`OMG_WAIT=540`；Claude Code 一条命令默认最多两分钟，`OMG_WAIT=110`。不去改 Claude Code 的命令超时：别的命令卡住也会跟着等更久。
-
-## 2026-12-05 面板和插件页面：照旧版的四个区，插件用 `pages` 说放在哪
-
-项目页照旧版的四个区（左、中、右、下），布局是数据，按项目存在浏览器里（`ohmygame:layout:<根目录>`，还有一份「最近的」），读不懂就用默认，不迁移。面板挪区搬节点（`moveBefore`），游戏不重新加载；没有 `moveBefore` 的 WebView 退回 `append`，游戏会重新加载，可以接受。对话面板看不见时对话浮在前面的区上，只在电脑上：手机上对话本来就是一个标签。旧版对话标题旁的「+」是添加面板的菜单，不另做多开对话。
-
-插件清单的 `pages: [{ id, place, file, title?, area? }]` 取代 `ui`：`place` 是 `sidebar`（一整页）、`settings`（设置里一节）、`project`（项目页「+」里的面板）、`home`（首页卡片）。旧的 `ui` 装时报错并给出新写法，不兼容（实验规则）。页面都在同一个沙箱 iframe 里，只能调本插件的条目；项目外的页面只能用 `scope: "global"` 的条目。只有密钥的插件不写设置页，密钥在「设置 › 服务商 › 插件密钥」里。
-
-侧边栏的入口（首页、项目、社区、技能、插件、插件的侧边栏页）能隐藏、排序，记在引擎设置 `ui.sidebar` 里（不是浏览器里），桌面壳和浏览器共用；外观、语言仍记在浏览器里，因为首屏要在引擎回答前画出来。
-
-## 2026-12-05 Skill 的 token：说明每一步都算，正文用到才算
-
-M27 任务 9 量的（`node experiments/skill-tokens.ts`：真 Claude Code 2.1.337 和 Codex 0.172.0 各答一句话，读它们报的输入 token；Skill 照 Next 的给法，Claude Code 用对话自己的插件，Codex 用项目的 `.agents/skills`）：
-
-| 这一步的输入 | Claude Code | Codex |
-| --- | --- | --- |
-| 没有 Skill | 22,213–22,253 | 17,491 |
-| 自带的 `ohmygame` | +85（说明约 330 字符） | +142 |
-| 再加 10 个短说明（110 字符） | 每个 +55 | 每个 +44 |
-| 再加 10 个长说明（1,000 字符） | 每个 +317 | 每个 +241 |
-
-两次「没有」差 40 以内。Agent 每一步（不是每一轮，一轮往往十几步）都带着所有 Skill 的名字和说明；`SKILL.md` 的正文、别的文件只在用到时读（`ohmygame` 的正文 5.9 KB，约 1,500 token），读了就留在这个对话里。Pi 没量（要模型的 key），它也是把名字和说明放进系统提示。
-
-于是：
-
-- **说明写一两句、300 字符内**：做什么、什么时候用。市场允许 1,024 字符，但写满的一个每步约 300 token，十个就是基线的一成多。对话里「存成技能」给 Agent 的说明里写了这个上限。
-- **正文写步骤和规则，细节放旁边的文件**，`SKILL.md` 里用相对路径指过去，用到才读。
-- **只对一个游戏有用的装到项目**（`.agents/skills`，随项目走），多数项目都用得上的才给所有项目：给所有项目的每个都跟着每个项目的每一步。二十个短说明大约 1,000 token，是基线的 5%，可以接受；长说明的或很少用的放进项目，或者在项目的 `ohmygame.json` 里关掉。
-- 自带的 `ohmygame` 一直带着（不到 150 token）。
-
-## 2026-12-05 GitHub 登录：引擎自己的，设备码，用旧版的 OAuth App
-
-发布 Skill（M27 任务 8）要 GitHub 账号，Next 原来没有。照旧版插件构建器的做法：GitHub 的设备码登录，用同一个 OAuth App（WhiteTowerAI 的「OhMyGame Plugin Publisher」，设备码不要密钥），只要 `public_repo`；令牌和账号名是引擎目录的一份机密（钥匙串或只有自己能读的文件），条目的输出里没有它；GitHub 不认这个令牌时自动退出。`omg github login|status|logout` 是条目，网页、命令行、Agent 同一套；`login` 默认等人输完码（`--wait` 是 CLI 自己的参数），`--background` 立刻给码，网页用这个再轮询 `status`。M28 的插件发布也用它。测试和截图用本机端口上的假 GitHub（`test/fixtures/fake-github.ts`，`OMG_GITHUB_API`、`OMG_GITHUB_LOGIN`）。
-
-## 2026-12-05 插件生态：自己的索引，GitHub 发布，插件项目，插件能起程序和 MCP 服务器
-
-M28 定的（研究见 [plugin-ecosystem](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/plugin-ecosystem.zh-CN.md)，写法见[插件](plugins.zh-CN.md)）：
-
-- **索引照旧版 v2 的形状，但是 Next 自己的**：topic `ohmygame-next-plugin`、单独的公钥，`plugins.url` 默认关着，等维护者在 `ohmygame-plugins` 起 Next 的索引任务。下载照旧版先镜像或先 GitHub，大小和 sha256 对上签名才装。不做多索引、打分、锁文件。
-- **发布到作者自己的 GitHub 仓库**：`v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一个版本再发拒绝；不发 npm。
-- **密钥绑主机，插件不绑**：`secrets: { 名: { about, hosts } }`，密钥只进发往这些主机的请求；不带密钥能去任意 https。
-- **`uses` 和 `host.call`**：插件代码和页面同一套规则，只能调自己的和声明过的；只读直接跑，写的只在这次调用的项目里，比插件自己的条目说的更多的（花钱、对外、要确认的）问人。
-- **项目文件夹**：在项目里跑时插件进程能读写这个项目（每个项目一个进程，Node 的权限模型）。
-- **页面组件用旧版发到 npm 的 `@ohmygame/plugin-ui`**，页面写法和旧版一样两行，桥换成 Next 的。
-- **作者工具是条目**：`omg plugin new|check|dev|publish`；插件项目是一种项目（`ohmygame.json` 的 `plugin`），打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。
-- **插件能起自己的程序**：`programs` 的 `@node`（跑 Next 的 Node）和 `@data/<路径>`（插件下载到自己数据目录的），`host.run` 分开给 `stdout`、`stderr`、能不报进度；`host.mcp` 让插件和 stdio 的 MCP 服务器说 `tools/list`、`tools/call`，引擎管起停（闲 10 分钟停），服务器的 stderr 不出引擎。插件条目能是 `public`，确认文字引擎替它写。TapTap Maker 就这样包着 Maker 自己的命令行。
-
-## 2026-12-06 订阅：引擎上的网关接云端已有的中转
-
-M29 任务 2 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/subscription.zh-CN.md)）。云端已经有中转（New API，`api.ohmygame.ai`），`POST /api/credential` 用账号令牌换出这个账号的 key。Next 不把这个 key 交给任何 Agent：引擎在自己的本机端口上开 `/gateway/v1/*`，认引擎发的本机 key，转发时换上中转的 key。Pi、Claude Code、Codex 都指向网关（Pi 的 `models.json`、`ANTHROPIC_BASE_URL`、Codex 的 `-c model_providers`），只在用额度时给，不改人自己的配置。引擎端口每次启动不同，所以终端里的 Agent 用 `omg` 的启动器，不写进它们的配置文件。
-
-M29 做完时补的：网关认的就是引擎的令牌，没另发 `omg-gw-` key（令牌已经只在本机、每次启动换，多一个 key 只多一处要管）。启动器叫 `omg claude` 和 `omg codex`（Pi 在对话里已经用上，不要启动器）。Claude Code 走网关时所有档位的默认模型都设成选的那个：它会自己挑 Opus、Sonnet、Haiku 去做子任务，中转未必有。额度用完的 403 由网关改写成一句「去 account.ohmygame.ai 充值」，三个 Agent 都原样说出来，不用各自认错误码。
-
-## 2026-12-06 对话和代码：从某轮接着，删除能撤销，Git 只读，MCP 的值只走环境变量
-
-M30 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/chat-code.zh-CN.md)）。改已发的消息、从某条重来、分支，都让 Agent 在自己的会话里从那一轮接着（每轮记下它自己的位置：Pi 的 entry、Claude Code 的消息 uuid、Codex 的 turn id）；记不到的开新会话，把之前的对话交给它。之后的轮次不删，收成「之前的版本」；文件用每轮的撤销从新到旧撤回。代码面板的删除进项目的 `.ohmygame/trash/`，7 天内能恢复（导出不带）。Git 只读：不暂存、不提交，git 不加可选的锁、不带人的 `GIT_*`；项目在别的仓库里面不算仓库。MCP 连接存在引擎目录，值在机密里，只在这次进程里经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`、`env_http_headers`，Pi 引擎自己的 `pi/mcp.json`），不改人自己的配置；Codex 的 MCP 工具不经它再问（它的问法 Next 还接不住，服务器是人自己加的），Claude Code 和 Pi 照旧在对话里问。
-
-
-## 2026-12-06 设置和素材：小设置记在浏览器，文件历史一直留，素材来源由插件声明，选来的文件复制进项目
-
-M31 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/settings-assets.zh-CN.md)）。照旧版，打开时去哪、发送键、通知和提示音、对话字体记在这台浏览器；要引擎做的才进引擎设置（`projects.folder`、`power.keepAwake`、`files.historyDays`、`search.*`、`chat.instructions`）。文件历史就是每轮的快照，不再只留 30 轮，照旧版一直留，人看了大小自己清，或设成自动清；清的时候不删别的轮次还用着的内容。联网搜索照旧版走 Exa、Parallel 的公开 MCP 端点，不带 key 也能用，key 放机密；只交给 Pi（写在它的说明里），Claude Code、Codex 用自己的搜索。素材来源全由插件的 `sources` 声明，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg；剪好的是旁边的新文件，原文件不动。媒体选择器里从别的项目或电脑来的，复制进 `.ohmygame/media/imported/`，重名加序号，本项目的原地用。用量不另存：从对话记录里每轮的用量算，按浏览器的时区分天；用量那一条从此记下当时选的模型。
-
-## 2026-12-06 对话的细节：照各 Agent 自己的机制，只在变了时说
-
-M32 任务 4 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/replacement.zh-CN.md)）。提问卡、计划模式、思考强度、额度都不在引擎里模拟，用每个 Agent 自己的：Claude Code 的 `AskUserQuestion` 和 `ExitPlanMode` 经 `can_use_tool` 回答或拒掉，`set_permission_mode`、`apply_flag_settings`、`get_usage` 是控制请求；Codex 的 `requestUserInput`、`collaborationMode`、`turn/start.effort`、`account/rateLimits/read`；Pi 没有提问和计划，用 RPC 的 `set_thinking_level`。模式和档位记在对话上，驱动只在变了时发给 Agent，回到默认就交还 Agent 自己的设置。附件进对话自己的文件夹 `.ohmygame/chats/<id>/files/`，告诉 Agent 路径，不塞进消息；那里的文件引擎只当图片给网页看，别的类型不在引擎的地址上打开（会执行）。额度引擎一分钟最多问一次，此外用 Agent 自己报的；用 API key 的没有额度，不显示。
-
-## 2026-12-06 旧版的对话照当前那条枝搬，交给新会话；Windows 等；Claude Code 的费用按每轮多出来的算
-
-M33 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/chat-import.zh-CN.md)）。`omg import` 把旧版每个项目的对话搬成 Next 的对话，只搬旧版显示的那条枝；思考、文件改动和撤销、别的枝不搬，模型不带（旧版的名字 Next 未必认），OpenCode 的换成 Pi。不接旧版的 Claude Code 会话和 Codex 线程：它们是旧应用的进程、旧版的系统提示建的；照 M30 把之前的对话交给新会话，三个 Agent 一样走。搬过的不再搬，旧版里后来又聊的留在旧版。Windows 等有 Windows 用户要换、有一台能长期用的 Windows 电脑再排（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/windows.zh-CN.md)：约两个里程碑，大多只能真机验）。Claude Code 的 `total_cost_usd` 是会话的累计（`--resume` 也接着算），一轮的费用是累计长了多少；不知道之前是多少时（引擎重启后接回的会话的第一轮）不写，不乱写。
-
-## 2026-12-06 主设计文档用旧版的字段，只在变了时说路径；录屏在预览的桥里；`try` 只放进输入框
-
-M34 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/gaps.zh-CN.md)）。主设计文档是 `canvas/index.json` 的 `mainDocumentId`，和旧版读写同一个字段；没有或指向没了的文档时第一份算主的。Agent 只在主设计文档新给这个对话、换了或改了（标题和内容的哈希）时，在下一条消息里收到路径和 `omg canvas documents --main`，不带全文；要带全文的是人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 自己看图定，引擎不分析图片。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio 的声音，`MediaRecorder`，先 MP4 后 WebM），canvas 上面的 HTML 不录，要带的用 `omg play --record`。插件清单的 `try` 最多 3 句，「试一试」把一句放进所选项目新对话的输入框，不替人发。新项目沿用最近的布局，但不沿用插件项目的。
-
-## 2026-12-06 登录问 Agent 自己；出错在一处翻译；打断的回复在关的时候补；对话框不用 autoFocus
-
-M35 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/first-run.zh-CN.md)）。Claude Code、Codex 登录了没有，照旧版问它们自己（`claude auth status`、`codex login status`），不读凭据文件；答「登录了」记一分钟，「没登录」记 5 秒，一轮里说没登录时马上记下。写不进文件（`EACCES`、`EPERM`、`EROFS`、`ENOSPC`）和设了代理时连不上，在 `errorBody` 一处说成人话，命令行和网页一样；对话的一轮出任何错都结束，不让对话一直算在忙。回复到一半引擎关了，在关的时候（取消 job 之前）给对话补说明并列出没发的消息，而不是下次启动时补：排队只在内存里；被强杀时不补。读没设过的设置是正常的回答，不是 404。对话框里的输入框不用 `autoFocus`，由对话框聚焦第一个，关的时候焦点才回得去。
-
-## 2026-12-06 桌面先用系统 WebView，游戏在壳的独立视图里；以后切 Tauri 3 的 CEF，不走 Electron
-
-M37 和维护者一起定的（[实验](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/experiments/webview-vs-chromium/RESULT.md)）。WebKit 把没交互过的跨源 iframe 压到 30 帧，iframe 又和页面共用主线程（Chromium 的 iframe 也共用），所以桌面版的游戏是壳放在面板上的独立 WebView（`game_view.rs`），和旧版的 WebContentsView 一样；浏览器里照旧是 iframe。和 Electron 比，启动和内存差不多，Electron 多下载约 125 MB，好处是三个系统同一个 Chromium。维护者想把 OhMyGame 做成找游戏、玩游戏的平台，但 Linux 不急，Mac 上 WebKit 的毛病已经补上，Windows 的 WebView2 本来就是 Chromium，所以先不换。等 Tauri 3 的 CEF 运行时出正式版，或者「Chrome 里正常、Next 里不正常」反复出现又补不了，或者要做 Linux，Mac 和 Linux 换成 CEF，留着 Rust 壳和游戏视图的接口（放置、消息、截图）。不 fork 框架，遇到上游的问题用小补丁并报给上游。手机上的 OhMyGame 界面不再投入，手机扫码玩游戏留着；以后的手机端是玩游戏的原生应用，另做。替代 H8 里「壳里的游戏跑在 WebKit 上」的代价说明：现在它有自己的视图，不再在页面的 iframe 里。
-
-## 2026-12-06 Agent：主流三个用原生驱动，其他的走 ACP，都由插件清单声明
-
-M38 前和维护者定的（[调研](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/agents.zh-CN.md)）。Claude Code、Codex、Pi 保持原生驱动：官方的 ACP 转接程序底下也是 Agent SDK、App Server，换过去只少东西（订阅额度、按轮分叉、每轮费用）、多一层进程、多带一份 CLI，跟着第三方转接程序和还在 Preview 的 ACP v2 走。Gemini CLI、Antigravity（agy）、OpenCode 和更多的 Agent 走引擎里一个通用的 ACP 驱动：Gemini CLI、agy 的 ACP 就是它们最完整的接口，OpenCode 少的（撤回）不关键；以后哪家用的人多、ACP 缺的东西碰得到、原生接口又稳，再给它加原生驱动。解耦在引擎内部的 Agent 接口上，不在「全部讲 ACP」上：插件清单的 `agents` 声明一个 Agent 用哪种驱动（`claude`、`codex`、`pi` 或带命令的 `acp`），设置、模型菜单、启动引导只看清单；换 Agent、交接这类跨 Agent 的事对接口写一遍。推荐列表按用的人定，不按驱动定：Claude Code、Codex、Gemini CLI、OpenCode、agy 加上自带的 Pi；六个的清单都预装，本机装了 CLI 就能用，没装的在启动引导和「添加 Agent」里给装法，Pi 照旧随包带。对话中能换到别的 Agent：同一个对话里每个 Agent 一个会话，第一次换过去带上交接，换回来接着它自己的会话，补上离开后说的和改了的文件；回到某条消息、分支跨过换 Agent 的地方时，走新会话加交接。替代「Agent 写死在引擎里、一个对话只有一个 Agent」。
-
-
-## 2026-12-06 换过来：先放 `next` 分支；插件直接换掉旧的；导入到期删；去背景不留；Windows 要做
-
-和维护者定的。仓库先推到公开的 `WhiteTowerAI/ohmygame` 的 `next` 分支，`main`、`dev` 不动，替换的方案定了再说；名字还是 OhMyGame。插件少，替换时 Next 的直接换掉 `ohmygame-plugins` 里旧的，不留旧格式的兼容。从旧版搬数据本来就是兼容代码，照旧版的规则写成 [兼容](compatibility.zh-CN.md)：替换的那一版起往后两个系列、并且 90 天后删（比旧版的 30 天长，因为旧版最后一次更新带人过来，很久不开的人也要能搬）。旧版的「去除背景」是服务商的付费抠图，Next 只是桥接，旧版一停就没了；本机的 `cutout` 和生成时 `--transparent` 够做游戏素材，不再单独做。Windows 版要做，在 GitHub Actions 的 Windows 机器上测（不装虚拟机，CrossOver 是 Wine 不算）。见计划的 M39、M40。
-
-## 2026-12-07 Windows：包还是 `.tar.gz`；路径用 `/`；系统的标题栏；钥匙串用文件
-
-M40 定的。Windows 的包和别的系统一样是 `.tar.gz`：Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的 tar 把 `C:` 当远程主机），不另做 zip。项目里的相对路径不管在哪个系统都用 `/` 写、存、显示（`relative.ts`，网页的 `paths.ts`），Windows 的绝对路径照它自己的写法。桌面壳在 Windows 上用系统的标题栏，窗口里一个只有「文件」「显示」的菜单；旧版把窗口按钮画进页面，要的时候再做。Windows 上秘密存在用户目录下的文件里（Windows 默认只有本人能读），不接凭据管理器，等有人要。测试都在 GitHub Actions 的 Windows 机器上跑，真机走一遍等维护者有 Windows 电脑。
-
-## 2026-12-07 转正：用 Next 替换旧版；名字、id 和旧版一样；版本接着旧版；数据在 `~/.ohmygame`
-
-维护者定的：OhMyGame 就用 Next 的方案，合进 `WhiteTowerAI/ohmygame` 的 `dev`，两边的提交都留着（合并提交，不压成一个）。应用名 `OhMyGame`、id `ai.ohmygame.desktop` 和旧版一样，系统把它当同一个应用（程序坞、开始菜单、给过的权限）。版本接着旧版的 `0.0.0-beta.5.14` 往上，这一版是 `0.0.0-beta.6`；预发布号照 semver 比（`beta.10` 在 `beta.6` 后面）。数据目录不和旧版共用：旧版在 Electron 的目录里、格式也不一样，Next 只从那里读着搬；Next 自己的从 `~/.ohmygame-next` 改成 `~/.ohmygame`，钥匙串的服务名从「OhMyGame Next」改成「OhMyGame」（旧版不用钥匙串，不会撞）。改名前只有维护者和同事在试，不写迁移：试过的人重新登录、重新搬一次。下载地址换成 `WhiteTowerAI/ohmygame` 的 Release。插件市场的 topic `ohmygame-next-plugin` 这次不动，跟插件换仓库一起定。Linux 不做桌面壳，用 `omg open` 在浏览器里开。
-
-## 2026-12-07 文档：换过来以后删掉实验期的计划、回顾、调研和实验
-
-Next 换成 OhMyGame 以后，实验期的东西不再往下写：计划（里程碑和任务）、回顾、对照表、真机记录、调研（`docs/research/`）、M3 的界面设计和草图、`experiments/` 都删掉，要查的在合并提交 [`5aaea739`](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739) 里。还在用的脚本（量速度、长跑、大项目、网页截图和点一遍）挪进 `scripts/`。留下的是还在管事的：这份决策记录、[插件](plugins.zh-CN.md)、[Skill](skills.zh-CN.md)、[兼容](compatibility.zh-CN.md)、[大块的设计](foundation.zh-CN.md)。这里之前的条目里说的 Next 就是现在的 OhMyGame，「旧版」是 Electron 的那个应用。

@@ -1,74 +1,47 @@
-# 大块的设计
+# 架构总览
 
-2026-12-05 和维护者讨论定的：几块大的东西各自怎么做。
+引擎为核心，命令行、网页、桌面壳、MCP 和插件都是同一套命令目录的平等前端。各块的细则见[引擎](engine.md)、[插件](plugins.zh-CN.md)、[Skill](skills.zh-CN.md)和[决策记录](decisions.md)。
 
 ## Agent
 
-- **三个 Agent，同一个驱动接口**：Claude Code（`claude -p` stream-json）、Codex（`codex app-server`）、Pi（`pi --mode rpc`）。引擎只转发，里面没有 Agent 代码（H9 的结论不变）。
-- **Pi 随安装包默认装上**：没订阅 Claude 或 ChatGPT 的人打开就能用，开源软件要把门槛放低。旧版把 Pi 当库嵌在 daemon 里；现在起它的命令行当子进程，和另两个一样。
-- **审批**：Pi 自己不逐个确认工具调用，OhMyGame 带一个 Pi 扩展，把要确认的调用变成对话里的确认卡（Pi 的 RPC 能转发确认）。
-- **原生的命令和特性**：
-  - Pi 的 RPC 有 `get_commands`（扩展命令、提示模板、Skill），还能切模型、压缩上下文、分叉、中途插话，全部照着接。
-  - Claude Code 的自定义命令和 Skill 发 `/名字` 就能用；`/model`、`/login` 这类交互式的内置命令在 `-p` 里没有，界面自己做。
-  - Codex 的 `/` 命令是它终端界面的；app-server 开放的方法（模型列表、压缩等）界面逐个接。
-  - 每个驱动接的时候先逐项实测，能用的列出来，`/` 菜单只列真能用的。
-- **怎么用 OhMyGame**：Claude Code 在 Bash 里跑 `omg`，Skill 教它；Codex 和 Pi 通过 `omg mcp` 或 Bash。对话里的调用都带对话 id，花钱和对外的操作回到对话里确认。
+- **三个原生驱动 + 通用 ACP 驱动**：Claude Code（`claude -p` stream-json）、Codex（`codex app-server`）、Pi（`pi --mode rpc`）用引擎的原生驱动；Gemini CLI、OpenCode、Antigravity 以及更多支持 ACP 的 Agent 由插件清单的 `agents` 声明，走引擎的通用 ACP 驱动。引擎只转发，里面没有 Agent 循环。
+- **Pi 随安装包内置**：没订阅 Claude 或 ChatGPT 的人填上模型服务商密钥就能开箱即用。OhMyGame 带一个 Pi 扩展，把需要确认的工具调用转成对话里的确认卡。
+- **原生的命令和能力**：`/` 菜单只列各 Agent 在非终端模式下真能跑通的命令和 Skill；提问卡、计划模式、思考强度、额度等走各 Agent 自己的机制，不支持就不显示对应控件。
+- **怎么用 OhMyGame**：Claude Code 在 Bash 里跑 `omg`，由自带 Skill 引导；Codex、ACP Agent 通过 `omg mcp`（Pi 走 Bash）。对话里的调用都带对话 id，花钱和对外的操作回到对话里确认。
 
-## 订阅
+## 订阅与中转
 
-- 云端做一个模型中转，像 OpenRouter 和 Zed：用 OhMyGame 账号和订阅额度调各家模型。
-- 中转对外同时提供 OpenAI（Chat Completions、Responses）和 Anthropic（Messages）两种格式：Codex 只说前一种，Claude Code 只说后一种，Pi 都会。
-- 本机引擎开一个小网关，把账号的令牌加进请求转给中转。Agent、配置文件里都不出现令牌。M29 做成：引擎地址上的 `/gateway/v1/*`（只在本机的端口上），认引擎自己的令牌（`Authorization: Bearer` 或 `x-api-key`，引擎起的 Agent 和 `omg` 本来就有，随引擎重启一起换），转发时换上中转的 key；这个 key 用账号在云端 `POST /api/credential` 换来，存成引擎目录的机密，中转不认时重换一次，退出登录就删。`omg gateway` 说网关的地址和这个账号能用的模型。详见[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/subscription.zh-CN.md)。
-- Pi 配一个「OhMyGame」服务商指向这个网关；Codex、Claude Code 用它们的自定义地址指过来；`omg gen` 加一个按额度扣费的「OhMyGame」服务商；终端里用 `omg claude`、`omg codex` 启动它们（只改这一次的环境和 `-c`，不写人的配置）。
+- 云端模型中转同时提供 OpenAI（Chat Completions、Responses）和 Anthropic（Messages）格式，用 OhMyGame 账号额度调用各家模型。
+- 本机引擎在仅限本机的监听端口上提供 `/gateway/v1/*`，认引擎自己的令牌（不把中转密钥写进 Agent 配置），转发时换上由账号 `POST /api/credential` 换来的中转 key。
+- 对话里的 Pi、Claude Code、Codex 以及终端启动器 `omg claude` / `omg codex` 都指向这个网关；`omg gen` 的 `ohmygame/<模型>` 条目同样走账号额度或每日免费额度。
 
 ## 服务商
 
-- **插件是包，服务商是角色**：插件负责分发和装卸；带 key、出模型的插件，在界面上就是一个服务商。
-- **语言模型的服务商是配置，不是插件**：一个地址加一个 key，交给 Pi 自己的服务商列表和 `models.json`。图片、视频、3D、音频每家接口不同，要写代码，才是插件。
-- **设置里的「服务商」一页**：照旧版是一张列表，语言模型和媒体的服务商都在里面。点一家只填 key；要装插件就在后台装上，人不用知道「插件」。
-- **自定义服务商**：名字、地址、key、接口类型。语言模型的写进 Pi 的配置；图片走一个内置的兼容 OpenAI 的通用条目。
-- **key 按服务商存一份**：OpenAI 的 key 填一次，Pi 的对话和 GPT Image 都用它。
+- **插件是包，服务商是角色**：语言模型的服务商是配置，交给 Pi 的服务商列表与 `models.json`；图片、视频、3D、音频接口各不相同，用插件实现。
+- **统一的「服务商」设置页**：语言模型和媒体服务商列在一起，按服务商存一份 key（例如 OpenAI 的 key 同时给 Pi 和 GPT Image 用）；首次为媒体服务商填 key 时自动安装对应自带插件。
+- **自定义服务商**：支持填写名字、地址、key 和接口类型（语言模型写入 Pi 的 `models.json`，图片走内置兼容 OpenAI 的通用条目）。
 
 ## 插件
 
-**插件是目录的又一个前端**，和网页、命令行、Agent 平起平坐。作者只要懂三样：
+**插件是目录的又一个前端**，作者只需掌握三件事（完整规范见[插件](plugins.zh-CN.md)）：
 
-1. **条目**：插件提供的能力（现在就是）。
-2. **页面和位置**：插件的 HTML 能放在有页面的地方，同一种写法声明位置：侧边栏的一整页、设置里的一个分区、项目里的面板、首页的卡片。装上就出现，侧边栏能自定义（显示、隐藏、排序，内置的也一样）。只有密钥和几个开关的插件不用写设置页，从清单生成。
-3. **用到的条目（`uses`）**：页面和插件代码要调哪些条目（包括引擎的），写在清单里，装的时候列出来。只读的直接调；写的只在当前项目里；花钱和对外的走和 Agent 一样的确认卡。插件代码用 `host.call`。
+1. **条目**：插件导出的能力，自动成为 `omg` 命令与 MCP 工具，支持通过 `provides` 接入 `omg gen` / `omg models` 和画布。
+2. **页面与位置（`pages`）**：沙箱 iframe 里的 HTML 页面，可放到侧边栏（`sidebar`）、设置（`settings`）、项目面板（`project`）或首页（`home`）；可选用 `@ohmygame/plugin-ui` 组件库保持界面一致。
+3. **声明式权限与扩展**：
+   - `uses` 声明页面与 `host.call` 可调用的其他条目（只读直通，写限于当前项目，花钱/对外走确认卡）；
+   - 密钥不给插件代码，仅绑定到 `secrets.<name>.hosts`，由引擎在 `host.fetch` 发出时注入；
+   - `programs` 声明允许由引擎代为启动的本机程序（支持 `host.run` 与 stdio `host.mcp`）；
+   - 插件还可附带 `icon`、`skills`、`templates`、`web`、`sources`、`try` 和 `agents`。
 
-丰富不靠给插件加接口，靠目录变大：引擎多一个条目，插件和 Agent 同时能用。旧版是每种能力一个插件接口（打开面板、页面工具、项目模块……），文档写到三十多节。例子：用量展示是设置里的一个分区，调用量的只读条目；多服务商路由是一个 `provides: image` 的条目，用 `host.call` 按价格或速度调别家的生成；更好的项目页是一个放在项目里的页面，调项目、预览、对话的条目。页面不用自己写样式也像 OhMyGame：除了现在传进去的颜色变量，再给一份组件和样式。
-
-**安全，留什么、放什么**：
-
-- 留：密钥永不给插件（引擎只在发往声明过的主机的请求里填）；页面在没有源的沙箱 iframe 里；起本机程序要声明；装和更新前列出主机、密钥、程序和用到的条目。
-- 放：页面不再只能调自己的条目，改成调声明过的；要确认的条目在页面里不再报错，走确认卡；在项目里跑的条目能直接读写这个项目的文件夹（`host.write` 本来就能写项目，这样插件能用要文件路径的库）。
-- 代码这一侧的隔离（单独进程、只读自己的文件夹、空环境）是常规做法，不算过度；卡住插件发挥的是「只能碰自己」。
-- **域名只绑在密钥上**：Node 本来挡不住插件联网，清单的 `network` 实际只管密钥去哪。改成：不带密钥的请求（`host.fetch` 和页面）能去任意 https 地址，安装预览只说「会联网」；每个密钥在清单里写它的 `hosts`（`"secrets": { "apiKey": { "about": "…", "hosts": ["api.elevenlabs.io"] } }`），只填进发往这些地址的请求。Figma、Chrome 扩展也允许任意主机，只要说出来；VS Code 不限。
-
-和旧版比：清单十来个字段，没有几十种贡献点；代码在受限的单独进程里跑，拿不到密钥（引擎只在发往声明过的主机的请求里填）；面板是沙箱 iframe，只能调插件自己的条目；条目自动是 `omg` 命令和 MCP 工具，命令行、Agent、界面看到的是同一套；不要 hooks、主题、编程 Agent、画布节点这些扩展点。
-
-要补的：
-
-- **图标**：清单加 `icon`（一个 SVG），面板标签、「+」菜单、插件页都用；没有的才用首字母占位。
-- **带 Skill**：插件里的 Skill 装进项目。Claude Code、Codex、Pi 都把 Skill 当 `/` 命令，一份三家通用，这是扩展 Agent 的路。hooks、子 Agent 不开放：三家各不一样，也难管安全。
-- **模板**：示例项目在示例仓库，不进插件；只有引擎类插件（Godot、Blender 这类）带自己的起步模板；不做模板市场，新建时两处合在一起列。
-- **分发**：GitHub 上一份索引，Release 下载，国内走自己的镜像；「发现」读索引，不只列自带的。
-- **构建器**：引擎先有 `omg plugin new`、`check`、`dev`（边改边装上）、`publish`（发到 GitHub），Agent 和命令行都能用；界面是一种「插件项目」：左边对话，Agent 写代码，右边是清单表单、条目试跑（表单从条目的 schema 生成）、面板预览和发布。
+配套工具均为引擎条目：`omg plugin new`、`check`、`dev`、`publish`，以及专门的「插件项目」工作区。
 
 ## Skill
 
-- **侧边栏「技能」**，和首页、项目、社区、插件并列，照旧版：
-  - 「已安装」：全局的、这个项目的、插件带的；
-  - 「发现」：skills.ohmygame.ai 的市场，和 GitHub 上的社区 Skill（`publisher/name`）；
-  - 装到全局或某个项目，写到每个 Agent 认的位置（`.claude/skills`、`.agents/skills`、Pi 的目录）；
-  - 从对话存成 Skill，发布。
-- 引擎有 `omg skill list`、`add`、`remove`、`publish`，界面只用这些。
-- 还在探索：先做出来自己用，Skill 的大小每轮都算 token，和 M24 任务 15 量出来的一起定怎么写。
+- 侧边栏「技能」页分为「发现」（`skills.ohmygame.ai` 签名市场）与「已安装」（所有项目、单个项目、插件自带、OhMyGame 自带），命令对应 `omg skill list|add|remove|show|move|publish`。
+- 支持按全局或项目安装，从对话通过「存成技能」沉淀为 `.agents/skills/<名>/SKILL.md`，并发布到自己的 GitHub 公开仓库进入市场。
+- 每个 Agent 的每一步都携带全部 Skill 的名字和简短说明（300 字符内），正文按需读取；细则见[Skill](skills.zh-CN.md)。
 
 ## 项目内面板
 
-- 照旧版的灵活：四个区，面板能拖到任一个区，最大化时对话浮在上面，在游戏里点选元素发给对话。
-- 内置面板和插件面板在同一个登记表里，平起平坐；插件面板用插件的图标。
-- 手机上还是一个区一次一个面板。
-
+- 桌面端沿用四区灵活布局（左、中、右、下），内置面板与插件面板在同一登记表里平起平坐，支持拖拽换区、最大化时浮出对话，以及在游戏预览里点选元素发给对话。
+- 手机端扫码配对以玩游戏与轻量查看为主，单区一次显示一个面板。
