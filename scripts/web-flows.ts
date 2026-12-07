@@ -38,6 +38,8 @@ const cloud = await fakeCloud();
 const skillsMarket = await fakeSkillsMarket();
 // A fake plugin index, signed with its own key, with ada/tint on its mirror.
 const pluginIndex = await fakePluginIndex();
+// Godot, as OhMyGame's plugin in the index (it doesn't come with OhMyGame), for Discover's engine group.
+pluginIndex.add("ohmygame/godot", "2.0.0", "Godot games: run, export for the web, open the editor", { displayName: "Godot", categories: ["engine"], programs: ["godot"], secrets: undefined, uses: undefined }, "WhiteTowerAI/ohmygame-plugins");
 const env: Record<string, string | undefined> = {
   ...process.env,
   OMG_HOME: path.join(work, "home"),
@@ -1857,11 +1859,11 @@ try {
   const back = page.url();
   await page.click(".project-rail .sidebar-brand");
   await page.click(".sidebar a[href='/plugins']");
-  // Discover: the plugins that come with Next, in OhMyGame's groups; one not installed opens over the page.
+  // Discover: the plugins that come with OhMyGame and those in the index, in OhMyGame's groups; one not installed opens over the page.
   await page.waitForSelector(".plugins-rail-item:has-text('Engines & platforms')");
   // Each with OhMyGame's icon; the one-colour ones on a plate, so they show on dark too.
   await page.waitForSelector(".plugin-card:has-text('OpenAI') img.plugin-icon-image");
-  if (await page.locator(".plugin-card .plugin-monogram").count()) throw new Error("A plugin that comes with Next has no icon");
+  if (await page.locator(".plugin-card .plugin-monogram").count()) throw new Error("A plugin in Discover has no icon");
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);
@@ -2010,7 +2012,7 @@ try {
       await page.screenshot({ path: path.join(out, `plugins-mine-${scheme}.png`) });
     }
     await page.emulateMedia({ colorScheme: "light" });
-    omg(["plugin", "add", "pixel-sprites", "--yes"]);
+    omg(["plugin", "add", path.join(root, "plugins", "pixel-sprites"), "--yes"]);
     const tried = "Find pixel sprites for a sword, a shield and a potion and add them to the project.";
     await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
     await page.waitForSelector(`.plugin-prompt:has-text('${tried}')`);
@@ -2197,7 +2199,7 @@ try {
   // A TapTap Maker game: the TapTap Maker panel's steps (Maker's fake CLI where prepare puts the real one, signed in),
   // connecting, the preview in Maker Runtime's window; the Game tab says it runs there and opens the panel.
   const beforeMaker = page.url();
-  omg(["plugin", "add", "taptap-maker", "--yes"]);
+  omg(["plugin", "add", path.join(root, "plugins", "taptap-maker"), "--yes"]);
   const makerCli = path.join(work, "home", "plugin-data", "taptap-maker", "tools", "node_modules", "@taptap", "maker");
   mkdirSync(path.join(makerCli, "bin"), { recursive: true });
   writeFileSync(path.join(makerCli, "package.json"), JSON.stringify({ name: "@taptap/maker", version: "0.0.39", type: "module" }));

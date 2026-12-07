@@ -656,6 +656,8 @@ export interface FakePluginIndex {
   fail: { mirror: boolean; github: boolean; tamper: boolean; index: boolean };
   /** Publishes another version of ada/tint, as the index job would after a release. */
   release(version: string): void;
+  /** Lists another plugin, with what the index says about it (`plugin`), released from `repository`. */
+  add(id: string, version: string, description: string, plugin: Record<string, unknown>, repository: string): void;
   close(): Promise<void>;
 }
 
@@ -728,6 +730,10 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     fail,
     release: (version) => {
       publish("ada/tint", version, "Tints sprites, now faster");
+      write();
+    },
+    add: (id, version, description, plugin, repository) => {
+      publish(id, version, description, plugin, false, repository);
       write();
     },
     close: async () => {

@@ -164,18 +164,25 @@ export function pluginsModule(): EngineModule {
         const local = path.resolve(cwd ?? process.cwd(), source.replace(/^~(?=$|\/)/, os.homedir()));
         let root: string;
         let recorded: string;
-        // A bundled plugin's name wins over a folder of that name here; `./fal` is the folder.
+        // A bundled plugin's name wins over a folder of that name here, and so does OhMyGame's own in the index
+        // (`godot` is ohmygame/godot); `./fal` is the folder.
         const bundled = BUNDLED_NAME.test(source) ? (await bundledPlugins()).find((plugin) => plugin.manifest.name === source) : undefined;
+        const official = BUNDLED_NAME.test(source) && !bundled && index ? await fromIndex(`ohmygame/${source}`, false) : undefined;
         if (bundled) {
           root = path.join(dir, "plugin");
           await cp(bundled.folder, root, { recursive: true });
           recorded = source;
+        } else if (official) {
+          root = await unpack(await downloadPlugin(official, config.get("plugins.download").value), dir, official.id);
+          recorded = `market:${official.id}`;
         } else if (existsSync(local) || source.startsWith(".") || source.startsWith("/")) {
           if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
           root = path.join(dir, "plugin");
           await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
           recorded = local;
         } else {
+          if (BUNDLED_NAME.test(source))
+            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${source} in the plugin index`, { next: "omg plugin list --all" });
           const match = GITHUB.exec(source.replace(/^market:/, ""));
           if (!match)
             throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, a plugin in the index nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
@@ -217,6 +224,7 @@ export function pluginsModule(): EngineModule {
      */
     const replaceable = async (name: string, source: string) => {
       const earlier = (await readState()).plugins[name];
+      if (earlier?.source === name && source === `market:ohmygame/${name}`) return; // came with OhMyGame, now OhMyGame's in the index
       if (earlier && earlier.source !== source && (earlier.source.startsWith("market:") || source.startsWith("market:")))
         throw new EngineError("conflict", `${name} is installed from ${earlier.source}; remove it first, with its keys (omg plugin remove ${name}), to install ${name} from ${source}`, { next: `omg plugin remove ${name}` });
     };
@@ -267,7 +275,9 @@ export function pluginsModule(): EngineModule {
       try {
         for (const [name, installed] of Object.entries(state.plugins)) {
           if (only ? name !== only : installed.source !== name && !installed.source.startsWith("market:")) continue;
-          const source = updateSource(name, installed);
+          let source = updateSource(name, installed);
+          // One that came with OhMyGame and no longer does is OhMyGame's in the index now (plugins/market.json).
+          if (source === name && !bundled.has(name)) source = `market:ohmygame/${name}`;
           const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [], uses: [] } };
           if (installed.dev) {
             plans.push({ ...unchanged, note: `${name} is linked from ${installed.source} (omg plugin dev): it loads again as its files change.` });
@@ -811,7 +821,7 @@ export function pluginsModule(): EngineModule {
             const current = loaded.get(name);
             const icon = icons.get(name);
             // A newer version that comes with this version of OhMyGame, or in the plugin index as last read.
-            const offered = installed.source === name ? shipped.get(name) : installed.source.startsWith("market:") ? indexedVersion(installed.source) : undefined;
+            const offered = installed.source === name ? (shipped.get(name) ?? indexedVersion(`market:ohmygame/${name}`)) : installed.source.startsWith("market:") ? indexedVersion(installed.source) : undefined;
             const update = offered && newer(offered, installed.version) ? offered : undefined;
             const secrets = current ? Object.keys(current.manifest.secrets) : [];
             return {
@@ -874,7 +884,7 @@ export function pluginsModule(): EngineModule {
             return [
               `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
-              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
+              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") || !shipped.has(plugin.name) ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });

@@ -188,8 +188,8 @@ describe("installing", () => {
     await client().run("plugin_add", { source: path.join(home, "pictured") }, { yes: true });
     const listed = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; icon?: string }[]; available: { name: string; icon?: string }[] };
     expect(listed.plugins.find((plugin) => plugin.name === "pictured")?.icon).toBe(`data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`);
-    // The plugins that come with Next have OhMyGame's icons.
-    expect(listed.available.find((plugin) => plugin.name === "aseprite")?.icon).toMatch(/^data:image\/png;base64,iVBOR/);
+    // The plugins that come with OhMyGame have OhMyGame's icons.
+    expect(listed.available.find((plugin) => plugin.name === "fal")?.icon).toMatch(/^data:image\/svg\+xml;base64,/);
     expect(listed.available.every((plugin) => plugin.icon?.startsWith("data:image/"))).toBe(true);
     writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "../icon.svg" });
     await expect(client().run("plugin_add", { source: path.join(home, "unpictured") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"icon"') } });
@@ -778,8 +778,30 @@ describe("the plugin index", () => {
   });
   afterEach(async () => {
     delete process.env.OMG_PLUGINS_KEYS;
-    delete process.env.OMG_PLUGINS_URL;
+    delete process.env.OMG_PLUGINS_DIR;
+    process.env.OMG_PLUGINS_URL = "off";
     await index.close();
+  });
+
+  test("one that came with OhMyGame and is now OhMyGame's in the index updates from there, keeping its keys; its name finds it before a folder", async () => {
+    const shipped = path.join(home, "shipped");
+    process.env.OMG_PLUGINS_DIR = shipped;
+    writePlugin(path.join(shipped, "sprites"), { ...manifest, name: "sprites", version: "1.0.0" });
+    await start();
+    await client().run("plugin_add", { source: "sprites" }, { yes: true });
+    await client().run("plugin_config", { plugin: "sprites", key: "apiKey", value: "sk-test" });
+    // A later OhMyGame leaves it out (plugins/market.json names it); the index has ohmygame/sprites 2.0.0.
+    writeFileSync(path.join(shipped, "market.json"), JSON.stringify(["sprites"]));
+    await client().run("plugin_market", { refresh: true });
+    expect((await client().run("plugin_list", {})).text).toContain("  2.0.0 is in the plugin index: omg plugin update sprites");
+    expect((await client().run("plugin_update", { name: "sprites" }, { yes: true })).text).toContain("Updated sprites 1.0.0 → 2.0.0");
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.sprites).toMatchObject({ source: "market:ohmygame/sprites", version: "2.0.0" });
+    expect((await client().run("plugin_config", { plugin: "sprites" })).text).toContain("apiKey  set");
+    // A folder named sprites where the command runs doesn't stand in for it; ./sprites would.
+    await client().run("plugin_remove", { name: "sprites" }, { yes: true });
+    mkdirSync(path.join(game, "sprites"), { recursive: true });
+    const preview = (await client().run("plugin_add", { source: "sprites" }).catch((cause: unknown) => cause)) as ConfirmRequired;
+    expect(preview.confirm.data).toMatchObject({ source: "market:ohmygame/sprites", version: "2.0.0" });
   });
 
   test("lists the newest signed version of each plugin; installs one from the mirror or GitHub only as signed, and updates it", async () => {

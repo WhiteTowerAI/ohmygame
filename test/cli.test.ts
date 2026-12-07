@@ -676,32 +676,31 @@ describe("with the engine", () => {
     }
   });
 
-  test("plugins that come with Next: omg plugin list --all, omg plugin add <name>", () => {
+  test("plugins that come with OhMyGame: omg plugin list --all, omg plugin add <name>; the others are ohmygame/<name> in the index", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "aseprite", "blender", "elevenlabs", "fal", "gemini", "gemini-cli", "godot", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "pixel-sprites", "sketchfab", "taptap-maker", "tiled", "tripo", "unity", "unreal", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "gemini", "gemini-cli", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
     // What each is for groups them on the plugins page; one that says nothing has no categories.
-    expect(available.find((plugin) => plugin.name === "godot")).toMatchObject({ displayName: "Godot", categories: ["engine"] });
+    expect(available.find((plugin) => plugin.name === "gemini-cli")).toMatchObject({ displayName: "Gemini CLI", categories: ["agent"] });
     expect(available.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
     // Each says what to try it with (Try it on the plugins page), in English and Chinese; one that adds an agent is tried in a chat with it.
     for (const plugin of available as { name: string; categories?: string[]; try?: { en: string; "zh-CN": string }[] }[]) if (!plugin.categories?.includes("agent")) expect(plugin.try?.[0], plugin.name).toMatchObject({ en: expect.any(String), "zh-CN": expect.any(String) });
-    // Whether Tiled is on this computer differs; that it's needed doesn't.
-    expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }], skills: ["tiled-maps"] });
-    expect(available.filter((plugin) => plugin.skills.length).map((plugin) => `${plugin.name}:${plugin.skills.join(",")}`)).toEqual(["aseprite:aseprite-assets", "blender:blender-assets", "taptap-maker:taptap-maker,taptap-release", "tiled:tiled-maps"]);
     expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with OhMyGame \(omg plugin add <name>\):\n {2}antigravity-cli {2}/);
     // The name wins over a folder of that name where the command runs.
-    mkdirSync(path.join(home, "pixel-sprites"));
-    expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.2.0, which comes with OhMyGame: Search") });
-    expect(omg("plugin", "add", "pixel-sprites", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed pixel-sprites 0.2.0") });
+    mkdirSync(path.join(home, "openrouter"));
+    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.1, which comes with OhMyGame: ") });
+    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.1") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.2.0 is the newest that comes with this OhMyGame." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.1 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: { name: string; source: string }[]; available: { name: string }[] } } }).result;
-    expect(after.data.plugins).toMatchObject([{ name: "pixel-sprites", displayName: "Pixel Sprites", source: "pixel-sprites", categories: ["art"] }]);
-    expect(after.data.available.map((plugin) => plugin.name)).not.toContain("pixel-sprites");
+    expect(after.data.plugins).toMatchObject([{ name: "openrouter", displayName: "OpenRouter", source: "openrouter", categories: ["gateway"] }]);
+    expect(after.data.available.map((plugin) => plugin.name)).not.toContain("openrouter");
+    // A plugin plugins/market.json names doesn't come with OhMyGame: its name is ohmygame/<name> in the index (off here).
+    expect(omg("plugin", "add", "godot")).toMatchObject({ code: 2, stderr: expect.stringContaining("nor ohmygame/godot in the plugin index") });
     expect(omg("plugin", "add", "nothing-like-it")).toMatchObject({ code: 2, stderr: expect.stringContaining("omg plugin list --all") });
-    expect(omg("plugin", "remove", "pixel-sprites", "--yes").code).toBe(0);
-    rmSync(path.join(home, "pixel-sprites"), { recursive: true });
+    expect(omg("plugin", "remove", "openrouter", "--yes").code).toBe(0);
+    rmSync(path.join(home, "openrouter"), { recursive: true });
   });
 
   test("the 3D, video and picture plugins: omg plugin add meshy tripo hyper3d minimax volcengine openrouter, their models in omg models, and gen asks for the key", () => {
@@ -773,7 +772,7 @@ describe("with the engine", () => {
     mkdirSync(path.join(game, "Assets"));
     writeFileSync(path.join(game, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000.9.99f1\nm_EditorVersionWithRevision: 6000.9.99f1 (abc123def456)\n");
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    expect(omg("plugin", "add", "unity", "--yes").stdout).toContain("Installed unity 0.1.1: 5 entries");
+    expect(omg("plugin", "add", path.join(root, "plugins/unity"), "--yes").stdout).toContain("Installed unity 2.0.0: 5 entries");
     const inGame = (...args: string[]) => run({ home, cwd: game }, args);
     expect(inGame("unity", "status").stdout).toContain("The project needs Unity 6000.9.99f1, which isn't here. Install it with Unity Hub: unityhub://6000.9.99f1/abc123def456");
     const check = inGame("unity", "check");
@@ -793,7 +792,7 @@ describe("with the engine", () => {
     const inGame = (...args: string[]) => run({ home: makerHome, cwd: game, env }, args);
     const tokenless = (result: { stdout: string; stderr: string }) => expect(`${result.stdout}${result.stderr}`).not.toContain("SECRET-TOKEN");
     try {
-      expect(maker("plugin", "add", "taptap-maker", "--yes").stdout).toContain("Installed taptap-maker 0.1.0: 10 entries");
+      expect(maker("plugin", "add", path.join(root, "plugins/taptap-maker"), "--yes").stdout).toContain("Installed taptap-maker 2.0.0: 10 entries");
       expect(maker("new", "lantern", "--kind", "general").code).toBe(0);
       expect(inGame("taptap-maker", "status").stdout).toContain("Maker's tools aren't prepared yet");
       expect(inGame("taptap-maker", "tools").stderr).toContain("omg taptap-maker prepare");
@@ -884,7 +883,7 @@ describe("with the engine", () => {
     mkdirSync(game);
     writeFileSync(path.join(game, "Tanks.uproject"), JSON.stringify({ EngineAssociation: "5.99", Modules: [{ Name: "Tanks" }] }));
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    expect(omg("plugin", "add", "unreal", "--yes").stdout).toContain("Installed unreal 0.1.2: 5 entries");
+    expect(omg("plugin", "add", path.join(root, "plugins/unreal"), "--yes").stdout).toContain("Installed unreal 2.0.0: 5 entries");
     const inGame = (...args: string[]) => run({ home, cwd: game }, args);
     expect(inGame("unreal", "status").stdout).toContain("The project needs Unreal Engine 5.99, which isn't here. Install it with the Epic Games Launcher. It has C++: omg unreal build compiles it.");
     expect(inGame("unreal", "build").stderr).toContain("This project needs Unreal Engine 5.99");
@@ -901,7 +900,7 @@ describe("with the engine", () => {
     writeProgram(path.join(bin, "aseprite"), path.join(root, "test/fixtures/fake-aseprite.ts"));
     const there = (cwd: string, ...args: string[]) => run({ home: asepriteHome, cwd, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
     try {
-      expect(there(asepriteHome, "plugin", "add", path.join(root, "plugins/aseprite"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed aseprite 0.1.0: 4 entries") });
+      expect(there(asepriteHome, "plugin", "add", path.join(root, "plugins/aseprite"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed aseprite 2.0.0: 4 entries") });
       expect(there(asepriteHome, "new", "sprites").code).toBe(0);
       const game = path.join(asepriteHome, "sprites");
       writeFileSync(path.join(game, "hero.aseprite"), "ASE");
@@ -1079,7 +1078,7 @@ describe("with the engine", () => {
     mkdirSync(tiledHome);
     const there = (cwd: string, ...args: string[]) => run({ home: tiledHome, cwd }, args);
     try {
-      expect(there(tiledHome, "plugin", "add", path.join(root, "plugins/tiled"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed tiled 0.1.0: 3 entries") });
+      expect(there(tiledHome, "plugin", "add", path.join(root, "plugins/tiled"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed tiled 2.0.0: 3 entries") });
       expect(there(tiledHome, "new", "level", "--template", "tiled/phaser").stdout).toContain("Made level from the Phaser + Tiled template:");
       const game = path.join(tiledHome, "level");
       expect(there(game, "tiled", "export", "maps/level.tmj")).toMatchObject({ code: 0, stdout: expect.stringContaining("maps/level.tmj is ready for Phaser: 40×15 tiles of 32×32") });
@@ -1328,7 +1327,7 @@ describe("with the engine", () => {
     mkdirSync(blenderHome);
     const there = (cwd: string, ...args: string[]) => run({ home: blenderHome, cwd }, args);
     try {
-      expect(there(blenderHome, "plugin", "add", path.join(root, "plugins/blender"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed blender 0.1.0: 4 entries") });
+      expect(there(blenderHome, "plugin", "add", path.join(root, "plugins/blender"), "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed blender 2.0.0: 4 entries") });
       expect(there(blenderHome, "new", "robot", "--template", "blender/three").stdout).toContain("Made robot from the Three.js + Blender template:");
       const played = JSON.parse(there(path.join(blenderHome, "robot"), "play", "--json", "--settle", "800", "--step", "hold ArrowLeft 300").stdout);
       expect(played.result.data).toMatchObject({ state: { loaded: true, animations: ["Idle", "Walk"] }, errors: [] });

@@ -1,7 +1,7 @@
 {
   "name": "taptap-maker",
   "displayName": "TapTap Maker",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "Make TapTap Maker games (UrhoX and Lua) with Maker's own CLI: connect a Maker project, run it in Maker Runtime's window, use Maker's tools and submit builds. Needs a Maker account and Python 3.8 or later",
   "try": [{"en": "Connect this project to TapTap Maker and run it in Maker Runtime.", "zh-CN": "把这个项目连上 TapTap Maker，在 Maker Runtime 里跑起来。"}],
   "icon": "assets/icon.svg",

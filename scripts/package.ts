@@ -8,7 +8,8 @@
 //     lib/omg/engine/defaults.json  settings' defaults, from OMG_DEFAULT_AUTH_URL, _AUTH_KEY, _CLOUD_URL
 //     lib/omg/engine/templates/  what `omg new` copies, with the libraries each template lists already in it
 //     lib/omg/engine/examples/   the example games' catalog and covers (their files are downloaded when used)
-//     lib/omg/engine/plugins/    the plugins that come with Next, installed by name (`omg plugin add fal`)
+//     lib/omg/engine/plugins/    the plugins that come with OhMyGame, installed by name (`omg plugin add fal`);
+//                                not those plugins/market.json names, which the plugin index has
 //     lib/omg/engine/web/        the web UI
 //     lib/omg/engine/node_modules/playwright-core/  as files: bundled, it reads its own files from the build machine
 //     lib/omg/engine/node_modules/@ohmygame/game-sdk/  the game SDK's browser clients, rules modules and guide, for
@@ -32,6 +33,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
+import { marketPlugins } from "../packages/engine/src/plugins/bundled.ts";
 import { signMac } from "./sign.ts";
 
 const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" }, version: { type: "string" } } });
@@ -81,7 +83,8 @@ copyFileSync(node, path.join(root, `lib/omg/node${exe}`));
 chmodSync(path.join(root, `lib/omg/node${exe}`), 0o755);
 cpSync(path.join(repo, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });
 cpSync(path.join(repo, "packages/engine/src/project/examples"), path.join(engine, "examples"), { recursive: true });
-cpSync(path.join(repo, "plugins"), path.join(engine, "plugins"), { recursive: true });
+const released = new Set(marketPlugins(path.join(repo, "plugins")));
+cpSync(path.join(repo, "plugins"), path.join(engine, "plugins"), { recursive: true, filter: (from) => !released.has(path.relative(path.join(repo, "plugins"), from).split(path.sep)[0]!) });
 for (const template of readdirSync(path.join(engine, "templates"))) {
   const manifest = JSON.parse(readFileSync(path.join(engine, "templates", template, "template.json"), "utf8")) as { vendor?: Record<string, string> };
   for (const [target, spec] of Object.entries(manifest.vendor ?? {})) {

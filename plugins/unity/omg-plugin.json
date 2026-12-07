@@ -1,7 +1,7 @@
 {
   "name": "unity",
   "displayName": "Unity",
-  "version": "0.1.1",
+  "version": "2.0.0",
   "description": "Work on Unity projects: the Editor version a project needs, compile checks and tests without a window, the Editor, and the WebGL build the preview plays",
   "try": [{"en": "Check that this Unity project compiles and its tests pass.", "zh-CN": "检查这个 Unity 项目能不能编译、测试过不过。"}],
   "icon": "assets/icon.svg",
