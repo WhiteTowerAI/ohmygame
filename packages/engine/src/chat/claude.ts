@@ -3,17 +3,16 @@
 // chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
 // commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
 // settings, sign-in and Skills apply.
-import { killProgram, spawnProgram } from "../core/process.ts";
+import { killProgram, spawnProgram, type Message, readRecords } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
@@ -22,10 +21,7 @@ const INSTRUCTIONS =
 /** How long `omg` waits before it hands back a job id: under the two minutes Claude Code gives a command,
  * so a generation answers in one command rather than a round of `omg job wait`. */
 const COMMAND_WAIT_S = 110;
-const STOP_GRACE_MS = 3_000;
 const MODELS_TIMEOUT_MS = 20_000;
-
-type Message = Record<string, any>;
 
 export interface ClaudeOptions {
   /** The program and its first arguments; by default `claude` found as `claudePath()` does. */
@@ -229,13 +225,7 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
     child.stdin!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1_000)));
     child.once("exit", (code) => finish(new Error(`Claude Code quit (${code}) before listing its models${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)}` : "."}`)));
-    createInterface({ input: child.stdout! }).on("line", (line) => {
-      let message: Message;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        return;
-      }
+    readRecords(child.stdout!, (message) => {
       if (message.type !== "control_response") return;
       if (message.response?.request_id === "usage" && listed) return finish(undefined, { ...listed, ...(message.response.subtype === "success" ? { usage: message.response.response ?? {} } : {}) });
       if (message.response?.request_id !== "models") return;
@@ -353,7 +343,7 @@ const PLAN_SHOWN = "The person can see your plan in the chat. Stop here and wait
 const QUESTION_TOOL = "AskUserQuestion";
 
 class ClaudeSession {
-  readonly #child: ChildProcess;
+  readonly #process: AgentProcess;
   readonly #sink: DriverSink;
   readonly #cwd: string;
   /** Titles of tool calls by id, to report them done. */
@@ -372,49 +362,16 @@ class ClaudeSession {
   #stopping = false;
   /** This turn's API error was that it isn't signed in. */
   #signedOut = false;
-  #closing = false;
   #requests = 0;
-  #stderr = "";
-  readonly #exited: Promise<void>;
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
-    this.#child = child;
     this.#sink = sink;
     this.#cwd = start.cwd;
     this.#model = start.model;
     const from = start.fork?.session ?? start.resume;
     this.#costBefore = from === undefined ? 0 : costTotals.get(from);
-    child.stdin!.on("error", () => {});
-    child.stderr!.on("data", (chunk: Buffer) => {
-      this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
-    });
-    createInterface({ input: child.stdout! }).on("line", (line) => {
-      if (!line.trim()) return;
-      let message: Message;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        return;
-      }
-      this.#handle(message);
-    });
-    let failed = false;
-    this.#exited = new Promise((resolve) => {
-      child.once("error", (cause) => {
-        failed = true;
-        sink.exited(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"));
-        resolve();
-      });
-      child.once("exit", (code, signal) => {
-        if (failed) return;
-        if (!this.#closing) {
-          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
-          sink.exited(`Claude Code quit (${code ?? signal})${said ? `: ${said}` : "."}`);
-        } else sink.exited();
-        resolve();
-      });
-    });
-    this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
+    this.#process = new AgentProcess(child, { title: "Claude Code", notRun: (cause) => couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
+    this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
   }
 
   send(message: UserMessage): void {
@@ -423,45 +380,36 @@ class ClaudeSession {
     // Claude Code takes requests in order, so the turn runs on the new model.
     if (message.model && message.model !== this.#model) {
       this.#model = message.model;
-      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: relayModel(message.model) } });
+      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: relayModel(message.model) } });
     }
     // Plan mode is Claude Code's own permission mode, for this turn; the next one goes back to accepting edits.
     const mode = message.plan ? "plan" : "acceptEdits";
     if (mode !== this.#mode) {
       this.#mode = mode;
-      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode } });
+      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode } });
     }
     // The effort is a flag setting of this process only, as `--effort` would be; null takes it off again.
     if (message.effort !== this.#effort) {
       this.#effort = message.effort;
-      this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: { effortLevel: message.effort ?? null } } });
+      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: { effortLevel: message.effort ?? null } } });
     }
     const text = message.text + attachedNote(message, this.#cwd);
     const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
-    this.#write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
+    this.#process.write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
   }
 
   stop(): void {
     if (!this.#busy || this.#stopping) return;
     this.#stopping = true;
-    this.#write({ type: "control_request", request_id: this.#id(), request: { subtype: "interrupt" } });
+    this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "interrupt" } });
   }
 
-  async close(): Promise<void> {
-    this.#closing = true;
-    this.#child.stdin!.end();
-    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
-    void killProgram(this.#child);
-    await this.#exited;
-    clearTimeout(timer);
+  close(): Promise<void> {
+    return this.#process.close();
   }
 
   #id(): string {
     return `omg-${++this.#requests}`;
-  }
-
-  #write(message: Message): void {
-    if (this.#child.stdin!.writable) this.#child.stdin!.write(`${JSON.stringify(message)}\n`);
   }
 
   #handle(message: Message): void {
@@ -543,9 +491,9 @@ class ClaudeSession {
 
   async #answer(message: Message): Promise<void> {
     const request: Message = message.request ?? {};
-    const reply = (response: Message) => this.#write({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
+    const reply = (response: Message) => this.#process.write({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     if (request.subtype !== "can_use_tool") {
-      this.#write({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `OhMyGame doesn't handle ${request.subtype}.` } });
+      this.#process.write({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `OhMyGame doesn't handle ${request.subtype}.` } });
       return;
     }
     const input: Message = request.input ?? {};

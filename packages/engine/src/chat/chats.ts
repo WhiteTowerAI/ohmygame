@@ -1,0 +1,1333 @@
+// Chats with coding agents: the engine drives an agent's own program (driver.ts) for a project and puts what it
+// says and does on the event stream, so the web UI, a phone and `omg chat` all follow the same chat and any of them
+// can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
+// with nothing to do; the next message resumes the agent's own session.
+import { isOwnModel } from "../gateway/module.ts";
+import { OHMYGAME_PROVIDER } from "../providers/custom.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
+import { EngineError, fileProblem } from "../core/errors.ts";
+import type { ModuleContext } from "../core/module.ts";
+import { providerKeys } from "../providers/module.ts";
+import { KeepAwake } from "../core/keep-awake.ts";
+import { mcpServers } from "../mcp/module.ts";
+import { UNNAMED_FILE } from "../project/paths.ts";
+import { PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
+import { stagingFolder } from "../skills/module.ts";
+import { folderFor, retitle, suggestName } from "./naming.ts";
+import { applyCheckpoint, checkpointDiff, clearHistory, diff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
+import { type AgentDriver, type AgentLimit, type DriverSession } from "./driver.ts";
+import { LIMIT_MARGIN_MS } from "./later.ts";
+import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
+
+/** Without a message, an agent process stops after this long. */
+const IDLE_MS = 10 * 60_000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long an agent's list of models is kept before asking it again. */
+const MODELS_TTL_MS = 10 * 60_000;
+/** How long an agent's subscription windows are kept before its program is asked again. */
+const LIMITS_TTL_MS = 60_000;
+/** Commands change as the person adds Skills, so they are asked again sooner. */
+const COMMANDS_TTL_MS = 30_000;
+
+export interface ChatOptions {
+  /** The agents chats can use, by name; the first is the default. */
+  drivers: Record<string, AgentDriver>;
+  /** More agents, as installed and bundled plugins declare them now (chat/agents.ts); the ones in `drivers` win. */
+  more?: (home: string) => Record<string, AgentDriver>;
+  idleMs?: number;
+  /** How often scheduled messages are looked at; 30 s. */
+  laterTickMs?: number;
+}
+
+/** A message waiting for the turn to end; `release` lets it go (true) or takes it out (false). */
+/**
+ * A message to send. `context`: told to the agent after the text, not shown; `canvas`: the board it was about, and
+ * `elements`: what was picked in the game, shown.
+ */
+export interface Outgoing {
+  text: string;
+  /** Another agent for this message and later ones: the chat moves to it first (`switched`). */
+  agent?: string;
+  images?: string[];
+  /** Other files, absolute paths in the chat's folder. */
+  files?: string[];
+  model?: string;
+  /** An effort level for this turn and later ones; "default" for the agent's own. */
+  effort?: string;
+  context?: string;
+  canvas?: { name: string; selected: number };
+  elements?: string[];
+  /** Asks for what the chat worked out to be saved as a Skill; the turn then notes the Skills it wrote. */
+  skill?: boolean;
+  /** With `skill`: the Skill keeps the art style of the selected canvas pictures. */
+  style?: boolean;
+  /** The title of the canvas document the message carries a copy of. */
+  document?: string;
+  /** A turn in plan mode: the agent plans and changes nothing. */
+  plan?: boolean;
+}
+
+interface Waiting extends ChatQueued {
+  message: Outgoing;
+  /** Lets it go (true), takes it out (false), or ends it with the turn it was added to (that turn's result). */
+  release(go: boolean | Promise<TurnResult>): void;
+}
+
+type TurnResult = { items: ChatItem[]; error?: string };
+
+interface Turn {
+  /** Items added or changed during it, by id. */
+  items: Map<string, ChatItem>;
+  /** The person's message that started it, once added; and the agent's last mark for it. */
+  user?: string;
+  mark?: string;
+  /** Stop was asked for before the agent had the message: it is stopped as soon as it has it. */
+  stopWanted?: boolean;
+  /** The chat's file couldn't be written during it, and a note has said so. */
+  unsaved?: boolean;
+  progress(message: string): void;
+  done(error?: string): void;
+  /** What its `send` resolves with, once what it changed is noted too. */
+  whole: Promise<TurnResult>;
+}
+
+/** A chat the engine has touched since it started. */
+export class Chat {
+  readonly project: string;
+  meta: ChatMeta;
+  readonly items: Map<string, ChatItem>;
+  /** Where the agent's session was at each turn, by the user item that started it. */
+  readonly turns: Map<string, TurnPoint>;
+  updatedAt: string;
+  status: ChatStatus = "off";
+  agent?: { session: DriverSession; ids: Map<string, string> };
+  turn?: Turn;
+  /** Noting what the last turn changed; the next turn waits for it. */
+  settling?: Promise<unknown>;
+  readonly confirms = new Map<string, (answer: ChatAnswer) => void>();
+  /** Questions items waiting for answers: item id → what takes them (undefined: skipped). */
+  readonly questions = new Map<string, (answers: ChatQuestionAnswers | undefined) => void>();
+  /** Agent replies still being written: our item id → text so far. */
+  readonly open = new Map<string, string>();
+  idle?: NodeJS.Timeout;
+  /** Paid entries the person answered "always" for: they don't ask again while the engine runs. */
+  readonly allowed = new Set<string>();
+  /** Open questions that "always" covers together: question id → the entry it is for. */
+  readonly groups = new Map<string, string>();
+  /** Open questions about publishing, which auto doesn't answer. */
+  readonly publishing = new Set<string>();
+  /** Messages sent while the agent was busy, first to go first. */
+  queue: Waiting[] = [];
+  queued = 0;
+  /** A queued message let go that hasn't started its turn yet: nothing else may start meanwhile. */
+  handoff = false;
+  /** A provider key changed during the turn: the agent starts again once it ends. */
+  restart = false;
+  /** Messages being got ready to send (pictures saved, context read), and whether a stop came meanwhile: the turn they
+   * start stops at once. */
+  preparing = 0;
+  stopPrepared = false;
+  /** Settles once the last message sent has taken its place (queued or its turn begun): messages get ready together
+   * but take their places in the order they were sent. */
+  placed: Promise<void> = Promise.resolve();
+  /** The engine is closing: the chat has said so, and a stop isn't noted again. */
+  closing = false;
+  /** The main design document as the agent was last told of it (id, title and text's hash); "" for none. */
+  designTold?: string;
+
+  constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string, turns = new Map<string, TurnPoint>()) {
+    this.project = project;
+    this.meta = meta;
+    this.items = new Map(items.map((item) => [item.id, item]));
+    this.turns = turns;
+    this.updatedAt = updatedAt;
+  }
+
+  summary(): ChatSummary {
+    return { ...summaryOf(this.project, this.meta, this.updatedAt), status: this.status, ...(this.queue.length ? { queued: this.queue.map(queuedOf) } : {}) };
+  }
+}
+
+export class Chats {
+  readonly #builtIn: Record<string, AgentDriver>;
+  readonly #more: ((home: string) => Record<string, AgentDriver>) | undefined;
+  readonly #idleMs: number;
+  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">;
+  readonly #chats = new Map<string, Chat>();
+  /** Names for projects their first message named while an agent was working there; taken when the work ends. */
+  readonly #names = new Map<string, string>();
+  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]> }>();
+  readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
+  /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
+  readonly #limits = new Map<string, AgentLimit[]>();
+  /** When each agent's windows were last reported (a turn or asking), and when its program was last asked. */
+  readonly #limitsAt = new Map<string, number>();
+  readonly #limitsAsked = new Map<string, { at: number; asking: Promise<void> }>();
+  readonly #unwatch: () => void;
+  readonly #awake: KeepAwake;
+  /** File history being cleared, by project: a turn's snapshot waits for it. */
+  readonly #clearing = new Map<string, Promise<unknown>>();
+
+  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
+    this.#builtIn = options.drivers;
+    this.#more = options.more;
+    this.#idleMs = options.idleMs ?? IDLE_MS;
+    this.#context = context;
+    this.#awake = new KeepAwake(() => context.config.get("power.keepAwake").value !== "off");
+    const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
+    // Changed MCP connections reach every agent: its process starts over, now or after its turn.
+    const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAll());
+    // The person's own instructions reach agents as they start: each starts over, now or after its turn.
+    context.config.onChange((changed) => {
+      if (changed === "chat.instructions") this.#restartAll();
+    });
+    this.#unwatch = () => {
+      unwatchKeys();
+      unwatchMcp();
+    };
+  }
+
+  /** Every agent starts over: idle ones now (the next message starts them), working ones after their turn. */
+  #restartAll(): void {
+    for (const chat of this.#chats.values()) {
+      if (!chat.agent) continue;
+      if (chat.turn) chat.restart = true;
+      else void this.#closeAgent(chat);
+    }
+  }
+
+  /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
+  #keysChanged(id: string): void {
+    // OhMyGame's models are in every agent's list.
+    for (const [agent, driver] of Object.entries(this.#drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
+    for (const chat of this.#chats.values()) {
+      if (!chat.agent || !this.#drivers[chat.meta.agent]?.providerKeys) continue;
+      if (chat.turn) chat.restart = true;
+      else void this.#closeAgent(chat);
+    }
+  }
+
+  /** Every agent chats can use now: the engine's own, then the ones plugins declare. */
+  get drivers(): Record<string, AgentDriver> {
+    return this.#drivers;
+  }
+
+  get #drivers(): Record<string, AgentDriver> {
+    const more = Object.entries(this.#more?.(this.#context.home) ?? {}).filter(([id]) => !(id in this.#builtIn));
+    return { ...this.#builtIn, ...Object.fromEntries(more) };
+  }
+
+  get agents(): string[] {
+    return Object.keys(this.#drivers);
+  }
+
+  /** Whether an agent's program is on this computer now. */
+  installed(agent: string): boolean {
+    return this.#drivers[agent]?.installed?.() ?? true;
+  }
+
+  readonly #signedIn = new Map<string, { at: number; value: boolean | undefined }>();
+
+  /**
+   * Whether an agent's program is signed in, as it says (`AgentDriver.signedIn`), asked at most once a minute;
+   * undefined when it isn't installed, can't tell, or has no sign-in of its own (Pi).
+   */
+  async signedIn(agent: string): Promise<boolean | undefined> {
+    const driver = this.#drivers[agent];
+    if (!driver?.signedIn || !this.installed(agent)) return undefined;
+    const known = this.#signedIn.get(agent);
+    // Signed out is asked again sooner: the person may be signing in in a terminal now.
+    if (known && Date.now() - known.at < (known.value === false ? 5_000 : 60_000)) return known.value;
+    const value = await driver.signedIn().catch(() => undefined);
+    this.#signedIn.set(agent, { at: Date.now(), value });
+    return value;
+  }
+
+  /** Whether the agent said it is signed out the last time it was asked. */
+  signedOut(agent: string): boolean {
+    return this.#signedIn.get(agent)?.value === false;
+  }
+
+  /**
+   * The one the chat.agent setting names while it is installed, else the first installed and not signed out, else
+   * the first installed, else the first.
+   */
+  get defaultAgent(): string | undefined {
+    const chosen = this.#context.config.get("chat.agent").value;
+    if (chosen && this.agents.includes(chosen) && this.installed(chosen)) return chosen;
+    return this.agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? this.agents.find((agent) => this.installed(agent)) ?? this.agents[0];
+  }
+
+  /** What to do about an agent that isn't installed: its official install command, then signing in. */
+  #notInstalled(agent: string): EngineError {
+    const driver = this.#drivers[agent]!;
+    const install = driver.install;
+    return new EngineError(
+      "unavailable",
+      `${driver.title} isn't installed on this computer.${install ? ` Install it with \`${install.command}\` (${install.url}), sign in with \`${install.signIn}\`, then try again.` : ""}`,
+      install ? { next: install.command } : {},
+    );
+  }
+
+  /** The project's chats, newest first: the ones in use, or with `archived` the archived ones. */
+  list(project: string, archived = false): ChatSummary[] {
+    const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
+    return stored.filter((chat) => !!chat.archivedAt === archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */
+  find(project: string, id?: string): Chat | undefined {
+    if (id === undefined) {
+      const latest = listChats(project).find((chat) => !chat.meta.archived);
+      return latest && this.find(project, latest.meta.id);
+    }
+    const known = this.#chats.get(key(project, id));
+    if (known) return known;
+    if (!chatExists(project, id)) throw new EngineError("not_found", `No chat ${id} in ${project}`, { next: "omg chat list" });
+    const stored = readChat(project, id);
+    if (!stored) throw new EngineError("failed", `Chat ${id} was saved by a newer OhMyGame, or is damaged; it is left as it is.`);
+    const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
+    this.#chats.set(key(project, id), chat);
+    return chat;
+  }
+
+  #changed(chat: Chat, deleted = false): void {
+    this.#context.publish("chat.changed", { chat: chat.meta.id, project: chat.project, ...(deleted ? { deleted: true as const } : { summary: chat.summary() }) } satisfies ChatChangedEvent);
+  }
+
+  /** Auto on or off: the agent's questions and spending answered yes without asking, publishing still asked. */
+  setAuto(chat: Chat, on: boolean): void {
+    if (Boolean(chat.meta.auto) === on) return;
+    chat.meta.auto = on || null;
+    appendMeta(chat.project, chat.meta.id, { auto: on || null });
+    // Questions open now are answered as auto would have; publishing waits for the person.
+    if (on) for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id)) this.#answer(chat, id, "yes", resolve);
+    this.#changed(chat);
+  }
+
+  rename(chat: Chat, title: string): void {
+    const named = title.replace(/\s+/g, " ").trim().slice(0, TITLE_LENGTH);
+    if (!named) throw new EngineError("invalid_input", "A chat's name can't be empty.");
+    chat.meta.title = named;
+    appendMeta(chat.project, chat.meta.id, { title: named });
+    this.#changed(chat);
+  }
+
+  /** Out of the list, its agent closed; or brought back. Not while its agent works. */
+  async archive(chat: Chat, archived: boolean): Promise<void> {
+    if (!!chat.meta.archived === archived) return;
+    if (archived && chat.turn) throw new EngineError("conflict", "This chat's agent is working; stop it before archiving the chat.", { next: "omg chat stop" });
+    if (archived) await this.#closeAgent(chat);
+    chat.meta.archived = archived ? new Date().toISOString() : null;
+    appendMeta(chat.project, chat.meta.id, { archived: chat.meta.archived });
+    this.#changed(chat);
+  }
+
+  /** Gone for good, record and all; only an archived chat, so nothing in use goes by mistake. */
+  async delete(chat: Chat): Promise<void> {
+    if (!chat.meta.archived) throw new EngineError("conflict", "Only an archived chat can be deleted; archive it first.", { next: `omg chat archive --chat ${chat.meta.id}` });
+    await this.#closeAgent(chat);
+    deleteChat(chat.project, chat.meta.id);
+    this.#chats.delete(key(chat.project, chat.meta.id));
+    this.#changed(chat, true);
+  }
+
+  /** What OhMyGame tells the chat's agent, with the person's own instructions, and what else it gets (Skills, MCP servers). */
+  instructions(chat: Chat): { agent: string; instructions?: string; own?: string; skills: string[]; mcp: string[] } {
+    const own = this.#ownInstructions();
+    const driver = this.#drivers[chat.meta.agent];
+    return {
+      agent: driver?.title ?? chat.meta.agent,
+      ...(driver?.instructions ? { instructions: driver.instructions } : {}),
+      ...(own ? { own } : {}),
+      skills: sessionSkills(this.#context.home, chat.project).map((folder) => path.basename(folder)),
+      mcp: mcpServers(this.#context.home)
+        .forAgents()
+        .map((server) => server.name),
+    };
+  }
+
+  #ownInstructions(): string | undefined {
+    return this.#context.config.get("chat.instructions").value?.trim() || undefined;
+  }
+
+  /**
+   * When `agent`'s usage limit resets, with a margin, while it is at one: the latest reset of the windows it reported
+   * full. Undefined when none is.
+   */
+  limitAt(agent: string): number | undefined {
+    const now = Date.now();
+    const resets = (this.#limits.get(agent) ?? []).filter((limit) => limit.usedPercent >= 100 && limit.resetsAt !== undefined && limit.resetsAt * 1000 > now).map((limit) => limit.resetsAt! * 1000);
+    return resets.length ? Math.max(...resets) + LIMIT_MARGIN_MS : undefined;
+  }
+
+  /**
+   * The agent's subscription windows: asked from its program (no model request) at most once a minute, else as a turn
+   * last reported them. `at`: when they were reported; none for an agent with no subscription.
+   */
+  async limits(agent: string): Promise<{ limits: AgentLimit[]; at?: number }> {
+    const driver = this.#driver(agent);
+    const asked = this.#limitsAsked.get(agent);
+    if (driver.limits && (!asked || Date.now() - asked.at > LIMITS_TTL_MS)) {
+      const asking = driver.limits({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } }).then(
+        (limits) => this.#reportLimits(agent, limits, true),
+        (cause: unknown) => this.#context.log(`${agent}: usage limits not read: ${cause instanceof Error ? cause.message : String(cause)}`),
+      );
+      this.#limitsAsked.set(agent, { at: Date.now(), asking });
+    }
+    await this.#limitsAsked.get(agent)?.asking;
+    const at = this.#limitsAt.get(agent);
+    return { limits: this.#limits.get(agent) ?? [], ...(at !== undefined ? { at } : {}) };
+  }
+
+  /** Windows an agent reported: all it has (`whole`), or some, each replacing its own. */
+  #reportLimits(agent: string, limits: AgentLimit[], whole: boolean): void {
+    const known = whole ? [] : (this.#limits.get(agent) ?? []).filter((limit) => !limits.some((each) => each.id === limit.id));
+    this.#limits.set(agent, [...known, ...limits]);
+    this.#limitsAt.set(agent, Date.now());
+  }
+
+  /** The agent's models, asked once in a while: listing starts the agent's program. */
+  models(agent: string): Promise<ChatModel[]> {
+    const driver = this.#driver(agent);
+    const known = this.#models.get(agent);
+    if (known && Date.now() - known.at < MODELS_TTL_MS) return known.models;
+    const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+    this.#models.set(agent, { at: Date.now(), models });
+    // A failure is asked again next time.
+    models.catch(() => this.#models.delete(agent));
+    return models;
+  }
+
+  /** The `/` commands `agent` runs in `project`; none when its driver can't say. */
+  commands(agent: string, project: string): Promise<ChatCommand[]> {
+    const driver = this.#driver(agent);
+    if (!driver.commands) return Promise.resolve([]);
+    const at = key(project, agent);
+    const known = this.#commands.get(at);
+    if (known && Date.now() - known.at < COMMANDS_TTL_MS) return known.commands;
+    const commands = driver.commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() }, skills: { folders: sessionSkills(this.#context.home, project), staging: stagingFolder(this.#context.home, `list-${agent}-${createHash("sha256").update(project).digest("hex").slice(0, 12)}`) } });
+    this.#commands.set(at, { at: Date.now(), commands });
+    commands.catch(() => this.#commands.delete(at));
+    return commands;
+  }
+
+  #driver(agent: string | undefined): AgentDriver {
+    if (!agent || !this.#drivers[agent])
+      throw new EngineError("invalid_input", this.agents.length ? `No agent ${agent}; choose ${this.agents.join(" or ")}.` : "No coding agent can be used for chats yet.");
+    if (!this.installed(agent)) throw this.#notInstalled(agent);
+    return this.#drivers[agent];
+  }
+
+  /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
+  start(project: string, agent = this.defaultAgent, title = "", model?: string): Chat {
+    this.#driver(agent);
+    const id = randomBytes(4).toString("hex");
+    const auto = this.#context.config.get("chat.auto").value === "on";
+    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}) });
+    const chat = new Chat(project, meta, [], meta.createdAt);
+    this.#chats.set(key(project, id), chat);
+    this.#ensureAgent(chat);
+    return chat;
+  }
+
+  /** Sends the person's message; resolves when the agent's turn ends, with what changed during it. */
+  /** While the agent is busy, the message waits in the chat's queue and goes when the turns before it end. */
+  /** Gets a message ready (pictures saved, context read) and sends it; stopped meanwhile, the turn it starts stops at once. */
+  async prepareAndSend(chat: Chat, prepare: () => Promise<Outgoing>, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+    chat.preparing++;
+    const before = chat.placed;
+    let placed!: () => void;
+    chat.placed = new Promise((resolve) => (placed = resolve));
+    let message: Outgoing;
+    try {
+      message = await prepare();
+      await before;
+    } catch (cause) {
+      placed();
+      if (--chat.preparing === 0) chat.stopPrepared = false;
+      throw cause;
+    }
+    chat.preparing--;
+    const sent = this.send(chat, message, progress, signal, placed);
+    // In place once queued or its turn begun; also when it ends first (an error before either).
+    void sent.then(placed, placed);
+    return sent;
+  }
+
+  async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<TurnResult> {
+    // A message to an archived chat brings it back.
+    if (chat.meta.archived) await this.archive(chat, false);
+    if (chat.turn || chat.settling || chat.handoff || chat.queue.length) {
+      // Sent now into the turn running (`sendNow`): it ends with that turn.
+      const sent = await this.#wait(chat, message, progress, signal, placed);
+      if (sent) {
+        const stop = () => this.stop(chat);
+        signal.addEventListener("abort", stop, { once: true });
+        return sent.into.finally(() => signal.removeEventListener("abort", stop));
+      }
+    }
+    try {
+      return await this.#turn(chat, message, progress, signal, placed);
+    } finally {
+      this.#next(chat);
+      void this.#renameWhenFree(chat.project);
+      void this.#autoClear(chat.project);
+    }
+  }
+
+  async #turn(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<TurnResult> {
+    const { text } = message;
+    if (signal.aborted) throw new EngineError("failed", "Cancelled before it was sent.");
+    const switched = message.agent && message.agent !== chat.meta.agent ? await this.#switchAgent(chat, message.agent) : undefined;
+    if (message.model && message.model !== chat.meta.model) {
+      // From the person's own sign-in to OhMyGame's models or back: the agent starts again, set up for the other.
+      if (chat.agent && !chat.turn && !this.#drivers[chat.meta.agent]?.providerKeys && isOwnModel(message.model) !== isOwnModel(chat.meta.model ?? undefined)) this.#letGo(chat);
+      chat.meta.model = message.model;
+      appendMeta(chat.project, chat.meta.id, { model: message.model });
+      // Another model has levels of its own: it starts at its own unless the message says one.
+      if (chat.meta.effort && message.effort === undefined) message = { ...message, effort: "default" };
+    }
+    const effort = message.effort === "default" ? null : message.effort;
+    if (effort !== undefined && effort !== (chat.meta.effort ?? null)) {
+      chat.meta.effort = effort;
+      appendMeta(chat.project, chat.meta.id, { effort });
+    }
+    if (!chat.meta.title) {
+      chat.meta.title = oneLine(text, TITLE_LENGTH);
+      appendMeta(chat.project, chat.meta.id, { title: chat.meta.title });
+    }
+    this.#ensureAgent(chat);
+    clearTimeout(chat.idle);
+    let whole!: (result: TurnResult) => void;
+    const finished = new Promise<TurnResult>((resolve) => {
+      const items = new Map<string, ChatItem>();
+      chat.handoff = false;
+      chat.turn = {
+        items,
+        progress,
+        done: (error) => {
+          chat.turn = undefined;
+          resolve({ items: [...items.values()], ...(error ? { error } : {}) });
+        },
+        whole: new Promise((resolve) => (whole = resolve)),
+        ...(chat.stopPrepared ? { stopWanted: true } : {}),
+      };
+      chat.stopPrepared = false;
+      placed?.();
+      if (switched) items.set(switched.id, switched);
+    });
+    try {
+      const result = await this.#run(chat, message, signal, finished);
+      whole(result);
+      return result;
+    } catch (cause) {
+      // Whatever went wrong, the turn is over: the chat isn't left busy with its queue waiting behind it.
+      const error = fileProblem(cause) ?? (cause instanceof Error ? cause.message : String(cause));
+      if (chat.turn) {
+        this.#status(chat, chat.agent ? "idle" : "off");
+        chat.turn.done(error);
+      }
+      whole({ items: [], error });
+      throw fileProblem(cause) ? new EngineError("failed", error) : cause;
+    }
+  }
+
+  /** A turn from the person's message to what it changed. */
+  async #run(chat: Chat, message: Outgoing, signal: AbortSignal, finished: Promise<TurnResult>): Promise<TurnResult> {
+    const { text } = message;
+    const images = message.images ?? [];
+    const files = message.files ?? [];
+    const agent = chat.agent!;
+    const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.skill && message.style ? { style: true as const } : {}), ...(message.document ? { document: message.document } : {}), ...(message.plan ? { plan: true as const } : {}) }, true);
+    this.#status(chat, "working");
+    if (chat.turn) chat.turn.user = user.id;
+    this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
+    // A session started again without the conversation (chat_edit) is told it with the first message.
+    const handoff = chat.meta.handoff ?? "";
+    if (handoff) {
+      chat.meta.handoff = null;
+      appendMeta(chat.project, chat.meta.id, { handoff: null });
+    }
+    if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
+    const stop = () => this.stop(chat);
+    signal.addEventListener("abort", stop, { once: true });
+    // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
+    // A clearing of the file history running now goes first: it may remove contents the snapshot would keep.
+    await this.#clearing.get(chat.project);
+    const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
+    const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
+    agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
+    // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
+    if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
+    let result: TurnResult;
+    try {
+      result = await finished;
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+    if (skillsBefore) result = { ...result, items: [...result.items, ...this.#noteSkills(chat, skillsBefore)] };
+    if (!before) return result;
+    const settling = this.#noteChanges(chat, before);
+    chat.settling = settling;
+    const changes = await settling;
+    if (chat.settling === settling) chat.settling = undefined;
+    return changes ? { ...result, items: [...result.items, changes] } : result;
+  }
+
+  /** Asks the chat's agent for the project's name (once: the mark goes first), then renames it when it can. */
+  async #nameProject(chat: Chat, text: string): Promise<void> {
+    const project = chat.project;
+    rmSync(path.join(project, UNNAMED_FILE), { force: true });
+    const driver = this.#drivers[chat.meta.agent];
+    if (!driver) return;
+    try {
+      const name = await suggestName(driver, text, { home: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+      if (!name) return this.#context.log(`${path.basename(project)}: the first message gave no name`);
+      this.#names.set(project, name);
+    } catch (cause) {
+      return this.#context.log(`${path.basename(project)}: not named: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    await this.#renameWhenFree(project);
+  }
+
+  /** Renames a project its first message named, unless an agent is still working in it (its turn's end comes back here). */
+  async #renameWhenFree(project: string): Promise<void> {
+    const name = this.#names.get(project);
+    if (!name) return;
+    if ([...this.#chats.values()].some((chat) => chat.project === project && (chat.turn || chat.settling || chat.handoff || chat.queue.length))) return;
+    this.#names.delete(project);
+    const folder = folderFor(name, project);
+    const entry = this.#context.catalog.get("project_rename");
+    if (!folder || folder === path.basename(project) || !entry) return;
+    try {
+      // The title first, so the project is whole when the rename is announced.
+      await retitle(project, path.basename(project), name);
+      await entry.run({ name: folder }, { cwd: project, signal: AbortSignal.timeout(30_000), progress() {}, home: this.#context.home });
+    } catch (cause) {
+      this.#context.log(`${path.basename(project)}: not renamed to ${folder}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  /**
+   * Waits in the queue until the turns before end; throws when taken out or cancelled first. Resolves with the
+   * result of the turn it was sent into instead, when it was (`sendNow`).
+   */
+  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<{ into: Promise<TurnResult> } | undefined> {
+    return new Promise((resolve, reject) => {
+      const waiting: Waiting = {
+        id: `q${++chat.queued}`,
+        text: message.text,
+        ...(message.images?.length ? { images: message.images.map((file) => relativeTo(chat.project, file)) } : {}),
+        ...(message.files?.length ? { files: message.files.map((file) => relativeTo(chat.project, file)) } : {}),
+        at: new Date().toISOString(),
+        message,
+        release: (go) => {
+          signal.removeEventListener("abort", cancel);
+          if (go === true) resolve(undefined);
+          // Wrapped: a promise resolved with a promise would wait for it.
+          else if (go) resolve({ into: go });
+          else reject(new EngineError("failed", "Taken out of the queue before it was sent."));
+        },
+      };
+      const cancel = () => {
+        this.#unqueue(chat, waiting.id);
+        reject(new EngineError("failed", "Cancelled before it was sent."));
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      chat.queue.push(waiting);
+      placed?.();
+      this.#publishQueue(chat);
+      progress(`Queued as ${waiting.id}: it goes when ${chat.queue.length === 1 ? "the agent's turn ends" : "the messages before it are done"} (omg chat unqueue ${waiting.id} --chat ${chat.meta.id} takes it out).`);
+    });
+  }
+
+  /** After a turn: lets the next queued message go. */
+  #next(chat: Chat): void {
+    chat.handoff = false;
+    if (chat.turn || chat.settling) return;
+    const next = chat.queue.shift();
+    if (!next) return;
+    chat.handoff = true;
+    this.#publishQueue(chat);
+    next.release(true);
+  }
+
+  #unqueue(chat: Chat, id: string): Waiting | undefined {
+    const index = chat.queue.findIndex((waiting) => waiting.id === id);
+    if (index < 0) return undefined;
+    const [gone] = chat.queue.splice(index, 1);
+    this.#publishQueue(chat);
+    return gone;
+  }
+
+  /** Takes a queued message out; its `send` ends without sending it. */
+  unqueue(chat: Chat, id: string): ChatQueued {
+    const gone = this.#unqueue(chat, id);
+    if (!gone) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
+    gone.release(false);
+    return queuedOf(gone);
+  }
+
+  /**
+   * Sends a queued message now. An agent that reads messages between its steps (`steer`) gets it in the turn
+   * running; otherwise it moves to the front and the turn stops, so it goes as soon as the agent stops.
+   */
+  async sendNow(chat: Chat, id: string): Promise<{ queued: ChatQueued; steered: boolean }> {
+    const index = chat.queue.findIndex((waiting) => waiting.id === id);
+    if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
+    const [waiting] = chat.queue.splice(index, 1);
+    this.#publishQueue(chat);
+    const turn = chat.turn;
+    const session = chat.agent?.session;
+    // A message in plan mode makes a turn of its own: the running turn's mode can't change.
+    if (turn && session?.steer && !waiting!.message.plan && !(waiting!.message.agent && waiting!.message.agent !== chat.meta.agent)) {
+      const { message } = waiting!;
+      const images = message.images ?? [];
+      const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }).catch(() => false);
+      if (steered) {
+        this.#flush(chat);
+        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}) });
+        waiting!.release(turn.whole);
+        return { queued: queuedOf(waiting!), steered: true };
+      }
+    }
+    chat.queue.unshift(waiting!);
+    this.#publishQueue(chat);
+    // The turn may have ended while the agent was asked; then nothing else lets the queue move.
+    if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
+    // When no turn runs, one is settling or starting, and the queue moves on when it ends.
+    else this.stop(chat);
+    return { queued: queuedOf(waiting!), steered: false };
+  }
+
+  #publishQueue(chat: Chat): void {
+    this.#context.publish("chat.queue", { chat: chat.meta.id, project: chat.project, queued: chat.queue.map(queuedOf) } satisfies ChatQueueEvent);
+  }
+
+  /** Adds the Skills a turn asked to save one wrote or changed in the project, each as an item. */
+  #noteSkills(chat: Chat, before: Map<string, string>): ChatItem[] {
+    const after = projectSkillFiles(chat.project);
+    return [...after]
+      .filter(([name, text]) => before.get(name) !== text)
+      .flatMap(([name]) => {
+        const skill = readSkill(path.join(chat.project, PROJECT_SKILLS, name));
+        return skill ? [this.#add(chat, { kind: "skill", name, description: skill.description, updated: before.has(name) })] : [];
+      });
+  }
+
+  /** Adds what the turn changed in the project's files, if anything, as an item that can be undone. */
+  async #noteChanges(chat: Chat, before: Snapshot): Promise<ChatItem | undefined> {
+    try {
+      const after = await snapshot(chat.project);
+      const files = diff(before, after);
+      if (!files.length) return undefined;
+      const checkpoint = await saveCheckpoint(chat.project, before, after);
+      // The lines, as OhMyGame's summary shows them (+36 −1).
+      const lines = (await checkpointDiff(chat.project, checkpoint)).reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
+      return this.#add(chat, { kind: "changes", checkpoint, files: files.slice(0, 200), count: files.length, ...lines });
+    } catch (cause) {
+      this.#context.log(`chat ${chat.meta.id}: changes not noted: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return undefined;
+    }
+  }
+
+  /** Puts back what a turn changed (undo) or puts the turn's versions again (redo); see checkpoints.ts. */
+  async undo(chat: Chat, id: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite"): Promise<{ item: ChatItem; changed: string[]; kept: string[] }> {
+    const item = chat.items.get(id);
+    if (item?.kind !== "changes") throw new EngineError("not_found", `Chat ${chat.meta.id} has no file changes ${id}; \`omg chat show\` lists them.`);
+    const working = this.working(chat.project);
+    if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
+    const { changed, kept } = await applyCheckpoint(chat.project, item.checkpoint, direction, conflicts);
+    const updated = this.#change(chat, id, (current) => ({ ...current, undone: direction === "undo", kept: kept.length }) as ChatItem);
+    return { item: updated, changed, kept };
+  }
+
+  /** Whether an agent is working in the project: its files may be changing, and a snapshot being taken. */
+  working(project: string): Chat | undefined {
+    return [...this.#chats.values()].find((other) => other.project === project && (other.turn || other.settling));
+  }
+
+  /** Clears the project's file history from before `before` (a time); not while an agent works there. */
+  async clearHistory(project: string, before: number): Promise<{ turns: number; bytes: number }> {
+    const working = this.working(project);
+    if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
+    const running = this.#clearing.get(project);
+    if (running) await running;
+    const clearing = clearHistory(project, before);
+    this.#clearing.set(project, clearing);
+    try {
+      return await clearing;
+    } finally {
+      this.#clearing.delete(project);
+    }
+  }
+
+  /**
+   * Settings › General's automatic clearing (`files.historyDays`): once a day at most for a project, when its agents
+   * are done, the history older than that many days goes. The last day is always kept.
+   */
+  async #autoClear(project: string): Promise<void> {
+    const days = Number(this.#context.config.get("files.historyDays").value ?? 0);
+    if (!days || this.working(project)) return;
+    const marker = path.join(project, ".ohmygame", "checkpoints", "cleared");
+    const last = Date.parse((await readFile(marker, "utf8").catch(() => "")).trim());
+    if (Date.now() - last < DAY_MS) return;
+    try {
+      const { turns, bytes } = await this.clearHistory(project, Date.now() - Math.max(days, 1) * DAY_MS);
+      await mkdir(path.dirname(marker), { recursive: true });
+      await writeFile(marker, `${new Date().toISOString()}\n`);
+      if (turns || bytes) this.#context.log(`${project}: cleared ${turns} turns of file history older than ${days} days`);
+    } catch (cause) {
+      this.#context.log(`${project}: file history not cleared: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  /** Notes where the agent's session is at a turn. */
+  #point(chat: Chat, point: TurnPoint): void {
+    chat.turns.set(point.item, point);
+    // Not written, going back to this turn starts the agent afresh; the turn itself goes on.
+    try {
+      appendTurn(chat.project, chat.meta.id, point);
+    } catch (cause) {
+      this.#context.log(`chat ${chat.meta.id}: turn point not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  /** Throws unless the chat is free and no agent is working in its project: going back changes the project's files. */
+  #mustBeFree(chat: Chat): void {
+    if (chat.turn || chat.settling || chat.handoff || chat.queue.length)
+      throw new EngineError("conflict", "The agent is working in this chat; wait for it, or stop it first.", { next: `omg chat stop --chat ${chat.meta.id}` });
+    const working = [...this.#chats.values()].find((other) => other.project === chat.project && (other.turn || other.settling));
+    if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
+  }
+
+  /**
+   * Goes back to just before the person's message `id` and sends it again, as `text` when given: the items since are
+   * folded (kept to read), what later turns changed in the files is put back (newest first, as `chat_undo` does), and
+   * the agent carries on from that point of its own session when it can, else in a new session told what was said.
+   */
+  async edit(chat: Chat, id: string, text: string | undefined, conflicts: "keep" | "overwrite" | undefined, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+    const folded = foldedItems(chat.items.values());
+    const item = chat.items.get(id);
+    if (item?.kind !== "user" || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no message ${id} to go back to; \`omg chat show\` lists them.`);
+    this.#mustBeFree(chat);
+    const visible = [...chat.items.values()].filter((each) => !folded.has(each.id));
+    for (const changes of visible.filter((each) => Number(each.id) > Number(id) && each.kind === "changes" && !each.undone).reverse()) await this.undo(chat, changes.id, "undo", conflicts);
+    await this.#closeAgent(chat);
+    const earlier = visible.filter((each) => Number(each.id) < Number(id));
+    // A message not noted as starting a turn (sent into one, or before turns were noted) has no point to fork at.
+    const from = chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) } : {};
+    chat.meta.session = null;
+    chat.meta.fork = from.fork ?? null;
+    chat.meta.handoff = from.handoff ?? null;
+    // The other agents' sessions went on past this point: one the chat goes back to starts again, told what was said.
+    chat.meta.others = null;
+    appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff, others: null });
+    const rewound = this.#add(chat, { kind: "rewound", from: id, edited: text !== undefined && text !== item.text });
+    const images = (item.images ?? []).map((file) => path.join(chat.project, file));
+    const files = (item.files ?? []).map((file) => path.join(chat.project, file));
+    const result = await this.send(chat, { text: text ?? item.text, images, ...(files.length ? { files } : {}), ...(item.plan ? { plan: true } : {}) }, progress, signal);
+    return { ...result, items: [rewound, ...result.items] };
+  }
+
+  /**
+   * A new chat with this one's conversation through the turn item `id` is in, where the agent carries on from the
+   * end of that turn. This chat and the project's files stay as they are.
+   */
+  branch(chat: Chat, id: string): Chat {
+    const folded = foldedItems(chat.items.values());
+    if (!chat.items.has(id) || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no item ${id}; \`omg chat show\` lists them.`);
+    if (chat.turn || chat.settling || chat.handoff) throw new EngineError("conflict", "The agent is working in this chat; branch once its turn ends.", { next: `omg chat stop --chat ${chat.meta.id}` });
+    const visible = [...chat.items.values()].filter((each) => !folded.has(each.id) && each.kind !== "rewound");
+    // Turns start at the messages noted as starting one; a chat from before they were noted, at every message.
+    const starts = (each: ChatItem) => each.kind === "user" && (chat.turns.size === 0 || chat.turns.has(each.id));
+    const at = visible.findIndex((each) => each.id === id);
+    const next = visible.findIndex((each, index) => index > at && starts(each));
+    const kept = next < 0 ? visible : visible.slice(0, next);
+    if (!kept.some((each) => each.kind === "user")) throw new EngineError("invalid_input", "There is nothing to branch from before the first message.");
+    const from = this.#carryOn(chat, kept, next < 0 ? undefined : visible[next]!.id);
+    const meta = createChat(chat.project, {
+      id: randomBytes(4).toString("hex"),
+      agent: chat.meta.agent,
+      title: oneLine(`${chat.meta.title || "Chat"} (branch)`, TITLE_LENGTH + 9),
+      createdAt: now(),
+      ...(chat.meta.model ? { model: chat.meta.model } : {}),
+      ...(chat.meta.effort ? { effort: chat.meta.effort } : {}),
+      ...(chat.meta.auto ? { auto: true } : {}),
+      ...from,
+    });
+    // Numbered again from 1: a chat numbers what it adds after what it has.
+    const ids = new Map(kept.map((each, index) => [each.id, String(index + 1)]));
+    const items = kept.map((each) => ({ ...each, id: ids.get(each.id)! }) as ChatItem);
+    for (const each of items) appendItem(chat.project, meta.id, each);
+    const turns = new Map<string, TurnPoint>();
+    for (const [item, point] of chat.turns) {
+      const copied = ids.get(item);
+      if (!copied) continue;
+      turns.set(copied, { ...point, item: copied });
+      appendTurn(chat.project, meta.id, { ...point, item: copied });
+    }
+    const branched = new Chat(chat.project, meta, items, meta.createdAt, turns);
+    this.#chats.set(key(chat.project, meta.id), branched);
+    return branched;
+  }
+
+  /**
+   * How the agent carries on after `earlier` (the conversation it should have): a fork of its own session when its
+   * driver can make one there, else a new session told what was said; nothing for a chat with no message yet.
+   * `next` is the message that started the turn after it, if there is one.
+   */
+  #carryOn(chat: Chat, earlier: ChatItem[], next: string | undefined): Pick<ChatMeta, "fork" | "handoff"> {
+    if (!earlier.some((each) => each.kind === "user")) return {};
+    // A point in another agent's turns: that session isn't this agent's to fork.
+    const at = next ?? earlier.findLast((each) => each.kind === "user")!.id;
+    const forks = speakers(chat.items.values(), chat.meta.agent)(at) === chat.meta.agent ? this.#drivers[chat.meta.agent]?.forks : undefined;
+    if (forks === "before") {
+      const point = next ? chat.turns.get(next) : undefined;
+      if (next === undefined && chat.meta.session) return { fork: { session: chat.meta.session } };
+      if (point?.session && point.mark) return { fork: { session: point.session, before: point.mark } };
+    } else if (forks === "through") {
+      const last = earlier.findLast((each) => each.kind === "user" && chat.turns.has(each.id));
+      const point = last ? chat.turns.get(last.id) : undefined;
+      if (point?.session && point.mark && (next === undefined || chat.turns.has(next))) return { fork: { session: point.session, through: point.mark } };
+      if (next === undefined && chat.meta.session) return { fork: { session: chat.meta.session } };
+    }
+    return { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) };
+  }
+
+  /** Who said an agent item, as the chat's agent is told it: "You" for its own, the other agent's title else. */
+  #who(chat: Chat): (item: ChatItem) => string {
+    const of = speakers(chat.items.values(), chat.meta.agent);
+    return (item) => {
+      const agent = of(item.id);
+      return agent === chat.meta.agent ? "You" : (this.#drivers[agent]?.title ?? agent);
+    };
+  }
+
+  /**
+   * Moves the chat to agent `to`, from the next message on. The one it leaves keeps its session for when the chat comes
+   * back to it; `to` carries on in its own session, told what happened since it left, or starts one told the chat.
+   */
+  async #switchAgent(chat: Chat, to: string): Promise<ChatItem> {
+    if (!this.#drivers[to]) throw new EngineError("invalid_input", `There is no agent ${to}; \`omg chat agents\` lists them.`, { next: "omg chat agents" });
+    if (!this.installed(to)) throw this.#notInstalled(to);
+    await this.#closeAgent(chat);
+    const from = chat.meta.agent;
+    const items = [...chat.items.values()];
+    const others: Record<string, AgentStay> = { ...chat.meta.others };
+    if (chat.meta.session && items.length) others[from] = { session: chat.meta.session, seen: items.at(-1)!.id, ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}) };
+    const back = others[to];
+    delete others[to];
+    const folded = foldedItems(items);
+    const visible = items.filter((each) => !folded.has(each.id) && each.kind !== "rewound");
+    // Who said what, before this switch is noted: up to here the chat was `from`'s.
+    const said = speakers(items, from);
+    const who = (item: ChatItem) => (said(item.id) === to ? "You" : (this.#drivers[said(item.id)]?.title ?? said(item.id)));
+    chat.meta.agent = to;
+    let handoff: string | null = null;
+    if (back && chat.items.has(back.seen)) {
+      const since = visible.filter((each) => Number(each.id) > Number(back.seen));
+      const changed = [...new Set(since.flatMap((each) => (each.kind === "changes" && !each.undone ? each.files.map((file) => file.path) : [])))];
+      if (since.some((each) => each.kind === "user")) handoff = handoffOf(since, BACK, changed.length ? `Files changed since: ${changed.slice(0, 50).join(", ")}${changed.length > 50 ? `, and ${changed.length - 50} more` : ""}. Read them again before relying on what you remember of them.` : "No project files changed since.", who, "What was said since you left");
+    } else if (visible.some((each) => each.kind === "user")) handoff = handoffOf(visible, JOINED, AS_NOW, who);
+    const resumed = back && chat.items.has(back.seen) ? back : undefined;
+    Object.assign(chat.meta, { session: resumed?.session ?? null, model: resumed?.model ?? null, effort: resumed?.effort ?? null, fork: null, handoff, others });
+    appendMeta(chat.project, chat.meta.id, { agent: to, session: chat.meta.session, model: chat.meta.model, effort: chat.meta.effort, fork: null, handoff, others });
+    return this.#add(chat, { kind: "switched", agent: to, from });
+  }
+
+  /** Asks the person during a turn; "no" when there is no turn, or when `signal` aborts first. */
+  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; group?: string; step?: ChatStep; publishes?: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
+    if (request.group && chat.allowed.has(request.group)) return Promise.resolve("always");
+    if (!chat.turn || signal?.aborted) return Promise.resolve("no");
+    if (chat.meta.auto && !request.publishes) {
+      chat.turn.progress(`Allowed in auto: ${request.title}`);
+      return Promise.resolve("yes");
+    }
+    this.#flush(chat);
+    const item = this.#add(chat, { kind: "confirm", title: request.title, always: request.always, ...(request.detail ? { detail: request.detail } : {}), ...(request.step ? { step: request.step } : {}) });
+    this.#status(chat, "waiting");
+    chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
+    if (request.group) chat.groups.set(item.id, request.group);
+    if (request.publishes) chat.publishing.add(item.id);
+    return new Promise<ChatAnswer>((resolve) => {
+      chat.confirms.set(item.id, resolve);
+      signal?.addEventListener("abort", () => chat.confirms.has(item.id) && this.#answer(chat, item.id, "no", resolve), { once: true });
+    });
+  }
+
+  /** Stops the current turn; questions still open are answered no. */
+  stop(chat: Chat): boolean {
+    if (!chat.turn || !chat.agent) {
+      if (!chat.preparing) return false;
+      chat.stopPrepared = true;
+      return true;
+    }
+    chat.turn.stopWanted = true;
+    chat.agent.session.stop();
+    this.#closeQuestions(chat);
+    return true;
+  }
+
+  /** The agent's questions with choices, during a turn; undefined when there is no turn, or it ends first. */
+  askQuestions(chat: Chat, questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined> {
+    if (!chat.turn) return Promise.resolve(undefined);
+    this.#flush(chat);
+    const item = this.#add(chat, { kind: "questions", questions });
+    this.#status(chat, "waiting");
+    chat.turn.progress(`Waiting for answers: ${oneLine(questions[0]!.question, 80)} (omg chat answer ${item.id} --answers '{…}' --chat ${chat.meta.id})`);
+    return new Promise((resolve) => chat.questions.set(item.id, resolve));
+  }
+
+  /** Answers a questions item: every question, with its options' labels or (where it takes one) the person's own words. */
+  answerQuestions(chat: Chat, id: string, answers: ChatQuestionAnswers | undefined): ChatItem {
+    const item = chat.items.get(id);
+    if (item?.kind !== "questions") throw new EngineError("not_found", `Chat ${chat.meta.id} has no questions ${id}.`);
+    if (!chat.questions.has(id)) throw new EngineError("conflict", item.answers || item.skipped ? `Questions ${id} were already answered.` : `Questions ${id} are no longer waiting.`);
+    if (answers) {
+      const unknown = Object.keys(answers).find((key) => !item.questions.some((question) => question.id === key));
+      if (unknown !== undefined) throw new EngineError("invalid_input", `Questions ${id} have no question ${unknown}; they are ${item.questions.map((question) => question.id).join(", ")}.`);
+      for (const question of item.questions) {
+        const given = (answers[question.id] ?? []).map((answer) => answer.trim()).filter(Boolean);
+        if (!given.length) throw new EngineError("invalid_input", `Answer question ${question.id}: ${question.question}`);
+        if (given.length > 1 && !question.multiple) throw new EngineError("invalid_input", `Question ${question.id} takes one answer.`);
+        const own = given.filter((answer) => !question.options.some((option) => option.label === answer));
+        if (own.length > (question.other ? 1 : 0)) throw new EngineError("invalid_input", `Question ${question.id}'s answers are ${question.options.map((option) => option.label).join(", ")}${question.other ? ", or one of your own" : ""}.`);
+        answers[question.id] = given;
+      }
+    }
+    return this.#answerQuestions(chat, id, answers);
+  }
+
+  #answerQuestions(chat: Chat, id: string, answers: ChatQuestionAnswers | undefined): ChatItem {
+    const resolve = chat.questions.get(id)!;
+    chat.questions.delete(id);
+    const item = this.#change(chat, id, (item) => ({ ...item, ...(answers ? { answers } : { skipped: true }) }) as ChatItem);
+    if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
+    resolve(answers);
+    return item;
+  }
+
+  /** The turn ended or stopped: questions still open are answered no, and questions with choices skipped. */
+  #closeQuestions(chat: Chat): void {
+    for (const [id, answer] of chat.confirms) this.#answer(chat, id, "no", answer);
+    for (const id of chat.questions.keys()) this.#answerQuestions(chat, id, undefined);
+  }
+
+  answer(chat: Chat, id: string, answer: ChatAnswer): ChatItem {
+    const item = chat.items.get(id);
+    if (item?.kind !== "confirm") throw new EngineError("not_found", `Chat ${chat.meta.id} has no question ${id}.`);
+    const resolve = chat.confirms.get(id);
+    if (!resolve) throw new EngineError("conflict", item.answer ? `Question ${id} was already answered ${item.answer}.` : `Question ${id} is no longer waiting.`);
+    if (answer === "always" && !item.always) throw new EngineError("invalid_input", `Question ${id} can't be always allowed; answer yes or no.`);
+    return this.#answer(chat, id, answer, resolve);
+  }
+
+  /** Before the engine cancels its jobs (the turns and queued messages among them). */
+  closing(): void {
+    // Said in the chat, so a reply cut short reads as cut short, and messages that were waiting aren't lost silently.
+    for (const chat of this.#chats.values()) {
+      if (!chat.turn && !chat.queue.length) continue;
+      this.#flush(chat);
+      const waiting = chat.queue.map((each) => `"${oneLine(each.text, TITLE_LENGTH)}"`);
+      const text = [chat.turn ? "OhMyGame closed during this reply; send again to carry on." : "", waiting.length ? `Not sent before OhMyGame closed: ${waiting.join(", ")}.` : ""];
+      this.#add(chat, { kind: "note", text: text.filter(Boolean).join(" ") });
+      chat.closing = true;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.#unwatch();
+    this.#awake.set(false);
+    await Promise.allSettled([...this.#chats.values()].map((chat) => this.#closeAgent(chat)));
+  }
+
+  /**
+   * Before the project's folder moves: not while a turn is running; otherwise its idle agents stop and its chats are
+   * forgotten here, to be read again from wherever the project is next.
+   */
+  async release(project: string): Promise<string | undefined> {
+    const held = [...this.#chats.values()].filter((chat) => chat.project === project);
+    if (held.some((chat) => chat.turn || chat.handoff || chat.queue.length)) return "an agent is working in it; stop its chat first";
+    await Promise.allSettled(held.map((chat) => this.#closeAgent(chat)));
+    for (const chat of held) this.#chats.delete(key(project, chat.meta.id));
+    return undefined;
+  }
+
+  #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
+    chat.confirms.delete(id);
+    chat.publishing.delete(id);
+    const group = chat.groups.get(id);
+    chat.groups.delete(id);
+    const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
+    if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
+    resolve(answer);
+    // "Always" also answers the same entry's other open questions: an agent often starts several at once.
+    if (answer === "always" && group) {
+      chat.allowed.add(group);
+      for (const [other, entry] of chat.groups) if (entry === group && chat.confirms.has(other)) this.#answer(chat, other, "always", chat.confirms.get(other)!);
+    }
+    return item;
+  }
+
+  #ensureAgent(chat: Chat): { session: DriverSession; ids: Map<string, string> } {
+    if (chat.agent) return chat.agent;
+    const driver = this.#drivers[chat.meta.agent];
+    if (!driver) throw new EngineError("unavailable", `This chat's agent, ${chat.meta.agent}, can't be used here.`);
+    if (!this.installed(chat.meta.agent)) throw this.#notInstalled(chat.meta.agent);
+    const ids = new Map<string, string>();
+    const handle = { session: undefined as unknown as DriverSession, ids };
+    // Reports from a process that has since been replaced are dropped. Drivers may report while starting.
+    const live = () => chat.agent === handle;
+    chat.agent = handle;
+    chat.restart = false;
+    const ours = (item: string) => ids.get(item) ?? ids.set(item, String(chat.items.size + 1)).get(item)!;
+    let session: DriverSession;
+    try {
+      session = driver.start(
+      {
+        cwd: chat.project,
+        ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
+        ...(chat.meta.model ? { model: chat.meta.model } : {}),
+        env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
+        skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
+        mcp: mcpServers(this.#context.home).forAgents(),
+        ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
+      },
+      {
+        session: (id) => {
+          if (!live() || (chat.meta.session === id && !chat.meta.fork)) return;
+          // A fork is made once: from here on the chat resumes the new session.
+          chat.meta.session = id;
+          chat.meta.fork = null;
+          try {
+            appendMeta(chat.project, chat.meta.id, { session: id, fork: null });
+          } catch (cause) {
+            this.#context.log(`chat ${chat.meta.id}: session not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+          }
+        },
+        mark: (mark) => {
+          if (live() && chat.turn) chat.turn.mark = mark;
+        },
+        limits: (limits) => this.#reportLimits(chat.meta.agent, limits, false),
+        text: (item, delta) => {
+          if (!live()) return;
+          const id = ours(item);
+          if (!chat.open.has(id)) {
+            this.#flush(chat);
+            chat.open.set(id, "");
+            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          }
+          const before = chat.open.get(id)!;
+          const text = before + delta;
+          chat.open.set(id, text);
+          this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: delta } satisfies ChatDeltaEvent);
+          chat.turn?.progress(oneLine(text.split("\n").filter(Boolean).at(-1) ?? "", 80));
+        },
+        plan: (item, text) => {
+          if (!live() || !text.trim()) return;
+          this.#flush(chat);
+          const id = ours(item);
+          this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "plan", text });
+          chat.turn?.progress("Proposed a plan");
+        },
+        tool: (item, title, status, detail, step) => {
+          if (!live()) return;
+          this.#flush(chat);
+          const id = ours(item);
+          const changed: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail } : {}), ...(step ? { step } : {}) };
+          this.#save(chat, changed);
+          chat.turn?.progress(title);
+        },
+        confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
+        questions: (questions) => (live() ? this.askQuestions(chat, questions) : Promise.resolve(undefined)),
+        ended: (outcome) => {
+          if (!live()) return;
+          this.#flush(chat);
+          this.#closeQuestions(chat);
+          if (outcome.stopped && !chat.closing) this.#add(chat, { kind: "note", text: "Stopped." });
+          if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
+          // Known at once, not at the next minute's asking: the composer says how to sign in.
+          if (outcome.signedOut) this.#signedIn.set(chat.meta.agent, { at: Date.now(), value: false });
+          if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+          if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
+          // Let go before the turn ends, so a queued message starts the agent again with the new key.
+          if (chat.restart) this.#letGo(chat);
+          else this.#status(chat, "idle");
+          chat.turn?.done(outcome.error);
+          if (chat.agent) this.#idleLater(chat);
+        },
+        exited: (error) => {
+          if (!live()) return;
+          this.#flush(chat);
+          chat.agent = undefined;
+          this.#closeQuestions(chat);
+          if (error) this.#add(chat, { kind: "note", text: error });
+          clearTimeout(chat.idle);
+          this.#status(chat, "off");
+          chat.turn?.done(error ?? "The agent stopped.");
+        },
+      },
+      );
+    } catch (cause) {
+      chat.agent = undefined;
+      throw cause;
+    }
+    handle.session = session;
+    this.#status(chat, "idle");
+    this.#idleLater(chat);
+    return chat.agent;
+  }
+
+  #idleLater(chat: Chat): void {
+    clearTimeout(chat.idle);
+    chat.idle = setTimeout(() => void this.#closeAgent(chat), this.#idleMs);
+    chat.idle.unref();
+  }
+
+  /** Lets the agent's process go after a turn that has ended: the next message starts a new one. */
+  #letGo(chat: Chat): void {
+    const agent = chat.agent;
+    chat.agent = undefined;
+    chat.restart = false;
+    clearTimeout(chat.idle);
+    this.#status(chat, "off");
+    if (agent) void agent.session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+  }
+
+  async #closeAgent(chat: Chat): Promise<void> {
+    clearTimeout(chat.idle);
+    const agent = chat.agent;
+    if (!agent) return;
+    if (chat.turn) this.stop(chat);
+    this.#flush(chat);
+    chat.agent = undefined;
+    chat.turn?.done("The agent was stopped.");
+    this.#status(chat, "off");
+    await agent.session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+    // Its copies of the Skills go with it; the next start makes them again. Not when a message has started the next
+    // process meanwhile (a restart for changed settings): the folder is that one's now.
+    if (!chat.agent) rmSync(stagingFolder(this.#context.home, chat.meta.id), { recursive: true, force: true });
+  }
+
+  /** Saves the agent's replies still being written, so the record has them before anything after them. */
+  #flush(chat: Chat): void {
+    for (const [id, text] of chat.open) {
+      const item = chat.items.get(id);
+      if (item) this.#save(chat, { ...item, text } as ChatItem);
+    }
+    chat.open.clear();
+  }
+
+  #add(chat: Chat, item: DistributiveOmit<ChatItem, "id" | "at">, strict = false): ChatItem {
+    const full = { ...item, id: String(chat.items.size + 1), at: now() } as ChatItem;
+    this.#save(chat, full, strict);
+    return full;
+  }
+
+  #change(chat: Chat, id: string, change: (item: ChatItem) => ChatItem): ChatItem {
+    const item = change(chat.items.get(id)!);
+    this.#save(chat, item);
+    return item;
+  }
+
+  #remember(chat: Chat, item: ChatItem): ChatItem {
+    chat.items.set(item.id, item);
+    chat.turn?.items.set(item.id, item);
+    chat.updatedAt = item.at;
+    this.#context.activity();
+    return item;
+  }
+
+  /**
+   * Keeps an item and writes it to the chat's file. When the file can't be written, strict throws (the person's
+   * message: it isn't sent); otherwise the agent's work goes on and shows, and a note says once a turn that it isn't
+   * kept, so a failed write never leaves the chat busy.
+   */
+  #save(chat: Chat, item: ChatItem, strict = false): void {
+    try {
+      appendItem(chat.project, chat.meta.id, item);
+    } catch (cause) {
+      if (strict) throw cause;
+      this.#context.log(`chat ${chat.meta.id}: not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+      this.#publishItem(chat, this.#remember(chat, item));
+      if (chat.turn && !chat.turn.unsaved) {
+        chat.turn.unsaved = true;
+        const why = fileProblem(cause) ?? `Can't write this chat: ${cause instanceof Error ? cause.message : String(cause)}`;
+        this.#publishItem(chat, this.#remember(chat, { id: String(chat.items.size + 1), at: now(), kind: "note", text: `${why} This reply isn't kept.` }));
+      }
+      return;
+    }
+    this.#publishItem(chat, this.#remember(chat, item));
+  }
+
+  #publishItem(chat: Chat, item: ChatItem): void {
+    this.#context.publish("chat.item", { chat: chat.meta.id, project: chat.project, item } satisfies ChatItemEvent);
+  }
+
+  #status(chat: Chat, status: ChatStatus): void {
+    if (chat.status === status) return;
+    chat.status = status;
+    this.#awake.set([...this.#chats.values()].some((each) => each.status === "working"));
+    this.#context.publish("chat.status", { chat: chat.meta.id, project: chat.project, status } satisfies ChatStatusEvent);
+  }
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** How a session that starts again from an earlier point is told the conversation before it. */
+const WENT_BACK = "This chat went back to an earlier point, and you start it again without its conversation";
+const JOINED = "Another agent had this chat until now, and you join it without its conversation";
+const AS_NOW = "The project's files are as that conversation left them.";
+const BACK = "You're back in this chat after another agent worked in it; your session has what was said before you left";
+const AS_THEN = "The project's files are as they were at that point.";
+
+/** The folder of the omg that started the engine (`OMG_CLI`) first on the agent's PATH, so its `omg` reaches this engine. */
+function agentPath(): { PATH?: string } {
+  const cli = process.env.OMG_CLI;
+  return cli ? { PATH: [path.dirname(cli), process.env.PATH].filter(Boolean).join(path.delimiter) } : {};
+}
+
+const key = (project: string, id: string) => `${project}\0${id}`;
+const now = () => new Date().toISOString();
+function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
+  return { id, text, ...(images ? { images } : {}), ...(files ? { files } : {}), at };
+}
+
+function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
+  const { id, agent, model, effort, title, createdAt, archived, auto } = meta;
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}) };
+}
+
+/** Each of the project's own Skills by folder name, with its SKILL.md, to tell which a turn wrote. */
+function projectSkillFiles(project: string): Map<string, string> {
+  const root = path.join(project, PROJECT_SKILLS);
+  const found = new Map<string, string>();
+  for (const name of readdirSafe(root)) {
+    try {
+      found.set(name, readFileSync(path.join(root, name, "SKILL.md"), "utf8"));
+    } catch {
+      // Not a Skill (yet).
+    }
+  }
+  return found;
+}
+
+const readdirSafe = (folder: string): string[] => {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+};
+
+/** A project-relative path with forward slashes, as items keep them. */
+function relativeTo(project: string, file: string): string {
+  return path.relative(project, file).split(path.sep).join("/");
+}

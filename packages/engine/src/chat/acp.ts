@@ -1,26 +1,21 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
 // `agents`, driver "acp"): Gemini CLI, Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn).
-import { killProgram, spawnProgram } from "../core/process.ts";
+import { spawnProgram, type Message } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { StringDecoder } from "node:string_decoder";
 import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
-
-type Message = Record<string, any>;
 
 /** The ACP version this driver speaks. */
 const PROTOCOL_VERSION = 1;
 /** How long an `omg` command the agent runs may wait for a person's answer or a job. */
 const TOOL_WAIT_S = 540;
-const STOP_GRACE_MS = 3_000;
-const REQUEST_TIMEOUT_MS = 60_000;
 /** ACP's error for a session that needs signing in first. */
 const AUTH_REQUIRED = -32000;
 
@@ -85,12 +80,10 @@ interface ConfigOption {
 }
 
 class AcpSession {
-  readonly #child: ChildProcess;
+  readonly #process: AgentProcess;
   readonly #spec: AgentSpec;
   readonly #start: StartOptions;
   readonly #sink: DriverSink;
-  readonly #pending = new Map<number, { resolve(result: Message): void; reject(error: Error & { code?: number }): void }>();
-  readonly #exited: Promise<void>;
   /** Ids this process gives items: unique in the chat across processes. */
   readonly #prefix = randomBytes(3).toString("hex");
   /** Settles once the session is made, resumed or loaded; with what went wrong, if anything. */
@@ -119,59 +112,22 @@ class AcpSession {
   #tools = new Map<string, { title: string; step: ChatStep }>();
   /** Tool kinds answered "always" in this process. */
   readonly #allowed = new Set<string>();
-  #closing = false;
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
-  #stderr = "";
 
   constructor(child: ChildProcess, spec: AgentSpec, start: StartOptions, sink: DriverSink, listing = false) {
-    this.#child = child;
     this.#spec = spec;
     this.#start = start;
     this.#sink = sink;
-    child.stdin!.on("error", () => {});
-    child.stderr!.on("data", (chunk: Buffer) => {
-      this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
-    });
-    // Records end at "\n" only: a reply may hold U+2028, which Node's readline would take for a line end.
-    const decoder = new StringDecoder("utf8");
-    let buffered = "";
-    child.stdout!.on("data", (chunk: Buffer) => {
-      buffered += decoder.write(chunk);
-      let end: number;
-      while ((end = buffered.indexOf("\n")) >= 0) {
-        const line = buffered.slice(0, end).replace(/\r$/, "");
-        buffered = buffered.slice(end + 1);
-        if (!line.trim()) continue;
-        let record: Message;
-        try {
-          record = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        this.#handle(record);
-      }
-    });
-    let failed = false;
-    this.#exited = new Promise((resolve) => {
-      child.once("error", (cause) => {
-        failed = true;
+    this.#process = new AgentProcess(child, {
+      title: spec.title,
+      notRun: (cause) => `Could not run ${spec.title}: ${cause.message}.${spec.install ? ` Install it with \`${spec.install.command}\`.` : ""}`,
+      record: (record) => this.#handle(record),
+      // The chat ends a turn the process quit in, with what it said.
+      exited: (why) => {
         this.#gone = true;
-        this.#failPending(cause.message);
-        sink.exited(`Could not run ${spec.title}: ${cause.message}.${spec.install ? ` Install it with \`${spec.install.command}\`.` : ""}`);
-        resolve();
-      });
-      child.once("exit", (code, signal) => {
-        if (failed) return;
-        // The chat ends a turn the process quit in, with what it said.
-        this.#gone = true;
-        this.#failPending(`${spec.title} quit`);
-        if (!this.#closing) {
-          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
-          sink.exited(`${spec.title} quit (${code ?? signal})${said ? `: ${said}` : "."}`);
-        } else sink.exited();
-        resolve();
-      });
+        sink.exited(why);
+      },
     });
     this.ready = this.#open(listing);
     // A failure to open shows when the first message goes.
@@ -359,64 +315,31 @@ class AcpSession {
     else if (sessions.close) await this.#request("session/close", { sessionId: this.#session }).catch(() => {});
   }
 
-  async close(): Promise<void> {
-    this.#closing = true;
-    this.#child.stdin!.end();
-    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
-    void killProgram(this.#child);
-    await this.#exited;
-    clearTimeout(timer);
+  close(): Promise<void> {
+    return this.#process.close();
   }
 
   /** A request; rejects with what the agent said. `timeout` 0: none (a turn runs as long as it runs). */
-  #request(method: string, params: Message, timeout = REQUEST_TIMEOUT_MS): Promise<Message> {
+  #request(method: string, params: Message, timeout?: number): Promise<Message> {
     const id = ++this.#next;
-    return new Promise((resolve, reject) => {
-      const timer = timeout ? setTimeout(() => {
-        this.#pending.delete(id);
-        reject(new Error(`${this.#spec.title} didn't answer ${method}`));
-      }, timeout) : undefined;
-      this.#pending.set(id, {
-        resolve: (result) => {
-          clearTimeout(timer);
-          resolve(result);
-        },
-        reject: (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      });
-      this.#write({ jsonrpc: "2.0", id, method, params });
-    });
+    return this.#process.request(id, { jsonrpc: "2.0", id, method, params }, method, timeout);
   }
 
   #notify(method: string, params: Message): void {
-    this.#write({ jsonrpc: "2.0", method, params });
-  }
-
-  #write(record: Message): void {
-    if (this.#child.stdin!.writable) this.#child.stdin!.write(`${JSON.stringify(record)}\n`);
-  }
-
-  #failPending(reason: string): void {
-    for (const { reject } of this.#pending.values()) reject(new Error(reason));
-    this.#pending.clear();
+    this.#process.write({ jsonrpc: "2.0", method, params });
   }
 
   #handle(record: Message): void {
     if (record.method !== undefined && record.id !== undefined) return void this.#answer(record);
     if (record.method === "session/update") return this.#update(record.params ?? {});
     if (record.id === undefined) return;
-    const pending = this.#pending.get(record.id);
-    this.#pending.delete(record.id);
-    if (record.error) pending?.reject(Object.assign(new Error(String(record.error.message ?? "failed")), { code: record.error.code }));
-    else pending?.resolve(record.result ?? {});
+    this.#process.settle(record.id, record.error ? Object.assign(new Error(String(record.error.message ?? "failed")), { code: record.error.code }) : undefined, record.result);
   }
 
   /** The agent asks: only for permission, since this client offers no files, terminals or forms of its own. */
   async #answer(record: Message): Promise<void> {
-    const reply = (result: Message) => this.#write({ jsonrpc: "2.0", id: record.id, result });
-    if (record.method !== "session/request_permission") return this.#write({ jsonrpc: "2.0", id: record.id, error: { code: -32601, message: `OhMyGame doesn't offer ${record.method}` } });
+    const reply = (result: Message) => this.#process.write({ jsonrpc: "2.0", id: record.id, result });
+    if (record.method !== "session/request_permission") return this.#process.write({ jsonrpc: "2.0", id: record.id, error: { code: -32601, message: `OhMyGame doesn't offer ${record.method}` } });
     const params: Message = record.params ?? {};
     const options: Message[] = Array.isArray(params.options) ? params.options : [];
     const pick = (...kinds: string[]) => kinds.map((kind) => options.find((option) => option.kind === kind)).find(Boolean);

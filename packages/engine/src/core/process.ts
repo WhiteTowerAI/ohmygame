@@ -6,6 +6,8 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import crossSpawn from "cross-spawn";
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 
 /** The file `name` names in `folder`, if there is one (on Windows trying PATHEXT's extensions). */
 export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
@@ -97,5 +99,70 @@ export function execProgram(command: string, args: readonly string[], options: S
       clearTimeout(timer);
       resolve({ stdout, stderr, code: signal ? null : code });
     });
+  });
+}
+
+/** A JSON record a program reads or writes, such as an agent's or an MCP server's. */
+export type Message = Record<string, any>;
+
+/**
+ * A record as a line for a program to read: JSON with U+2028 and U+2029 escaped, which JSON may hold as they are but a
+ * reader splitting lines with Node's readline would cut at.
+ */
+export function recordLine(record: unknown): string {
+  return `${JSON.stringify(record).replace(/[\u2028\u2029]/g, (separator) => `\\u${separator.charCodeAt(0).toString(16)}`)}\n`;
+}
+
+/**
+ * Splits text that comes in pieces into lines, at "\n" only: a JSON record may hold U+2028, which Node's readline would
+ * take for a line end and cut the record at. A long line's pieces are joined once, when it ends.
+ */
+export class Lines {
+  readonly #line: (line: string) => void;
+  #pieces: string[] = [];
+
+  constructor(line: (line: string) => void) {
+    this.#line = line;
+  }
+
+  push(text: string): void {
+    let start = 0;
+    let end: number;
+    while ((end = text.indexOf("\n", start)) >= 0) {
+      this.#pieces.push(text.slice(start, end));
+      this.#take();
+      start = end + 1;
+    }
+    if (start < text.length) this.#pieces.push(text.slice(start));
+  }
+
+  /** The text is all there: a last line without "\n" is one too. */
+  end(): void {
+    if (this.#pieces.length) this.#take();
+  }
+
+  #take(): void {
+    const line = this.#pieces.join("").replace(/\r$/, "");
+    this.#pieces = [];
+    if (line.trim()) this.#line(line);
+  }
+}
+
+/** Calls `record` with each JSON record a program writes, one a line; lines that aren't one are skipped. */
+export function readRecords(stream: Readable, record: (record: Message) => void): void {
+  const decoder = new StringDecoder("utf8");
+  const lines = new Lines((line) => {
+    let parsed: Message;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    record(parsed);
+  });
+  stream.on("data", (chunk: Buffer) => lines.push(decoder.write(chunk)));
+  stream.on("end", () => {
+    lines.push(decoder.end());
+    lines.end();
   });
 }
