@@ -1,11 +1,11 @@
 // The programs a plugin may start (`programs` in omg-plugin.json), found and run by the engine for it: a plugin's
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
-import { killProgram, programIn, spawnProgram } from "../process.ts";
+import { killProgram, programIn, spawnProgram } from "../core/process.ts";
 import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import type { Program } from "./manifest.ts";
 import type { ExecAnswer, ExecRequest } from "./runner.ts";
 

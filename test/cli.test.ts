@@ -7,8 +7,8 @@ import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writePicture, writeZip } from "../packages/engine/src/index.ts";
-import { unzip } from "../packages/engine/src/zip.ts";
-import { packageName, TAR } from "../packages/engine/src/update.ts";
+import { unzip } from "../packages/engine/src/core/zip.ts";
+import { packageName, TAR } from "../packages/engine/src/update/module.ts";
 import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, pause, programFile, writeProgram } from "./fakes.ts";
 import { writeAppSettings, writeClaudeChat } from "./old-app.ts";
 

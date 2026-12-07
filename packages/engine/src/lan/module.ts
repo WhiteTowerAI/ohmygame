@@ -9,10 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import qrcode from "qrcode-generator";
 import { Type } from "typebox";
-import { defineEntry, type Entry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import { readStored } from "./stored.ts";
-import { browserMayAsk, readCookie } from "./web.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { readStored } from "../core/stored.ts";
+import { browserMayAsk, readCookie } from "../core/web.ts";
 
 export const DEVICE_COOKIE = "omg_device";
 const FILE = "devices.json";

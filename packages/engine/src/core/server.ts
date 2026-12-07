@@ -12,9 +12,9 @@ import { askFirst, asksInChat, type AskInChat } from "./consent.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { Jobs } from "./jobs.ts";
-import { CALLBACK_PATH, type Account } from "./account.ts";
-import type { Gateway } from "./gateway.ts";
-import { deviceCookie, type Lan } from "./lan.ts";
+import { CALLBACK_PATH, type Account } from "../account/module.ts";
+import type { Gateway } from "../gateway/module.ts";
+import { deviceCookie, type Lan } from "../lan/module.ts";
 import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
 
 /** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */

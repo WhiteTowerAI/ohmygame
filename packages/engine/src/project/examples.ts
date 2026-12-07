@@ -10,10 +10,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { cp, mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
-import { unzip } from "../zip.ts";
+import { EngineError } from "../core/errors.ts";
+import { unzip } from "../core/zip.ts";
 import { projectFiles } from "./contents.ts";
-import { netFetch } from "../network.ts";
+import { netFetch } from "../core/network.ts";
 
 export const EXAMPLES = path.join(import.meta.dirname, "examples");
 export const DEFAULT_EXAMPLES_URL = "https://updates.ohmygame.ai/desktop/examples-v1/";

@@ -6,12 +6,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import { Type } from "typebox";
-import type { EntryCatalog } from "../catalog.ts";
-import { defineEntry, type Entry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
+import type { EntryCatalog } from "../core/catalog.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
 import { launchBrowser } from "../preview/browser.ts";
 import { findProject } from "../project/paths.ts";
-import type { WebAccess } from "../web.ts";
+import type { WebAccess } from "../core/web.ts";
 
 /** Longest a page may take to load and finish the calls it makes on its own. */
 const SETTLE_MS = 15_000;

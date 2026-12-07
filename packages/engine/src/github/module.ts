@@ -1,7 +1,7 @@
 // `omg github login|status|logout`: the GitHub account the person publishes their own Skills with (account.ts).
 import { Type } from "typebox";
-import { defineEntry } from "../entry.ts";
-import type { EngineModule } from "../module.ts";
+import { defineEntry } from "../core/entry.ts";
+import type { EngineModule } from "../core/module.ts";
 import { GitHubAccount, type GitHubAccountView } from "./account.ts";
 
 const describe = (view: GitHubAccountView) =>

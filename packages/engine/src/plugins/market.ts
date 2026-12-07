@@ -7,9 +7,9 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
-import { netFetch } from "../network.ts";
-import { newer } from "../update.ts";
+import { EngineError } from "../core/errors.ts";
+import { netFetch } from "../core/network.ts";
+import { newer } from "../update/module.ts";
 import { ICON_TYPES, MAX_ICON_BYTES, type Secret } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-next-plugin";

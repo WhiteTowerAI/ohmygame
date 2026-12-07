@@ -6,11 +6,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry, type Entry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import { netFetch } from "./network.ts";
-import { projectRoot } from "./project/paths.ts";
-import { readStored, refuseUnreadable, type Stored, writeStored } from "./stored.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { netFetch } from "../core/network.ts";
+import { projectRoot } from "../project/paths.ts";
+import { readStored, refuseUnreadable, type Stored, writeStored } from "../core/stored.ts";
 
 /** The APIs a custom provider may speak: three for language models (Pi's names), one for pictures. */
 export const CUSTOM_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "openai-images"] as const;

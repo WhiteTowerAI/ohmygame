@@ -6,8 +6,8 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
-import { netFetch } from "../network.ts";
+import { EngineError } from "../core/errors.ts";
+import { netFetch } from "../core/network.ts";
 import { SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";

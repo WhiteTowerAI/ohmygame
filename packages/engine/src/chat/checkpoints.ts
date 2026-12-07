@@ -10,8 +10,8 @@ import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
-import { countLines, type DiffHunk, lineDiff } from "../line-diff.ts";
+import { EngineError } from "../core/errors.ts";
+import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
 import { projectFiles } from "../project/contents.ts";
 
 export const CHECKPOINTS_FOLDER = path.join(".ohmygame", "checkpoints");

@@ -5,8 +5,8 @@
 //
 // OMG_GITHUB_API replaces https://api.github.com and OMG_GITHUB_LOGIN https://github.com, for tests' fake GitHub.
 import { setTimeout as delay } from "node:timers/promises";
-import { EngineError } from "../errors.ts";
-import { Secret } from "../secrets.ts";
+import { EngineError } from "../core/errors.ts";
+import { Secret } from "../core/secrets.ts";
 
 /** WhiteTowerAI's OAuth App "OhMyGame Plugin Publisher". The device flow needs no secret. */
 const CLIENT_ID = "Ov23liAF11z3jirdi7hJ";

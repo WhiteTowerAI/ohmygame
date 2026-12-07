@@ -10,9 +10,9 @@ import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { type PackFile, writeZip } from "../share/pack.ts";
-import { unzip } from "../zip.ts";
+import { unzip } from "../core/zip.ts";
 
 /** Larger than this isn't a game to move around as one file. */
 export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;

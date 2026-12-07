@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
-import { mcpServers } from "../packages/engine/src/mcp-servers.ts";
+import { mcpServers } from "../packages/engine/src/mcp/module.ts";
 import { CLAUDE_SIGNED_OUT, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";

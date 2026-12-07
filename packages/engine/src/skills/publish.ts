@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import type { GitHubApi } from "../github/account.ts";
 import { alreadyExists, commitFiles, gitBlob, type RepositoryFile } from "../github/commit.ts";
 import { readSkillText } from "./library.ts";

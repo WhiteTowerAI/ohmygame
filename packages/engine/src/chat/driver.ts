@@ -1,15 +1,15 @@
 // How the chat module talks to one coding agent. A driver starts the agent's own process for a chat and
 // translates its protocol (Claude Code's stream-json, Codex's app-server) into these calls; it runs no model
 // and no tool loop of its own (H9).
-import type { McpForAgent } from "../mcp-servers.ts";
+import type { McpForAgent } from "../mcp/module.ts";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execProgram, programIn } from "../process.ts";
+import { execProgram, programIn } from "../core/process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
-import { relativePath } from "../relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
 export interface DriverSink {
@@ -101,7 +101,7 @@ export interface StartOptions {
    */
   skills?: { folders: string[]; staging: string };
   /**
-   * The MCP servers the person added for agents (mcp-servers.ts), with their values: a driver hands them to its
+   * The MCP servers the person added for agents (mcp/module.ts), with their values: a driver hands them to its
    * agent for this process only, the values through the environment, never its argument list.
    */
   mcp?: McpForAgent[];

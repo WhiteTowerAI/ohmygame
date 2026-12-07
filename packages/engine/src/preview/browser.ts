@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium, type Browser } from "playwright-core";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 
 export const BROWSER_HELP = "npx playwright install chromium-headless-shell";
 

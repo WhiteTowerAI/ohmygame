@@ -3,7 +3,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { launchBrowser } from "./browser.ts";
 import { record } from "./record.ts";
 

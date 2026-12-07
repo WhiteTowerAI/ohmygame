@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { writePicture, type Picture } from "./cutout.ts";
 
 /** At most this many pieces from one grid: as many files as the canvas puts on a board at once. */

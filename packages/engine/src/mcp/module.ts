@@ -8,11 +8,11 @@
 // are secrets, kept like provider keys (the keychain when it works), and reach the agents as environment variables.
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import type { EngineModule } from "./module.ts";
-import { Secret } from "./secrets.ts";
-import { parseStored, readStored, refuseUnreadable, type Stored, unreadableError, writeStored } from "./stored.ts";
+import { defineEntry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import type { EngineModule } from "../core/module.ts";
+import { Secret } from "../core/secrets.ts";
+import { parseStored, readStored, refuseUnreadable, type Stored, unreadableError, writeStored } from "../core/stored.ts";
 
 const FILE = "mcp-servers.json";
 const VERSION = 1;

@@ -3,10 +3,10 @@
 // with the engine's account; nothing here changes the cloud.
 import { randomUUID } from "node:crypto";
 import { openAsBlob } from "node:fs";
-import type { AccountAccess } from "../account.ts";
-import type { Config } from "../config.ts";
-import { EngineError } from "../errors.ts";
-import { netFetch } from "../network.ts";
+import type { AccountAccess } from "../account/module.ts";
+import type { Config } from "../core/config.ts";
+import { EngineError } from "../core/errors.ts";
+import { netFetch } from "../core/network.ts";
 
 export interface CloudGame {
   id: string;

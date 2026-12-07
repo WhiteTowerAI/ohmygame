@@ -3,13 +3,13 @@
 // key is first given. A company with both (OpenAI: Pi's chats and GPT Image) keeps one key for the two.
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import type { EngineModule } from "./module.ts";
-import { bundledPlugins } from "./plugins/bundled.ts";
-import { Secret } from "./secrets.ts";
-import { parseStored, refuseUnreadable, stringsOf } from "./stored.ts";
-import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, OHMYGAME_PROVIDER, piProvider, readCustom, readPiModels, saveCustom } from "./custom-providers.ts";
+import { defineEntry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import type { EngineModule } from "../core/module.ts";
+import { bundledPlugins } from "../plugins/bundled.ts";
+import { Secret } from "../core/secrets.ts";
+import { parseStored, refuseUnreadable, stringsOf } from "../core/stored.ts";
+import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, OHMYGAME_PROVIDER, piProvider, readCustom, readPiModels, saveCustom } from "./custom.ts";
 
 export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];

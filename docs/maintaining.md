@@ -65,7 +65,7 @@ the package by hand.
 ## Release preparation
 
 1. In a `chore/<short-name>` PR into `dev`, set the version in
-   `packages/engine/src/version.ts`, `crates/omg/Cargo.toml`, and the desktop
+   `packages/engine/src/core/version.ts`, `crates/omg/Cargo.toml`, and the desktop
    shell's `apps/desktop/Cargo.toml` and `tauri.conf.json`, and add the
    release's section to [CHANGELOG.md](../CHANGELOG.md):
    `## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item

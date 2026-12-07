@@ -4,13 +4,13 @@
 import { existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import type { EntryCatalog } from "../catalog.ts";
-import type { CallContext } from "../entry.ts";
-import { EngineError } from "../errors.ts";
+import type { EntryCatalog } from "../core/catalog.ts";
+import type { CallContext } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
 import { entryPrefix, readManifest } from "../plugins/manifest.ts";
 import { builtFolder, buildGame } from "../share/pack.ts";
 import { projectFiles } from "./contents.ts";
-import { relativePath } from "../relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 export interface WebBuild {
   plugin: string;

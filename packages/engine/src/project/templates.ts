@@ -5,7 +5,7 @@
 // named `<plugin>/<template>`.
 import { access, cp, copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { type Manifest, readManifest } from "../plugins/manifest.ts";
 
 export const TEMPLATES = path.join(import.meta.dirname, "templates");

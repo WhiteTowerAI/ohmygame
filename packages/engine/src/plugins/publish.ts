@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { cp, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import type { GitHubApi } from "../github/account.ts";
 import { alreadyExists, commitFiles, type RepositoryFile } from "../github/commit.ts";
 import { type Manifest, MANIFEST } from "./manifest.ts";

@@ -2,13 +2,13 @@
 // folder; a game with package.json shares what its build script puts in
 // dist/, build/ or out/. Never tools, history or OhMyGame's own files. Packed
 // as a zip, as the cloud's deployments take it.
-import { spawnProgram } from "../process.ts";
+import { spawnProgram } from "../core/process.ts";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { crc32, deflateRawSync } from "node:zlib";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { PROJECT_FILE } from "../project/paths.ts";
 
 /** The cloud takes deployments up to this size. */

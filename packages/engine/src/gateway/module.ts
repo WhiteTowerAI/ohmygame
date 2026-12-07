@@ -12,13 +12,13 @@ import { type ChatModel, ENDPOINT_FILE } from "@omg/protocol";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { Type } from "typebox";
-import type { AccountAccess } from "./account.ts";
-import type { Config } from "./config.ts";
-import { defineEntry, type Entry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import { netFetch } from "./network.ts";
-import { Secret } from "./secrets.ts";
-import { OHMYGAME_PROVIDER, piProvider, setPiProvider } from "./custom-providers.ts";
+import type { AccountAccess } from "../account/module.ts";
+import type { Config } from "../core/config.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { netFetch } from "../core/network.ts";
+import { Secret } from "../core/secrets.ts";
+import { OHMYGAME_PROVIDER, piProvider, setPiProvider } from "../providers/custom.ts";
 
 /** Where the gateway answers on the engine's address. */
 export const GATEWAY_PATH = "/gateway";

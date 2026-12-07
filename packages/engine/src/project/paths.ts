@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
 /** What `init` writes. The old app reads the same file and calls a web game "general". */

@@ -14,7 +14,7 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
 - What stays compatible across versions, where compat code goes and when it
   is removed: [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md).
   Internal code never keeps a wrapper or an old name. Stores go through
-  `packages/engine/src/stored.ts`.
+  `packages/engine/src/core/stored.ts`.
 - No redundant code: before adding a helper, look for one that does it
   (`git grep`); change every caller instead of adding a variant; delete what
   a change leaves unused in the same commit.

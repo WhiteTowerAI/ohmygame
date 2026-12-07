@@ -6,10 +6,10 @@
 import { createDecipheriv } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { Config } from "../config.ts";
-import { CUSTOM_APIS, type CustomApi, type CustomProvider, customId, readCustom, saveCustom } from "../custom-providers.ts";
-import { shownProxy } from "../network.ts";
-import { PROVIDERS, providerKeys, sharedProvider } from "../providers.ts";
+import type { Config } from "../core/config.ts";
+import { CUSTOM_APIS, type CustomApi, type CustomProvider, customId, readCustom, saveCustom } from "../providers/custom.ts";
+import { shownProxy } from "../core/network.ts";
+import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
 
 export interface SettingsPlan {
   /** Providers whose key comes over, by Next's id and title. */

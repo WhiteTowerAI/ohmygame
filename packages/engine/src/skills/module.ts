@@ -2,11 +2,11 @@
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry } from "../entry.ts";
-import type { EngineModule } from "../module.ts";
+import { defineEntry } from "../core/entry.ts";
+import type { EngineModule } from "../core/module.ts";
 import { findProject } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { choose, install, installedIds, move, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
 import { listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";

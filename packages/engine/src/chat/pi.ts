@@ -4,18 +4,18 @@
 // It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call by itself:
 // OhMyGame's extension (`confirmExtension`) asks for the calls Codex would ask about, and they become questions in
 // the chat.
-import { killProgram, spawnProgram } from "../process.ts";
-import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp-servers.ts";
+import { killProgram, spawnProgram } from "../core/process.ts";
+import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { replaceWith } from "../stored.ts";
+import { replaceWith } from "../core/stored.ts";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { providerKeys } from "../providers.ts";
-import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway.ts";
+import { providerKeys } from "../providers/module.ts";
+import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway/module.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
 import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, isFound, programVersion, runOnce, withInstructions } from "./driver.ts";

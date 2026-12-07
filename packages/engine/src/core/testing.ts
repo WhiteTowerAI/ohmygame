@@ -2,9 +2,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import v8 from "node:v8";
 import vm from "node:vm";
 import { Type } from "typebox";
-import { defineEntry, type Entry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
-import type { EventLog } from "../events.ts";
+import { defineEntry, type Entry } from "./entry.ts";
+import { EngineError } from "./errors.ts";
+import type { EventLog } from "./events.ts";
 
 /** Entries that exercise the protocol in tests; registered only with `OMG_TEST_ENTRIES=1`. */
 export function testEntries(events: EventLog): Entry[] {

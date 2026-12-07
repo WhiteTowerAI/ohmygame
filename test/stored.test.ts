@@ -5,14 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { Later } from "../packages/engine/src/chat/later.ts";
-import { Config } from "../packages/engine/src/config.ts";
-import { readCustom, saveCustom } from "../packages/engine/src/custom-providers.ts";
-import { Devices } from "../packages/engine/src/lan.ts";
-import { McpClients } from "../packages/engine/src/mcp-clients.ts";
-import { McpServers } from "../packages/engine/src/mcp-servers.ts";
-import { ProviderKeys } from "../packages/engine/src/providers.ts";
-import { WebSearch } from "../packages/engine/src/search.ts";
-import { WebAccess } from "../packages/engine/src/web.ts";
+import { Config } from "../packages/engine/src/core/config.ts";
+import { readCustom, saveCustom } from "../packages/engine/src/providers/custom.ts";
+import { Devices } from "../packages/engine/src/lan/module.ts";
+import { McpClients } from "../packages/engine/src/mcp/clients.ts";
+import { McpServers } from "../packages/engine/src/mcp/module.ts";
+import { ProviderKeys } from "../packages/engine/src/providers/module.ts";
+import { WebSearch } from "../packages/engine/src/search/module.ts";
+import { WebAccess } from "../packages/engine/src/core/web.ts";
 
 let home: string;
 beforeEach(() => {

@@ -11,11 +11,11 @@ import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import type { Config } from "./config.ts";
-import { defineEntry, type Entry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import { ENGINE_VERSION } from "./version.ts";
-import { netFetch } from "./network.ts";
+import type { Config } from "../core/config.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { ENGINE_VERSION } from "../core/version.ts";
+import { netFetch } from "../core/network.ts";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
 export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/latest", "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"];

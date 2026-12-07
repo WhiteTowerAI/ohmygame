@@ -8,9 +8,9 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { compareBytes, type FileDiff } from "../chat/checkpoints.ts";
-import { defineEntry, type Entry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
-import { unified } from "../line-diff.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { unified } from "../core/line-diff.ts";
 import { projectRoot } from "./paths.ts";
 
 /** Larger than this, a file is told in bytes only (as a turn's changes). */

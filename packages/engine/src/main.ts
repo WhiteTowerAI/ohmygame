@@ -1,6 +1,6 @@
 // `omg serve` runs this: `node main.ts serve [--home dir] [--port n] [--idle-timeout minutes]`.
-import { mcpModule } from "./mcp-servers.ts";
-import { searchModule } from "./search.ts";
+import { mcpModule } from "./mcp/module.ts";
+import { searchModule } from "./search/module.ts";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -20,7 +20,7 @@ import { skillsModule } from "./skills/module.ts";
 import { githubModule } from "./github/module.ts";
 import { previewModule } from "./preview/module.ts";
 import { projectModule } from "./project/module.ts";
-import { providersModule } from "./providers.ts";
+import { providersModule } from "./providers/module.ts";
 import { shareModule } from "./share/module.ts";
 
 const { positionals, values } = parseArgs({
