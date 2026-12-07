@@ -226,7 +226,9 @@ describe("chats", () => {
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
 
     // Stopped straight away, while the files are noted and the agent hasn't the message yet: it stops once it has it.
+    // Once the message is in the chat: on a busy machine the stop could otherwise come before the job reached it.
     const early = await sendLater("slow from the start");
+    await eventsUntil((event) => itemOf("user")(event) && (event.data as { item: ChatItem }).item.text === "slow from the start");
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     expect((await finished(early)).text).toMatch(/— Stopped\.$/);
   });
