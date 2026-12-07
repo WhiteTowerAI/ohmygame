@@ -28,14 +28,14 @@ export const CONFIG_KEYS = {
   "gen.3d": { description: "The model `omg gen 3d` uses when --model is left out" },
   "gen.audio": { description: "The model `omg gen audio` uses when --model is left out" },
   "chat.agent": {
-    description: "The agent new chats use, as `omg agents` names it (claude, codex); the first one installed when unset or not installed",
+    description: "The agent new chats use, as `omg chat agents` names it (claude, codex); the first one installed when unset or not installed",
   },
   "chat.instructions": {
     description: "Your own instructions for every chat's agent, added after OhMyGame's (at most 4,000 characters); agents get changes when they next start",
     check: (value: string) => (value.length > 4000 ? "chat.instructions is at most 4,000 characters" : undefined),
   },
   "cloud.url": {
-    description: "OhMyGame's cloud (publish API) address, where `omg share` uploads",
+    description: "OhMyGame's cloud (publish API) address, where `omg share publish` uploads",
     env: "OMG_CLOUD_URL",
     builtIn: true,
   },

@@ -143,7 +143,7 @@ export function describeSettings(plan: SettingsPlan, done: boolean): string[] {
 
 /** What stays behind: the OhMyGame sign-in, and the settings Next can't take. */
 export const describeLeft = (plan: SettingsPlan) =>
-  `Left behind: the OhMyGame sign-in (sign in again with omg login)${plan.left.length ? `, and ${plan.left.join(", ")} (sign in or add them again in Settings)` : ""}.`;
+  `Left behind: the OhMyGame sign-in (sign in again with omg account login)${plan.left.length ? `, and ${plan.left.join(", ")} (sign in or add them again in Settings)` : ""}.`;
 
 /** How many things importing would bring. */
 export const settingsCount = (plan: SettingsPlan) => plan.keys.length + plan.custom.length + (plan.proxy ? 1 : 0);

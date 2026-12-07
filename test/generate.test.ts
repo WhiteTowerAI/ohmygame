@@ -281,7 +281,7 @@ describe("Codex Image", () => {
       await engine!.close();
       engine = await startEngine({ home, modules: [projectModule(), generateModule({})] });
       await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toMatchObject({
-        body: { message: "Nothing here makes images yet. Sign in to OhMyGame (`omg login`) for its models, connect an image provider in Settings → Providers (`omg provider key <provider> <key>`), or install Codex (`npm install -g @openai/codex`) to draw with your Codex sign-in.", next: "omg login" },
+        body: { message: "Nothing here makes images yet. Sign in to OhMyGame (`omg account login`) for its models, connect an image provider in Settings → Providers (`omg provider key <provider> <key>`), or install Codex (`npm install -g @openai/codex`) to draw with your Codex sign-in.", next: "omg account login" },
       });
     } finally {
       delete process.env.OMG_CODEX;

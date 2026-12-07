@@ -101,7 +101,7 @@ describe("protocol", () => {
   test("errors keep their code and next step", async () => {
     const { status, body } = await call("test_fail", { code: "auth_required" });
     expect(status).toBe(401);
-    expect(body).toMatchObject({ ok: false, error: { code: "auth_required", next: "omg login", retryable: false } });
+    expect(body).toMatchObject({ ok: false, error: { code: "auth_required", next: "omg account login", retryable: false } });
   });
 });
 

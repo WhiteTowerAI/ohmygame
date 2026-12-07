@@ -110,7 +110,7 @@ export function testEntries(events: EventLog): Entry[] {
         code: Type.Union([Type.Literal("auth_required"), Type.Literal("failed"), Type.Literal("unavailable"), Type.Literal("conflict")]),
       }),
       async run(input) {
-        throw new EngineError(input.code, `Failing with ${input.code} on purpose`, input.code === "auth_required" ? { next: "omg login" } : {});
+        throw new EngineError(input.code, `Failing with ${input.code} on purpose`, input.code === "auth_required" ? { next: "omg account login" } : {});
       },
     }),
   ];

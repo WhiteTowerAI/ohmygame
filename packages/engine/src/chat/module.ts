@@ -304,7 +304,7 @@ export class Chats {
     }
     const known = this.#chats.get(key(project, id));
     if (known) return known;
-    if (!chatExists(project, id)) throw new EngineError("not_found", `No chat ${id} in ${project}`, { next: "omg chats" });
+    if (!chatExists(project, id)) throw new EngineError("not_found", `No chat ${id} in ${project}`, { next: "omg chat list" });
     const stored = readChat(project, id);
     if (!stored) throw new EngineError("failed", `Chat ${id} was saved by a newer OhMyGame, or is damaged; it is left as it is.`);
     const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
@@ -919,7 +919,7 @@ export class Chats {
    * back to it; `to` carries on in its own session, told what happened since it left, or starts one told the chat.
    */
   async #switchAgent(chat: Chat, to: string): Promise<ChatItem> {
-    if (!this.#drivers[to]) throw new EngineError("invalid_input", `There is no agent ${to}; \`omg agents\` lists them.`, { next: "omg agents" });
+    if (!this.#drivers[to]) throw new EngineError("invalid_input", `There is no agent ${to}; \`omg chat agents\` lists them.`, { next: "omg chat agents" });
     if (!this.installed(to)) throw this.#notInstalled(to);
     await this.#closeAgent(chat);
     const from = chat.meta.agent;
@@ -1633,7 +1633,7 @@ function describeClear(clearing: { turns: number; bytes: number }): string {
   return `${clearing.turns} turn${clearing.turns === 1 ? "" : "s"} can no longer be undone, ${formatBytes(clearing.bytes)} freed.`;
 }
 
-const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Which chat; the project's latest by default (see `omg chats`)" }));
+const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Which chat; the project's latest by default (see `omg chat list`)" }));
 
 export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
@@ -1678,11 +1678,11 @@ export function chatModule(options: ChatOptions): EngineModule {
       const keyless = agents.filter((agent) => agent.here && agent.driver.providerKeys);
       const noKey = keyless.length > 0 && !piHasKey(context.home);
       if (keyless.length === here.length && noKey)
-        return [{ name: "Agents", status: "fail", detail: `only ${here.join(", ")} is here, and it has no language model yet, so chats can't start`, fix: "Sign in to OhMyGame to use its models, or add a key in Settings → Providers.", commands: [{ command: "omg login" }, { command: "omg provider key <provider> <key>" }], code: "agents.noKey", values: { found: here.join(", ") } }];
+        return [{ name: "Agents", status: "fail", detail: `only ${here.join(", ")} is here, and it has no language model yet, so chats can't start`, fix: "Sign in to OhMyGame to use its models, or add a key in Settings → Providers.", commands: [{ command: "omg account login" }, { command: "omg provider key <provider> <key>" }], code: "agents.noKey", values: { found: here.join(", ") } }];
       // Every one either signed out or (Pi) without a key: no chat starts with the agent's own models.
       if (out.length && out.length + keyless.length === here.length && (noKey || !keyless.length)) {
         const names = out.map((agent) => agent.driver.title).join(", ");
-        return [{ name: "Agents", status: "fail", detail: `${names} ${out.length > 1 ? "aren't" : "isn't"} signed in${keyless.length ? `, and ${keyless.map((agent) => agent.driver.title).join(", ")} has no language model yet` : ""}, so chats can't start`, fix: `Sign in to ${names} in a terminal, or sign in to OhMyGame to use its models.`, commands: [...signIn, { command: "omg login" }], code: "agents.signedOut", values: { found: here.join(", "), signedOut: names } }];
+        return [{ name: "Agents", status: "fail", detail: `${names} ${out.length > 1 ? "aren't" : "isn't"} signed in${keyless.length ? `, and ${keyless.map((agent) => agent.driver.title).join(", ")} has no language model yet` : ""}, so chats can't start`, fix: `Sign in to ${names} in a terminal, or sign in to OhMyGame to use its models.`, commands: [...signIn, { command: "omg account login" }], code: "agents.signedOut", values: { found: here.join(", "), signedOut: names } }];
       }
       if (out.length) {
         const names = out.map((agent) => agent.driver.title).join(", ");
@@ -1724,7 +1724,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     context.catalog.register(
       defineEntry({
         name: "usage_stats",
-        command: ["usage"],
+        command: ["chat", "usage"],
         agents: false,
         summary: "Show the tokens agents used in chats on this computer, by model and project",
         description:
@@ -1754,7 +1754,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       }),
       defineEntry({
         name: "chats",
-        command: ["chats"],
+        command: ["chat", "list"],
         agents: false,
         summary: "List this project's chats with coding agents",
         risk: "read",
@@ -1783,7 +1783,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       }),
       defineEntry({
         name: "agents",
-        command: ["agents"],
+        command: ["chat", "agents"],
         agents: false,
         summary: "List the coding agents chats can use: installed or not, their versions, and which one new chats use",
         description: "New chats use the chat.agent setting's agent while it is installed (`omg config set chat.agent codex`), else the first one installed. One not installed comes with its official install command.",
@@ -1804,7 +1804,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chosen = chats.defaultAgent;
           const agents = found.map((agent) => ({ ...agent, default: agent.name === chosen }));
           const width = Math.max(0, ...agents.map((agent) => agent.name.length));
-          const needed = (agent: (typeof agents)[number]) => (agent.needs === "signIn" ? `  not signed in${agent.install ? `: ${agent.install.signIn}` : ""}` : agent.needs === "key" ? "  no language model yet: omg login, or omg provider key <provider> <key>" : "");
+          const needed = (agent: (typeof agents)[number]) => (agent.needs === "signIn" ? `  not signed in${agent.install ? `: ${agent.install.signIn}` : ""}` : agent.needs === "key" ? "  no language model yet: omg account login, or omg provider key <provider> <key>" : "");
           const text = agents
             .map((agent) => `${agent.name.padEnd(width)}  ${agent.title}${agent.installed ? `${agent.version ? `  ${agent.version}` : ""}${agent.default ? "  (new chats)" : ""}${needed(agent)}` : `  not installed${agent.install ? `: ${agent.install.command}` : ""}`}`)
             .join("\n");
@@ -1843,7 +1843,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "read",
         scope: "global",
         experimental: true,
-        input: Type.Object({ agent: Type.Optional(Type.String({ minLength: 1, description: "One agent (see `omg agents`); all that are installed when absent" })) }),
+        input: Type.Object({ agent: Type.Optional(Type.String({ minLength: 1, description: "One agent (see `omg chat agents`); all that are installed when absent" })) }),
         async run(input) {
           const names = input.agent ? [input.agent] : chats.agents.filter((name) => chats.installed(name));
           const now = Date.now();
@@ -2109,7 +2109,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         command: ["chat", "archive"],
         agents: false,
         summary: "Archive a chat: out of the list, its agent closed; or bring one back",
-        description: "The record stays in .ohmygame/chats/ (`omg chats --archived` lists them). Sending a message to an archived chat brings it back too. Not while its agent works.",
+        description: "The record stays in .ohmygame/chats/ (`omg chat list --archived` lists them). Sending a message to an archived chat brings it back too. Not while its agent works.",
         risk: "write",
         scope: "project",
         experimental: true,
@@ -2129,7 +2129,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "write",
         scope: "project",
         experimental: true,
-        input: Type.Object({ chat: Type.String({ pattern: "^[a-z0-9]+$", description: "Which archived chat (see `omg chats --archived`)" }) }),
+        input: Type.Object({ chat: Type.String({ pattern: "^[a-z0-9]+$", description: "Which archived chat (see `omg chat list --archived`)" }) }),
         async preview(input, call) {
           const chat = await named(call.cwd, input.chat);
           if (!chat.meta.archived) throw new EngineError("conflict", "Only an archived chat can be deleted; archive it first.", { next: `omg chat archive --chat ${chat.meta.id}` });

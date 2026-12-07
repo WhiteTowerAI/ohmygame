@@ -354,7 +354,7 @@ function LinkField({ url, onRename }: { url: string; onRename?: () => void }) {
 
 type NameCheck = { name: string; status: "checking" | "available" | "taken" | "invalid" | "error"; text?: string };
 
-/** The end of the page's address, as OhMyGame's: checked as typing pauses (`omg share-name` without yes), saved on ✓. */
+/** The end of the page's address, as OhMyGame's: checked as typing pauses (`omg share rename` without yes), saved on ✓. */
 function PageName({ client, url, name: current, onCancel, onRenamed }: { client: EngineClient; url: string; name: string; onCancel: () => void; onRenamed: (renamed: { name: string; url: string }) => void }) {
   const id = useId();
   const statusId = useId();

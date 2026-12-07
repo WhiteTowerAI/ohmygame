@@ -1,4 +1,4 @@
-// Packing a game to share: which files go, building first, the zip itself, and `omg share --dry-run`.
+// Packing a game to share: which files go, building first, the zip itself, and `omg share publish --dry-run`.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -116,7 +116,7 @@ describe("the zip", () => {
   });
 });
 
-describe("omg share", () => {
+describe("omg share publish", () => {
   let cloud: FakeCloud;
   const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
 
@@ -125,7 +125,7 @@ describe("omg share", () => {
     process.env.OMG_CLOUD_URL = cloud.url;
     process.env.OMG_AUTH_URL = "http://auth.invalid";
     process.env.OMG_AUTH_KEY = "key";
-    // Signed in, as `omg login` leaves it.
+    // Signed in, as `omg account login` leaves it.
     const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
     writeFileSync(path.join(home, "account.json"), JSON.stringify(account), { mode: 0o600 });
     engine = await startEngine({ home, modules: [projectModule(), shareModule()] });
@@ -323,10 +323,10 @@ describe("omg share", () => {
     expect((await client().run("unshare", {}, { yes: true })).text).toBe(`Deleted "Moon Hop". https://ohmygame.example/g/game-1 no longer works.`);
     expect(cloud.games.size).toBe(0);
     expect(existsSync(path.join(game, ".ohmygame", "share.json"))).toBe(false);
-    await expect(client().run("unshare", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share" } });
+    await expect(client().run("unshare", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share publish" } });
   });
 
-  test("omg shares lists the account's games with their projects here; unshare --game takes one down from anywhere", async () => {
+  test("omg share list lists the account's games with their projects here; unshare --game takes one down from anywhere", async () => {
     write("index.html", "<title>Moon Hop</title>");
     write("ohmygame.json", "{}");
     await client().run("share", {}, { yes: true });
@@ -347,8 +347,8 @@ describe("omg share", () => {
     expect((await client(home).run("unshare", { game: "game-1" }, { yes: true })).text).toBe(`Deleted "Moon Hop". https://ohmygame.example/g/game-1 no longer works.`);
     expect(existsSync(path.join(game, ".ohmygame", "share.json"))).toBe(false);
     expect(cloud.games.size).toBe(0);
-    await expect(client(home).run("unshare", { game: "game-1" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg shares" } });
-    expect((await client(home).run("shares", {})).text).toBe("You haven't shared a game yet. `omg share` in a project shares it.");
+    await expect(client(home).run("unshare", { game: "game-1" })).rejects.toMatchObject({ body: { code: "not_found", next: "omg share list" } });
+    expect((await client(home).run("shares", {})).text).toBe("You haven't shared a game yet. `omg share publish` in a project shares it.");
   });
 
   test("a game the cloud won't list goes again, so no share stays unlisted", async () => {
@@ -367,7 +367,7 @@ describe("omg share", () => {
   test("omg community lists the community's games with their makers, views and likes, signed in or not", async () => {
     write("index.html", "<title>Moon Hop</title>");
     write("ohmygame.json", "{}");
-    expect((await client().run("community", {})).text).toBe("No games in the community yet. `omg share` in a project puts yours there.");
+    expect((await client().run("community", {})).text).toBe("No games in the community yet. `omg share publish` in a project puts yours there.");
     await client().run("share", {}, { yes: true });
     cloud.others.push({ id: "game-42", title: "Slime Hop", author: "Sam", views: 1200, likes: 31, cover: Buffer.from("png") });
     const listed = await client().run("community", {});
@@ -390,7 +390,7 @@ describe("omg share", () => {
     writeFileSync(path.join(home, "account.json"), JSON.stringify({ ...account, accessToken: "stale" }));
     await engine!.close();
     engine = await startEngine({ home, modules: [projectModule(), shareModule()] });
-    await expect(client().run("share", {}, { yes: true })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg login" } });
+    await expect(client().run("share", {}, { yes: true })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg account login" } });
     rmSync(path.join(home, "account.json"));
     await engine!.close();
     engine = await startEngine({ home, modules: [projectModule(), shareModule()] });

@@ -126,7 +126,7 @@ export class Account implements AccountAccess {
   }
 
   async accessToken(signal?: AbortSignal): Promise<string> {
-    if (!this.user()) throw new EngineError("auth_required", "Not signed in.", { next: "omg login" });
+    if (!this.user()) throw new EngineError("auth_required", "Not signed in.", { next: "omg account login" });
     const stored = this.#stored!;
     if (stored.expiresAt - Date.now() / 1000 > REFRESH_BEFORE_S) return stored.accessToken;
     // One refresh at a time: the refresh token works once.
@@ -142,7 +142,7 @@ export class Account implements AccountAccess {
       // The service said no (signed out elsewhere, or too old): forget it. A network failure keeps it for next time.
       if (cause instanceof AuthServiceError && cause.status >= 400 && cause.status < 500 && cause.status !== 429) {
         this.#write(undefined);
-        throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg login" });
+        throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
       }
       throw toEngineError(cause);
     }
@@ -201,7 +201,7 @@ export class Account implements AccountAccess {
       return this.#keep(await this.#ask("/auth/v1/verify", { type: "email", email, token: code }, signal)).user;
     } catch (cause) {
       if (cause instanceof AuthServiceError && (cause.status === 401 || cause.status === 403))
-        throw new EngineError("unauthorized", "That code is wrong or has expired.", { next: `omg login ${email}` });
+        throw new EngineError("unauthorized", "That code is wrong or has expired.", { next: `omg account login ${email}` });
       throw toEngineError(cause);
     }
   }
@@ -226,7 +226,7 @@ export class Account implements AccountAccess {
         else resolve(outcome);
       };
       const cancelled = () => finish(new EngineError("cancelled", "Sign-in cancelled."));
-      const timer = setTimeout(() => finish(new EngineError("failed", "Nobody finished signing in within five minutes.", { next: `omg login ${provider}` })), BROWSER_WAIT_MS);
+      const timer = setTimeout(() => finish(new EngineError("failed", "Nobody finished signing in within five minutes.", { next: `omg account login ${provider}` })), BROWSER_WAIT_MS);
       options.signal.addEventListener("abort", cancelled, { once: true });
       this.#callbacks.set(id, async (answer) => {
         // Used once, whatever happens next.
@@ -334,11 +334,11 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
   return [
     defineEntry({
       name: "account_login",
-      command: ["login"],
+      command: ["account", "login"],
       agents: false,
       summary: "Sign in to OhMyGame",
       description:
-        "`omg login github` or `omg login google` signs in in the browser on this computer. `omg login you@example.com` emails a code; then `omg login you@example.com --code <code>` signs in, from anywhere, including SSH. The engine keeps the sign-in; paired phones use it too.",
+        "`omg account login github` or `omg account login google` signs in in the browser on this computer. `omg account login you@example.com` emails a code; then `omg account login you@example.com --code <code>` signs in, from anywhere, including SSH. The engine keeps the sign-in; paired phones use it too.",
       risk: "write",
       scope: "global",
       positional: ["with"],
@@ -350,7 +350,7 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
         const how = input.with?.trim();
         if (!how) {
           const user = account.user();
-          const ways = "  omg login github\n  omg login google\n  omg login you@example.com   (emails a code)";
+          const ways = "  omg account login github\n  omg account login google\n  omg account login you@example.com   (emails a code)";
           return { text: user ? `Signed in as ${describe(user)}. To switch:\n${ways}` : `Sign in with one of:\n${ways}`, data: { signedIn: !!user, ...(user ? { user } : {}) } };
         }
         if ((PROVIDERS as readonly string[]).includes(how.toLowerCase())) {
@@ -362,18 +362,18 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
           });
           return { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user } };
         }
-        if (!EMAIL.test(how)) throw new EngineError("invalid_input", `${how} isn't github, google or an email address.`, { next: "omg login" });
+        if (!EMAIL.test(how)) throw new EngineError("invalid_input", `${how} isn't github, google or an email address.`, { next: "omg account login" });
         if (input.code) {
           const user = await account.verifyCode(how, input.code.replace(/\s+/g, ""), context.signal);
           return { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user } };
         }
         await account.sendCode(how, context.signal);
-        return { text: `Sent a sign-in code to ${how}. Then: omg login ${how} --code <code>`, data: { sent: true, email: how } };
+        return { text: `Sent a sign-in code to ${how}. Then: omg account login ${how} --code <code>`, data: { sent: true, email: how } };
       },
     }),
     defineEntry({
       name: "account_logout",
-      command: ["logout"],
+      command: ["account", "logout"],
       agents: false,
       summary: "Sign out of OhMyGame on this computer",
       risk: "write",
@@ -387,14 +387,14 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
     }),
     defineEntry({
       name: "account_whoami",
-      command: ["whoami"],
+      command: ["account", "status"],
       summary: "Show who is signed in",
       risk: "read",
       scope: "global",
       input: Type.Object({}),
       async run() {
         const user = account.user();
-        return user ? { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user, keptIn: account.keptIn } } : { text: "Not signed in. `omg login` signs in.", data: { signedIn: false } };
+        return user ? { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user, keptIn: account.keptIn } } : { text: "Not signed in. `omg account login` signs in.", data: { signedIn: false } };
       },
     }),
   ];

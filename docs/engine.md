@@ -83,8 +83,8 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
-| `POST /v1/pair` | Trades `omg pair`'s code for a paired device's cookie (network listener only) |
-| `GET /auth/callback/<id>` | Where the browser comes back after `omg login github` (this computer only) |
+| `POST /v1/pair` | Trades `omg device pair`'s code for a paired device's cookie (network listener only) |
+| `GET /auth/callback/<id>` | Where the browser comes back after `omg account login github` (this computer only) |
 
 Signing in and sharing need three settings, the public values OhMyGame's
 builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`. A
@@ -97,7 +97,7 @@ Service through `secret-tool` on Linux), one item per engine home, else in
 the file; `OMG_KEYCHAIN=<path>` uses that macOS keychain file.
 
 Chats with coding agents: `omg chat send "<message>"` talks
-to the project's latest chat; `omg chats`, `omg chat show`, `stop` and
+to the project's latest chat; `omg chat list`, `omg chat show`, `stop` and
 `answer` do the rest. The engine runs the agent and puts what it says and
 does on the event stream (`chat.status`, `chat.item`, `chat.delta`); when it
 needs a yes, a `confirm` item waits for whichever frontend answers first
@@ -141,7 +141,7 @@ provider. `OMG_PI` points at another `pi`.
 Other agents come from plugins that declare them and speak ACP (the Agent
 Client Protocol): Gemini CLI (`--agent gemini`), OpenCode (`--agent opencode`)
 and Antigravity (`--agent antigravity`) come with OhMyGame and run once their
-program is installed and signed in; `omg agents` says how. Each runs with your
+program is installed and signed in; `omg chat agents` says how. Each runs with your
 own settings and sign-in, gets `omg mcp` and your MCP servers for the chat, and
 asks in the chat before steps that change things. Their models, thinking
 levels and `/` commands are what the agent lists; plan mode uses the agent's

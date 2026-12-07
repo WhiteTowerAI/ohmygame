@@ -1,4 +1,4 @@
-// Phones on the same network: `omg pair` shows a code, a phone that opens it
+// Phones on the same network: `omg device pair` shows a code, a phone that opens it
 // becomes a paired device with its own cookie, and the engine listens on the
 // local network only while a device is paired.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -322,11 +322,11 @@ export function lanEntries(lan: Lan): Entry[] {
   return [
     defineEntry({
       name: "pair",
-      command: ["pair"],
+      command: ["device", "pair"],
       agents: false,
       summary: "Pair a phone on the same Wi-Fi to use OhMyGame from it",
       description:
-        "Shows a QR code (and a code to type) that signs a phone in. The engine then listens on the local network while any device is paired, and stays running for them; `omg devices` lists them and `omg unpair` removes one. Traffic on the network is not encrypted: pair on networks you trust.",
+        "Shows a QR code (and a code to type) that signs a phone in. The engine then listens on the local network while any device is paired, and stays running for them; `omg device list` lists them and `omg device remove` removes one. Traffic on the network is not encrypted: pair on networks you trust.",
       risk: "write",
       scope: "global",
       input: Type.Object({}),
@@ -346,10 +346,10 @@ export function lanEntries(lan: Lan): Entry[] {
     }),
     defineEntry({
       name: "device_list",
-      command: ["devices"],
+      command: ["device", "list"],
       agents: false,
       summary: "List the paired phones and other devices",
-      description: "Devices paired with `omg pair`, and the address they use. `omg unpair <name>` removes one.",
+      description: "Devices paired with `omg device pair`, and the address they use. `omg device remove <name>` removes one.",
       risk: "read",
       scope: "global",
       input: Type.Object({}),
@@ -357,23 +357,23 @@ export function lanEntries(lan: Lan): Entry[] {
         const devices = lan.devices.list();
         const lines = devices.map((device) => `${device.name}  paired ${since(device.pairedAt)}, last used ${since(device.lastSeenAt)}  (${device.id})`);
         const where = lan.url ? `Listening on ${lan.url}.` : devices.length ? "Not listening: no local network." : "";
-        const text = devices.length ? [...lines, where].join("\n") : "No paired devices. `omg pair` pairs a phone.";
+        const text = devices.length ? [...lines, where].join("\n") : "No paired devices. `omg device pair` pairs a phone.";
         return { text, data: { devices, ...(lan.url ? { url: lan.url } : {}) } };
       },
     }),
     defineEntry({
       name: "device_unpair",
-      command: ["unpair"],
+      command: ["device", "remove"],
       agents: false,
       summary: "Remove a paired device",
       description: "The device is signed out at once. With no devices left, the engine stops listening on the local network.",
       risk: "write",
       scope: "global",
       positional: ["device"],
-      input: Type.Object({ device: Type.String({ minLength: 1, description: "The device's name or id, from `omg devices`" }) }),
+      input: Type.Object({ device: Type.String({ minLength: 1, description: "The device's name or id, from `omg device list`" }) }),
       async run(input) {
         const device = lan.devices.revoke(input.device);
-        if (!device) throw new EngineError("not_found", `No paired device called ${input.device}.`, { next: "omg devices" });
+        if (!device) throw new EngineError("not_found", `No paired device called ${input.device}.`, { next: "omg device list" });
         const last = lan.devices.list().length === 0;
         if (last) await lan.stop();
         return {

@@ -19,7 +19,8 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
 2. A new game: `omg new <folder>` makes a small playable start (index.html,
    game.js) to replace. An existing folder: run `omg init` in it once; it is
    harmless when the folder is already a project.
-3. `omg --help` lists every command; `omg <command> --help` gives a
+3. `omg --help` lists the commands, a line a group (`omg <group>` lists the
+   group's); `omg <command> --help` gives a
    command's arguments, defaults and risk. Read it before the first use of a
    command instead of guessing flags.
 

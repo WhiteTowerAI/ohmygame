@@ -4,7 +4,7 @@
 // where new projects go and keeping a Mac awake, `projects.folder` and `power.keepAwake`), Appearance (theme and
 // palette, OhMyGame's tiles; the chat's font), Agents (which chats use), Providers (the default model for each kind of
 // media, `gen.<media>`, and the providers' keys, as on their plugin page), Network (the proxy), Account (who is signed
-// in and the games they've shared: `omg shares`, `omg unshare --game`), This computer (`omg doctor`, the diagnostics
+// in and the games they've shared: `omg share list`, `omg share remove --game`), This computer (`omg doctor`, the diagnostics
 // zip) and About (the version and a newer one, when the engine found
 // one). The rest of `omg config` (sign-in and cloud addresses) is for development and stays on the command line. On a
 // paired phone, keys and folders only show: neither belongs on the network; there the section list is a page of its
@@ -768,7 +768,7 @@ const shortVersion = (version?: string) => {
   return number ? `v${number}` : version;
 };
 
-/** The coding agents chats use (`omg agents`): which are here, their versions, and the one new chats start with. */
+/** The coding agents chats use (`omg chat agents`): which are here, their versions, and the one new chats start with. */
 function Agents() {
   const [agents, setAgents] = useState<AgentRow[]>();
   const [failed, setFailed] = useState<string>();

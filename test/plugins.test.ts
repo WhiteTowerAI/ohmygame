@@ -390,7 +390,7 @@ describe("providers", () => {
     // Cleared from the plugin, it is cleared for every use.
     expect((await client().run("plugin_config", { plugin: "openai", key: "apiKey", value: "" })).text).toBe("Cleared openai apiKey, OpenAI's key for every use (kept in a file only you can read)");
     expect(await openai()).toMatchObject({ set: false });
-    await expect(client().run("provider_key", { provider: "nope", value: "x" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg providers" } });
+    await expect(client().run("provider_key", { provider: "nope", value: "x" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg provider list" } });
   });
 });
 

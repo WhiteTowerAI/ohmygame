@@ -1,4 +1,4 @@
-// /pair#<code> from the QR code `omg pair` shows, or /pair to type the code.
+// /pair#<code> from the QR code `omg device pair` shows, or /pair to type the code.
 import { type FormEvent, useEffect, useState } from "react";
 import { Spinner } from "../icons.ts";
 import { t } from "../i18n.ts";
@@ -39,7 +39,7 @@ export function Pair({ onDone }: { onDone: () => void }) {
   return (
     <Gate
       title={t("gate.pairTitle")}
-      description={<WithCommand text="gate.pairHint" command="omg pair" />}
+      description={<WithCommand text="gate.pairHint" command="omg device pair" />}
       action={
         <form onSubmit={submit} className="pair-form">
           <div className="pair-row">

@@ -47,7 +47,7 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   mistral: color(mistral),
   groq: monochrome(groq),
   moonshot: monochrome(moonshot),
-  // The agents, keyed by their names in `omg chats`.
+  // The agents, keyed by their names in `omg chat list`.
   claude: color(claudeCode),
   codex: color(codex),
   gemini: color(geminiCli),

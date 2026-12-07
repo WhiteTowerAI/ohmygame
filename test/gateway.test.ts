@@ -49,7 +49,7 @@ describe("the gateway to OhMyGame's models", () => {
     engine = await startEngine({ home, modules: [] });
     const signedOut = await ask("/models");
     expect(signedOut.status).toBe(401);
-    expect(await signedOut.json()).toEqual({ type: "error", error: { type: "authentication_error", message: "Using OhMyGame's models needs you signed in to OhMyGame. Run `omg login`." } });
+    expect(await signedOut.json()).toEqual({ type: "error", error: { type: "authentication_error", message: "Using OhMyGame's models needs you signed in to OhMyGame. Run `omg account login`." } });
     await expect(client().run("gateway_status", {})).rejects.toMatchObject({ body: { code: "auth_required" } });
 
     signIn();

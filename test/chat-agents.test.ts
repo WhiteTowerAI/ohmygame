@@ -997,7 +997,7 @@ describe("Pi", () => {
     await engine.close();
     rmSync(path.join(temp, "home/pi"), { recursive: true });
     await start();
-    expect(await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "failed", message: "Pi has no model to use yet: sign in to OhMyGame to use its models (omg login), or add a key for a language model provider in Settings → Providers (omg provider key), then send the message again." });
+    expect(await client.run("chat_send", { text: "hi" }).catch((cause: EngineCallError) => cause.body)).toMatchObject({ code: "failed", message: "Pi has no model to use yet: sign in to OhMyGame to use its models (omg account login), or add a key for a language model provider in Settings → Providers (omg provider key), then send the message again." });
     const agentsCheck = async () => ((await client.run("doctor")).data as { checks: { name: string; status: string; code?: string }[] }).checks.find((check) => check.name === "Agents");
     expect(await agentsCheck()).toMatchObject({ status: "fail", code: "agents.noKey" });
 
@@ -1273,7 +1273,7 @@ test("a Claude Code call's step says what it does for the page to word", () => {
   expect(toolStep("NotebookEdit", {}, "/game")).toEqual({ action: "other", name: "NotebookEdit" });
 });
 
-test("omg agents says which agents are here and their versions; chat.agent picks the one new chats use", async () => {
+test("omg chat agents says which agents are here and their versions; chat.agent picks the one new chats use", async () => {
   const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agents-")));
   const game = path.join(temp, "game");
   mkdirSync(game);
@@ -1304,7 +1304,7 @@ test("omg agents says which agents are here and their versions; chat.agent picks
   }
 });
 
-test("an agent that isn't signed in: the doctor, omg agents and the chat say how to sign in, and new chats take another", async () => {
+test("an agent that isn't signed in: the doctor, omg chat agents and the chat say how to sign in, and new chats take another", async () => {
   const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-signed-out-")));
   const game = path.join(temp, "game");
   mkdirSync(game);

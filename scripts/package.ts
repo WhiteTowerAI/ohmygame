@@ -254,7 +254,7 @@ async function smoke() {
     const pi = path.join(env.OMG_HOME!, "pi");
     mkdirSync(pi, { recursive: true });
     writeFileSync(path.join(pi, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: modelUrl, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models: [{ id: "fake-1", name: "Fake One" }] } } }));
-    const agents = omg(["agents"]);
+    const agents = omg(["chat", "agents"]);
     if (!/^pi +Pi +\d+\.\d+\.\d+/m.test(agents)) throw new Error(`Pi isn't there:\n${agents}`);
     const said = omg(["chat", "send", "--agent", "pi", "edit the notes"], path.join(temp, "games/smoke"));
     if (!said.includes("Wrote it.") || !existsSync(path.join(temp, "games/smoke/notes.txt"))) throw new Error(`Pi didn't edit the notes:\n${said}`);
