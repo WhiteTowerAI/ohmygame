@@ -1,0 +1,264 @@
+// What runs a plugin's entries: each entry the plugin's module exports becomes a catalog entry whose run goes to the
+// plugin's own process (runner.ts), and what that process asks of `host` is done here: `fetch` with the plugin's keys
+// filled in for their hosts only, `save`, `write`, `read` and `list` inside the project, `run` and `mcp` for the
+// programs its manifest lists, and `call` for the entries it "uses".
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { CallResult, Risk } from "@omg/protocol";
+import { Default } from "typebox/value";
+import { askFirst } from "../core/consent.ts";
+import type { EntryCatalog } from "../core/catalog.ts";
+import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import type { ModuleContext } from "../core/module.ts";
+import { netFetch } from "../core/network.ts";
+import { findProject, projectRoot } from "../project/paths.ts";
+import { allowedHost, checkEntry, entryPrefix, type Manifest } from "./manifest.ts";
+import { environment, findProgram, findPrograms, runProgram } from "./programs.ts";
+import { type FetchAnswer, type FetchRequest, type PluginProcesses, toResult } from "./runner.ts";
+
+const MAX_RESPONSE = 100 * 1024 * 1024;
+const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
+
+export function pluginHost({ home, catalog, ask, readKeys }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>> }) {
+  /**
+   * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
+   * only ever wrote placeholders, which are filled in here.
+   */
+  const pluginFetch = async (name: string, manifest: Manifest, request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer> => {
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      throw new Error(`host.fetch: ${request.url} is not a URL`);
+    }
+    const reachable = (target: URL) => target.protocol === "https:" || (target.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname));
+    if (!reachable(url)) throw new Error(`host.fetch only uses https (${url.origin})`);
+    const used = new Set([url.href, ...Object.values(request.headers).map(String)].flatMap((text) => [...text.matchAll(PLACEHOLDER)].map((match) => match[1]!)));
+    for (const key of used) {
+      const secret = manifest.secrets[key];
+      if (!secret) throw new Error(`host.fetch: ${key} isn't one of the plugin's "secrets"`);
+      if (!allowedHost(secret.hosts, url.hostname)) throw new Error(`host.fetch: ${key} goes only to ${secret.hosts.join(", ")}, not ${url.hostname}`);
+    }
+    const secrets = readKeys()[name] ?? {};
+    const fill = (text: string) =>
+      text.replace(PLACEHOLDER, (_, key: string) => {
+        const value = secrets[key];
+        if (!value) throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${manifest.secrets[key]!.about}`, { next: `omg plugin config ${name} ${key} <value>` });
+        return value;
+      });
+    const withSecrets = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, fill(String(value))]));
+    const plain = Object.fromEntries(Object.entries(request.headers).filter(([, value]) => !String(value).match(PLACEHOLDER)));
+    // Redirects are followed here, so every hop is checked and a secret goes on only to its own hosts.
+    const keepsSecrets = (target: URL) => [...used].every((key) => allowedHost(manifest.secrets[key]!.hosts, target.hostname));
+    let target = new URL(fill(url.href));
+    let method = request.method.toUpperCase();
+    let body: Uint8Array | undefined = request.body;
+    for (let hop = 0; ; hop++) {
+      const response = await netFetch(target, {
+        method,
+        headers: keepsSecrets(target) ? withSecrets : plain,
+        ...(body && method !== "GET" && method !== "HEAD" ? { body: Buffer.from(body) } : {}),
+        redirect: "manual",
+        signal,
+      });
+      const location = response.headers.get("location");
+      if (response.status >= 300 && response.status < 400 && location && hop < 5) {
+        const next = new URL(location, target);
+        if (!reachable(next)) throw new Error(`host.fetch: redirected to ${next.origin}, which isn't https`);
+        if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+          method = "GET";
+          body = undefined;
+        }
+        target = next;
+        continue;
+      }
+      const length = Number(response.headers.get("content-length") ?? 0);
+      // A HEAD answer carries the size of what a GET would send, and no body.
+      if (method !== "HEAD" && length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
+      // The public part of the address only: a key in the query stays here.
+      const shown = new URL(target);
+      shown.search = "";
+      return { url: shown.href, status: response.status, headers: Object.fromEntries(response.headers), body: bytes };
+    }
+  };
+
+  /**
+   * `host.call` from a plugin's entry: its own entries and those its manifest "uses" lists, nothing else. What only
+   * reads runs; what writes only in the project the plugin's entry runs in. Anything that does more than the
+   * plugin's own entry said it would (spends from an entry that said it reads or writes, publishes, or asks first
+   * as installing does) waits for the person in the chat the call came from, and outside a chat is refused.
+   */
+  const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined): Promise<CallResult> => {
+    const own = wanted.startsWith(`${entryPrefix(name)}_`);
+    if (!own && !manifest.uses?.includes(wanted)) throw new Error(`host.call: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
+    const entry = catalog.get(wanted);
+    if (!entry) throw new Error(`host.call: there is no entry ${wanted}${own ? "" : " in this engine"}`);
+    const { risk, scope, command } = entry.descriptor;
+    if (risk === "write" && scope !== "project") throw new Error(`host.call: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
+    if (scope === "project" && !project) throw new Error(`host.call: ${wanted} works on a project, and this call isn't in one`);
+    const input = Default(entry.schema, given ?? {});
+    catalog.validate(entry, input);
+    const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress };
+    const beyond = risk === "public" || (risk === "paid" && caller !== "paid");
+    if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: beyond, asker: manifest.displayName ?? name, progress: context.progress });
+    else if (beyond || (entry.preview && (await entry.preview(input, inner))))
+      throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
+    return entry.run(input, inner);
+  };
+
+  /** A plugin's own folder for downloads and caches (`host.data`). */
+  const dataOf = (name: string) => path.join(home, "plugin-data", name);
+
+  const toEntries = (name: string, manifest: Manifest, runner: PluginProcesses, specs: unknown[]): { entries: Entry[]; problems: string[] } => {
+    const entries: Entry[] = [];
+    const problems: string[] = [];
+    for (const value of specs) {
+      const spec = checkEntry(value);
+      if (typeof spec === "string") {
+        problems.push(spec);
+        continue;
+      }
+      if ((value as { run?: unknown }).run === "missing") {
+        problems.push(`Entry ${spec.name} has no run function`);
+        continue;
+      }
+      entries.push(
+        defineEntry({
+          name: `${entryPrefix(name)}_${spec.name}`,
+          command: [name, ...spec.command],
+          summary: spec.summary,
+          ...(spec.description ? { description: spec.description } : {}),
+          risk: spec.risk as "read",
+          scope: spec.scope,
+          input: spec.input as never,
+          ...(spec.positional ? { positional: spec.positional as never[] } : {}),
+          ...(spec.provides ? { provides: spec.provides } : {}),
+          // What the person says yes to before a public entry runs: what it does, and with what.
+          ...(spec.risk === "public"
+            ? { preview: async (input: Record<string, unknown>) => ({ text: `${manifest.displayName ?? name}: ${spec.summary}${Object.keys(input).length ? ` (${JSON.stringify(input)})` : ""}.`, data: { plugin: name, entry: spec.name, input } }) as never }
+            : {}),
+          run: async (input, context) => {
+            const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
+            const saved: string[] = [];
+            const data = dataOf(name);
+            /** Where one of its programs is, for `how` (host.run, host.mcp). */
+            const programPlaces = (how: string, wanted: string) => {
+              const program = manifest.programs[wanted];
+              if (!program) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
+              const found = findPrograms(program, data);
+              if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${program.about}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
+              return found;
+            };
+            // Its process may read and write the project's folder, by its real path as Node checks it.
+            const value = await runner.for(project ? await realpath(project) : undefined).run(spec.name, withDefaults(spec.input, input), {
+              signal: context.signal,
+              ...(project ? { project } : {}),
+              progress: context.progress,
+              fetch: (request, signal) => pluginFetch(name, manifest, request, signal),
+              save: async (file, body) => {
+                const target = await writeInside(inProject(project, "host.save", file), path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
+                saved.push(target);
+                return target;
+              },
+              write: async (file, body) => {
+                const target = await writeInside(inProject(project, "host.write", file), path.normalize(file), body);
+                saved.push(target);
+                return target;
+              },
+              exec: async (request, signal) => {
+                const found = programPlaces("host.run", request.program);
+                // `at` picks one of the places found (a version of an editor), never anything else.
+                const at = request.options.at;
+                if (at !== undefined && !found.includes(at)) throw new Error(`host.run: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
+                const executable = at ?? found[0]!;
+                // In the project, or (outside one: `godot --version`) the temp folder.
+                return runProgram(executable, request, project ?? os.tmpdir(), signal, (line) => context.progress(line));
+              },
+              mcp: async (request, signal) => runner.servers.ask(name, programPlaces("host.mcp", request.program)[0]!, request, project ?? os.tmpdir(), environment(request.env), signal),
+              call: async (wanted, given) => {
+                const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project);
+                saved.push(...(result.files ?? []));
+                return result;
+              },
+              which: async (program, all) => {
+                const known = manifest.programs[program];
+                if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
+                return all ? findPrograms(known, data) : (findProgram(known, data) ?? null);
+              },
+              read: async (file) => {
+                const root = inProject(project, "host.read", file);
+                const target = path.join(root, path.normalize(file));
+                // The real path too: a link in the project mustn't lead out of it.
+                const real = await realpath(target).catch(() => {
+                  throw new Error(`host.read: no file ${file} in the project`);
+                });
+                if (!real.startsWith(`${await realpath(root)}${path.sep}`)) throw new Error(`host.read: ${file} is outside the project`);
+                return new Uint8Array(await readFile(real));
+              },
+              list: async (folder) => {
+                // "." is the project itself; folders end with "/".
+                const root = inProject(project, "host.list", folder || ".");
+                const real = await realpath(path.join(root, path.normalize(folder || "."))).catch(() => {
+                  throw new Error(`host.list: no folder ${folder} in the project`);
+                });
+                const top = await realpath(root);
+                if (real !== top && !real.startsWith(`${top}${path.sep}`)) throw new Error(`host.list: ${folder} is outside the project`);
+                const names = await readdir(real, { withFileTypes: true }).catch(() => {
+                  throw new Error(`host.list: ${folder} isn't a folder`);
+                });
+                return names.map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name)).sort();
+              },
+            });
+            return toResult(value, saved);
+          },
+        }),
+      );
+    }
+    return { entries, problems };
+  };
+
+  return { dataOf, toEntries };
+}
+
+
+/** The project, when `file` is a relative path that stays inside it. */
+function inProject(project: string | undefined, what: string, file: string): string {
+  if (!project) throw new Error(`${what} needs a project: run this inside one`);
+  const relative = path.normalize(file);
+  if (!file || path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)) throw new Error(`${what}: ${file} must be a path inside the project`);
+  return project;
+}
+
+/** Fills in the `default`s of a plain JSON Schema (TypeBox's Default only knows its own schemas), objects included. */
+export function withDefaults(schema: Record<string, unknown>, value: unknown): unknown {
+  if (value === undefined && "default" in schema) return structuredClone(schema.default);
+  const properties = schema.properties as Record<string, Record<string, unknown>> | undefined;
+  if (!properties || typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const filled: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  for (const [key, property] of Object.entries(properties)) {
+    const next = withDefaults(property, filled[key]);
+    if (next !== undefined) filled[key] = next;
+  }
+  return filled;
+}
+
+/** Writes `relative` under `root`, refusing a path that a link leads out of it. */
+async function writeInside(root: string, relative: string, body: Uint8Array): Promise<string> {
+  const target = path.join(root, relative);
+  // Check the deepest folder that exists before making any.
+  let existing = path.dirname(target);
+  while (!existsSync(existing)) existing = path.dirname(existing);
+  const real = await realpath(existing);
+  const rootReal = await realpath(root);
+  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${relative} is outside the project`);
+  if (existsSync(target) && (await lstat(target)).isSymbolicLink()) throw new Error(`${relative} is a link`);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, body);
+  return target;
+}
+

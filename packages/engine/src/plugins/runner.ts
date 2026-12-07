@@ -3,7 +3,7 @@
 // process starts, so a plugin has one process outside projects and one for each project it runs in. It can't be kept off the network, so the guarantee is about keys: the plugin
 // never holds one. `host.fetch` goes through the engine, which puts `{{secret:name}}` in only for that key's hosts.
 // `host.run` too: the engine starts the programs the manifest lists (Godot, say), in the project's folder. And
-// `host.call`: the engine runs the entries the manifest's "uses" lists, under the rules in plugins/module.ts.
+// `host.call`: the engine runs the entries the manifest's "uses" lists, under the rules in plugins/host.ts.
 import { type ChildProcess, spawn } from "node:child_process";
 import os from "node:os";
 import type { CallResult } from "@omg/protocol";
