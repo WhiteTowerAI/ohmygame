@@ -2221,6 +2221,8 @@ export interface PluginPanel {
   commands: string[];
   accent?: import("../shared/plugin-ui-protocol.js").PluginAccent;
   url?: string;
+  /** The tab's mark: the panel's own icon, drawn in the tab's colour (`tinted`), or else the plugin's icon as it is. */
+  icon?: { url: string; tinted: boolean };
   /** A panel of a plugin the project carries, whose page keeps its errors in the project. */
   copy?: true;
   /** A Plugin Builder draft's panel, previewed in its workspace. */

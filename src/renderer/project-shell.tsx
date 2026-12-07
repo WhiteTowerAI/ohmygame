@@ -165,7 +165,7 @@ import { ErrorBoundary } from "./error-boundary.js";
 import { createPanelNodes, PanelLayout, PanelMount, place, releasePanelNodes, showPanel, visiblePanels, areaOf, type Layout, type PanelNodes } from "./panel-layout.js";
 import { PanelTool, PanelTools } from "./panel-tools.js";
 import { fitLayout, gamePanelAddable, homeOf, keepLayout, panelTitle, loadingLayout, openingLayout, panelsOf, presetLayout, presetsFor, saveLayout, typeOnRequest, type OnRequestPanels, type PanelHomes, type PanelId, type SavedLayout, type WorkspacePanel } from "./workspace-layout.js";
-import { announceProjectPluginsChanged, commandPrompt, commandsForSlot, pageCommand, type PluginCommandTarget, pluginPanelId, PluginPanelToolbar, PluginSlotsContext, slashCommands, useProjectPluginContributions } from "./project-plugin-contributions.js";
+import { announceProjectPluginsChanged, commandPrompt, commandsForSlot, pageCommand, type PluginCommandTarget, pluginPanelId, PluginPanelIcon, PluginPanelToolbar, PluginSlotsContext, slashCommands, useProjectPluginContributions } from "./project-plugin-contributions.js";
 import { currentTheme, PluginFrame, PLUGIN_TOAST_LIMIT, PLUGIN_TOAST_WINDOW_MS, rateLimit, type CommandProgress, type PageToolHost, type PluginToolbarRun } from "./plugin-frame.js";
 import { draftSetupId, PANEL_SCREENSHOT_CAPTURE_MS, type PanelCapture } from "../shared/plugin-setup.js";
 import { blobBase64, captureElement, nextPaint } from "./page-capture.js";
@@ -398,12 +398,14 @@ export function ProjectShell({
     if (gameAddable && !latestLayout.current.offered.includes("game") && areaOf(next, "game")) revealPanel("game");
     else changeLayout(next);
   }
-  /** A panel's name and icon; a plugin's panel shows its title with the plugin icon. */
-  function panelInfo(id: PanelId): { title: string; icon: IconComponent; source?: string } {
+  /** A panel's name and its icon at a size; a plugin's panel shows its own icon, else its plugin's. */
+  function panelInfo(id: PanelId): { title: string; icon: (size: number) => ReactNode; source?: string } {
     const plugin = pluginPanels.get(id);
-    if (plugin?.draft) return { title: t("pluginBuilder.previewPanel", { title: plugin.title }), icon: Plug };
-    if (plugin) return { title: plugin.title, icon: Plug, source: plugin.plugin };
-    return { title: panelTitle(id as WorkspacePanel), icon: PANEL_ICONS[id as WorkspacePanel] };
+    const mark = (size: number) => <PluginPanelIcon icon={plugin?.icon} size={size} />;
+    if (plugin?.draft) return { title: t("pluginBuilder.previewPanel", { title: plugin.title }), icon: mark };
+    if (plugin) return { title: plugin.title, icon: mark, source: plugin.plugin };
+    const Icon = PANEL_ICONS[id as WorkspacePanel];
+    return { title: panelTitle(id as WorkspacePanel), icon: (size) => <Icon size={size} /> };
   }
   const [publishing, setPublishing] = useState(false);
   const [publishDialog, setPublishDialog] = useState<{ projectId: string; status: "open" | "success" }>();
@@ -1832,8 +1834,8 @@ export function ProjectShell({
   // The command menu shows this project's panels and applies its layouts.
   useCommands(() => offered.length ? [
     ...listed.map((id): Command => {
-      const { title, icon: Icon } = panelInfo(id);
-      return { id: `panel-${id}`, group: t("commandMenu.panels"), label: t("commandMenu.showPanel", { panel: title }), keywords: id, icon: <Icon size={16} />, run: () => revealPanel(id) };
+      const { title, icon } = panelInfo(id);
+      return { id: `panel-${id}`, group: t("commandMenu.panels"), label: t("commandMenu.showPanel", { panel: title }), keywords: id, icon: icon(16), run: () => revealPanel(id) };
     }),
     ...presetsFor(offered).map((preset): Command => ({
       id: `layout-${preset}`, group: t("commandMenu.panels"), label: t("commandMenu.layout", { preset: t(`panels.preset.${preset}`) }), keywords: `layout ${preset}`, icon: <LayoutGrid size="md" />,
@@ -2021,12 +2023,12 @@ export function ProjectShell({
       </ProjectTop>}>
     {layout || !project ? <PanelLayout layout={layout ?? loadingLayout()} onChange={changeLayoutOrAddGame} onReset={project ? () => changeLayout(presetLayout("default", offered, homes, onRequest)) : undefined}
       panels={(project ? listed : ["chat" as const]).map((id) => {
-        const { title, icon: Icon, source } = panelInfo(id);
+        const { title, icon, source } = panelInfo(id);
         // A draft's panel names no plugin, but its page is a plugin page all the same.
         const target = pluginPanels.has(id) ? pluginNodes.get(id) : nodes[id as WorkspacePanel];
         // The chat's card is headed by the conversation it shows.
         const heading = id === "chat" && conversation?.title ? conversationTitle(conversation.title) : undefined;
-        return { id, title, ...(heading ? { heading } : {}), icon: <Icon size={14} />, home: homeOf(id, homes), ...(source ? { source } : {}),
+        return { id, title, ...(heading ? { heading } : {}), icon: icon(14), home: homeOf(id, homes), ...(source ? { source } : {}),
           content: target ? <PanelMount nodes={target} /> : null };
       })}
       overlay={project && !chatShown ? <FloatingChat

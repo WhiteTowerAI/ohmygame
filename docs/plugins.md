@@ -2803,6 +2803,13 @@ on disk, untouched, and the agent rewrites one as such a plugin when asked.
 Add context menus show it too, through the same authenticated image loading and
 fallback as the plugin library.
 
+A panel can have its own `icon` too, which its tab and the command menu show
+instead. The tab draws it as a shape in its own text colour, as it draws the
+app's icons, so draw a line icon on a 24-unit `viewBox` with `currentColor`
+(any colour reads the same) and a `stroke-width` near 2 to match their weight.
+A tab whose panel has no icon shows the plugin's icon as drawn, and one with
+neither, or with an image that can't be read, shows a plug.
+
 Custom icons support PNG, WebP, and static SVG, up to 1 MB and 2048 × 2048.
 SVG files must be UTF-8 with an explicit positive `viewBox` no larger than
 2048 × 2048 units. The static subset accepts shapes, groups, gradients, clipping,

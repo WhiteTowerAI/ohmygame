@@ -2837,6 +2837,17 @@ export function createApp(options: AppOptions = {}) {
     void syncFileWatch(project.workspacePath);
     if (!panels.length && !drafts.length) return [];
     const server = await pluginUiServer();
+    // A tab's mark: the panel's own icon, which the tab draws in its colour,
+    // or else the plugin's, as it is. One that can't be read is left out.
+    const panelIcon = async (entry: PluginIndexEntry | undefined, panelId: string) => {
+      const own = entry?.manifest.contributes?.panels?.find((item) => item.id === panelId)?.icon;
+      for (const [file, tinted] of [[own, true], [entry?.manifest.icon, false]] as const) {
+        if (!entry || !file) continue;
+        const image = await readPluginIconAsset(entry.root, { type: "asset", path: file }).catch(() => undefined);
+        if (image) return { icon: { url: `data:${image.mediaType};base64,${image.bytes.toString("base64")}`, tinted } };
+      }
+      return {};
+    };
     // A page that imports the project's modules gets a token for them in its address (`ui.projectModules`).
     const modules = (plugin: string, version: string | undefined, declared: readonly string[] | undefined) => declared?.length
       ? `&modules=${server.modulesToken(`${project.id}\0${plugin}\0${version ?? ""}`, plugin, pageModules(project.id, plugin, version))}`
@@ -2848,15 +2859,17 @@ export function createApp(options: AppOptions = {}) {
         const entry = await pluginServices.projectPlugin(project.workspacePath, panel.plugin).catch(() => undefined);
         if (entry?.source === "project") {
           const url = server.copyPanelUrl(project.id, entry, panel.id);
-          return { ...panel, copy: true as const, url: url && `${url}${modules(panel.plugin, panel.version, entry.manifest.ui?.projectModules)}` };
+          return { ...panel, ...await panelIcon(entry, panel.id), copy: true as const, url: url && `${url}${modules(panel.plugin, panel.version, entry.manifest.ui?.projectModules)}` };
         }
         const url = server.panelUrl(panel.plugin, panel.version, panel.id);
-        const declared = pluginServices.index.get(panel.plugin, panel.version)?.manifest.ui?.projectModules;
-        return { ...panel, url: url && `${url}?revision=${panel.revision.slice(0, 16)}${modules(panel.plugin, panel.version, declared)}` };
+        const installed = pluginServices.index.get(panel.plugin, panel.version);
+        const declared = installed?.manifest.ui?.projectModules;
+        return { ...panel, ...await panelIcon(installed, panel.id), url: url && `${url}?revision=${panel.revision.slice(0, 16)}${modules(panel.plugin, panel.version, declared)}` };
       })),
       // A Plugin Builder draft's, as a live preview; it reloads whenever the draft changes.
-      ...drafts.map((panel) => ({
+      ...await Promise.all(drafts.map(async (panel) => ({
         ...panel,
+        ...await panelIcon(draft!.entry, panel.id),
         draft: true,
         // Its page runs these as an installed plugin's page runs the project's: its code through the draft's own route.
         draftCommands: entryCommands(draft!.entry, locale, draft!.plugin),
@@ -2864,7 +2877,7 @@ export function createApp(options: AppOptions = {}) {
         url: ((url) => url && `${url}${modules(draft!.plugin, undefined, draft!.entry.manifest.ui?.projectModules)}`)(
           server.draftPanelUrl(draft!.setupId, draft!.entry.manifest, panel.id, `${panel.revision.slice(0, 16)}${draft!.runAllowed ? "-run" : ""}`),
         ),
-      })),
+      }))),
     ];
   });
   // A plugin the project made for itself, `project/<name>`, made into a plugin for every project: a new Plugin Builder workspace starts from it.

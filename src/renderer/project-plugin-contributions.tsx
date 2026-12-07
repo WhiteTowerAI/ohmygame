@@ -4,7 +4,7 @@ import { matchesWhen, type WhenContext } from "../shared/plugin-when.js";
 import type { ProjectInputMap, ProjectPluginChange, ProjectPluginCommand, ProjectPluginPreview, ProjectPreviewDevice, ProjectPreviewFilter } from "../shared/plugins.js";
 import { getPluginPanels, getProjectPluginPreview, getProjectPlugins, listProjectPluginChanges, listProjectPluginCommands, undoProjectPluginChange, type PluginPanel } from "./api.js";
 import { language, t } from "./i18n.js";
-import { Spinner, MoreHorizontal } from "./icons.js";
+import { Spinner, MoreHorizontal, Plug } from "./icons.js";
 import { useReadyRuntimeGeneration } from "./runtime-connection.js";
 import { Alert, Button, Empty, IconButton, Skeleton } from "./ui/index.js";
 import { PanelTool, PanelToolsMenu } from "./panel-tools.js";
@@ -17,6 +17,17 @@ import "./plugin-frame.css";
 // shell reads them again whenever its plugins may have changed.
 
 export const pluginPanelId = (panel: Pick<PluginPanel, "plugin" | "id">): PanelId => `plugin:${panel.plugin}:${panel.id}`;
+
+/**
+ * A plugin panel's mark on its tab: the panel's own icon, its shape filled with
+ * the tab's colour as the app's icons are; else the plugin's icon as drawn;
+ * else the plug.
+ */
+export function PluginPanelIcon({ icon, size }: { icon?: PluginPanel["icon"]; size: number }) {
+  if (!icon) return <Plug size={size} />;
+  if (icon.tinted) return <span className="plugin-panel-icon" style={{ width: size, height: size, maskImage: `url("${icon.url}")` }} aria-hidden="true" />;
+  return <img className="plugin-panel-icon is-image" src={icon.url} width={size} height={size} alt="" aria-hidden="true" draggable={false} />;
+}
 
 /** What `when` sees in a project; names nothing here knows stay undefined. */
 export function projectWhenContext(project: Pick<ProjectState, "type" | "pluginType"> & { preview?: Pick<ProjectState["preview"], "status"> }, plugins: Iterable<string>): WhenContext {

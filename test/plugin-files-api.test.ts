@@ -25,7 +25,7 @@ async function setup(
   level?: "read" | "write",
   id = "acme/files",
   capabilities: Record<string, unknown> = {},
-  { projectFiles, createSession, ui }: { projectFiles?: string[]; createSession?: AppOptions["createSession"]; ui?: object } = {},
+  { projectFiles, createSession, ui, panel, files }: { projectFiles?: string[]; createSession?: AppOptions["createSession"]; ui?: object; panel?: object; files?: Record<string, string> } = {},
 ) {
   const dataDirectory = await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-files-"));
   const source = await mkdtemp(path.join(tmpdir(), "ohmygame-plugin-files-source-"));
@@ -36,10 +36,11 @@ async function setup(
   await mkdir(path.join(source, "ui"), { recursive: true });
   await writeFile(path.join(source, "ui/panel.html"), "<p>panel</p>");
   await writeFile(path.join(source, "ui/icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+  for (const [file, text] of Object.entries(files ?? {})) await writeFile(path.join(source, file), text);
   await writeFile(path.join(source, ".ohmygame-plugin/plugin.json"), JSON.stringify({
     id, version: "1.0.0", engines: { "ohmygame-api": "^2.2.0" }, displayName: "Files", description: "Uses files.", icon: "./ui/icon.svg",
     ...(level || Object.keys(capabilities).length ? { capabilities: { ...(level ? { "project.files": level } : {}), ...capabilities } } : {}),
-    contributes: { panels: [{ id: "main", title: "Main", area: "right", entry: "./ui/panel.html" }] },
+    contributes: { panels: [{ id: "main", title: "Main", area: "right", entry: "./ui/panel.html", ...panel }] },
     ...(projectFiles ? { projectFiles } : {}),
     ...(ui ? { ui } : {}),
   }));
@@ -224,6 +225,20 @@ describe("plugin page files API", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("gives a panel's tab the panel's own icon, drawn in the tab's colour, or else the plugin's as it is", async () => {
+    const shape = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" stroke="currentColor"/></svg>';
+    const icon = async (options: Parameters<typeof setup>[3]) => {
+      const { app, project } = await setup(undefined, "acme/files", {}, options);
+      return (await app.inject({ method: "GET", url: `/projects/${project.id}/plugin-panels` })).json<Array<{ icon?: { url: string; tinted: boolean } }>>()[0]!.icon;
+    };
+    const own = await icon({ panel: { icon: "./ui/tab.svg" }, files: { "ui/tab.svg": shape } });
+    expect(own?.tinted).toBe(true);
+    expect(Buffer.from(own!.url.replace("data:image/svg+xml;base64,", ""), "base64").toString()).toBe(shape);
+    expect(await icon({ files: { "ui/icon.svg": shape } })).toMatchObject({ tinted: false, url: expect.stringMatching(/^data:image\/svg\+xml;base64,/) });
+    // An icon that isn't a valid one (this plugin's has no viewBox) leaves the tab its plug.
+    expect(await icon({})).toBeUndefined();
   });
 
   it("counts a page's panel opens toward its plugin's limit, for panels it has", async () => {

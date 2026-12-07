@@ -41,3 +41,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* A plugin panel's icon on its tab: its shape, in the tab's colour like the app's own icons. */
+.plugin-panel-icon {
+  display: inline-block;
+  flex: none;
+  background: currentColor;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+}
+/* Its plugin's icon stands in as drawn. */
+.plugin-panel-icon.is-image {
+  background: none;
+  object-fit: contain;
+}
