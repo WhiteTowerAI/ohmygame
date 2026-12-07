@@ -49,6 +49,13 @@ const RECORDER = `(() => {
   };
   window.__finish = async () => {
     await drawing;
+    // A busy machine's encoder may have given nothing yet: ask for what it has, with the last picture again, until it
+    // has given some (3 s at most), so a short playtest isn't an empty video.
+    for (let tries = 0; drawn && !bytes && tries < 30; tries++) {
+      track.requestFrame();
+      recorder.requestData();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     const stopped = new Promise((resolve) => (recorder.onstop = resolve));
     recorder.stop();
     await stopped;

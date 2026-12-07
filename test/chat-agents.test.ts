@@ -1198,21 +1198,21 @@ describe("ACP agent", () => {
   }, 60_000);
 
   test("stopped while the agent is still starting, the message never goes to it", async () => {
-    process.env.FAKE_ACP_SLOW_START = "3000";
+    // The agent starts only when the test lets it: the stop lands while it starts, however busy the machine is.
+    const started = path.join(temp, "let-it-start");
+    process.env.FAKE_ACP_HOLD_START = started;
     try {
       await client.run("chat_start", { agent: "fake" });
       const response = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
-      // Stopped once the message is in the chat: before then there's no turn to stop, however busy the machine is.
-      for (let tries = 0; tries < 500; tries++) {
-        if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("user:"))) break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      // Stopped once the message is in the chat: before then there's no turn to stop.
+      while (!texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("user:"))) await new Promise((resolve) => setTimeout(resolve, 10));
       await client.run("chat_stop");
+      writeFileSync(started, "");
       const done = await client.job((response as { job: JobState }).job.id, 30_000);
       expect("result" in done && done.result.text).toMatch(/Stopped\.$/);
       expect(requests("session/prompt")).toEqual([]);
     } finally {
-      delete process.env.FAKE_ACP_SLOW_START;
+      delete process.env.FAKE_ACP_HOLD_START;
     }
   });
 
