@@ -1766,13 +1766,14 @@ export function chatModule(options: ChatOptions): EngineModule {
             : input.archived
               ? "No archived chats."
               : 'No chats yet. Start one with omg chat send "<message>".';
-          const agents = await Promise.all(
-            chats.agents.map(async (name) => {
-              const install: AgentInstall | undefined = chats.drivers[name]?.install;
-              const needs = await needsOf(name);
-              return { name, title: titleOf(name), installed: chats.installed(name), default: name === chats.defaultAgent, ...(install ? { install } : {}), ...(chats.drivers[name]?.steers ? { steers: true } : {}), ...(chats.drivers[name]?.plans ? { plans: true } : {}), ...(needs ? { needs } : {}) };
-            }),
-          );
+          const needs = await Promise.all(chats.agents.map((name) => needsOf(name)));
+          // The default once every agent has said whether it is signed in: one asked later may change it.
+          const chosen = chats.defaultAgent;
+          const agents = chats.agents.map((name, index) => {
+            const install: AgentInstall | undefined = chats.drivers[name]?.install;
+            const need = needs[index];
+            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chosen, ...(install ? { install } : {}), ...(chats.drivers[name]?.steers ? { steers: true } : {}), ...(chats.drivers[name]?.plans ? { plans: true } : {}), ...(need ? { needs: need } : {}) };
+          });
           const missing = agents.filter((agent) => !agent.installed);
           const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.flatMap((agent) => (agent.install ? [`${agent.title}: ${agent.install.command}`] : [])).join("; ")}.` : "";
           return { text: text + notes, data: { chats: list, agents } };
@@ -1787,15 +1788,18 @@ export function chatModule(options: ChatOptions): EngineModule {
         scope: "global",
         input: Type.Object({}),
         async run() {
-          const agents = await Promise.all(
+          const found = await Promise.all(
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
               const installed = chats.installed(name);
               const version = installed ? await driver?.version?.().catch(() => undefined) : undefined;
               const needs = await needsOf(name);
-              return { name, title: titleOf(name), installed, default: name === chats.defaultAgent, ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}) };
+              return { name, title: titleOf(name), installed, ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}) };
             }),
           );
+          // The default once every agent has said whether it is signed in: one asked later may change it.
+          const chosen = chats.defaultAgent;
+          const agents = found.map((agent) => ({ ...agent, default: agent.name === chosen }));
           const width = Math.max(0, ...agents.map((agent) => agent.name.length));
           const needed = (agent: (typeof agents)[number]) => (agent.needs === "signIn" ? `  not signed in${agent.install ? `: ${agent.install.signIn}` : ""}` : agent.needs === "key" ? "  no language model yet: omg login, or omg provider key <provider> <key>" : "");
           const text = agents

@@ -1310,8 +1310,8 @@ test("an agent that isn't signed in: the doctor, omg agents and the chat say how
   mkdirSync(game);
   writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
   const fake = (name: string) => [process.execPath, path.join(root, "test/fixtures", name)];
-  // As `claude auth status` says it; the engine asks when it starts.
-  process.env.FAKE_CLAUDE_SIGNED_OUT = "1";
+  // As `claude auth status` says it; the engine asks when it starts. Slower than Codex answers, as on a busy machine.
+  process.env.FAKE_CLAUDE_SIGNED_OUT = "slow";
   // Left by the suites above, for a folder that is gone.
   delete process.env.FAKE_CLAUDE_ARGS;
   const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }) };
