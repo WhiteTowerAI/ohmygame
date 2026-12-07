@@ -810,9 +810,11 @@ describe("with the engine", () => {
       const exclude = path.join(game, ".git/info/exclude");
       expect(readFileSync(exclude, "utf8")).toContain("# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n");
       // An earlier version also excluded the canvas's old folder, where a game's own canvas/ now goes.
-      writeFileSync(exclude, "# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n/canvas/\n");
+      // It wrote its block again after a person's rule; every block loses the line.
+      const block = "# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n";
+      writeFileSync(exclude, `${block}/canvas/\n!scripts/main.lua\n${block}/canvas/\n`);
       inGame("taptap-maker", "status");
-      expect(readFileSync(exclude, "utf8")).toBe("# OhMyGame's own files, kept out of Maker builds\n/ohmygame.json\n/.ohmygame/\n");
+      expect(readFileSync(exclude, "utf8")).toBe(`${block}!scripts/main.lua\n${block}`);
       expect(existsSync(path.join(game, "scripts/main.lua"))).toBe(true);
       expect(inGame("preview").stdout).toContain("a TapTap Maker game, which runs in Maker Runtime's window: omg taptap-maker preview start");
 
@@ -1134,6 +1136,13 @@ describe("with the engine", () => {
     renameSync(path.join(game, "canvas"), path.join(game, ".ohmygame/canvas"));
     expect(run({ home, cwd: game }, ["chat", "undo", drew]).stdout).toBe("Nothing to change: the files are already that way.\nKept as they are: canvas/index.json");
     expect(existsSync(path.join(game, "canvas"))).toBe(false);
+    // A game's own canvas/ file the turn deleted comes back, canvas or not.
+    const gone = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "write canvas/level.lua x"]).stdout)![1]!;
+    const deleted = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "delete canvas/level.lua"]).stdout)![1]!;
+    rmSync(path.join(game, "canvas"), { recursive: true });
+    expect(run({ home, cwd: game }, ["chat", "undo", deleted]).stdout).toBe("Put back 1 file: canvas/level.lua");
+    expect(run({ home, cwd: game }, ["chat", "undo", gone]).stdout).toBe("Put back 1 file: canvas/level.lua");
+    rmSync(path.join(game, "canvas"), { recursive: true, force: true });
     rmSync(path.join(game, ".ohmygame/canvas"), { recursive: true });
     // What the turn did, line by line: the chat's latest changes by default.
     expect(run({ home, cwd: game }, ["chat", "send", "write notes.txt one\\ntwo\\n"]).code).toBe(0);

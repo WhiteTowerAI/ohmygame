@@ -32,11 +32,11 @@ export async function moveOldCanvas(root: string): Promise<void> {
 }
 
 /**
- * A checkpoint file in the canvas's old folder, after the move: undo and redo leave it, since the canvas moved and
+ * A checkpoint file in the canvas's old folder that is now in .ohmygame/canvas: undo and redo leave it, since the canvas moved and
  * checkpoints don't cover .ohmygame. Writing it back would start a stray canvas/ among the game's files.
  */
 export const movedCanvasFile = (root: string, file: string) =>
-  file.startsWith("canvas/") && !existsSync(path.join(root, "canvas")) && existsSync(path.join(root, CANVAS_FOLDER));
+  file.startsWith("canvas/") && !existsSync(path.join(root, "canvas")) && existsSync(path.join(root, CANVAS_FOLDER, file.slice("canvas/".length)));
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 

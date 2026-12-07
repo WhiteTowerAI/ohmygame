@@ -238,13 +238,22 @@ async function excludeAppFiles(project) {
   });
   // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-03-07. The canvas was OhMyGame's `canvas/` and was
   // excluded under the header; it is in .ohmygame now, and a `canvas/` there is the game's own, which Maker must build.
-  const raw = current.split(/\r?\n/);
-  const header = raw.indexOf(HEADER);
-  const stale = header < 0 ? -1 : raw.indexOf("/canvas/", header);
-  if (stale > header && raw.slice(header + 1, stale).every((line) => APP_FILES.includes(line))) {
-    raw.splice(stale, 1);
-    current = raw.join("\n");
-    await writeFile(file, current);
+  // An old canvas the engine hasn't moved yet (it moves on the first read) stays excluded until then.
+  let raw = current.split(/\r?\n/);
+  const oldCanvas = existsSync(path.join(project, "canvas", "index.json")) && existsSync(path.join(project, "canvas", "boards"));
+  if (!oldCanvas) {
+    let block = false;
+    const kept = raw.filter((line) => {
+      if (line === HEADER) return (block = true);
+      if (block && line === "/canvas/") return false;
+      if (!APP_FILES.includes(line)) block = false;
+      return true;
+    });
+    if (kept.length !== raw.length) {
+      raw = kept;
+      current = raw.join("\n");
+      await writeFile(file, current);
+    }
   }
   const lines = raw.map((line) => line.replace(/(?<!\\) +$/, ""));
   // An entry holds when no negation follows it: Git's last matching rule wins.
