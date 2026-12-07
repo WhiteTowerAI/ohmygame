@@ -213,7 +213,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
       images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 8, description: "Reference pictures in the project" })),
     }),
     async cost() {
-      return { model: "Codex Image", free: true, note: "No extra cost: it runs on your own Codex sign-in." };
+      return { model: "Codex Image", free: true };
     },
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
