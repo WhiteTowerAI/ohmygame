@@ -1,9 +1,9 @@
-// The plugin index, in the shape of OhMyGame's (WhiteTowerAI/ohmygame-plugins):
-// a pointer at `plugins.url` names index v2 by its digest; the index lists every release of every public repository
-// with the topic `ohmygame-next-plugin`, each one the index job checked, kept on its mirror and signed with the market's
-// key over `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`. Only signed releases are listed, and an archive,
-// from the mirror or GitHub, installs only when its size and digest are the ones signed. The last index is kept for
-// when the network is down.
+// The plugin index (index v3, built by WhiteTowerAI/ohmygame-plugins): a pointer at `plugins.url` names the index by
+// its digest; the index lists every release of every public repository with the topic `ohmygame-plugin` that has an
+// omg-plugin.json and passes the checks in check.ts, kept on its mirror and signed with the market's key over
+// `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`. Only signed releases are listed, and an archive, from the mirror
+// or GitHub, installs only when its size and digest are the ones signed. The last index is kept for when the network
+// is down. The old app's index (v2) shares the topic, mirror and key; each lists only the plugins its app reads.
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -12,7 +12,7 @@ import { netFetch } from "../core/network.ts";
 import { newer } from "../update/module.ts";
 import { ICON_TYPES, MAX_ICON_BYTES, type Secret } from "./manifest.ts";
 
-export const TOPIC = "ohmygame-next-plugin";
+export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
 const MAX_INDEX_BYTES = 20 * 1024 * 1024;
 const FRESH_MS = 30 * 60_000;
@@ -118,16 +118,19 @@ const https = (value: unknown) => {
   }
 };
 
+/** The GitHub owner that publishes a publisher's plugins: OhMyGame's own (`ohmygame/…`) come from WhiteTowerAI. */
+const publisherOwner = (publisher: string) => (publisher.toLowerCase() === "ohmygame" ? "whitetowerai" : publisher.toLowerCase());
+
 /** The newest signed version of each plugin, with what can't be trusted left out. */
 function trusted(raw: unknown): PluginIndex {
   const index = raw as { schemaVersion?: number; versions?: IndexedVersion[]; repositories?: Record<string, { stars?: number }>; featured?: unknown };
-  if (!index || index.schemaVersion !== 2 || !Array.isArray(index.versions)) throw new Error("the plugin index isn't one OhMyGame reads");
+  if (!index || index.schemaVersion !== 3 || !Array.isArray(index.versions)) throw new Error("the plugin index isn't one OhMyGame reads");
   const newest = new Map<string, MarketPlugin>();
   for (const version of index.versions) {
     const { plugin, release } = version ?? {};
     if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id)) continue;
     const [owner, name] = plugin.id.split("/") as [string, string];
-    if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== owner.toLowerCase()) continue;
+    if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== publisherOwner(owner)) continue;
     if (release.id !== plugin.id || release.version !== version.version || typeof plugin.description !== "string") continue;
     if (!(release.size > 0 && release.size <= MAX_ARCHIVE_BYTES) || !/^[0-9a-f]{64}$/.test(release.sha256) || !https(release.url)) continue;
     if (!signed(release)) continue;

@@ -1,0 +1,31 @@
+// What a plugin's folder must hold, checked without running anything in it: the files its manifest names, and its
+// size. `omg plugin check` and installing add what needs this engine (its name, what it "uses", its entries module);
+// the plugin index (WhiteTowerAI/ohmygame-plugins) runs this alone on the releases it lists, as it can't run their code.
+import { existsSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
+import path from "node:path";
+import { type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
+import { MAX_ARCHIVE_BYTES } from "./market.ts";
+import { pluginFiles } from "./scaffold.ts";
+
+export async function folderProblems(root: string, manifest: Manifest): Promise<{ problems: string[]; files: string[]; bytes: number }> {
+  const problems: string[] = [];
+  const missing = (file: string) => !existsSync(path.join(root, file));
+  if (manifest.entries && missing(manifest.entries)) problems.push(`"entries" names ${manifest.entries}, which isn't there`);
+  for (const page of manifest.pages ?? []) if (missing(page.file)) problems.push(`Page ${page.id}'s file ${page.file} isn't there`);
+  if (manifest.icon) {
+    const size = await stat(path.join(root, manifest.icon)).then((info) => info.size, () => undefined);
+    if (size === undefined) problems.push(`"icon" names ${manifest.icon}, which isn't there`);
+    else if (size > MAX_ICON_BYTES) problems.push(`The icon ${manifest.icon} is larger than ${MAX_ICON_BYTES / 1024} KB`);
+  }
+  for (const [field, marker] of [["templates", "template.json"], ["skills", "SKILL.md"]] as const) {
+    const named = manifest[field];
+    if (!named) continue;
+    const items = await readdir(path.join(root, named), { withFileTypes: true }).catch(() => undefined);
+    if (!items) problems.push(`"${field}" names ${named}, which isn't a folder`);
+    else for (const item of items) if (item.isDirectory() && !item.name.startsWith(".") && missing(path.join(named, item.name, marker))) problems.push(`${named}/${item.name} has no ${marker}`);
+  }
+  const { files, bytes } = await pluginFiles(root);
+  if (bytes > MAX_ARCHIVE_BYTES) problems.push(`Its files come to ${Math.round(bytes / 1024 / 1024)} MB; a plugin can be at most ${MAX_ARCHIVE_BYTES / 1024 / 1024} MB`);
+  return { problems, files, bytes };
+}
