@@ -246,7 +246,7 @@ CI 的 Windows Server 上检查、安装、桌面壳都过了（`.github/workflo
 
 ### 准备
 
-有 Release 时在 PowerShell 里 `irm <Release 的地址>/install.ps1 | iex`；还没有时在这台电脑上装 Node 24、Bun、Rust，在仓库里 `bun run package --desktop --out dist`，再 `$env:OMG_DOWNLOAD_URL = "$PWD\dist"; .\install.ps1`。装完开一个新终端。
+从 GitHub Actions 里 main 最近一次 CI 的附件下载 `omg-windows-x64`（带账号和云端的地址，CI 装过、试过），解压后双击 `install.cmd`；Windows 说「已保护你的电脑」时点「更多信息 → 仍要运行」（还没签名）。有 Release 后也可以在 PowerShell 里 `irm <Release 的地址>/install.ps1 | iex`。装完开一个新终端。旧版 OhMyGame 不用卸载：两边的数据、程序各在各的地方；首页「搬过来」只读旧版，旧版文件夹里的游戏复制一份，你自己文件夹里的游戏在原地用（会加 `ohmygame.json` 和 `.ohmygame\`）。
 
 ### 要试的
 
