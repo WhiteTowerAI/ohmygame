@@ -8,6 +8,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
+import { askFirst, asksInChat, type AskInChat } from "./consent.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { Jobs } from "./jobs.ts";
@@ -58,8 +59,6 @@ export interface ServerOptions {
   /** OhMyGame's model relay for agents, at /gateway/v1/; this computer's listener only. */
   gateway?: Gateway;
 }
-
-export type AskInChat = (request: { chat: string; cwd: string | undefined; entry: EntryDescriptor; title: string; detail?: string; signal: AbortSignal }) => Promise<boolean>;
 
 export function createEngineServer(options: ServerOptions): Server {
   const expected = options.token ? Buffer.from(options.token) : undefined;
@@ -171,12 +170,13 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       options.onMcpClient?.([...client].filter((character) => character >= " ").join("").slice(0, 80) || "MCP client");
     }
-    // An agent in a chat can't say yes for the person: spending, publishing and anything else that previews
-    // (installing a plugin) wait for them in the chat.
-    const askFirst = chat && options.askInChat && (entry.descriptor.risk === "paid" || entry.descriptor.risk === "public" || entry.preview) ? options.askInChat : undefined;
+    const inChat = chat && options.askInChat && asksInChat(entry) ? { chat, ask: options.askInChat } : undefined;
 
-    if (!askFirst && entry.preview && url.searchParams.get("yes") !== "1") {
-      const confirm = await entry.preview(input, { ...base, signal: new AbortController().signal, progress: () => {} });
+    if (!inChat && entry.preview && url.searchParams.get("yes") !== "1") {
+      // The preview stops when the caller goes away.
+      const gone = new AbortController();
+      response.once("close", () => gone.abort());
+      const confirm = await entry.preview(input, { ...base, signal: gone.signal, progress: () => {} });
       // Nothing to say yes to: it runs as it is.
       if (confirm) return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
     }
@@ -188,27 +188,7 @@ export function createEngineServer(options: ServerOptions): Server {
     const state = options.jobs.start(
       name,
       async (signal, progress, jobId) => {
-        if (askFirst) {
-          const context = { ...base, signal, progress: () => {} };
-          const preview = entry.preview ? await entry.preview(input, context) : undefined;
-          const nothingToAsk = entry.preview && !preview && entry.descriptor.risk !== "paid" && entry.descriptor.risk !== "public";
-          // What it runs on, when the entry can tell; a card without it still asks, as for spending. A call that can't
-          // run (a model that isn't there) fails here: nobody should say yes to it.
-          const cost = entry.cost
-            ? await entry.cost(input, context).catch((cause: unknown) => {
-                if (cause instanceof EngineError && (cause.code === "not_found" || cause.code === "invalid_input")) throw cause;
-                return undefined;
-              })
-            : undefined;
-          const verb = entry.descriptor.risk === "public" ? "Make public" : entry.descriptor.risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
-          const title = `${verb}: omg ${entry.descriptor.command.join(" ")}${subject ? ` "${subject.length > 80 ? `${subject.slice(0, 79)}…` : subject}"` : ""}`;
-          const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
-          if (!nothingToAsk) {
-            progress("Waiting for the person to answer in the chat");
-            const yes = await askFirst({ chat: chat!, cwd, entry: entry.descriptor, title, ...(detail ? { detail } : {}), signal });
-            if (!yes) throw new EngineError("failed", "The person said no in the chat. Don't try this again unless they ask for it.");
-          }
-        }
+        if (inChat) await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {} }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress });
         return entry.run(input, { ...base, signal, progress, jobId });
       },
       about,

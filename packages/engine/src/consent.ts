@@ -1,0 +1,56 @@
+// When a call waits for the person to say yes, and what they are asked: the rules, apart from how calls arrive (an
+// agent through the engine's address, a plugin through `host.call`).
+import type { EntryDescriptor } from "@omg/protocol";
+import type { CallContext, Entry } from "./entry.ts";
+import { EngineError } from "./errors.ts";
+
+/** Asks the person in the chat a call came from; true when they said yes. */
+export type AskInChat = (request: { chat: string; cwd: string | undefined; entry: EntryDescriptor; title: string; detail?: string; signal: AbortSignal }) => Promise<boolean>;
+
+/**
+ * An agent in a chat can't say yes for the person: spending, publishing and anything else that previews (installing a
+ * plugin) wait for them in the chat instead of previewing to the agent.
+ */
+export const asksInChat = (entry: Entry): boolean => entry.descriptor.risk === "paid" || entry.descriptor.risk === "public" || entry.preview !== undefined;
+
+export interface AskFirst {
+  ask: AskInChat;
+  /** Whether the call needs a yes even when its preview has nothing to say. */
+  always: boolean;
+  /** What the call is about (its first argument), shown on the card. */
+  subject?: string;
+  /** Who wants it, when it isn't the chat's agent (a plugin). */
+  asker?: string;
+  progress(message: string): void;
+}
+
+/**
+ * Asks the person in `chat` before `entry` runs, and throws when they say no. What it runs on goes on the card when the
+ * entry can tell; a call that can't run (a model that isn't there) fails here, as nobody should say yes to it.
+ */
+export async function askFirst(entry: Entry, input: unknown, context: CallContext & { chat: string }, options: AskFirst): Promise<void> {
+  const quiet = { ...context, progress: () => {} };
+  const preview = entry.preview ? await entry.preview(input, quiet) : undefined;
+  if (!preview && !options.always) return;
+  const cost = entry.cost
+    ? await entry.cost(input, quiet).catch((cause: unknown) => {
+        if (cause instanceof EngineError && (cause.code === "not_found" || cause.code === "invalid_input")) throw cause;
+        return undefined;
+      })
+    : undefined;
+  const { risk, command } = entry.descriptor;
+  const verb = risk === "public" ? "Make public" : risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
+  const shown = `omg ${command.join(" ")}`;
+  const subject = options.subject ? ` "${options.subject.length > 80 ? `${options.subject.slice(0, 79)}…` : options.subject}"` : "";
+  const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
+  options.progress("Waiting for the person to answer in the chat");
+  const yes = await options.ask({
+    chat: context.chat,
+    cwd: context.cwd,
+    entry: entry.descriptor,
+    title: `${verb}: ${shown}${subject}${options.asker ? ` (for ${options.asker})` : ""}`,
+    ...(detail ? { detail } : {}),
+    signal: context.signal,
+  });
+  if (!yes) throw new EngineError("failed", `The person said no to ${shown} in the chat. Don't try this again unless they ask for it.`);
+}

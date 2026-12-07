@@ -11,6 +11,7 @@ import path from "node:path";
 import type { CallResult, Risk } from "@omg/protocol";
 import { Type } from "typebox";
 import { Default } from "typebox/value";
+import { askFirst } from "../consent.ts";
 import { type CallContext, defineEntry, type Entry } from "../entry.ts";
 import { EngineError } from "../errors.ts";
 import type { Check, EngineModule } from "../module.ts";
@@ -195,18 +196,10 @@ export function pluginsModule(): EngineModule {
       const input = Default(entry.schema, given ?? {});
       catalog.validate(entry, input);
       const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress };
-      const preview = entry.preview ? await entry.preview(input, inner) : undefined;
       const beyond = risk === "public" || (risk === "paid" && caller !== "paid");
-      if (preview || beyond) {
-        const shown = `omg ${command.join(" ")}`;
-        if (!context.chat) throw new EngineError("invalid_input", `${name} wanted to run ${shown}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
-        const cost = entry.cost ? await entry.cost(input, inner).catch(() => undefined) : undefined;
-        const verb = risk === "public" ? "Make public" : risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
-        const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
-        context.progress("Waiting for the person to answer in the chat");
-        const yes = await ask({ chat: context.chat, cwd: inner.cwd, entry: entry.descriptor, title: `${verb}: ${shown} (for ${manifest.displayName ?? name})`, ...(detail ? { detail } : {}), signal: context.signal });
-        if (!yes) throw new EngineError("failed", `The person said no to ${shown} in the chat.`);
-      }
+      if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: beyond, asker: manifest.displayName ?? name, progress: context.progress });
+      else if (beyond || (entry.preview && (await entry.preview(input, inner))))
+        throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
       return entry.run(input, inner);
     };
 

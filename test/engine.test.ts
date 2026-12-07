@@ -149,6 +149,29 @@ describe("confirmation", () => {
     const done = await call("test_publish", { title: "Tower" }, "?yes=1");
     expect(done).toMatchObject({ status: 200, body: { ok: true, result: { text: "Published “Tower”." } } });
   });
+
+  test("a preview stops when its caller goes away", async () => {
+    let stopped!: () => void;
+    const stop = new Promise<void>((resolve) => (stopped = resolve));
+    const slow = defineEntry({
+      name: "slow_publish",
+      command: ["slow-publish"],
+      summary: "Previews until it is stopped",
+      risk: "public",
+      scope: "global",
+      input: Type.Object({}),
+      preview: (_input, context) => new Promise((resolve) => context.signal.addEventListener("abort", () => (stopped(), resolve({ text: "Stopped." })))),
+      run: async () => ({ text: "Published." }),
+    });
+    await engine.close();
+    engine = await startEngine({ home, entries: [slow] });
+    const caller = new AbortController();
+    const asked = fetch(`${engine.url}/v1/call/slow_publish`, { method: "POST", headers: { authorization: `Bearer ${engine.token}` }, body: "{}", signal: caller.signal }).catch(() => "gone");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    caller.abort();
+    expect(await asked).toBe("gone");
+    await stop;
+  });
 });
 
 describe("events", () => {
