@@ -395,6 +395,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string): Entry
     defineEntry({
       name: "gateway_status",
       command: ["gateway"],
+      agents: false,
       summary: "Whether this engine's gateway to OhMyGame's models works, and which models it has",
       description: `Agents on this computer reach OhMyGame's models, paid for from your OhMyGame account, at <engine>${GATEWAY_PATH}/v1 with the engine's token as the API key; the engine adds the account's key. Needs you signed in to OhMyGame.`,
       risk: "read",

@@ -83,6 +83,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
     defineEntry({
       name: "engine_stop",
       command: ["stop"],
+      agents: false,
       summary: "Stop the engine; running jobs are cancelled",
       description: "Stops the engine process. The next command that needs it starts it again.",
       risk: "write",

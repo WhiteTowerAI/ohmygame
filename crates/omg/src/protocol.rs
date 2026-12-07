@@ -44,9 +44,30 @@ pub struct Entry {
     pub input: Value,
     #[serde(default)]
     pub experimental: bool,
+    /// False for what only a person does (signing in, pairing a phone): agents don't get it as an MCP tool.
+    #[serde(default = "yes")]
+    pub agents: bool,
+    /// Set on a model or an asset source, which `omg gen` and `omg assets` reach: not a command of its own.
+    pub provides: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Catalog {
+    /// The entries that are commands: all but models and asset sources, which `omg call` still reaches by name.
+    pub fn commands(&self) -> Vec<&Entry> {
+        self.entries.iter().filter(|entry| entry.provides.is_none()).collect()
+    }
 }
 
 impl Entry {
+    /// Whether agents get it as an MCP tool: not what only a person does, a key to set, or a model.
+    pub fn for_agents(&self) -> bool {
+        self.agents && self.risk != "secret" && self.provides.is_none()
+    }
+
     pub fn path(&self) -> String {
         self.command.join(" ")
     }

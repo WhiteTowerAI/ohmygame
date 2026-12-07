@@ -178,6 +178,7 @@ export function mcpModule(): EngineModule {
       defineEntry({
         name: "mcp_list",
         command: ["mcp-server", "list"],
+        agents: false,
         summary: "List the MCP servers your agents get",
         description: "The MCP connections added in Settings or with `omg mcp-server add`: each a command or an address, on or off. Every chat's agent (Claude Code, Codex, Pi) gets the ones that are on. Values of variables and headers aren't shown.",
         risk: "read",
@@ -191,6 +192,7 @@ export function mcpModule(): EngineModule {
       defineEntry({
         name: "mcp_add",
         command: ["mcp-server", "add"],
+        agents: false,
         summary: "Add an MCP server for your agents",
         description:
           "Adds an MCP connection every chat's agent gets from its next start: a command (`omg mcp-server add files -- npx -y @modelcontextprotocol/server-filesystem .`, with --env KEY=value) or an address (--url, with --header \"Name: value\"). Values of variables and headers are kept as secrets. Names are letters, digits, - and _; not ohmygame.",
@@ -216,6 +218,7 @@ export function mcpModule(): EngineModule {
       defineEntry({
         name: "mcp_update",
         command: ["mcp-server", "update"],
+        agents: false,
         summary: "Change an MCP server your agents get, or turn it on or off",
         description: "Changes what is given and keeps the rest: a new command (after --) or --url, --env and --header (KEY alone keeps its value; giving any replaces the list), --enabled or --no-enabled. Agents working now keep the old one until their turn ends.",
         risk: "write",
@@ -236,6 +239,7 @@ export function mcpModule(): EngineModule {
       defineEntry({
         name: "mcp_remove",
         command: ["mcp-server", "remove"],
+        agents: false,
         summary: "Remove an MCP server your agents get",
         description: "Takes the connection and its kept values away; agents no longer get it from their next start.",
         risk: "write",

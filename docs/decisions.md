@@ -675,3 +675,8 @@ Next 换成 OhMyGame 以后，实验期的东西不再往下写：计划（里�
 ## 2026-12-07 发布：用组织仓库现有的签名密钥；包放 R2 镜像，GitHub 作后备；beta.6 标成正式的 latest
 
 维护者定的。签名和公证用旧版发布用的那几个密钥（`CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`），不再要 App Store Connect 的 API key：工作流把 Apple ID 存成 notarytool 的钥匙串配置，`scripts/sign.ts` 只认 `OMG_NOTARY_PROFILE`，维护者在自己电脑上也这样用。包在打 tag 时传到 R2 的 `desktop/omg/v<版本>/`（和示例游戏同一个桶、同一个前缀），GitHub 上是草稿；维护者发布了不是预发布的版本，才复制到 `latest/`，先包后 `.version`，所以没人会先看到新版本号、后拿到包。`install.sh`、`install.ps1`、`omg update` 先读镜像，连不上再读 GitHub 的最新 Release：国内访问 GitHub 不稳，旧版也是靠 R2 发更新。旧版的发布都是预发布，GitHub 的 `/releases/latest` 跳过预发布，所以 beta.6 标成正式的 latest，版本号不变。旧版给国内另做的 CNB 镜像先不做，要的时候再加。
+
+## 2026-12-07 Agent 拿到的 MCP 工具只留它用得上的；模型不单独成命令
+
+架构评审第 1 块定的。`omg mcp` 原来把除停止引擎外的全部条目都给 Agent，量下来 129 个工具约 87 KB（约 2.4 万 token），Codex 对话每轮都带着。现在三类不给：只有人做的（条目写 `agents: false`：管对话、配对手机、登录、设置、打开 Finder、文件面板的操作，Agent 用自己的工具改文件），要填密钥的（`secret`），模型和素材来源（带 `provides` 的条目，经 `gen_*`、`assets_*` 用到）。剩 64 个左右，少四成。带 `provides` 的条目也不再是命令、不进帮助和补全，`omg call` 照样能调，所以 `omg codex` 永远是启动 Codex，Codex Image 只是 `omg gen image` 的一个模型。外面的 MCP 客户端要全部的，用 `omg mcp --all`。Agent 的错误提示指向这些条目时，说「让这个人去跑 `omg …`」。Claude Code 和 Pi 走命令行，不受影响。
+

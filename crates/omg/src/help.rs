@@ -28,10 +28,10 @@ pub fn overview(catalog: Option<&Catalog>) -> String {
     match catalog {
         Some(catalog) => {
             let mut groups: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
-            for entry in &catalog.entries {
+            for entry in catalog.commands() {
                 groups.entry(entry.command[0].as_str()).or_default().push(entry);
             }
-            let width = catalog.entries.iter().map(|entry| entry.path().len()).max().unwrap_or(10).min(28);
+            let width = catalog.commands().iter().map(|entry| entry.path().len()).max().unwrap_or(10).min(28);
             text.push_str("Commands:\n");
             for entries in groups.values() {
                 for entry in entries {

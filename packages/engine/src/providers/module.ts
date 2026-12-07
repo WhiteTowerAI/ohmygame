@@ -167,6 +167,7 @@ export function providersModule(): EngineModule {
       defineEntry({
         name: "providers",
         command: ["providers"],
+        agents: false,
         summary: "List the model providers and whose key is set",
         description: "A language model provider's key is for Pi's chats; a media one's installs its plugin. One key per company: OpenAI's is for both Pi and GPT Image.",
         risk: "read",
@@ -261,6 +262,7 @@ export function providersModule(): EngineModule {
       defineEntry({
         name: "provider_remove",
         command: ["provider", "remove"],
+        agents: false,
         summary: "Remove a provider you added, with its key",
         risk: "write",
         scope: "global",

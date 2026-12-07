@@ -57,14 +57,8 @@ fn run(args: Vec<String>) -> Exit {
         }
         return Exit::Ok;
     }
-    // Everything after `omg claude` or `omg codex` is the agent's, `--help` and `--json` too; but for the engine's own
-    // commands under those words (`omg codex image`).
-    let engine_command = |agent: &str| {
-        let next = args.get(1).map(String::as_str).unwrap_or("");
-        let known = load_cached(&engine::home()).map(|catalog| catalog.entries.iter().any(|entry| entry.command.len() > 1 && entry.command[0] == agent && entry.command[1] == next));
-        known.unwrap_or(agent == "codex" && next == "image")
-    };
-    if let Some(agent @ ("claude" | "codex")) = args.first().map(String::as_str).filter(|agent| !engine_command(agent)) {
+    // Everything after `omg claude` or `omg codex` is the agent's, `--help` and `--json` too.
+    if let Some(agent @ ("claude" | "codex")) = args.first().map(String::as_str) {
         return match launch::run(agent, &args[1..]) {
             Ok(code) => std::process::exit(code),
             Err(error) => Output::new(false).error(&error),
@@ -137,7 +131,11 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
         }
         "serve" => serve(&home, &rest[1..]),
         "setup" => setup::run(out, &rest[1..]),
-        "mcp" => Ok(if mcp::serve(&home) == 0 { Exit::Ok } else { Exit::Failed }),
+        "mcp" => match rest.get(1).map(String::as_str) {
+            None => Ok(if mcp::serve(&home, false) == 0 { Exit::Ok } else { Exit::Failed }),
+            Some("--all") => Ok(if mcp::serve(&home, true) == 0 { Exit::Ok } else { Exit::Failed }),
+            Some(other) => Err(CliError::usage(format!("Unknown option {other}")).next("omg mcp [--all]")),
+        },
         "schema" => schema(out, globals, &home, &rest[1..]),
         "call" => {
             let name = rest.get(1).ok_or_else(|| CliError::usage("Usage: omg call <entry> [flags]"))?;
@@ -185,14 +183,15 @@ enum Match<'a> {
 }
 
 fn resolve<'a>(catalog: &'a Catalog, words: &[String]) -> Match<'a> {
-    if let Some(entry) = catalog.entries.iter().find(|entry| entry.command.len() <= words.len() && entry.command.iter().zip(words).all(|(a, b)| a == b)) {
+    let commands = catalog.commands();
+    if let Some(entry) = commands.iter().copied().find(|entry| entry.command.len() <= words.len() && entry.command.iter().zip(words).all(|(a, b)| a == b)) {
         return Match::Entry(entry, entry.command.len());
     }
     let typed: Vec<&String> = words.iter().take_while(|word| !word.starts_with('-')).collect();
     for depth in (1..=typed.len()).rev() {
-        let entries: Vec<&Entry> = catalog
-            .entries
+        let entries: Vec<&Entry> = commands
             .iter()
+            .copied()
             .filter(|entry| entry.command.len() > depth && entry.command.iter().zip(&typed[..depth]).all(|(a, b)| a == *b))
             .collect();
         if !entries.is_empty() {
@@ -228,7 +227,7 @@ fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -
             })
         }
         Match::None => {
-            let words_known = catalog.entries.iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "setup", "claude", "codex", "completion", "help"]);
+            let words_known = catalog.commands().into_iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "setup", "claude", "codex", "completion", "help"]);
             let error = CliError::usage(format!("Unknown command {}", words[0]));
             Err(match args::closest(&words[0], words_known) {
                 Some(suggestion) => error.next(format!("did you mean `omg {suggestion}`?")),

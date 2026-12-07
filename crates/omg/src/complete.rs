@@ -13,7 +13,7 @@ pub fn candidates(catalog: Option<&Catalog>, words: &[String]) -> Vec<String> {
         Some((current, before)) => (current.as_str(), before),
         None => ("", &[][..]),
     };
-    let entries = catalog.map(|catalog| catalog.entries.as_slice()).unwrap_or_default();
+    let entries = catalog.map(Catalog::commands).unwrap_or_default();
     let typed: Vec<&String> = before.iter().filter(|word| !word.starts_with('-')).collect();
 
     // A full command: complete its flags, or the values of an enum flag.

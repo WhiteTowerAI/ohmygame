@@ -17,8 +17,6 @@ use std::time::Duration;
 /// `OMG_WAIT`, in seconds: a generation then answers in one call, without the agent asking again.
 const WAIT: Duration = Duration::from_secs(45);
 const PROTOCOL: &str = "2025-06-18";
-/// Entries that make no sense for an agent to call.
-const HIDDEN: [&str; 1] = ["engine_stop"];
 
 fn instructions(wait: Duration) -> String {
     format!(
@@ -33,6 +31,8 @@ Public actions only preview unless you pass yes: true; show the preview to the p
 
 struct State {
     home: PathBuf,
+    /// `omg mcp --all`: every command as a tool, also what only a person does.
+    all: bool,
     wait: Duration,
     /// The name the client gave in `initialize`, sent with each call so Settings › MCP Server can list it.
     client: Mutex<Option<String>>,
@@ -40,9 +40,9 @@ struct State {
     out: Mutex<std::io::Stdout>,
 }
 
-pub fn serve(home: &Path) -> i32 {
+pub fn serve(home: &Path, all: bool) -> i32 {
     let wait = crate::env_wait(WAIT);
-    let state = Arc::new(State { home: home.to_owned(), wait, client: Mutex::new(None), catalog: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
+    let state = Arc::new(State { home: home.to_owned(), all, wait, client: Mutex::new(None), catalog: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
     let stdin = std::io::stdin();
     let mut workers = Vec::new();
     for line in stdin.lock().lines() {
@@ -126,9 +126,9 @@ fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
 fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
     let catalog = catalog(state, true).map_err(|message| (-32603, message))?;
     let mut tools: Vec<Value> = catalog
-        .entries
-        .iter()
-        .filter(|entry| !HIDDEN.contains(&entry.name.as_str()))
+        .commands()
+        .into_iter()
+        .filter(|entry| state.all || entry.for_agents())
         .map(|entry| {
             let mut schema = entry.input.clone();
             if entry.risk == "public" {
@@ -173,7 +173,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> Value {
         };
         return answer(reply, "read", state);
     }
-    let find = |catalog: &Catalog| catalog.entries.iter().find(|entry| tool_name(entry) == name && !HIDDEN.contains(&entry.name.as_str())).cloned();
+    let find = |catalog: &Catalog| catalog.commands().into_iter().find(|entry| tool_name(entry) == name && (state.all || entry.for_agents())).cloned();
     let entry = match catalog(state, false).ok().and_then(|catalog| find(&catalog)).or_else(|| catalog(state, true).ok().and_then(|catalog| find(&catalog))) {
         Some(entry) => entry,
         None => return failure(&format!("Unknown tool {name}"), None),
@@ -245,7 +245,7 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
     }
 }
 
-/// An error's `next` is a command; in MCP, name the tool instead when there is one.
+/// An error's `next` is a command; in MCP, name the tool instead when there is one, or ask the person to run it.
 fn next_step(next: &str, state: &State) -> String {
     let Some(command) = next.strip_prefix("omg ") else { return next.to_owned() };
     if command.ends_with("--help") {
@@ -254,7 +254,8 @@ fn next_step(next: &str, state: &State) -> String {
     let words: Vec<&str> = command.split_whitespace().take_while(|word| !word.starts_with('-') && !word.starts_with('<')).collect();
     let catalog = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     match catalog.and_then(|catalog| catalog.entries.into_iter().find(|entry| entry.command.iter().map(String::as_str).eq(words.iter().copied()))) {
-        Some(entry) => format!("call the {} tool", tool_name(&entry)),
+        Some(entry) if state.all || entry.for_agents() => format!("call the {} tool", tool_name(&entry)),
+        Some(_) => format!("ask the person to run `{next}`"),
         None => format!("run `{next}` in a terminal"),
     }
 }

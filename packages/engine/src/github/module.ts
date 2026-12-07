@@ -18,6 +18,7 @@ export function githubModule(): EngineModule {
       defineEntry({
         name: "github_login",
         command: ["github", "login"],
+        agents: false,
         summary: "Sign in to GitHub, to publish your own Skills",
         description:
           "Gives a code to enter on GitHub's page and waits until it is entered; OhMyGame asks for public repositories only. With --background it returns the code at once and the sign-in finishes in the background (omg github status). The sign-in stays on this computer.",
@@ -36,6 +37,7 @@ export function githubModule(): EngineModule {
       defineEntry({
         name: "github_status",
         command: ["github", "status"],
+        agents: false,
         summary: "Show the GitHub account Skills are published with",
         risk: "read",
         scope: "global",
@@ -48,6 +50,7 @@ export function githubModule(): EngineModule {
       defineEntry({
         name: "github_logout",
         command: ["github", "logout"],
+        agents: false,
         summary: "Sign out of GitHub on this computer",
         description: "GitHub keeps the app's access until you revoke it in your GitHub settings.",
         risk: "write",
