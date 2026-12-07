@@ -3,7 +3,7 @@
 // with the topic `ohmygame-next-plugin`, each one the index job checked, kept on its mirror and signed with the market's
 // key over `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`. Only signed releases are listed, and an archive,
 // from the mirror or GitHub, installs only when its size and digest are the ones signed. The last index is kept for
-// when the network is down. Next has its own topic and key, so OhMyGame never lists what it can't install.
+// when the network is down.
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -20,7 +20,7 @@ const TIMEOUT_MS = 15_000;
 const PLUGIN_ID = /^[A-Za-z0-9-]{1,39}\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /**
- * The market's keys (public, Ed25519): the OhMyGame plugin market's own, which signs Next's index once
+ * The market's keys (public, Ed25519): the OhMyGame plugin market's own, which signs this index once
  * WhiteTowerAI/ohmygame-plugins builds it (docs/plugins.zh-CN.md, 换掉旧版的插件仓库). `OMG_PLUGINS_KEYS`
  * (`{"<id>": "<base64 SPKI>"}`) replaces them, for tests.
  */
@@ -82,7 +82,7 @@ export interface PluginIndex {
   featured: string[];
 }
 
-/** The index's address; undefined while it is off, as it is until Next's index runs (`plugins.url`). */
+/** The index's address; undefined while it is off, as it is until the index runs (`plugins.url`). */
 export function indexUrl(setting: string | undefined): string | undefined {
   return setting && setting !== "off" ? setting : undefined;
 }

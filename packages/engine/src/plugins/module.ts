@@ -454,7 +454,7 @@ export function pluginsModule(): EngineModule {
       return url ? keptIndex(home, url)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
     };
 
-    /** Where a plugin's newer version comes from: what comes with Next, its GitHub repository; a folder can't say. */
+    /** Where a plugin's newer version comes from: what comes with OhMyGame, its GitHub repository; a folder can't say. */
     const updateSource = (name: string, installed: Installed): string | undefined => {
       if (installed.source === name || installed.source.startsWith("market:")) return installed.source;
       const github = path.isAbsolute(installed.source) ? undefined : GITHUB.exec(installed.source);
@@ -479,7 +479,7 @@ export function pluginsModule(): EngineModule {
             plans.push({ ...unchanged, note: `${name} came from ${installed.source}: add that folder again to update it (omg plugin add ${JSON.stringify(installed.source)}).` });
             continue;
           }
-          // What comes with Next is known without fetching anything.
+          // What comes with OhMyGame is known without fetching anything.
           if (source === name && !newer(bundled.get(name)?.version ?? "0", installed.version)) {
             plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this OhMyGame.` });
             continue;
@@ -1009,12 +1009,12 @@ export function pluginsModule(): EngineModule {
           const state = await readState();
           const setKeys = readKeys();
           const templates = await pluginTemplates(home);
-          // A newer version that comes with this Next (after `omg update`); GitHub releases aren't asked here.
+          // A newer version that comes with this version of OhMyGame (after `omg update`); GitHub releases aren't asked here.
           const bundled = await bundledPlugins();
           const shipped = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest.version]));
-          // A plugin from before names and categories takes the ones the copy that comes with Next has.
+          // A plugin from before names and categories takes the ones the copy that comes with OhMyGame has.
           const shippedManifests = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest]));
-          // Icons as data: URLs; one installed before it had an icon takes the one its copy that comes with Next has.
+          // Icons as data: URLs; one installed before it had an icon takes the one its copy that comes with OhMyGame has.
           const icons = new Map(
             await Promise.all(
               Object.entries(state.plugins).map(async ([name, installed]) => {
@@ -1028,7 +1028,7 @@ export function pluginsModule(): EngineModule {
           const plugins = Object.entries(state.plugins).map(([name, installed]) => {
             const current = loaded.get(name);
             const icon = icons.get(name);
-            // A newer version that comes with this Next, or in the plugin index as last read.
+            // A newer version that comes with this version of OhMyGame, or in the plugin index as last read.
             const offered = installed.source === name ? shipped.get(name) : installed.source.startsWith("market:") ? indexedVersion(installed.source) : undefined;
             const update = offered && newer(offered, installed.version) ? offered : undefined;
             const secrets = current ? Object.keys(current.manifest.secrets) : [];
@@ -1054,7 +1054,7 @@ export function pluginsModule(): EngineModule {
               problems: current?.problems ?? ["Not loaded"],
             };
           });
-          // What comes with Next and isn't installed: what each does and what it needs before it's any use.
+          // What comes with OhMyGame and isn't installed: what each does and what it needs before it's any use.
           const available = input.all
             ? await Promise.all(
               bundled

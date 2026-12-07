@@ -1,6 +1,6 @@
 // Skills (/skills): OhMyGame's page (skills.tsx, skill-detail.tsx) over `omg skill list --everywhere`, `show` and
 // `remove`; Discover and Add are in skill-discover.tsx. Discover shows first once the market has Skills. Installed lists the Skills for every project, then each project's own, then, folded, the ones that come
-// with plugins and with Next; the open one shows its SKILL.md and files beside the list. Removing is for this
+// with plugins and with OhMyGame; the open one shows its SKILL.md and files beside the list. Removing is for this
 // computer, as plugins' is. A plugin's Skills go with the plugin, so they're managed on the plugins page.
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { navigate } from "../app.tsx";
@@ -106,7 +106,7 @@ export function Skills() {
   const projects = (listed?.projects ?? []).map((project) => ({ ...project, skills: project.skills.filter(matches) })).filter((project) => project.skills.length);
   const bundled = (listed?.skills ?? []).filter((skill) => (skill.scope === "plugin" || skill.scope === "builtin") && matches(skill));
   const installedAny = !!listed && (listed.skills.some((skill) => skill.scope === "global") || listed.projects.length > 0);
-  // The ones that come with plugins and Next are folded until opened, or while a search finds some.
+  // The ones that come with plugins and OhMyGame are folded until opened, or while a search finds some.
   const bundledShown = bundledOpen ?? (!!words && bundled.length > 0);
 
   // The open one: the one chosen while it's still listed, else (beside the list) the first.

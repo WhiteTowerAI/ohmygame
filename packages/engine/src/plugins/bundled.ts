@@ -1,4 +1,4 @@
-// The plugins that come with Next (plugins/ in this checkout, lib/omg/engine/plugins/ in a package): not installed
+// The plugins that come with OhMyGame (plugins/ in this checkout, lib/omg/engine/plugins/ in a package): not installed
 // until someone adds one, by name (`omg plugin add fal`), so nothing runs or asks for a key that wasn't chosen.
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";

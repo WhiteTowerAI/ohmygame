@@ -1,5 +1,5 @@
 // Skills: standard Agent Skills folders (agentskills.io), as OhMyGame's. OhMyGame's
-// own comes with Next; an installed plugin brings its own (its manifest's `skills`); one for every project is in the
+// own comes with OhMyGame; an installed plugin brings its own (its manifest's `skills`); one for every project is in the
 // engine's `skills/`; a project's own is in its `.agents/skills/`. A project turns one of the others off in its
 // ohmygame.json (`"skills": { "name": false }`). Of the same name, the project's wins, then the one for every project,
 // then a plugin's. Each chat hands the ones in effect to its agent (`sessionSkills`, then the drivers).
@@ -11,7 +11,7 @@ export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
 export const PROJECT_SKILLS = path.join(".agents", "skills");
 
-/** Where a Skill comes from: with Next, with a plugin, for every project, this project's own. */
+/** Where a Skill comes from: with OhMyGame, with a plugin, for every project, this project's own. */
 export type SkillScope = "builtin" | "plugin" | "global" | "project";
 
 export interface Skill {
@@ -26,7 +26,7 @@ export interface Skill {
   on: boolean;
   /** Why it isn't, when it isn't. */
   off?: "turned-off" | "shadowed";
-  /** The agents that get it: every one for those Next hands over, only Claude Code for a project's `.claude/skills`. */
+  /** The agents that get it: every one for those OhMyGame hands over, only Claude Code for a project's `.claude/skills`. */
   agents: AgentName[];
 }
 

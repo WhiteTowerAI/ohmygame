@@ -69,7 +69,7 @@ export function skillsModule(): EngineModule {
       if (!root) throw new EngineError("invalid_input", "--project needs a folder inside a project", { next: "omg skill add <source> (for every project)" });
       return { scope: "project", root };
     };
-    /** A Skill with where it was installed from, when Next installed it. */
+    /** A Skill with where it was installed from, when OhMyGame installed it. */
     const withRecords = (root: string | undefined) => (skill: Skill) => {
       const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : skill.scope === "project" && root ? recordOf(home, { scope: "project", root }, skill.name) : undefined;
       return record ? { ...skill, source: record.source, ...(record.id ? { id: record.id, version: record.version } : {}) } : skill;

@@ -191,7 +191,7 @@ interface Records {
 const recordsFile = (home: string) => path.join(home, "skills.json");
 const placeKey = (place: Place) => (place.scope === "global" ? "global" : place.root);
 
-/** Where Skills came from; a file Next can't read is left as it is, and installing waits. */
+/** Where Skills came from; a file OhMyGame can't read is left as it is, and installing waits. */
 function readRecords(home: string): Records {
   let text: string;
   try {
@@ -210,7 +210,7 @@ function writeRecords(home: string, records: Records): void {
   renameSync(temporary, recordsFile(home));
 }
 
-/** Where an installed Skill came from, if Next installed it. */
+/** Where an installed Skill came from, if OhMyGame installed it. */
 export function recordOf(home: string, place: Place, name: string): Record_ | undefined {
   try {
     return readRecords(home).places[placeKey(place)]?.[name];
@@ -219,7 +219,7 @@ export function recordOf(home: string, place: Place, name: string): Record_ | un
   }
 }
 
-/** The market ids of the Skills Next installed from the market, anywhere. */
+/** The market ids of the Skills OhMyGame installed from the market, anywhere. */
 export function installedIds(home: string): Set<string> {
   try {
     return new Set(Object.values(readRecords(home).places).flatMap((place) => Object.values(place).flatMap((record) => (record.id ? [record.id] : []))));
@@ -270,7 +270,7 @@ export function remove(home: string, place: Place, name: string): string {
       writeRecords(home, records);
     }
   } catch {
-    // A record Next can't read stays as it is.
+    // A record OhMyGame can't read stays as it is.
   }
   return folder;
 }
@@ -297,7 +297,7 @@ export function move(home: string, from: Place, to: Place, name: string, replace
     else delete records.places[placeKey(to)]?.[name];
     writeRecords(home, records);
   } catch {
-    // A record Next can't read stays as it is.
+    // A record OhMyGame can't read stays as it is.
   }
   return target;
 }
