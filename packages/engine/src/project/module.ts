@@ -128,7 +128,7 @@ export function projectModule(): EngineModule {
       const { bytes } = await writeZip(contents.folder, contents.files, out, Number.MAX_SAFE_INTEGER, {}, "exporting");
       return { files: contents.files.length, bytes };
     };
-    // GET /v1/project-export?root=<project>: the project as `omg export` packs it, for the page to download. Packed in
+    // GET /v1/project-export?root=<project>[&chats=1|&game=1]: the project as `omg export` packs it, for the page to download. Packed in
     // a temp folder first, so a half-written ZIP never reaches the browser; the folder goes once it's sent.
     route("project-export", async (url, response) => {
       const root = url.searchParams.get("root") ?? "";
@@ -145,7 +145,7 @@ export function projectModule(): EngineModule {
       try {
         const file = path.join(folder, "project.zip");
         if (web) await exportWeb(root, file, { home, signal: AbortSignal.timeout(10 * 60_000), progress: () => {} });
-        else await exportProject(root, file);
+        else await exportProject(root, file, { chats: url.searchParams.get("chats") === "1", gameOnly: url.searchParams.get("game") === "1" });
         const name = `${path.basename(root)}${web ? "-web" : ""}.zip`;
         const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
         response.writeHead(200, {
@@ -313,13 +313,15 @@ export function projectModule(): EngineModule {
         name: "project_export",
         command: ["export"],
         summary: "Pack this project into a ZIP, to move it or give it to someone",
-        description: `Writes the project's files into a new .zip (not replacing one): the game, ${PROJECT_FILE}, the canvas, the chats and the generated media, without node_modules, .git, .env files, a build the game's build script makes again, or what only this computer needs (running jobs, playtests, the share link, checkpoints). \`omg new <folder> --from <zip>\` starts a project from it, here or on another computer.`,
+        description: `Writes the project's files into a new .zip (not replacing one): the game, ${PROJECT_FILE}, the canvas and the generated media, without the chats (--chats adds them, for another computer of the person's own), node_modules, .git, .env files, a build the game's build script makes again, or what only this computer needs (running jobs, playtests, the share link, checkpoints). --game-only leaves out all of OhMyGame's files (.ohmygame/ and ${PROJECT_FILE}). \`omg new <folder> --from <zip>\` starts a project from it, here or on another computer.`,
         risk: "write",
         scope: "project",
         positional: ["file"],
         input: Type.Object({
           file: Type.Optional(Type.String({ minLength: 1, description: "The .zip to write; <project>.zip (with --web, <project>-web.zip) next to the project by default" })),
           web: Type.Boolean({ default: false, description: "Only the game as it goes online with `omg share publish` (its build, for a game that builds), to host on any web server" }),
+          chats: Type.Boolean({ default: false, description: "Also the project's chats: for moving it to another computer of your own, not for giving it to someone" }),
+          gameOnly: Type.Boolean({ default: false, description: "Only the game's own files, without the canvas, media records, chats or ohmygame.json" }),
         }),
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
@@ -333,11 +335,13 @@ export function projectModule(): EngineModule {
             });
             return { text: `Wrote ${out}: the game's ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}. Unzipped on any web server, its index.html plays it.`, data: { root, file: out, files, bytes, web: true }, files: [out] };
           }
-          const { files, bytes } = await exportProject(root, out).catch((cause: NodeJS.ErrnoException) => {
+          if (input.chats && input.gameOnly) throw new EngineError("invalid_input", "--game-only leaves the chats out; give one of --chats and --game-only.");
+          const { files, bytes } = await exportProject(root, out, { chats: input.chats, gameOnly: input.gameOnly }).catch((cause: NodeJS.ErrnoException) => {
             if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
             throw cause;
           });
-          return { text: `Wrote ${out}: ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}. \`omg new <folder> --from ${path.basename(out)}\` starts a project from it.`, data: { root, file: out, files, bytes }, files: [out] };
+          const left = input.gameOnly ? " Only the game: no canvas, media records, chats or ohmygame.json." : input.chats ? "" : " The chats aren't in it (--chats adds them).";
+          return { text: `Wrote ${out}: ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}.${left} \`omg new <folder> --from ${path.basename(out)}\` starts a project from it.`, data: { root, file: out, files, bytes }, files: [out] };
         },
       }),
     );

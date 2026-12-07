@@ -2473,6 +2473,9 @@ a.project-row-open {
 }
 
 /* A project's models (project-menu.tsx): the settings page's rows, in its type size. */
+/* Export: the two choices, one under the other. */
+.project-export { display: grid; gap: var(--space-4); }
+
 .project-models .settings-row {
   font-size: var(--text-md);
 }

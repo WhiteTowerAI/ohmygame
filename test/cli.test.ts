@@ -480,19 +480,23 @@ describe("with the engine", () => {
       mkdirSync(path.dirname(path.join(game, file)), { recursive: true });
       writeFileSync(path.join(game, file), text);
     };
-    // Travels: the game, its canvas, chats and generated media. Stays: dependencies, history, keys, running state.
+    // Travels: the game, its canvas and generated media; the chats when asked for. Stays: dependencies, history, keys, running state.
     for (const file of [".ohmygame/canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", ".ohmygame/assets.json", ".env.example"]) put(file);
     for (const file of ["node_modules/lib/index.js", ".git/HEAD", ".env", ".env.local", ".ohmygame/jobs/j1.json", ".ohmygame/playtest/1/shot.png", ".ohmygame/share.json", "assets/.DS_Store"]) put(file);
     const exported = run({ home, cwd: game }, ["export", "--json"]);
     expect(exported.code).toBe(0);
-    expect(JSON.parse(exported.stdout).result.data).toMatchObject({ file: path.join(home, "packed.zip"), files: 9 });
-    const unpacked = path.join(home, "packed-unzipped");
-    expect((await unzip(readFileSync(path.join(home, "packed.zip")), unpacked, { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual([
-      ".env.example", ".gitignore", ".ohmygame/assets.json", ".ohmygame/canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", "game.js", "index.html", "ohmygame.json",
-    ]);
+    expect(JSON.parse(exported.stdout).result).toMatchObject({ text: expect.stringContaining("The chats aren't in it (--chats adds them)."), data: { file: path.join(home, "packed.zip"), files: 8 } });
+    const zipped = async (name: string) => (await unzip(readFileSync(path.join(home, name)), mkdtempSync(path.join(home, "unzipped-")), { maxFiles: 100, maxBytes: 10_000_000 })).sort();
+    const shared = [".env.example", ".gitignore", "game.js", "index.html"];
+    expect(await zipped("packed.zip")).toEqual([...shared, ".ohmygame/assets.json", ".ohmygame/canvas/index.json", ".ohmygame/media/generated/hero.png", "ohmygame.json"].sort());
     expect(run({ home, cwd: game }, ["export"])).toMatchObject({ code: 1, stderr: expect.stringContaining("packed.zip is already there; give another name.") });
+    expect(run({ home, cwd: game }, ["export", "../with-chats.zip", "--chats"]).code).toBe(0);
+    expect(await zipped("with-chats.zip")).toContain(".ohmygame/chats/c1.jsonl");
+    expect(run({ home, cwd: game }, ["export", "../game-only.zip", "--game-only"]).code).toBe(0);
+    expect(await zipped("game-only.zip")).toEqual(shared);
+    expect(run({ home, cwd: game }, ["export", "../both.zip", "--chats", "--game-only"])).toMatchObject({ code: 2, stderr: expect.stringContaining("give one of --chats and --game-only") });
 
-    expect(omg("new", "moved", "--from", "packed.zip")).toMatchObject({ code: 0, stdout: "Made moved from packed.zip: 9 files.\nNext: cd moved && omg play" });
+    expect(omg("new", "moved", "--from", "with-chats.zip")).toMatchObject({ code: 0, stdout: "Made moved from with-chats.zip: 9 files.\nNext: cd moved && omg play" });
     expect(readFileSync(path.join(home, "moved/.ohmygame/chats/c1.jsonl"), "utf8")).toBe("x");
     expect(omg("project", "list").stdout).toContain(path.join(home, "moved"));
 
@@ -520,7 +524,7 @@ describe("with the engine", () => {
     expect(existsSync(upload)).toBe(false);
     expect((await fetch(`${endpoint.url}/v1/uploads`, { method: "PUT", body: "x" })).status).toBe(401);
 
-    // The page's Export ZIP: the same files as omg export, for a known project only, and nothing left in the temp folder.
+    // The page's Export ZIP: the same files as omg export, with the same choices, for a known project only, and nothing left in the temp folder.
     const root = JSON.parse(exported.stdout).result.data.root as string;
     const before = readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-export-")).length;
     const download = await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ root })}`, { headers: { authorization: `Bearer ${endpoint.token}` } });
@@ -528,8 +532,10 @@ describe("with the engine", () => {
     const fromPage = path.join(home, "page-unzipped");
     expect((await unzip(Buffer.from(await download.arrayBuffer()), fromPage, { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual(
       // The zip omg export wrote beside the project isn't in it either: it's outside the project.
-      (await unzip(readFileSync(path.join(home, "packed.zip")), path.join(home, "again"), { maxFiles: 100, maxBytes: 10_000_000 })).sort(),
+      await zipped("packed.zip"),
     );
+    const gameOnly = await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ root, game: "1" })}`, { headers: { authorization: `Bearer ${endpoint.token}` } });
+    expect((await unzip(Buffer.from(await gameOnly.arrayBuffer()), path.join(home, "page-game"), { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual(shared);
     const exports = () => readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-export-")).length;
     for (let tries = 0; exports() > before && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
     expect(exports()).toBe(before);
