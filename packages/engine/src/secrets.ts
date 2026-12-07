@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-const SERVICE = "OhMyGame Next";
+const SERVICE = "OhMyGame";
 const TIMEOUT_MS = 15_000;
 
 /** The store can't be used here (no keychain, locked, no session bus): use the next one. */

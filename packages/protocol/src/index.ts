@@ -462,7 +462,7 @@ export const WEB_HEADER = "x-omg-web";
 export const EVENTS_BOOT_HEADER = "x-omg-boot";
 export const EVENTS_OLDEST_HEADER = "x-omg-oldest";
 
-/** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame-next`). */
+/** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame`). */
 export const ENDPOINT_FILE = "run/endpoint.json";
 export const LOCK_FILE = "run/engine.lock";
 export const CATALOG_FILE = "catalog.json";

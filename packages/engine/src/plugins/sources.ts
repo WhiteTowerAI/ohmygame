@@ -189,7 +189,7 @@ export function sourceEntries(options: { catalog: Catalog; loaded: () => Loaded[
     if (context.chat) count(`${context.chat}\n${found.id}`, wordsIn(source.title));
     const result = await run(found.plugin, source, source.search, { ...request }, context);
     const data = result.data as { items?: unknown; next?: unknown; license?: unknown } | undefined;
-    if (!data || !Array.isArray(data.items)) throw new EngineError("failed", `${wordsIn(source.title)} answered without results OhMyGame Next can read.`);
+    if (!data || !Array.isArray(data.items)) throw new EngineError("failed", `${wordsIn(source.title)} answered without results OhMyGame can read.`);
     const license = text(data.license, 100);
     const items = data.items.flatMap((value) => itemOf(value, source, license) ?? []);
     const next = typeof data.next === "number" || (typeof data.next === "string" && data.next && data.next.length <= 2000) ? String(data.next) : undefined;

@@ -1,8 +1,8 @@
 [package]
 name = "omg"
-version = "0.1.0-next"
+version = "0.0.0-beta.6"
 edition = "2021"
-description = "The OhMyGame Next command line: a thin client of the engine's catalog"
+description = "The OhMyGame command line: a thin client of the engine's catalog"
 publish = false
 
 [[bin]]

@@ -1,6 +1,6 @@
 // `omg import`'s chats: the OhMyGame app's conversations, as chats in the project's `.ohmygame/chats/`. The app's
 // files are only read. See docs/research/chat-import.zh-CN.md.
-// compat: since the first release, remove from two series later and 90 days after it shipped, with import-app.ts.
+// compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-03-07. Two series and 90 days after the first release; the date moves to 90 days after it really ships, with import-app.ts.
 // Reads the app's conversation layout as of beta.9: Pi session files (format versions 1–3) in
 // data/projects/<id>/session/ and its archived/ folder, with the app's `ohmygame-*` custom entries. This file and
 // import-app.ts are the only places Next reads it (plan §7).

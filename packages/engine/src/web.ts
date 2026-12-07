@@ -159,7 +159,7 @@ async function compressedFile(file: string, modified: number, encoding: "br" | "
 export async function serveApp(folder: string | undefined, pathname: string, response: ServerResponse, acceptEncoding = ""): Promise<void> {
   if (!folder) {
     response.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
-    response.end("The web UI is not built. Run `bun run --cwd apps/web build` in the OhMyGame Next checkout.");
+    response.end("The web UI is not built. Run `bun run --cwd apps/web build` in the OhMyGame checkout.");
     return;
   }
   let file = path.join(folder, decodeURIComponent(pathname));

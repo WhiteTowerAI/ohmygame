@@ -1,5 +1,5 @@
 // `omg import`: brings the OhMyGame app's projects over. The app's folder is only read.
-// compat: since the first release, remove from two series later and 90 days after it shipped (the old app's last
+// compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-03-07. Two series and 90 days after the first release; the date moves to 90 days after it really ships (the old app's last
 // update brings people here). Reads the app's data layout as of beta.9 (data/projects/<id>/project.json version 1
 // or 2, a project's name in <workspace>/.ohmygame/settings.json). This file is the only place Next reads it (plan §7).
 //

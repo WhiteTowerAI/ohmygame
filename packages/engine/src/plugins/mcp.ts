@@ -51,7 +51,7 @@ class McpConnection {
     createInterface({ input: this.#child.stdout! }).on("line", (line) => this.#line(line));
     this.ready = (async () => {
       const timer = AbortSignal.timeout(START_MS);
-      await this.request("initialize", { protocolVersion: PROTOCOL, capabilities: { roots: {} }, clientInfo: { name: "ohmygame-next", version: "1" } }, timer);
+      await this.request("initialize", { protocolVersion: PROTOCOL, capabilities: { roots: {} }, clientInfo: { name: "ohmygame", version: "1" } }, timer);
       this.#send({ jsonrpc: "2.0", method: "notifications/initialized" });
     })();
     this.ready.catch(() => this.close());

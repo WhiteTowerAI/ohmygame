@@ -247,10 +247,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const hostList = (value: unknown) => Array.isArray(value) && value.length > 0 && value.every((host) => typeof host === "string" && HOST.test(host));
   const secrets: Record<string, Secret> = {};
   for (const [key, value] of Object.entries(rawSecrets)) {
-    let secret = value as Partial<Secret>;
-    // compat: until the first release. A secret used to be its description, and "network" listed the hosts every key
-    // went to (M28 task 2). Read as each key going to all of them.
-    if (typeof value === "string") secret = { about: value, hosts: raw.network as string[] };
+    const secret = value as Partial<Secret>;
     if (!SECRET_NAME.test(key) || !secret || typeof secret.about !== "string" || !secret.about.trim() || !hostList(secret.hosts))
       throw bad(`Secret "${key}" needs a camelCase name, "about" (what it is and where to get it) and "hosts" (where it may be sent, such as "api.example.com" or "*.example.com")`);
     secrets[key] = { about: secret.about.trim(), hosts: secret.hosts! };

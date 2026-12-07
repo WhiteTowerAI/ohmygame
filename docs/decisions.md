@@ -663,3 +663,7 @@ M38 前和维护者定的（[调研](research/agents.zh-CN.md)）。Claude Code�
 ## 2026-12-07 Windows：包还是 `.tar.gz`；路径用 `/`；系统的标题栏；钥匙串用文件
 
 M40 定的。Windows 的包和别的系统一样是 `.tar.gz`：Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的 tar 把 `C:` 当远程主机），不另做 zip。项目里的相对路径不管在哪个系统都用 `/` 写、存、显示（`relative.ts`，网页的 `paths.ts`），Windows 的绝对路径照它自己的写法。桌面壳在 Windows 上用系统的标题栏，窗口里一个只有「文件」「显示」的菜单；旧版把窗口按钮画进页面，要的时候再做。Windows 上秘密存在用户目录下的文件里（Windows 默认只有本人能读），不接凭据管理器，等有人要。测试都在 GitHub Actions 的 Windows 机器上跑，真机走一遍等维护者有 Windows 电脑。
+
+## 2026-12-07 转正：用 Next 替换旧版；名字、id 和旧版一样；版本接着旧版；数据在 `~/.ohmygame`
+
+维护者定的：OhMyGame 就用 Next 的方案，合进 `WhiteTowerAI/ohmygame` 的 `dev`，两边的提交都留着（合并提交，不压成一个）。应用名 `OhMyGame`、id `ai.ohmygame.desktop` 和旧版一样，系统把它当同一个应用（程序坞、开始菜单、给过的权限）。版本接着旧版的 `0.0.0-beta.5.14` 往上，这一版是 `0.0.0-beta.6`；预发布号照 semver 比（`beta.10` 在 `beta.6` 后面）。数据目录不和旧版共用：旧版在 Electron 的目录里、格式也不一样，Next 只从那里读着搬；Next 自己的从 `~/.ohmygame-next` 改成 `~/.ohmygame`，钥匙串的服务名从「OhMyGame Next」改成「OhMyGame」（旧版不用钥匙串，不会撞）。改名前只有维护者和同事在试，不写迁移：试过的人重新登录、重新搬一次。下载地址换成 `WhiteTowerAI/ohmygame` 的 Release。插件市场的 topic `ohmygame-next-plugin` 这次不动，跟插件换仓库一起定。Linux 不做桌面壳，用 `omg open` 在浏览器里开。

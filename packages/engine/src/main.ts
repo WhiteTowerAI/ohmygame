@@ -37,7 +37,7 @@ if (positionals[0] !== "serve") {
   process.exit(2);
 }
 
-const home = values.home ?? (process.env.OMG_HOME || path.join(os.homedir(), ".ohmygame-next"));
+const home = values.home ?? (process.env.OMG_HOME || path.join(os.homedir(), ".ohmygame"));
 const idleMinutes = Number(values["idle-timeout"] ?? 0);
 
 // No top-level await: a CommonJS bundle (Node's single executables) must be able to run this.

@@ -1,8 +1,8 @@
 [package]
 name = "ohmygame-desktop"
-version = "0.1.0"
+version = "0.0.0-beta.6"
 edition = "2021"
-description = "OhMyGame Next's desktop shell: the engine's web UI in a window, and a menu bar icon"
+description = "OhMyGame's desktop shell: the engine's web UI in a window, and a menu bar icon"
 publish = false
 
 [build-dependencies]

@@ -538,7 +538,7 @@ function About() {
             <BrandLogo size={44} />
           </span>
           <div className="settings-identity-text">
-            <strong>OhMyGame Next</strong>
+            <strong>OhMyGame</strong>
             {version ? <span className="settings-mono">v{version.current}</span> : null}
           </div>
         </div>

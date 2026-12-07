@@ -22,7 +22,7 @@ function makePackage(version: string, options: { app?: boolean } = {}) {
   const folder = path.join(temp, "build", name);
   rmSync(folder, { recursive: true, force: true, maxRetries: 20 });
   mkdirSync(path.join(folder, "bin"), { recursive: true });
-  if (options.app) mkdirSync(path.join(folder, "OhMyGame Next.app/Contents/MacOS"), { recursive: true });
+  if (options.app) mkdirSync(path.join(folder, "OhMyGame.app/Contents/MacOS"), { recursive: true });
   writeFileSync(path.join(folder, "bin/omg"), `#!/bin/sh\necho "${version} $*" >> "${log}"\n[ "$1" = --version ] && echo "omg ${version} (protocol 1)"\nexit 0\n`);
   chmodSync(path.join(folder, "bin/omg"), 0o755);
   const archive = path.join(downloads, `${name}.tar.gz`);
@@ -110,14 +110,14 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
   test("uninstalling removes the program and keeps your games and data", () => {
     makePackage("1.0.0");
     install();
-    mkdirSync(path.join(home, ".ohmygame-next"));
-    writeFileSync(path.join(home, ".ohmygame-next/config.json"), "{}");
+    mkdirSync(path.join(home, ".ohmygame"));
+    writeFileSync(path.join(home, ".ohmygame/config.json"), "{}");
     const result = install("--uninstall");
-    expect(result).toMatchObject({ code: 0, stdout: "Removed omg. Your games, and its settings and sign-in in ~/.ohmygame-next, are still there.\n" });
+    expect(result).toMatchObject({ code: 0, stdout: "Removed omg. Your games, and its settings and sign-in in ~/.ohmygame, are still there.\n" });
     expect(calls()).toContain("1.0.0 stop --no-start");
     expect(existsSync(data())).toBe(false);
     expect(existsSync(link()) || existsSync(link("ohmygame"))).toBe(false);
-    expect(existsSync(path.join(home, ".ohmygame-next/config.json"))).toBe(true);
+    expect(existsSync(path.join(home, ".ohmygame/config.json"))).toBe(true);
     expect(install("--uninstall")).toMatchObject({ code: 0, stdout: `omg is not installed in ${data()}.\n` });
   });
 
@@ -125,15 +125,15 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
     const apps = path.join(home, "Applications");
     makePackage("1.0.0", { app: true });
     expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`The desktop app is in ${apps}.`) });
-    expect(readlinkSync(path.join(apps, "OhMyGame Next.app"))).toBe(path.join(data(), "OhMyGame Next.app"));
+    expect(readlinkSync(path.join(apps, "OhMyGame.app"))).toBe(path.join(data(), "OhMyGame.app"));
     expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`The desktop app is in ${apps}.`) });
     expect(install("--uninstall")).toMatchObject({ code: 0 });
-    expect(existsSync(path.join(apps, "OhMyGame Next.app"))).toBe(false);
+    expect(existsSync(path.join(apps, "OhMyGame.app"))).toBe(false);
     // Someone's own copy stays.
-    mkdirSync(path.join(apps, "OhMyGame Next.app"));
+    mkdirSync(path.join(apps, "OhMyGame.app"));
     expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining("Left") });
     install("--uninstall");
-    expect(existsSync(path.join(apps, "OhMyGame Next.app"))).toBe(true);
+    expect(existsSync(path.join(apps, "OhMyGame.app"))).toBe(true);
   });
 
   test("a missing package fails before touching anything", () => {
@@ -162,7 +162,7 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
   const install = (...args: string[]) =>
     spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.resolve(import.meta.dirname, "../install.ps1"), ...args], {
       encoding: "utf8",
-      env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: place(), OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame-next") },
+      env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: place(), OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame") },
     });
 
   test("installs omg and ohmygame, keeps the install when the download is damaged, and uninstalls", () => {
@@ -208,7 +208,7 @@ describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what 
 // It runs on macOS only, with macOS paths.
 describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's macOS signing", () => {
   const root = "/build/omg-darwin-arm64";
-  const app = `${root}/OhMyGame Next.app`;
+  const app = `${root}/OhMyGame.app`;
   /** Answers as codesign, ditto and notarytool do; `node` is what codesign says about lib/omg/node. */
   function tools(answers: { node: string; notarized: string }) {
     const calls: string[] = [];
@@ -232,7 +232,7 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
 
   test("signs omg and the app with the hardened runtime, keeps Node's own signature, notarizes and staples", () => {
     const { calls, run } = tools({ node: "Authority=Developer ID Application: Node.js Foundation (HX7739G8FX)\nAuthority=Apple Root CA", notarized: "Accepted" });
-    expect(signMac(root, { app, env, run })).toEqual(["lib/omg/node keeps its signature (Developer ID Application: Node.js Foundation (HX7739G8FX))", "signed bin/omg", "signed OhMyGame Next.app", "notarized (abc-123)", "stapled the ticket to OhMyGame Next.app"]);
+    expect(signMac(root, { app, env, run })).toEqual(["lib/omg/node keeps its signature (Developer ID Application: Node.js Foundation (HX7739G8FX))", "signed bin/omg", "signed OhMyGame.app", "notarized (abc-123)", "stapled the ticket to OhMyGame.app"]);
     expect(calls).toEqual([
       `codesign -dvv ${root}/lib/omg/node`,
       `codesign ${sign} ${root}/bin/omg`,

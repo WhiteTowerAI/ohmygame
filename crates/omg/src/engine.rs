@@ -19,13 +19,13 @@ pub fn wait_stopped(home: &Path) {
     }
 }
 
-/// `OMG_HOME`, or `~/.ohmygame-next`.
+/// `OMG_HOME`, or `~/.ohmygame`.
 pub fn home() -> PathBuf {
     if let Some(home) = env::var_os("OMG_HOME").filter(|value| !value.is_empty()) {
         return PathBuf::from(home);
     }
     let user = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).unwrap_or_default();
-    PathBuf::from(user).join(".ohmygame-next")
+    PathBuf::from(user).join(".ohmygame")
 }
 
 fn read_endpoint(home: &Path) -> Option<Endpoint> {

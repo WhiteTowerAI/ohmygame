@@ -62,7 +62,7 @@ export default [
 - `host.fetch(url, init)`：和 `fetch` 一样，返回 `Response`。能去任何 https 地址（本机地址可以 http），走引擎的代理设置。请求头或地址里写 `{{secret:apiKey}}`，引擎在发出去时换成真密钥，只有地址的主机在这个密钥的 `hosts` 里才发；重定向到别的主机时照样跟过去，但不带密钥。插件自己拿不到密钥。body 可以是文字、字节或 `FormData`。
 - `host.save(file, bytes)`：存进项目的 `.ohmygame/media/plugins/<插件>/<file>`，返回完整路径，并自动列进结果的 `files`。生成的媒体放这里。
 - `host.write(file, bytes)`：写到项目里的 `file`（相对路径，出不了项目），同样列进 `files`。给游戏直接用的文件（`assets/sword.png`）用它。
-- `host.data`：插件自己的文件夹（`~/.ohmygame-next/plugin-data/<插件>/`），用 `node:fs` 直接读写，放下载的数据和缓存；卸载时一起删。
+- `host.data`：插件自己的文件夹（`~/.ohmygame/plugin-data/<插件>/`），用 `node:fs` 直接读写，放下载的数据和缓存；卸载时一起删。
 - `host.read(file)`：读项目里的文件（相对路径，出不了项目）。
 - `host.list(folder)`：项目里一个文件夹有什么（`"."` 是项目本身），文件夹名后面带 `/`；同样出不了项目。
 - `host.progress(message, fraction?)`：任务进度，各个界面实时看到。
@@ -166,7 +166,7 @@ const call = (entry, input = {}) =>
 
 ## 装、卸、配置
 
-- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指 Next 自带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame-next/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
+- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指 Next 自带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
 - `omg plugin list`：版本、条目数、哪些密钥没填、加载时的问题。`--all` 再列出没装的自带插件，各自要哪些密钥和程序（程序这台电脑有没有）；网页「添加插件」把它们列在填来源的框上面，点一个先看预览再装。
 - `omg plugin config <插件> [密钥] [值]`：列出、查看、设置（空值清掉）。密钥和登录存在一处（系统钥匙串，用不了就是只有本人可读的文件），任何输出里都没有。
 - 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、命令、面板、密钥和它发往的主机、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
@@ -179,7 +179,7 @@ const call = (entry, input = {}) =>
 
 - 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件。**默认关着**：Next 的索引还没在跑（要维护者在 `ohmygame-plugins` 里加一个用 Next 检查的任务）。
 - 索引的形状照旧版 v2：指针 `{latest, sha256}` 指向按摘要命名的索引，`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`。公钥用旧版插件市场的那把（`ohmygame-market-1`，见下面「换掉旧版的插件仓库」），验不过的版本不列；每个 id 只列最新的签过名的版本。
-- `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame-next/plugins-index.json`，半小时内不重读；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
+- `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame/plugins-index.json`，半小时内不重读；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
 - `omg plugin add <owner/name>`：索引里有这个 id 就从索引装（没有才当 GitHub 仓库，`owner/repo@tag` 总是 GitHub）。下载顺序看 `plugins.download`：`auto`（默认，中国大陆的时区先镜像，别处先 GitHub）、`mirror`、`github`；一处失败换另一处，核对大小和 sha256 都对才装，清单的 `name` 要和 id 的名字一样。`plugins.json` 记来源 `market:<id>`；`omg plugin update` 从索引取新版本。
 - 索引来的和别处来的同名插件不互相替换（设置和密钥属于一个来源）：先 `omg plugin remove <name>`。
 - 插件页「发现」把索引里没装的插件和自带的一起按组列出；点开看它的仓库、要的密钥和主机、调用的条目，再装。

@@ -78,7 +78,7 @@ export class McpClients {
 /** What an MCP client is given to start OhMyGame's server: this engine's omg, and its home when not the default. */
 function connection(home: string) {
   const command = process.env.OMG_CLI || "omg";
-  const usual = path.join(os.homedir(), ".ohmygame-next");
+  const usual = path.join(os.homedir(), ".ohmygame");
   return { command, args: ["mcp"], env: path.resolve(home) === usual ? {} : { OMG_HOME: path.resolve(home) }, skill: builtinSkill() };
 }
 

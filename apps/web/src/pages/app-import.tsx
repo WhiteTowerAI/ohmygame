@@ -1,7 +1,7 @@
 // Bringing the OhMyGame app's games and settings over (`omg import`, legacy/import.ts): Home says so once there is
 // something the app has that Next doesn't, until it's done or put off in this browser; Settings › This computer can do
 // it again. What it would do comes from the entry's preview, which never runs it.
-// compat: since the first release, remove from two series later and 90 days after it shipped, with legacy/import-app.ts.
+// compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-03-07. Two series and 90 days after the first release; the date moves to 90 days after it really ships, with legacy/import-app.ts.
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
 import { engine } from "../engine.ts";

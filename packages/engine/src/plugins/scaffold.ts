@@ -46,7 +46,7 @@ export default [
 `,
     "README.md": `# ${title}
 
-An OhMyGame Next plugin.
+An OhMyGame plugin.
 
 - \`omg plugin check .\` checks it and runs its entries' examples.
 - \`omg plugin dev .\` installs this folder as it is; saving a file loads it again.
@@ -115,10 +115,10 @@ export function pluginSkill(): string {
   const example = scaffold("palette", { page: true, skill: false });
   return `---
 name: ohmygame-plugin
-description: Write, check, try and publish a plugin for OhMyGame Next (omg-plugin.json, entries, pages, Skills). Use when working on the plugin in this project's plugin/ folder, or when asked to make an OhMyGame plugin.
+description: Write, check, try and publish a plugin for OhMyGame (omg-plugin.json, entries, pages, Skills). Use when working on the plugin in this project's plugin/ folder, or when asked to make an OhMyGame plugin.
 ---
 
-# Making an OhMyGame Next plugin
+# Making an OhMyGame plugin
 
 A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries are commands like the engine's own
 (\`omg <plugin> <command>\`), tools for agents, and what its pages call. Here it lives in \`plugin/\`.

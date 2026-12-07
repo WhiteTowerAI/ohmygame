@@ -24,7 +24,7 @@ const BUILTINS: &str = "Built in:
   help [command]";
 
 pub fn overview(catalog: Option<&Catalog>) -> String {
-    let mut text = String::from("omg: OhMyGame Next\n\nUsage: omg <command> [arguments] [flags]\n\n");
+    let mut text = String::from("omg: OhMyGame\n\nUsage: omg <command> [arguments] [flags]\n\n");
     match catalog {
         Some(catalog) => {
             let mut groups: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();

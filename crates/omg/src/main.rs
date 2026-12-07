@@ -1,4 +1,4 @@
-//! `omg`: the OhMyGame Next command line. A thin client of the engine's
+//! `omg`: the OhMyGame command line. A thin client of the engine's
 //! catalog: commands, flags, help and completion all come from it.
 
 mod args;

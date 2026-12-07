@@ -1,6 +1,6 @@
 # Repository instructions
 
-OhMyGame Next is an experiment: the engine is the product, and the CLI, web
+OhMyGame, rebuilt engine-first (it began as "OhMyGame Next"): the engine is the product, and the CLI, web
 UI, desktop shell, MCP adapter and third-party clients are equal frontends of
 one public command catalog. Before changing anything, read the progress table
 and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
@@ -13,8 +13,8 @@ and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
 - No redundant code: before adding a helper, look for one that does it
   (`git grep`); change every caller instead of adding a variant; delete what
   a change leaves unused in the same commit.
-- Never touch real data: use `~/.ohmygame-next/` (or a test directory), never
-  the OhMyGame app's data directory except to read it in `omg import`.
+- Never touch real data: tests and trials use a test directory (`OMG_HOME`), never
+  `~/.ohmygame/`, nor the old Electron app's data directory except to read it in `omg import`.
   Never share test games to the real cloud: sharing lists them in the
   community. Use the fake cloud in `test/fakes.ts`.
 - Everything a frontend does goes through the catalog. A private route is a

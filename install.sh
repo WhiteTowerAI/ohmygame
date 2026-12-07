@@ -1,12 +1,12 @@
 #!/bin/sh
-# Installs OhMyGame Next's `omg` for you alone, no admin rights, macOS or Linux:
+# Installs OhMyGame's `omg` for you alone, no admin rights, macOS or Linux:
 #
 #   curl -fsSL <where this file is>/install.sh | sh
 #   curl -fsSL <where this file is>/install.sh | sh -s -- --uninstall
 #
 # The package (from `bun run package`) goes to ~/.local/share/omg, with `omg` and `ohmygame` linked in
 # ~/.local/bin, and on macOS its desktop app (if built with --desktop) linked in ~/Applications. Uninstalling
-# removes those and leaves your games and ~/.ohmygame-next alone.
+# removes those and leaves your games and ~/.ohmygame alone.
 #
 # OMG_DOWNLOAD_URL  where omg-<os>-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer
 # OMG_INSTALL_DIR   instead of ~/.local/share/omg
@@ -14,10 +14,10 @@
 # OMG_APPS_DIR      instead of ~/Applications, for the desktop app
 set -eu
 
-DOWNLOAD=${OMG_DOWNLOAD_URL:-https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download}
+DOWNLOAD=${OMG_DOWNLOAD_URL:-https://github.com/WhiteTowerAI/ohmygame/releases/latest/download}
 DATA=${OMG_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omg}
 BIN=${OMG_BIN_DIR:-$HOME/.local/bin}
-APP="OhMyGame Next.app"
+APP="OhMyGame.app"
 APPS=${OMG_APPS_DIR:-$HOME/Applications}
 
 say() { printf '%s\n' "$*"; }
@@ -86,7 +86,7 @@ uninstall() {
   done
   if ours "$APPS/$APP" "$DATA/$APP"; then rm -f "$APPS/$APP"; fi
   rm -rf "$DATA"
-  say "Removed omg. Your games, and its settings and sign-in in ~/.ohmygame-next, are still there."
+  say "Removed omg. Your games, and its settings and sign-in in ~/.ohmygame, are still there."
 }
 
 install() {
