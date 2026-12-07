@@ -38,11 +38,13 @@ export async function askFirst(entry: Entry, input: unknown, context: CallContex
         return undefined;
       })
     : undefined;
+  // Nothing to spend and nothing to show: it just runs.
+  if (cost?.free && !preview) return;
   const { risk, command } = entry.descriptor;
-  const verb = risk === "public" ? "Make public" : risk !== "paid" ? "Allow" : cost?.free ? "Generate" : "Spend credits";
+  const verb = risk === "public" ? "Make public" : risk !== "paid" ? "Allow" : "Spend credits";
   const shown = `omg ${command.join(" ")}`;
   const subject = options.subject ? ` "${options.subject.length > 80 ? `${options.subject.slice(0, 79)}…` : options.subject}"` : "";
-  const detail = preview?.text ?? (cost ? `${cost.model}. ${cost.note}` : undefined);
+  const detail = preview?.text ?? (cost ? `Model: ${cost.model}` : undefined);
   options.progress("Waiting for the person to answer in the chat");
   const yes = await options.ask({
     chat: context.chat,

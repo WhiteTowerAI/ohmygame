@@ -177,9 +177,9 @@ describe("omg gen on the account: the relay's pictures and the cloud's free 3D",
     expect(listed).toContain("ohmygame/Gen-2.5-Medium  Rodin Gen 2.5 Medium  (default)");
     expect(listed).toContain("ohmygame/Gen-2.5-High  Rodin Gen 2.5 High");
 
-    // A picture: paid from the credits, which the question in a chat says first.
+    // A picture: paid from the credits, so a chat asks first.
     const cost = (media: string, input: Record<string, unknown>) => engine.catalog.get(`gen_${media}`)!.cost!(input, { home, cwd: root, signal: new AbortController().signal, progress: () => {} });
-    expect(await cost("image", { prompt: "a ship" })).toEqual({ model: "gpt-image-1", free: false, note: "Paid from your OhMyGame account's credits." });
+    expect(await cost("image", { prompt: "a ship" })).toEqual({ model: "gpt-image-1", free: false });
     const drawn = await inGame.run("gen_image", { prompt: "a ship", aspectRatio: "3:2" }, { yes: true });
     expect(drawn.text).toContain("Drew it with gpt-image-1, from your OhMyGame credits:");
     const drawnFile = (drawn as { files?: string[] }).files?.[0] ?? "";
@@ -195,9 +195,9 @@ describe("omg gen on the account: the relay's pictures and the cloud's free 3D",
     cloud.relay.broke = true;
     await expect(inGame.run("gen_image", { prompt: "a ship" }, { yes: true })).rejects.toMatchObject({ body: { code: "failed", message: "Your OhMyGame credits have run out. Add more at https://account.ohmygame.ai.", next: "https://account.ohmygame.ai" } });
 
-    // 3D: free, from pictures, not a prompt; the question says what's left today.
+    // 3D: free, from pictures, not a prompt.
     await expect(inGame.run("gen_3d", { prompt: "a ship" }, { yes: true })).rejects.toThrow("takes no prompt");
-    expect(await cost("3d", { images: ["ship.png"] })).toEqual({ model: "Rodin Gen 2.5 Medium", free: true, note: "Free: from OhMyGame's daily quota, 20 of 20 left today." });
+    expect(await cost("3d", { images: ["ship.png"] })).toEqual({ model: "Rodin Gen 2.5 Medium", free: true });
     const made = await inGame.run("gen_3d", { images: ["ship.png"], options: { polycount: 10_000 } }, { yes: true });
     expect(made.text).toContain("Made it with Rodin Gen 2.5 Medium, on OhMyGame's free daily quota:");
     const glb = (made as { files?: string[] }).files?.[0] ?? "";

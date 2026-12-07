@@ -618,7 +618,7 @@ describe.each(AGENTS)("$title", (agent) => {
   // Calls an agent makes from a chat.
   test("spending from a chat waits for the person there, whatever the agent passes", async () => {
     const yes = await sendAndAsk("spend some money");
-    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", detail: "Test model. It spends nothing real.", always: true });
+    expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", detail: "Model: Test model", always: true });
     await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
     expect(await yes.finish()).toMatch(agent.spent);
 
@@ -654,13 +654,10 @@ describe.each(AGENTS)("$title", (agent) => {
     // A call that can't run fails before it asks: nobody should say yes to it.
     expect(await spend(404)).toMatchObject({ ok: false, error: { code: "not_found", message: "No test model 404." } });
     expect(await openQuestions()).toEqual([]);
-    // A call that costs nothing beyond what the person has says so, and names its model.
-    const free = spend(0);
+    // A call that costs nothing beyond what the person has runs without asking.
+    expect(await spend(0)).toMatchObject({ ok: true });
+    expect(await openQuestions()).toEqual([]);
     let open: ChatItem[] = [];
-    for (let tries = 0; tries < 500 && !open.length; tries++) open = await openQuestions();
-    expect(open[0]).toMatchObject({ title: "Generate: omg test slow", detail: "Test model. Free: it does nothing." });
-    await client.run("chat_answer", { question: open[0]!.id, answer: "yes" });
-    expect(await free).toMatchObject({ ok: true });
 
     const both = Promise.all([spend(), spend()]);
     open = [];
@@ -672,7 +669,7 @@ describe.each(AGENTS)("$title", (agent) => {
     await client.run("chat_answer", { question: open[0]!.id, answer: "always" });
     expect(await both).toMatchObject([{ ok: true }, { ok: true }]);
     const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
-    expect(items.filter((item) => item.kind === "confirm").map((item) => item.kind === "confirm" && item.answer)).toEqual(["yes", "always", "always"]);
+    expect(items.filter((item) => item.kind === "confirm").map((item) => item.kind === "confirm" && item.answer)).toEqual(["always", "always"]);
     await client.run("chat_stop");
     if ("job" in turn) await client.job(turn.job.id, 10_000);
   });
