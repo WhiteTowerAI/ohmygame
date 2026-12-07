@@ -538,11 +538,12 @@ try {
 
   {
     // Auto from the + menu: a chip beside +, and the agent's question is answered without a card; × asks again.
+    // About draft.txt: this chat allowed notes.txt "always", which holds for the rest of it.
     const chip = page.locator(".composer-plan-mode:has-text('Auto')");
     await page.click(".composer-attach-button");
     await page.getByRole("menuitemcheckbox", { name: "Auto" }).click();
     await chip.waitFor();
-    await page.fill(field, "ask before writing");
+    await page.fill(field, "ask before writing draft.txt");
     await page.press(field, "Enter");
     await page.waitForSelector("text=Got yes.");
     if (await page.locator(".approval-card").count()) throw new Error("Auto still showed a question");
@@ -558,7 +559,7 @@ try {
     await page.setViewportSize(wide);
     await chip.getByRole("button", { name: "Turn auto off" }).click();
     await chip.waitFor({ state: "detached" });
-    await page.fill(field, "ask once more");
+    await page.fill(field, "ask once more about draft.txt");
     await page.press(field, "Enter");
     await page.locator(".approval-card").getByRole("button", { name: "Allow", exact: true }).click();
     await page.waitForFunction('document.body.innerText.split("Got yes.").length > 2');
