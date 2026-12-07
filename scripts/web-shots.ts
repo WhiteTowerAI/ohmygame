@@ -184,7 +184,7 @@ try {
 /** A canvas as the old daemon writes it: the sketch's art on a board, a note read by the enemy, one node generating, one failed. */
 function seedCanvas(game: string) {
   const board = "b0a4d000-0000-4000-8000-000000000001";
-  const art = path.join(root, "docs/design/sketch/img");
+  const art = path.join(root, "test/fixtures/art");
   const media = path.join(game, ".ohmygame/media/generated");
   mkdirSync(media, { recursive: true });
   for (const name of ["a-player.png", "a-enemy.png", "a-bg.png"]) copyFileSync(path.join(art, name), path.join(media, name));
