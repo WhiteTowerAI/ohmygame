@@ -28,9 +28,10 @@ if (args.includes("--version")) {
   console.log("2.9.0 (Claude Code)");
   process.exit(0);
 }
-// Signed in unless FAKE_CLAUDE_SIGNED_OUT is set, as `claude auth status` says it.
+// Signed in unless FAKE_CLAUDE_SIGNED_OUT is set, as `claude auth status` says it; "slow" takes a moment to say so.
 const signedOut = Boolean(process.env.FAKE_CLAUDE_SIGNED_OUT);
 if (args[0] === "auth" && args[1] === "status") {
+  if (process.env.FAKE_CLAUDE_SIGNED_OUT === "slow") await new Promise((resolve) => setTimeout(resolve, 500));
   console.log(JSON.stringify({ loggedIn: !signedOut, authMethod: signedOut ? "none" : "claude.ai", apiProvider: "firstParty" }, null, 2));
   process.exit(signedOut ? 1 : 0);
 }
