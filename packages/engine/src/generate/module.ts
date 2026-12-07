@@ -101,11 +101,11 @@ function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: s
   // Signed in to OhMyGame, there are pictures and 3D from the account.
   const signIn =
     media === "image"
-      ? ` Sign in to OhMyGame (\`omg login\`) for its models, connect an image provider in Settings → Providers (\`omg provider key <provider> <key>\`), or install Codex (\`${CODEX_INSTALL.command}\`) to draw with your Codex sign-in.`
+      ? ` Sign in to OhMyGame (\`omg account login\`) for its models, connect an image provider in Settings → Providers (\`omg provider key <provider> <key>\`), or install Codex (\`${CODEX_INSTALL.command}\`) to draw with your Codex sign-in.`
       : media === "3d"
-        ? " Sign in to OhMyGame (`omg login`) for its models, or connect a 3D provider in Settings → Providers (`omg provider key <provider> <key>`)."
+        ? " Sign in to OhMyGame (`omg account login`) for its models, or connect a 3D provider in Settings → Providers (`omg provider key <provider> <key>`)."
         : ` Connect a provider that makes ${media} in Settings → Providers (\`omg provider key <provider> <key>\`).`;
-  throw new EngineError("unavailable", `Nothing here makes ${media === "3d" ? "3D models" : media === "image" ? "images" : media} yet.${signIn}`, { next: media === "image" || media === "3d" ? "omg login" : "omg provider key <provider> <key>" });
+  throw new EngineError("unavailable", `Nothing here makes ${media === "3d" ? "3D models" : media === "image" ? "images" : media} yet.${signIn}`, { next: media === "image" || media === "3d" ? "omg account login" : "omg provider key <provider> <key>" });
 }
 
 const input = (media: GenMedia) =>

@@ -19,7 +19,7 @@ const BUILTINS: &str = "Built in:
   serve                  Run the engine in this terminal
   setup [claude|codex|pi]  Teach an agent to use omg (installs a Skill; Codex also gets MCP)
   claude|codex [--model <id>] [args]  Run the agent here on OhMyGame's models, paid from your account
-  mcp                    Serve the commands as MCP tools over stdio (for Codex)
+  mcp [--all]            Serve the commands agents use as MCP tools over stdio (for Codex); --all: every one
   completion zsh|bash|fish
   help [command]";
 
@@ -27,16 +27,36 @@ pub fn overview(catalog: Option<&Catalog>) -> String {
     let mut text = String::from("omg: OhMyGame\n\nUsage: omg <command> [arguments] [flags]\n\n");
     match catalog {
         Some(catalog) => {
+            // One line a word: a command with its summary, or a group with its commands (`omg <word>` lists them).
             let mut groups: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
             for entry in catalog.commands() {
                 groups.entry(entry.command[0].as_str()).or_default().push(entry);
             }
-            let width = catalog.commands().iter().map(|entry| entry.path().len()).max().unwrap_or(10).min(28);
+            let lines: Vec<(String, String)> = groups
+                .iter()
+                .map(|(word, entries)| {
+                    let bare = entries.iter().find(|entry| entry.command.len() == 1);
+                    let mut subs: Vec<&str> = Vec::new();
+                    for entry in entries.iter().filter(|entry| entry.command.len() > 1) {
+                        if !subs.contains(&entry.command[1].as_str()) {
+                            subs.push(entry.command[1].as_str());
+                        }
+                    }
+                    // The catalog keeps a command from being the start of another: a word is one or a group.
+                    match bare {
+                        Some(entry) => (word.to_string(), entry.summary.clone()),
+                        None => (format!("{word} <command>"), subs.join(", ")),
+                    }
+                })
+                .collect();
+            let width = lines.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(10).min(24);
             text.push_str("Commands:\n");
-            for entries in groups.values() {
-                for entry in entries {
-                    let marker = if entry.experimental { " (experimental)" } else { "" };
-                    text.push_str(&format!("  {:<width$}  {}{marker}\n", entry.path(), entry.summary));
+            for (name, about) in lines {
+                let about = if about.chars().count() > 72 { format!("{}…", about.chars().take(71).collect::<String>().trim_end_matches([',', ' '])) } else { about };
+                if name.chars().count() > width {
+                    text.push_str(&format!("  {name}\n  {:width$}  {about}\n", ""));
+                } else {
+                    text.push_str(&format!("  {name:<width$}  {about}\n"));
                 }
             }
         }
@@ -46,7 +66,7 @@ pub fn overview(catalog: Option<&Catalog>) -> String {
     text.push_str(BUILTINS);
     text.push_str("\n\n");
     text.push_str(GLOBAL_FLAGS);
-    text.push_str("\n\nRun `omg <command> --help` for a command's arguments.");
+    text.push_str("\n\nRun `omg <group>` for the commands in a group, `omg <command> --help` for a command's arguments.");
     text
 }
 

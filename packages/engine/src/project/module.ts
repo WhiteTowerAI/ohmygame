@@ -115,7 +115,7 @@ export function projectModule(): EngineModule {
       }
       await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: true });
     });
-    /** The game's files as `omg share` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */
+    /** The game's files as `omg share publish` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */
     const exportWeb = async (root: string, out: string, context: CallContext) => {
       const web = await ensureWebBuild(home, catalog, root, context);
       let contents = await gameContents(root, web);
@@ -319,7 +319,7 @@ export function projectModule(): EngineModule {
         positional: ["file"],
         input: Type.Object({
           file: Type.Optional(Type.String({ minLength: 1, description: "The .zip to write; <project>.zip (with --web, <project>-web.zip) next to the project by default" })),
-          web: Type.Boolean({ default: false, description: "Only the game as it goes online with `omg share` (its build, for a game that builds), to host on any web server" }),
+          web: Type.Boolean({ default: false, description: "Only the game as it goes online with `omg share publish` (its build, for a game that builds), to host on any web server" }),
         }),
         async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
@@ -377,7 +377,7 @@ export function projectModule(): EngineModule {
     catalog.register(
       defineEntry({
         name: "project_list",
-        command: ["projects"],
+        command: ["project", "list"],
         summary: "List the projects made or worked in here, most recent first",
         description: "Projects made with `omg new` or `omg init`, or worked in with a project command, newest use first. A project whose folder was moved or deleted is marked missing; --forget-missing drops those from the list (the folders are not touched).",
         risk: "read",
@@ -523,7 +523,7 @@ export function projectModule(): EngineModule {
           const given = input.folder ? path.resolve(cwd, input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir())) : ((await findProject(cwd)) ?? cwd);
           // The list holds real paths; a moved-away folder can only be named as it was.
           const root = (await realpath(given).catch(() => given));
-          if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg projects" });
+          if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg project list" });
           await releaseProject(root);
           await registry.forget(root);
           return { text: `Took ${path.basename(root)} off the list; ${root} is as it was.`, data: { root } };

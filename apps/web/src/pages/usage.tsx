@@ -1,5 +1,5 @@
 // Settings › Account's token usage, as OhMyGame's (usage-stats.tsx), signed in or not: what agents used in chats on
-// this computer (`omg usage`), the period's totals, a year of days as a heatmap with streaks, and the models and
+// this computer (`omg chat usage`), the period's totals, a year of days as a heatmap with streaks, and the models and
 // projects that used the most. The engine adds the turns up by day in this browser's time zone.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { engine } from "../engine.ts";

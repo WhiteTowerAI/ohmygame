@@ -65,8 +65,8 @@ async function everythingShown(): Promise<string> {
 
 describe("account", () => {
   test("an emailed code signs in; the session is private, survives a restart, and no token shows", async () => {
-    expect((await client().run("account_whoami", {})).text).toBe("Not signed in. `omg login` signs in.");
-    expect((await client().run("account_login", { with: "pat@example.com" })).text).toBe("Sent a sign-in code to pat@example.com. Then: omg login pat@example.com --code <code>");
+    expect((await client().run("account_whoami", {})).text).toBe("Not signed in. `omg account login` signs in.");
+    expect((await client().run("account_login", { with: "pat@example.com" })).text).toBe("Sent a sign-in code to pat@example.com. Then: omg account login pat@example.com --code <code>");
     expect(auth.seen.at(-1)).toMatchObject({ path: "/auth/v1/otp", body: { email: "pat@example.com", create_user: true }, apikey: KEY });
     await expect(client().run("account_login", { with: "pat@example.com", code: "000000" })).rejects.toMatchObject({ body: { code: "unauthorized", message: "That code is wrong or has expired." } });
     const signedIn = await client().run("account_login", { with: "pat@example.com", code: "123 456" });
@@ -162,7 +162,7 @@ describe("account", () => {
     delete process.env.OMG_AUTH_URL;
     await expect(client().run("account_login", { with: "github" })).rejects.toMatchObject({ body: { code: "unavailable", next: "omg config set auth.url <url> && omg config set auth.key <key>" } });
     await expect(client().run("account_login", { with: "someone" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
-    expect((await client().run("account_login", {})).text).toContain("omg login you@example.com");
+    expect((await client().run("account_login", {})).text).toContain("omg account login you@example.com");
   });
 
   test("the session goes in the keychain, never also in a file", async () => {

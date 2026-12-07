@@ -84,7 +84,7 @@ const COMMANDS: Record<string, string> = {
   status: "status",
   doctor: "doctor",
   jobs: "jobs_list",
-  share: "share",
+  "share publish": "share",
 };
 
 /** The entry a lone `omg …` command runs; a command line doing more than that is a command. */
@@ -97,7 +97,11 @@ function omgEntry(command: string | undefined): string | undefined {
 
 /** The entry a step stands for: an OhMyGame tool, or `omg` run in the shell. */
 function entryOf(step: ChatStep): string | undefined {
-  if (step.action === "mcp" && step.server === "ohmygame" && step.name && ENTRIES[step.name]) return step.name;
+  // MCP tools are named by their command's words (`share_publish` is `omg share publish`).
+  if (step.action === "mcp" && step.server === "ohmygame" && step.name) {
+    const entry = COMMANDS[step.name.replace(/_/g, " ")] ?? step.name;
+    if (ENTRIES[entry]) return entry;
+  }
   if (step.action === "command") {
     const entry = omgEntry(step.target);
     if (entry && ENTRIES[entry]) return entry;

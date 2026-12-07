@@ -119,7 +119,7 @@ describe("pairing", () => {
     const unpaired = await local().run("device_unpair", { device: "iphone" });
     expect(unpaired.text).toBe("Unpaired iPhone. No devices are paired, so the engine stopped listening on the local network.");
     await expect(send(`${lan}/v1/catalog`, { headers: { cookie } })).rejects.toThrow(/ECONNREFUSED/);
-    expect((await local().run("device_list", {})).text).toBe("No paired devices. `omg pair` pairs a phone.");
+    expect((await local().run("device_list", {})).text).toBe("No paired devices. `omg device pair` pairs a phone.");
     await expect(local().run("device_unpair", { device: "iphone" })).rejects.toMatchObject({ body: { code: "not_found" } });
   });
 

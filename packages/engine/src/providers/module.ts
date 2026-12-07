@@ -131,7 +131,7 @@ function piHasOwnModels(home: string): boolean {
   }
 }
 
-/** A provider as `omg providers` lists it. */
+/** A provider as `omg provider list` lists it. */
 interface Listed {
   id: string;
   title: string;
@@ -166,7 +166,7 @@ export function providersModule(): EngineModule {
     catalog.register(
       defineEntry({
         name: "providers",
-        command: ["providers"],
+        command: ["provider", "list"],
         agents: false,
         summary: "List the model providers and whose key is set",
         description: "A language model provider's key is for Pi's chats; a media one's installs its plugin. One key per company: OpenAI's is for both Pi and GPT Image.",
@@ -180,7 +180,7 @@ export function providersModule(): EngineModule {
           // OhMyGame's own models, paid from the account: no key, only signing in (gateway.ts keeps Pi's provider).
           const models = piProvider(home, OHMYGAME_PROVIDER)?.models;
           const ohmygame = { signedIn: Boolean(account.user()), models: Array.isArray(models) ? models.map((model: { id: string }) => model.id) : [] };
-          const own = ohmygame.signedIn ? `OhMyGame's models from your account: ${ohmygame.models.length ? ohmygame.models.join(", ") : "none yet"}` : "OhMyGame's models: sign in to OhMyGame to use them (omg login), no key needed";
+          const own = ohmygame.signedIn ? `OhMyGame's models from your account: ${ohmygame.models.length ? ohmygame.models.join(", ") : "none yet"}` : "OhMyGame's models: sign in to OhMyGame to use them (omg account login), no key needed";
           return { text: `${own}\n${text}`, data: { providers, keptIn: keys.keptIn, ohmygame } };
         },
       }),
@@ -193,12 +193,12 @@ export function providersModule(): EngineModule {
         scope: "global",
         positional: ["provider", "value"],
         input: Type.Object({
-          provider: Type.String({ minLength: 1, description: "Which provider (see `omg providers`)" }),
+          provider: Type.String({ minLength: 1, description: "Which provider (see `omg provider list`)" }),
           value: Type.Optional(Type.String({ description: "The key; an empty one clears it" })),
         }),
         run: async (input, context) => {
           const provider = (await listed()).find((each) => each.id === input.provider);
-          if (!provider) throw new EngineError("invalid_input", `No provider ${input.provider}`, { next: "omg providers" });
+          if (!provider) throw new EngineError("invalid_input", `No provider ${input.provider}`, { next: "omg provider list" });
           if (input.value === undefined) return { text: `${provider.title}'s key is ${provider.set ? "set" : "not set"}`, data: { set: provider.set } };
           const value = input.value.trim();
           keys.set(provider.id, value);
@@ -267,11 +267,11 @@ export function providersModule(): EngineModule {
         risk: "write",
         scope: "global",
         positional: ["provider"],
-        input: Type.Object({ provider: Type.String({ minLength: 1, description: "Its id (see `omg providers`)" }) }),
+        input: Type.Object({ provider: Type.String({ minLength: 1, description: "Its id (see `omg provider list`)" }) }),
         run: async (input) => {
           const custom = readCustom(home);
           const found = custom.find((provider) => provider.id === input.provider);
-          if (!found) throw new EngineError("not_found", PROVIDERS.some((provider) => provider.id === input.provider) ? `${input.provider} comes with OhMyGame; clear its key instead: omg provider key ${input.provider} ""` : `No provider ${input.provider} was added`, { next: "omg providers" });
+          if (!found) throw new EngineError("not_found", PROVIDERS.some((provider) => provider.id === input.provider) ? `${input.provider} comes with OhMyGame; clear its key instead: omg provider key ${input.provider} ""` : `No provider ${input.provider} was added`, { next: "omg provider list" });
           saveCustom(home, custom.filter((provider) => provider.id !== found.id), [found.id]);
           keys.set(found.id, "");
           images();

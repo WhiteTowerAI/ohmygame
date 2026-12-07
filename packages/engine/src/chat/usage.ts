@@ -70,13 +70,13 @@ function turnTimes(items: ChatItem[]): Map<string, number> {
 const count = (amount: number) => (amount < 1000 ? String(amount) : amount < 1_000_000 ? `${Number((amount / 1000).toFixed(1))}k` : `${Number((amount / 1_000_000).toFixed(1))}M`);
 const plural = (amount: number, word: string) => `${amount} ${word}${amount === 1 ? "" : "s"}`;
 
-/** `omg usage`'s text: the period's totals, then the models and projects that used the most. */
+/** `omg chat usage`'s text: the period's totals, then the models and projects that used the most. */
 export function describeUsageRows(rows: UsageRow[], days: number, today: string, names: Record<string, string>, agents: Record<string, string>): string {
   if (!rows.length) return "No usage yet: it is added up from what agents report at the end of each turn in a chat.";
   const from = days ? new Date(Date.parse(`${today}T00:00:00Z`) - (days - 1) * 86_400_000).toISOString().slice(0, 10) : "";
   const period = days ? `Last ${plural(days, "day")}` : "All time";
   const shown = rows.filter((row) => row.date >= from && row.date <= today);
-  if (!shown.length) return `${period}: no usage. \`omg usage --days 0\` adds up all of it.`;
+  if (!shown.length) return `${period}: no usage. \`omg chat usage --days 0\` adds up all of it.`;
   const totals = shown.reduce((sum, row) => addTotals(sum, row), emptyTotals());
   const all = totalTokens(totals);
   const top = (key: (row: UsageRow) => string) => {

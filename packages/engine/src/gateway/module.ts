@@ -96,7 +96,7 @@ export function relayError(status: number, body: unknown): EngineError {
   const message = typeof error?.message === "string" ? error.message : "";
   if (status === 403 && /quota/i.test(`${String(error?.type)} ${String(error?.code)} ${message}`))
     return new EngineError("failed", `Your OhMyGame credits have run out. Add more at ${TOP_UP_URL}.`, { next: TOP_UP_URL, retryable: false });
-  if (status === 401) return new EngineError("auth_required", "OhMyGame's model relay didn't take the account's key.", { next: "omg login" });
+  if (status === 401) return new EngineError("auth_required", "OhMyGame's model relay didn't take the account's key.", { next: "omg account login" });
   return new EngineError(status >= 500 ? "unavailable" : "failed", `OhMyGame's model relay refused it (${status}${message ? `: ${message}` : ""}).`);
 }
 
@@ -134,7 +134,7 @@ export class Gateway {
   #signedIn(): { cloud: string; user: string } {
     const cloud = this.#cloud();
     const user = this.#account.user();
-    if (!user) throw new EngineError("auth_required", "Using OhMyGame's models needs you signed in to OhMyGame.", { next: "omg login" });
+    if (!user) throw new EngineError("auth_required", "Using OhMyGame's models needs you signed in to OhMyGame.", { next: "omg account login" });
     return { cloud, user: user.id };
   }
 
@@ -173,7 +173,7 @@ export class Gateway {
       throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
     }
     const body = (await response.json().catch(() => undefined)) as { data?: { base_url?: unknown; api_key?: unknown }; error?: { message?: string } } | undefined;
-    if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg login" });
+    if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
     if (!response.ok) throw new EngineError("unavailable", `OhMyGame's cloud couldn't give a key for its models (${response.status}${body?.error?.message ? `: ${body.error.message}` : ""}).`, { retryable: true });
     const apiKey = body?.data?.api_key;
     if (typeof apiKey !== "string" || !apiKey.trim()) throw new EngineError("failed", "OhMyGame's cloud answered without a key.");
@@ -260,7 +260,7 @@ export class Gateway {
       }
     } catch (cause) {
       if (aborted.signal.aborted) return;
-      if (cause instanceof EngineError) return sendError(response, cause.code === "auth_required" ? 401 : 503, cause.code === "auth_required" ? "authentication_error" : "api_error", cause.message + (cause.code === "auth_required" ? " Run `omg login`." : ""));
+      if (cause instanceof EngineError) return sendError(response, cause.code === "auth_required" ? 401 : 503, cause.code === "auth_required" ? "authentication_error" : "api_error", cause.message + (cause.code === "auth_required" ? " Run `omg account login`." : ""));
       return sendError(response, 502, "api_error", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`);
     }
     // Credits run out: the agent shows the relay's error, so it says so, and where to add more.
@@ -379,7 +379,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string): Entry
       async run(input, context) {
         const response = await gateway.cloud(`/api/usage?page=${input.page ?? 1}`, {}, context.signal);
         const body = (await response.json().catch(() => undefined)) as { data?: Usage; error?: { message?: string } } | undefined;
-        if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg login" });
+        if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
         if (!response.ok || !body?.data?.summary) throw new EngineError("unavailable", `OhMyGame's cloud couldn't say the usage (${response.status}${body?.error?.message ? `: ${body.error.message}` : ""}).`);
         const { summary, logs, pagination } = body.data;
         const tokens = (count: number) => count.toLocaleString("en-US");

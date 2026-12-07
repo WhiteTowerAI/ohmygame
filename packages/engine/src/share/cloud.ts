@@ -86,7 +86,7 @@ export class Cloud {
     const url = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!url) throw new EngineError("unavailable", "Sharing isn't set up on this engine: it needs OhMyGame's cloud address.", { next: "omg config set cloud.url <url>", retryable: false });
     const user = this.#account.user();
-    if (!user) throw new EngineError("auth_required", "Sharing needs you signed in to OhMyGame.", { next: "omg login" });
+    if (!user) throw new EngineError("auth_required", "Sharing needs you signed in to OhMyGame.", { next: "omg account login" });
     return { url, user };
   }
 
@@ -187,7 +187,7 @@ export class CloudError extends Error {
   }
 
   toEngineError(): EngineError {
-    if (this.status === 401) return new EngineError("auth_required", `OhMyGame's cloud didn't take the sign-in: ${this.message}`, { next: "omg login" });
+    if (this.status === 401) return new EngineError("auth_required", `OhMyGame's cloud didn't take the sign-in: ${this.message}`, { next: "omg account login" });
     if (this.status === 413) return new EngineError("invalid_input", `The game is too large to share: ${this.message}`);
     if (this.status === 429 || this.status >= 500) return new EngineError("unavailable", this.message, { retryable: true });
     if (this.status === 400) return new EngineError("invalid_input", this.message);

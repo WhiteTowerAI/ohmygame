@@ -226,10 +226,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     const found: Check[] = [
       address
         ? { name: "Local network", status: "ok", detail: `phones on the same network reach this computer at ${address}`, code: "lan.ok", values: { address } }
-        : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg pair.", code: "lan.none" },
+        : { name: "Local network", status: "warn", detail: "no local network address, so phones can't pair", fix: "Join a Wi-Fi or wired network, then run omg device pair.", code: "lan.none" },
       user
         ? { name: "Account", status: "ok", detail: `signed in${user.name ? ` as ${user.name}` : ""}`, ...(user.name ? { code: "account.named", values: { name: user.name } } : { code: "account.in" }) }
-        : { name: "Account", status: "ok", detail: "not signed in; only sharing and publishing need it (omg login)", code: "account.out" },
+        : { name: "Account", status: "ok", detail: "not signed in; only sharing and publishing need it (omg account login)", code: "account.out" },
       update
         ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }], code: "updates.available", values: { version: update } }
         : root

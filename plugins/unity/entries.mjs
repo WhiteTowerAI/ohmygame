@@ -219,8 +219,8 @@ export default [
   },
   {
     name: "export",
-    summary: "Build the WebGL version the preview, omg play and omg share use",
-    description: `Builds the project's enabled scenes (or its first scene) for WebGL, uncompressed, into ${WEB_FOLDER}/, with the project's Unity version in batch mode. The preview, \`omg play\` and \`omg share\` run this by themselves when the project changed. Needs the version's WebGL Build Support module; the first build takes several minutes. Adds ${PACKAGE} (the build script) to the project when it isn't there.`,
+    summary: "Build the WebGL version the preview, omg play and omg share publish use",
+    description: `Builds the project's enabled scenes (or its first scene) for WebGL, uncompressed, into ${WEB_FOLDER}/, with the project's Unity version in batch mode. The preview, \`omg play\` and \`omg share publish\` run this by themselves when the project changed. Needs the version's WebGL Build Support module; the first build takes several minutes. Adds ${PACKAGE} (the build script) to the project when it isn't there.`,
     risk: "write",
     scope: "project",
     async run(_input, host) {

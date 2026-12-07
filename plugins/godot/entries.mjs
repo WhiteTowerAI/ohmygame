@@ -236,8 +236,8 @@ export default [
   },
   {
     name: "export",
-    summary: "Export the web build the preview, omg play and omg share use",
-    description: `Imports the project's assets and exports the Web preset (added to export_presets.cfg if missing) into ${WEB_FOLDER}/. The preview, \`omg play\` and \`omg share\` run this by themselves when the project changed.`,
+    summary: "Export the web build the preview, omg play and omg share publish use",
+    description: `Imports the project's assets and exports the Web preset (added to export_presets.cfg if missing) into ${WEB_FOLDER}/. The preview, \`omg play\` and \`omg share publish\` run this by themselves when the project changed.`,
     risk: "write",
     scope: "project",
     async run(_input, host) {

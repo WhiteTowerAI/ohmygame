@@ -846,7 +846,7 @@ try {
   await deleteButton.click();
   await archivedRow.waitFor({ state: "detached" });
   await history.locator("text=No archived conversations").waitFor();
-  if (omg(["chats", "--archived"], path.join(work, "second")) !== "No archived chats.") throw new Error("Delete for good left the chat");
+  if (omg(["chat", "list", "--archived"], path.join(work, "second")) !== "No archived chats.") throw new Error("Delete for good left the chat");
   await history.locator("button[aria-label='Back to conversations']").click();
   // What the agent is told: OhMyGame's instructions, the person's own (none yet), its Skills and MCP servers.
   await history.locator("button:has-text(\"This conversation's instructions\")").click();
@@ -921,10 +921,10 @@ try {
     await renamed.waitFor();
     await renamed.locator("button[aria-label='Archive Pause and options']").tap();
     await renamed.waitFor({ state: "detached" });
-    if (!omg(["chats", "--archived"], project).includes("Pause and options")) throw new Error("Archiving by touch didn't archive the chat");
+    if (!omg(["chat", "list", "--archived"], project).includes("Pause and options")) throw new Error("Archiving by touch didn't archive the chat");
     await touch.close();
     for (const id of made) {
-      if (!omg(["chats", "--archived"], project).includes(id)) omg(["chat", "archive", "--chat", id], project);
+      if (!omg(["chat", "list", "--archived"], project).includes(id)) omg(["chat", "archive", "--chat", id], project);
       omg(["chat", "delete", "--chat", id, "--yes"], project);
     }
     await page.reload();
@@ -2019,7 +2019,7 @@ try {
         await page.waitForTimeout(300);
         await page.screenshot({ path: path.join(out, `design-empty-${scheme}.png`) });
       }
-      const listed = JSON.parse(omg(["projects", "--json"])) as { result: { data: { projects: { root: string }[] } } };
+      const listed = JSON.parse(omg(["project", "list", "--json"])) as { result: { data: { projects: { root: string }[] } } };
       omg(["project", "forget", listed.result.data.projects.find((each) => each.root.endsWith(`/${made}`))!.root]);
     }
     await page.setViewportSize({ width: 390, height: 844 });
@@ -2102,7 +2102,7 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.click("button:has-text('Remove from list')");
     await page.waitForURL(/\/projects$/);
-    if (JSON.parse(omg(["projects", "--json"])).result.data.projects.some((each: { name: string }) => each.name === "deleted")) throw new Error("Remove from list left the project listed");
+    if (JSON.parse(omg(["project", "list", "--json"])).result.data.projects.some((each: { name: string }) => each.name === "deleted")) throw new Error("Remove from list left the project listed");
     await page.goto(before);
     step("A project's folder deleted while open: one notice with its path; Remove from list goes back to Projects (light, dark, phone)");
   }
@@ -2386,14 +2386,14 @@ try {
     await page.click(".sidebar-account:has-text('Pat Example')");
     await page.waitForSelector("[role=menuitem]:has-text('About OhMyGame')");
     await page.screenshot({ path: path.join(out, `signed-in-${scheme}.png`) });
-    if (omg(["whoami"]) !== "Signed in as Pat Example (pat@example.com).") throw new Error("The engine isn't signed in");
+    if (omg(["account", "status"]) !== "Signed in as Pat Example (pat@example.com).") throw new Error("The engine isn't signed in");
     // As OhMyGame: signing out is on the Account page, which the menu opens.
     await page.click("[role=menuitem]:has-text('Account')");
     await page.waitForURL(/\/settings\/account$/);
     await page.waitForSelector("text=pat@example.com");
     await page.click("button:has-text('Sign out')");
     await page.waitForSelector(".settings-account-head button:has-text('Sign in')");
-    if (!omg(["whoami"]).startsWith("Not signed in")) throw new Error("The engine is still signed in");
+    if (!omg(["account", "status"]).startsWith("Not signed in")) throw new Error("The engine is still signed in");
     await page.click(".settings-nav-back");
     await page.waitForSelector(".sidebar-account:has-text('Sign in')");
   }
@@ -2435,7 +2435,7 @@ try {
   await page.screenshot({ path: path.join(out, "providers-key.png") });
   await page.click(".ui-dialog button:has-text('Save')");
   await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('DeepSeek')");
-  if (!/^deepseek\s+set\b/m.test(omg(["providers"]))) throw new Error("The DeepSeek key wasn't kept");
+  if (!/^deepseek\s+set\b/m.test(omg(["provider", "list"]))) throw new Error("The DeepSeek key wasn't kept");
   if ((await page.content()).includes("sk-flow-123")) throw new Error("The page shows the key");
   const settingsSize = page.viewportSize()!;
   await page.setViewportSize({ width: 390, height: 844 });
@@ -2445,7 +2445,7 @@ try {
   await page.click("button[aria-label='Manage DeepSeek']");
   await page.click(".ui-dialog button:has-text('Remove key')");
   await page.waitForSelector("button[aria-label='Connect DeepSeek']");
-  if (!/^deepseek\s+not set\b/m.test(omg(["providers"]))) throw new Error("The DeepSeek key wasn't removed");
+  if (!/^deepseek\s+not set\b/m.test(omg(["provider", "list"]))) throw new Error("The DeepSeek key wasn't removed");
   step("Settings → Providers: filtered by kind; a key connects one, which moves to Added, and is removed again (dark, light, phone)");
 
   {
@@ -2486,7 +2486,7 @@ try {
   }
   await page.click(".ui-dialog button:has-text('Add')");
   await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('Local Llama'):has-text('Custom')");
-  if (!/^local-llama\s+not set\s+Local Llama \(added: http:\/\/127\.0\.0\.1:11434\/v1\): language$/m.test(omg(["providers"]))) throw new Error(`omg providers doesn't list Local Llama:\n${omg(["providers"])}`);
+  if (!/^local-llama\s+not set\s+Local Llama \(added: http:\/\/127\.0\.0\.1:11434\/v1\): language$/m.test(omg(["provider", "list"]))) throw new Error(`omg provider list doesn't list Local Llama:\n${omg(["provider", "list"])}`);
   await page.click("button[aria-label='Manage Local Llama']");
   await page.waitForSelector(".ui-dialog :text('llama-4, qwen-4')");
   await page.click(".ui-dialog button:has-text('Remove provider')");
@@ -3059,7 +3059,7 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `providers-ohmygame-${scheme}.png`) });
   }
-  if (!omg(["providers"]).startsWith("OhMyGame's models from your account: gpt-5.1, claude-sonnet-4-5")) throw new Error(`omg providers: ${omg(["providers"]).split("\n")[0]}`);
+  if (!omg(["provider", "list"]).startsWith("OhMyGame's models from your account: gpt-5.1, claude-sonnet-4-5")) throw new Error(`omg provider list: ${omg(["provider", "list"]).split("\n")[0]}`);
   step("Settings → Providers: signed in, OhMyGame's models are connected with no key (dark, light)");
 
   {
@@ -3186,9 +3186,9 @@ try {
 
   if (flags.includes("--lan")) {
     // The phone signs in itself when the computer isn't.
-    omg(["logout"]);
+    omg(["account", "logout"]);
     for (const [index, scheme] of (["dark", "light"] as const).entries()) {
-      const pair = JSON.parse(omg(["pair", "--json"])).result.data as { url: string; code: string };
+      const pair = JSON.parse(omg(["device", "pair", "--json"])).result.data as { url: string; code: string };
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, colorScheme: scheme, userAgent: IPHONE });
       const phone = await context.newPage();
       phone.on("pageerror", (error) => console.error(`phone page error: ${error.message}`));
@@ -3242,8 +3242,8 @@ try {
       await context.close();
       step(`a phone pairs over ${new URL(pair.url).host} by ${index === 0 ? "QR link" : "typed code"}, plays the game by touch, publishes it and copies its link${index === 0 ? ", signing in by emailed code" : ""} (${scheme})`);
     }
-    for (const name of ["iPhone", "iPhone 2"]) omg(["unpair", name]);
-    if (!omg(["devices"]).startsWith("No paired devices")) throw new Error("Devices are left paired");
+    for (const name of ["iPhone", "iPhone 2"]) omg(["device", "remove", name]);
+    if (!omg(["device", "list"]).startsWith("No paired devices")) throw new Error("Devices are left paired");
     step("unpairing both stops the network listener");
   }
   await browser.close();

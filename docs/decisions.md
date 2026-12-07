@@ -680,3 +680,7 @@ Next 换成 OhMyGame 以后，实验期的东西不再往下写：计划（里�
 
 架构评审第 1 块定的。`omg mcp` 原来把除停止引擎外的全部条目都给 Agent，量下来 129 个工具约 87 KB（约 2.4 万 token），Codex 对话每轮都带着。现在三类不给：只有人做的（条目写 `agents: false`：管对话、配对手机、登录、设置、打开 Finder、文件面板的操作，Agent 用自己的工具改文件），要填密钥的（`secret`），模型和素材来源（带 `provides` 的条目，经 `gen_*`、`assets_*` 用到）。剩 64 个左右，少四成。带 `provides` 的条目也不再是命令、不进帮助和补全，`omg call` 照样能调，所以 `omg codex` 永远是启动 Codex，Codex Image 只是 `omg gen image` 的一个模型。外面的 MCP 客户端要全部的，用 `omg mcp --all`。Agent 的错误提示指向这些条目时，说「让这个人去跑 `omg …`」。Claude Code 和 Pi 走命令行，不受影响。
 
+
+## 2026-12-07 命令改成「名词 + 动词」，发版前一次改完
+
+架构评审第 1 块定的。顶层 53 个词里，同一件事拆在几个词上（`share`、`shares`、`share-name`、`unshare`），单复数各一个（`chat`、`chats`）。照 gh、docker 的做法改成一个名词下放动词：`account login|logout|status|usage`、`share publish|list|rename|remove`、`device pair|list|remove`、`chat list|agents|usage`、`project list`、`provider list`。目录本来就不许一个命令是另一个命令的开头（参数会有歧义），所以发布也进了组，是 `omg share publish`。还没发版，不留旧名。条目的名字（`share`、`shares`、`whoami`）不变，页面照旧用它们；MCP 工具名跟着命令走。`omg help` 一组只占一行，组里的命令用 `omg <组>` 看，从 130 行变成约 40 行，Agent 读帮助也省。没动的：`jobs`、`search-key`、`mcp-clients`、`templates`、`examples`、`playtests`，要改就和内置的 `omg job`、`omg mcp` 或带参数的 `omg search`、`omg new`、`omg play` 抢名字。

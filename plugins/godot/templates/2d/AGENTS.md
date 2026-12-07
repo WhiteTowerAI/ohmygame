@@ -3,7 +3,7 @@
 Godot 4 with GDScript; the Compatibility renderer, so it runs in a browser. Commands, from this folder:
 
 - `omg godot run` runs the main scene headless for 60 frames and lists script and resource errors. Run it after every edit; `--scene res://other.tscn`, `--frames 600`, `--args a b` (read with `OS.get_cmdline_user_args()`).
-- `omg play` builds the web export when the project changed (`omg godot export`, into .ohmygame/build/web) and playtests it with screenshots. `omg share` shares that build.
+- `omg play` builds the web export when the project changed (`omg godot export`, into .ohmygame/build/web) and playtests it with screenshots. `omg share publish` shares that build.
 - `omg godot open` opens the project in the Godot editor, for the person.
 - `omg godot status` says which Godot is used and whether the web export can be made.
 

@@ -1,5 +1,5 @@
 // Games a plugin builds for the web (its manifest's `web`): a Godot project, say, plays from the web export the
-// Godot plugin makes in .ohmygame/build/web. The preview, `omg play` and `omg share` use that folder, and build it
+// Godot plugin makes in .ohmygame/build/web. The preview, `omg play` and `omg share publish` use that folder, and build it
 // first when the project changed since the last build.
 import { existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";

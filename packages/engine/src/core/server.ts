@@ -105,7 +105,7 @@ export function createEngineServer(options: ServerOptions): Server {
     if (request.method === "POST" && parts[1] === "pair" && parts.length === 2 && options.lan) {
       const { code } = (JSON.parse((await readBody(request)) || "{}") ?? {}) as { code?: unknown };
       if (typeof code !== "string" || !options.lan.codes.redeem(code))
-        return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg pair` on the computer for a new one."));
+        return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg device pair` on the computer for a new one."));
       const { device, token } = options.lan.devices.add(request.headers["user-agent"]);
       response.setHeader("set-cookie", deviceCookie(token));
       return send(response, 200, { ok: true, device });
@@ -114,7 +114,7 @@ export function createEngineServer(options: ServerOptions): Server {
       return fail(
         response,
         options.lan
-          ? new EngineError("unauthorized", "This device isn't paired. Run `omg pair` on the computer and scan the code.")
+          ? new EngineError("unauthorized", "This device isn't paired. Run `omg device pair` on the computer and scan the code.")
           : new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }),
       );
 

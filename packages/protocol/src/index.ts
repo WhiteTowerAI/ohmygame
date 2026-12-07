@@ -81,7 +81,7 @@ export interface InputIssue {
 export interface ErrorBody {
   code: ErrorCode;
   message: string;
-  /** A command that moves things forward, e.g. `omg login`. */
+  /** A command that moves things forward, e.g. `omg account login`. */
   next?: string;
   /** Whether repeating the same call may succeed. */
   retryable: boolean;
@@ -300,7 +300,7 @@ export type ChatItem = { id: string; at: string } & (
    */
   | { kind: "rewound"; from: string; edited: boolean }
   /**
-   * From here the chat's messages go to `agent` (a name in `omg agents`), not `from` (`chat_send --agent`). Each agent
+   * From here the chat's messages go to `agent` (a name in `omg chat agents`), not `from` (`chat_send --agent`). Each agent
    * keeps its own session: one the chat had before carries on, told what happened since it left.
    */
   | { kind: "switched"; agent: string; from: string }

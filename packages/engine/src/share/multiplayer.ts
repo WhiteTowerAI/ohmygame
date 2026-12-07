@@ -110,7 +110,7 @@ export const multiplayerSetup = defineEntry({
   name: "multiplayer_setup",
   command: ["multiplayer", "setup"],
   summary: "Make the game multiplayer: online rooms with built-in rules, the game's own, or none",
-  description: `Adds the game SDK (as \`omg sdk setup\`) with its room client, and writes the game's room settings into manifest.json ("multiplayer"). The preview and playtests run the rooms on this computer; \`omg share\` registers them with OhMyGame's game service. Rules: ${Object.entries(RULES_HELP)
+  description: `Adds the game SDK (as \`omg sdk setup\`) with its room client, and writes the game's room settings into manifest.json ("multiplayer"). The preview and playtests run the rooms on this computer; \`omg share publish\` registers them with OhMyGame's game service. Rules: ${Object.entries(RULES_HELP)
     .map(([name, help]) => `${name} (${help})`)
     .join("; ")}. Run it again after changing server/rules.ts between turn-based and realtime, or for another room size.`,
   risk: "write",

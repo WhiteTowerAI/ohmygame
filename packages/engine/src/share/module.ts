@@ -1,7 +1,7 @@
-// Sharing a game: `omg share` uploads it to OhMyGame and lists it in the
+// Sharing a game: `omg share publish` uploads it to OhMyGame and lists it in the
 // community, as OhMyGame's Publish does, with a link anyone can play; again, it
 // uploads a new version behind the same link. There are no unlisted shares, so
-// the cloud isn't free hosting. `omg unshare` deletes it. Both reach other
+// the cloud isn't free hosting. `omg share remove` deletes it. Both reach other
 // people, so both are `public`: without --yes they only preview, without
 // building or the network.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -207,7 +207,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const root = await projectRoot(cwd ?? process.cwd());
       const { url, user } = cloud.ready();
       const before = await earlier(root, user.id, url);
-      if (!before) throw new EngineError("not_found", "This project hasn't been shared from this account.", { next: "omg share" });
+      if (!before) throw new EngineError("not_found", "This project hasn't been shared from this account.", { next: "omg share publish" });
       return { root, before };
     };
 
@@ -240,7 +240,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const local = (await sharedProjects(user.id, url)).get(game);
       if (local) return { root: local.root, gameId: game, title: local.shared.title, url: local.shared.url };
       const listed = (await myGames(signal)).find((each) => each.id === game);
-      if (!listed) throw new EngineError("not_found", `You have no shared game ${game}.`, { next: "omg shares" });
+      if (!listed) throw new EngineError("not_found", `You have no shared game ${game}.`, { next: "omg share list" });
       return { gameId: game, title: listed.title, url: listed.pageUrl ?? listed.playUrl };
     };
 
@@ -250,10 +250,10 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     catalog.register(
       defineEntry({
         name: "share",
-        command: ["share"],
+        command: ["share", "publish"],
         summary: "Share the game in OhMyGame's community, with a link anyone can play",
         description:
-          "Uploads the game to OhMyGame and lists it in the community, where anyone can find and play it; there are no unlisted shares. Sharing again uploads a new version behind the same link. `omg unshare` takes it down. A static game shares its folder; a game with package.json is built first and shares dist/, build/ or out/. Never .ohmygame/, dotfiles, node_modules, ohmygame.json or agent files. Without --yes it lists what would go, without building or uploading.",
+          "Uploads the game to OhMyGame and lists it in the community, where anyone can find and play it; there are no unlisted shares. Sharing again uploads a new version behind the same link. `omg share remove` takes it down. A static game shares its folder; a game with package.json is built first and shares dist/, build/ or out/. Never .ohmygame/, dotfiles, node_modules, ohmygame.json or agent files. Without --yes it lists what would go, without building or uploading.",
         risk: "public",
         scope: "project",
         input: Type.Object({
@@ -268,7 +268,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       }),
       defineEntry({
         name: "share_name",
-        command: ["share-name"],
+        command: ["share", "rename"],
         summary: "Change the end of the shared game's page address",
         description: `Gives the game this project shared a new page name, <site>/g/<name>. ${PAGE_NAME_RULES} The address it had keeps leading to it until it is renamed again. Without --yes it only checks that the name is free.`,
         risk: "public",
@@ -308,12 +308,12 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       }),
       defineEntry({
         name: "unshare",
-        command: ["unshare"],
+        command: ["share", "remove"],
         summary: "Take a shared game down",
-        description: "Deletes the game this project shared from OhMyGame (or the one --game names, from anywhere; `omg shares` lists them): its link stops working. The project itself is untouched. Without --yes it only says what would go.",
+        description: "Deletes the game this project shared from OhMyGame (or the one --game names, from anywhere; `omg share list` lists them): its link stops working. The project itself is untouched. Without --yes it only says what would go.",
         risk: "public",
         scope: "project",
-        input: Type.Object({ game: Type.Optional(Type.String({ minLength: 1, description: "A shared game's id, as `omg shares` lists it; this project's by default" })) }),
+        input: Type.Object({ game: Type.Optional(Type.String({ minLength: 1, description: "A shared game's id, as `omg share list` lists it; this project's by default" })) }),
         async preview(input, context) {
           const target = await unshareTarget(input.game, context.cwd, context.signal);
           return { text: `Deletes "${target.title}" from OhMyGame: ${target.url} stops working.`, data: { gameId: target.gameId, url: target.url } };
@@ -331,9 +331,9 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       }),
       defineEntry({
         name: "shares",
-        command: ["shares"],
+        command: ["share", "list"],
         summary: "List the games you've shared, with their links and the projects they came from",
-        description: "Every game this account has shared, listed in the community or not, newest change first, and which project on this computer it came from. `omg unshare --game <id>` takes one down.",
+        description: "Every game this account has shared, listed in the community or not, newest change first, and which project on this computer it came from. `omg share remove --game <id>` takes one down.",
         risk: "read",
         scope: "global",
         input: Type.Object({}),
@@ -353,7 +353,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
             .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           const text = shares.length
             ? shares.map((share) => `${share.id}  ${share.title}  ${share.listed ? "listed" : "unlisted"}  ${share.url}  ${share.project ? path.basename(share.project) : "(not from a project here)"}`).join("\n")
-            : "You haven't shared a game yet. `omg share` in a project shares it.";
+            : "You haven't shared a game yet. `omg share publish` in a project shares it.";
           return { text, data: { shares } };
         },
       }),
@@ -387,7 +387,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
           }));
           const text = games.length
             ? games.map((game) => `${game.title}  by ${game.author}${game.views === undefined ? "" : `  ${game.views} views, ${game.likes} likes`}  ${game.url}`).join("\n")
-            : "No games in the community yet. `omg share` in a project puts yours there.";
+            : "No games in the community yet. `omg share publish` in a project puts yours there.";
           return { text, data: { games } };
         },
       }),

@@ -40,7 +40,7 @@ export const gameSdkSetup = defineEntry({
   command: ["sdk", "setup"],
   summary: "Add OhMyGame's game SDK: cloud saves, leaderboards and player sign-in",
   description:
-    "Copies the SDK's browser client and its guide for agents into the game (ohmygame/, or src/ohmygame/ for a game with a build script) and makes manifest.json beside the page, which the SDK's init() reads. Until the game is shared, its preview and playtests save, rank and sign in test players on the game service on this computer (kept until the engine stops); `omg share` points the shared copy at OhMyGame's game service. Running it again updates the client and keeps the manifest.",
+    "Copies the SDK's browser client and its guide for agents into the game (ohmygame/, or src/ohmygame/ for a game with a build script) and makes manifest.json beside the page, which the SDK's init() reads. Until the game is shared, its preview and playtests save, rank and sign in test players on the game service on this computer (kept until the engine stops); `omg share publish` points the shared copy at OhMyGame's game service. Running it again updates the client and keeps the manifest.",
   risk: "write",
   scope: "project",
   input: Type.Object({}),
@@ -64,7 +64,7 @@ export const gameSdkSetup = defineEntry({
       text: [
         `Added the game SDK: ${client}, its guide ${relative(path.join(sdk, "AGENT_GUIDE.md"))}${made ? `, and ${relative(manifest)}` : ` (kept ${relative(manifest)})`}.`,
         `Use it: import { init } from ${client} (relative to the importing file); const game = await init({ allowLocalhost: true }); then game.storage.set/get, game.leaderboard, game.auth. The guide has the rules and limits.`,
-        "Pass allowLocalhost: true as written: the preview's manifest names the game service on this computer (test accounts: any name signs in; everything is gone when the engine stops), and `omg share` replaces it with OhMyGame's in the shared copy, so the same code runs in both. Don't edit cloud or account in manifest.json.",
+        "Pass allowLocalhost: true as written: the preview's manifest names the game service on this computer (test accounts: any name signs in; everything is gone when the engine stops), and `omg share publish` replaces it with OhMyGame's in the shared copy, so the same code runs in both. Don't edit cloud or account in manifest.json.",
       ].join("\n"),
       data: { client, guide: relative(path.join(sdk, "AGENT_GUIDE.md")), manifest: relative(manifest), madeManifest: made },
     };

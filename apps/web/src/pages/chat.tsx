@@ -364,7 +364,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     },
     rename: (id: string, title: string) => client.run("chat_rename", { title, chat: id }).then(() => undefined),
     archive: (id: string) => client.run("chat_archive", { chat: id }).then(() => undefined),
-    /** The archived chats (`omg chats --archived`), to bring back or delete. */
+    /** The archived chats (`omg chat list --archived`), to bring back or delete. */
     archived: () => client.run("chats", { archived: true }).then((result) => (result.data as { chats: ChatSummary[] }).chats),
     restore: (id: string) => client.run("chat_archive", { chat: id, restore: true }).then(() => undefined),
     /** For good: asked first in the menu. */

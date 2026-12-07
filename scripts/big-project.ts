@@ -1,7 +1,7 @@
 // M36 task 2: how long things take in a big project. Makes one in a temp folder (thousands of code files, a few
 // hundred MB of pictures and sounds, a canvas board with hundreds of nodes, a long chat with the test entries' fake
 // agent) and times what a person waits for: listing its files and assets, a turn that changes a file (the file
-// history's snapshot) and undoing it, reading the canvas, exporting it and packing it as `omg share` would, bringing it
+// history's snapshot) and undoing it, reading the canvas, exporting it and packing it as `omg share publish` would, bringing it
 // over from the old app with `omg import`, and in a browser: opening the project page, the file tree, filtering it,
 // and moving the canvas, with the page's long tasks (main thread busy over 50 ms) counted. Prints a table and fails
 // when a target is missed.

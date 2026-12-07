@@ -52,7 +52,7 @@ const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 async function cloudJson<T>(gateway: Gateway, rest: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
   const response = await gateway.cloud(rest, init, signal);
   const body = (await response.json().catch(() => undefined)) as { message?: unknown; error?: { message?: unknown } } | undefined;
-  if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg login" });
+  if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
   if (!response.ok) {
     const said = typeof body?.message === "string" ? body.message : typeof body?.error?.message === "string" ? body.error.message : "";
     throw new EngineError(response.status >= 500 ? "unavailable" : "failed", `OhMyGame's free 3D refused it (${response.status}${said ? `: ${said}` : ""}).`);

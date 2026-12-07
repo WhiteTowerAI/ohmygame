@@ -131,7 +131,7 @@ export class Previews {
     const server = createServer((request, response) => {
       if (allows && !allows(request)) {
         response.writeHead(401, { "content-type": "text/plain; charset=utf-8" });
-        response.end("This device isn't paired. Run `omg pair` on the computer.");
+        response.end("This device isn't paired. Run `omg device pair` on the computer.");
         return;
       }
       this.#onRequest();

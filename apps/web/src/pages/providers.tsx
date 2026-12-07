@@ -1,5 +1,5 @@
 // Settings → Providers, as OhMyGame's (models-settings.tsx): the default model for each kind of media, then one list
-// of the companies whose keys give OhMyGame its models (`omg providers`). Connecting one only takes its key
+// of the companies whose keys give OhMyGame its models (`omg provider list`). Connecting one only takes its key
 // (`omg provider key`): a language model's goes to Pi, a media one's plugin is installed in the background. OhMyGame
 // opens a page per provider; a key is all Next asks for, so it is a small dialog over the list.
 import { type FormEvent, useCallback, useEffect, useState } from "react";

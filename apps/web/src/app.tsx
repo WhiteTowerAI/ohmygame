@@ -1,4 +1,4 @@
-// The routes: /login (from `omg open`), /pair (from `omg pair`), / (home), /projects, /p/<project>, /community,
+// The routes: /login (from `omg open`), /pair (from `omg device pair`), / (home), /projects, /p/<project>, /community,
 // /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (a plugin's section is
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { useEffect, useState, useSyncExternalStore } from "react";
