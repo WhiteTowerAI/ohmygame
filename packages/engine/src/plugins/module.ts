@@ -481,7 +481,7 @@ export function pluginsModule(): EngineModule {
           }
           // What comes with OhMyGame is known without fetching anything.
           if (source === name && !newer(bundled.get(name)?.version ?? "0", installed.version)) {
-            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this version of OhMyGame.` });
+            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this OhMyGame.` });
             continue;
           }
           // Without a name, one from the index updates when the index as last read has a newer version.
@@ -494,7 +494,7 @@ export function pluginsModule(): EngineModule {
           const next = staged.manifest;
           if (next.name !== name || !newer(next.version, installed.version)) {
             await staged.cleanup();
-            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this version of OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
+            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
             continue;
           }
           const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
@@ -1092,7 +1092,7 @@ export function pluginsModule(): EngineModule {
             return [
               `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
-              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") ? "is in the plugin index" : "comes with this version of OhMyGame"}: omg plugin update ${plugin.name}`] : []),
+              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
