@@ -81,7 +81,7 @@ export const CONFIG_KEYS = {
     env: "OMG_SKILLS_URL",
   },
   "plugins.url": {
-    description: "The plugin index's address (a pointer to its index), for Discover; off until OhMyGame's index runs",
+    description: "The plugin index's address (a pointer to its index), for Discover and `omg plugin add <owner/name>`; `off` turns it off",
     env: "OMG_PLUGINS_URL",
   },
   "plugins.download": {

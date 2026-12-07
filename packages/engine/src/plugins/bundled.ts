@@ -1,6 +1,8 @@
 // The plugins that come with OhMyGame (plugins/ in this checkout, lib/omg/engine/plugins/ in a package): not installed
 // until someone adds one, by name (`omg plugin add fal`), so nothing runs or asks for a key that wasn't chosen.
-import { existsSync } from "node:fs";
+// plugins/market.json names the ones kept here but released to the plugin index instead (as ohmygame/<name>, by
+// WhiteTowerAI/ohmygame-plugins): they don't come with OhMyGame, and the package leaves them out.
+import { existsSync, readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { type Manifest, MANIFEST, readManifest } from "./manifest.ts";
@@ -14,12 +16,27 @@ export function bundledFolder(): string | undefined {
   return folders.find((folder) => folder && existsSync(folder));
 }
 
+/** plugins/market.json: the plugins here that are released to the index rather than bundled. */
+export const MARKET_LIST = "market.json";
+
+/** The names in `root`'s market.json; none when it has none. */
+export function marketPlugins(root: string): string[] {
+  try {
+    const names: unknown = JSON.parse(readFileSync(path.join(root, MARKET_LIST), "utf8"));
+    return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** The bundled plugins that can be read, by name. */
 export async function bundledPlugins(): Promise<{ folder: string; manifest: Manifest }[]> {
   const root = bundledFolder();
   if (!root) return [];
+  const released = new Set(marketPlugins(root));
   const found: { folder: string; manifest: Manifest }[] = [];
   for (const name of (await readdir(root)).sort()) {
+    if (released.has(name)) continue;
     const folder = path.join(root, name);
     if (!existsSync(path.join(folder, MANIFEST))) continue;
     const manifest = await readManifest(folder).catch(() => undefined);

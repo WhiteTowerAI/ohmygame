@@ -7,7 +7,7 @@
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record (with Claude Code, before the chat moved to the fake), then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
-// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer pixel-sprites comes with Next; with OMG_SHOTS_MAKER=1 there is also maker-game, a TapTap Maker project; OMG_SHOTS_LOCALE=zh-CN gives the browser that language; OMG_SHOTS_GITHUB=1 a fake GitHub to publish Skills to (=signed-in, signed in to it); OMG_SHOTS_SIZE=900x700 sets the window; OMG_SHOTS_DESKTOP=1 renders in WebKit as the macOS shell's page (desktop-macos), for its scrollbars and title row.
+// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer openai comes with OhMyGame; with OMG_SHOTS_MAKER=1 there is also maker-game, a TapTap Maker project; OMG_SHOTS_LOCALE=zh-CN gives the browser that language; OMG_SHOTS_GITHUB=1 a fake GitHub to publish Skills to (=signed-in, signed in to it); OMG_SHOTS_SIZE=900x700 sets the window; OMG_SHOTS_DESKTOP=1 renders in WebKit as the macOS shell's page (desktop-macos), for its scrollbars and title row.
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -35,7 +35,7 @@ writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nFAKE_GODOT_VERSION=4.6.1.stab
 // The agents bundled plugins add: OpenCode is the fake ACP agent, so the model menu lists a second agent's models;
 // this computer's own Gemini CLI and Antigravity stay out (listing their models makes a session in their history).
 writeFileSync(path.join(bin, "opencode"), `#!/bin/sh\nFAKE_ACP_STATE=${JSON.stringify(path.join(work, "fake-acp"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-acp.ts"))} "$@"\n`, { mode: 0o755 });
-// The plugins that come with Next, from a copy, so OMG_SHOTS_UPDATE=1 can ship a newer pixel-sprites after it's installed.
+// The plugins that come with OhMyGame, from a copy, so OMG_SHOTS_UPDATE=1 can ship a newer openai after it's installed.
 const shipped = path.join(work, "shipped");
 cpSync(path.join(root, "plugins"), shipped, { recursive: true });
 // With OMG_SHOTS_GITHUB=1 a fake GitHub, whose sign-in waits for the code for ever; =signed-in, signed in to it as Octo.
@@ -49,7 +49,7 @@ if (process.env.OMG_SHOTS_APP === "1") {
   writeAppSettings(app);
 }
 const github = process.env.OMG_SHOTS_GITHUB ? await startFakeGitHub("Octo", [{ error: "authorization_pending" }], 2) : undefined;
-const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_APP_FOLDER: app, OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1", OMG_GEMINI: path.join(work, "no-gemini"), OMG_ANTIGRAVITY: path.join(work, "no-agy"),
+const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, OMG_PLUGINS_URL: process.env.OMG_PLUGINS_URL ?? "off", PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_APP_FOLDER: app, OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1", OMG_GEMINI: path.join(work, "no-gemini"), OMG_ANTIGRAVITY: path.join(work, "no-agy"),
   // Neither Claude Code nor Codex on this computer, for the chat's install help.
   ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex"), OMG_PI: path.join(work, "no-pi") } : {}) };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
@@ -60,12 +60,12 @@ try {
     omg(["play", "--step", "hold right 400", "--settle", "300"], path.join(work, name));
   }
   if (process.env.OMG_SHOTS_EMPTY !== "1") {
-    // The example plugins, for /plugins; fal with its key set, the others without.
-    for (const plugin of ["fal", "openai", "pixel-sprites"]) omg(["plugin", "add", plugin, "--yes"]);
+    // The example plugins, for /plugins; fal with its key set, the others without. Pixel Sprites is in the plugin index, not with OhMyGame: from its folder.
+    for (const plugin of ["fal", "openai", path.join(shipped, "pixel-sprites")]) omg(["plugin", "add", plugin, "--yes"]);
     if (process.env.OMG_SHOTS_UPDATE === "1") {
-      const file = path.join(shipped, "pixel-sprites", "omg-plugin.json");
-      const manifest = JSON.parse(readFileSync(file, "utf8")) as { version: string };
-      writeFileSync(file, JSON.stringify({ ...manifest, version: "0.2.0", secrets: { token: { about: "A sprite CDN token", hosts: ["cdn.example.com"] } } }));
+      const file = path.join(shipped, "openai", "omg-plugin.json");
+      const manifest = JSON.parse(readFileSync(file, "utf8")) as { version: string; secrets: Record<string, unknown> };
+      writeFileSync(file, JSON.stringify({ ...manifest, version: "0.3.0", secrets: { ...manifest.secrets, organization: { about: "Your OpenAI organization ID", hosts: ["api.openai.com"] } } }));
     }
     if (process.env.OMG_SHOTS_GODOT === "1") {
       omg(["plugin", "add", path.join(root, "plugins", "godot"), "--yes"]);
@@ -89,7 +89,7 @@ try {
     writeFileSync(path.join(work, "home/skills/hit-feel/assets/curve.json"), "{}");
     skill(path.join(work, "home/skills"), "pixel-style", "Draws sprites in a 16-colour palette with 1 px outlines.", "Use the palette in palette.png and outline every sprite.");
     skill(path.join(game, ".agents/skills"), "meteor-waves", "How meteor-run's waves get harder.", "Each wave adds one meteor and 5% speed.");
-    omg(["plugin", "add", "tiled", "--yes"]);
+    omg(["plugin", "add", path.join(shipped, "tiled"), "--yes"]);
     if (process.env.OMG_SHOTS_GITHUB === "signed-in") writeFileSync(path.join(work, "home/github.json"), JSON.stringify({ token: "gho_valid", login: "Octo" }), { mode: 0o600 });
     for (const [file, color] of [
       ["assets/ship.png", [79, 91, 213]],

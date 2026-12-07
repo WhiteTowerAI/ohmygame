@@ -165,7 +165,7 @@ const call = (entry, input = {}) =>
 
 ## 装、卸、配置
 
-- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指随 OhMyGame 带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
+- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指随 OhMyGame 带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），不是随包的就当索引里的 `ohmygame/<名字>`；同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
 - `omg plugin list`：版本、条目数、哪些密钥没填、加载时的问题。`--all` 再列出没装的自带插件，各自要哪些密钥和程序（程序这台电脑有没有）；网页「添加插件」把它们列在填来源的框上面，点一个先看预览再装。
 - `omg plugin config <插件> [密钥] [值]`：列出、查看、设置（空值清掉）。密钥和登录存在一处（系统钥匙串，用不了就是只有本人可读的文件），任何输出里都没有。
 - 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、命令、面板、密钥和它发往的主机、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
@@ -176,7 +176,7 @@ const call = (entry, input = {}) =>
 
 一份签过名的索引（index v3，`WhiteTowerAI/ohmygame-plugins` 每半小时生成），列出 GitHub 上带 `ohmygame-plugin` topic 的公开仓库里通过检查的 Release，包镜像在索引旁边。
 
-- 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件，地址是 `https://plugins.ohmygame.ai/plugins/v3/index.json`。**默认关着**，等 v3 在跑了再打开。
+- 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件，默认是 `https://plugins.ohmygame.ai/plugins/v3/index.json`，写 `off` 关掉（测试里关着，用 `test/fakes.ts` 的假索引）。
 - 指针 `{latest, sha256}` 指向按摘要命名的索引（`schemaVersion: 3`），`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`，钥匙是插件市场的 `ohmygame-market-1`。验不过的版本不列；每个 id 只列最新的签过名的版本。id 是 `<仓库主人小写>/<名字>`，`ohmygame/…` 只能来自 WhiteTowerAI 的仓库。
 - 索引任务不跑插件的代码，只做 `check.ts` 里的检查（清单、清单里写的文件、大小）；装的时候和 `omg plugin check` 再查一遍要这个引擎才知道的（名字、`uses`、条目）。
 - `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame/plugins-index.json`，半小时内不重读；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
@@ -189,7 +189,7 @@ const call = (entry, input = {}) =>
 每个插件只放一处（2026-12-07 定的）：
 
 - **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（gemini-cli、opencode、antigravity-cli）。填了密钥、装了程序就能用，离线也行，跟着应用发版。
-- **市场**（`ohmygame-plugins` 的 `official/`，id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、blender、aseprite、tiled、taptap-maker）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。
+- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、blender、aseprite、tiled、taptap-maker）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
 
 ### 换掉旧版的插件仓库
 
@@ -204,7 +204,7 @@ const call = (entry, input = {}) =>
 
 分两步，旧版的用户一直不受影响：
 
-1. **现在**：`ohmygame-plugins` 加 `official/`（新版的插件）和 v3 的索引任务，和 v2 并排跑。旧版读的 `v2/index.json` 照旧从 `plugins/` 和旧的检查生成；两个任务都读 `ohmygame-plugin` topic，各自只收自己的应用读得懂的（旧版不认没有旧清单的版本）。v3 在跑以后，市场里那 9 个从这个仓库的 `plugins/` 搬走，`plugins.url` 默认指向 v3。
+1. **现在**：`ohmygame-plugins` 加新版插件的发布任务和 v3 的索引任务，和 v2 并排跑。旧版读的 `v2/index.json` 照旧从 `plugins/` 和旧的检查生成；两个任务都读 `ohmygame-plugin` topic，各自只收自己的应用读得懂的（旧版不认没有旧清单的版本）。v3 在跑以后（2026-12-08），市场里那 9 个不再随包，`plugins.url` 默认指向 v3。
 2. **上线那天**：`v2/index.json` 停在最后一版，像当年的 npm 索引 v1，还没更新的旧版照样读得到；删掉 `plugins/` 和旧的索引任务。
 
 ## 起程序

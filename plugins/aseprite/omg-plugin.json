@@ -1,7 +1,7 @@
 {
   "name": "aseprite",
   "displayName": "Aseprite",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "Pixel art with Aseprite: export .aseprite files as sprite sheets with frame and tag data, and edit them with Lua scripts",
   "try": [{"en": "Turn the hero's .aseprite file into a sprite sheet the game can play, with each tag as an animation.", "zh-CN": "把主角的 .aseprite 文件导出成游戏能播放的精灵表，每个标签一段动画。"}],
   "icon": "assets/icon.png",

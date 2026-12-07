@@ -176,7 +176,9 @@ export function pluginsModule(): EngineModule {
           await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
           recorded = local;
         } else {
-          const match = GITHUB.exec(source.replace(/^market:/, ""));
+          // A bare name that doesn't come with OhMyGame is OhMyGame's own in the index (`godot` is ohmygame/godot).
+          const named = BUNDLED_NAME.test(source) ? `ohmygame/${source}` : source;
+          const match = GITHUB.exec(named.replace(/^market:/, ""));
           if (!match)
             throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, a plugin in the index nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
           // owner/name from the index when it has it: signed, from its mirror or GitHub; else a GitHub release.
@@ -184,6 +186,8 @@ export function pluginsModule(): EngineModule {
           if (listed) {
             root = await unpack(await downloadPlugin(listed, config.get("plugins.download").value), dir, listed.id);
             recorded = `market:${listed.id}`;
+          } else if (named !== source) {
+            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${source} in the plugin index`, { next: "omg plugin list --all" });
           } else {
             root = await download(match[1]!, match[2]!, match[3], dir);
             recorded = source;

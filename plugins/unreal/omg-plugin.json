@@ -1,7 +1,7 @@
 {
   "name": "unreal",
   "displayName": "Unreal Engine",
-  "version": "0.1.2",
+  "version": "2.0.0",
   "description": "Work on Unreal Engine projects: the engine version a project needs, Blueprint and C++ builds without a window, the Editor, and connecting agents to the Editor's MCP server",
   "try": [{"en": "Build this Unreal project without opening the Editor and tell me what fails.", "zh-CN": "不开编辑器构建这个虚幻项目，告诉我哪里出错。"}],
   "icon": "assets/icon.svg",

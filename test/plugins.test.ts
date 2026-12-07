@@ -188,8 +188,8 @@ describe("installing", () => {
     await client().run("plugin_add", { source: path.join(home, "pictured") }, { yes: true });
     const listed = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; icon?: string }[]; available: { name: string; icon?: string }[] };
     expect(listed.plugins.find((plugin) => plugin.name === "pictured")?.icon).toBe(`data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`);
-    // The plugins that come with Next have OhMyGame's icons.
-    expect(listed.available.find((plugin) => plugin.name === "aseprite")?.icon).toMatch(/^data:image\/png;base64,iVBOR/);
+    // The plugins that come with OhMyGame have OhMyGame's icons.
+    expect(listed.available.find((plugin) => plugin.name === "fal")?.icon).toMatch(/^data:image\/svg\+xml;base64,/);
     expect(listed.available.every((plugin) => plugin.icon?.startsWith("data:image/"))).toBe(true);
     writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "../icon.svg" });
     await expect(client().run("plugin_add", { source: path.join(home, "unpictured") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"icon"') } });
@@ -778,7 +778,7 @@ describe("the plugin index", () => {
   });
   afterEach(async () => {
     delete process.env.OMG_PLUGINS_KEYS;
-    delete process.env.OMG_PLUGINS_URL;
+    process.env.OMG_PLUGINS_URL = "off";
     await index.close();
   });
 

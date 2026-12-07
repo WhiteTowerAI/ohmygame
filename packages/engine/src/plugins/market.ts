@@ -20,8 +20,8 @@ const TIMEOUT_MS = 15_000;
 const PLUGIN_ID = /^[A-Za-z0-9-]{1,39}\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /**
- * The market's keys (public, Ed25519): the OhMyGame plugin market's own, which signs this index once
- * WhiteTowerAI/ohmygame-plugins builds it (docs/plugins.zh-CN.md, 换掉旧版的插件仓库). `OMG_PLUGINS_KEYS`
+ * The market's keys (public, Ed25519): the OhMyGame plugin market's own, which signs the index
+ * WhiteTowerAI/ohmygame-plugins builds (docs/plugins.zh-CN.md, 插件索引). `OMG_PLUGINS_KEYS`
  * (`{"<id>": "<base64 SPKI>"}`) replaces them, for tests.
  */
 const KEYS: Record<string, string> = { "ohmygame-market-1": "MCowBQYDK2VwAyEA8sWKJq/mIHK7kKptXzPMAvUfM8sbx3pqo7s7zrCXU7s=" };
@@ -82,9 +82,12 @@ export interface PluginIndex {
   featured: string[];
 }
 
-/** The index's address; undefined while it is off, as it is until the index runs (`plugins.url`). */
+export const PLUGINS_INDEX = "https://plugins.ohmygame.ai/plugins/v3/index.json";
+
+/** The index's address (`plugins.url`, OhMyGame's by default); undefined when it is `off`. */
 export function indexUrl(setting: string | undefined): string | undefined {
-  return setting && setting !== "off" ? setting : undefined;
+  const url = setting ?? PLUGINS_INDEX;
+  return url === "off" ? undefined : url;
 }
 
 async function read(url: string, maxBytes: number): Promise<Buffer> {
