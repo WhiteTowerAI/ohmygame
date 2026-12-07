@@ -136,10 +136,10 @@ describe("play", () => {
   // Each browser its own storage, so its own guest; the room is whatever code was typed, or this page's own.
   localStorage.me ??= Math.random().toString(36).slice(2, 8);
   document.getElementById("code").textContent = "R" + localStorage.me;
-  let x = 0, held = false;
-  addEventListener("keydown", (e) => { if (e.code === "ArrowRight") held = true; if (e.code === "Escape") throw new Error("boom"); });
-  addEventListener("keyup", () => (held = false));
-  setInterval(() => held && x++, 10);
+  // How long ArrowRight was held, a tenth per millisecond: timers fire late on a busy machine, key times don't.
+  let x = 0, since;
+  addEventListener("keydown", (e) => { if (e.code === "ArrowRight") since ??= performance.now(); if (e.code === "Escape") throw new Error("boom"); });
+  addEventListener("keyup", () => { if (since !== undefined) x += (performance.now() - since) / 10; since = undefined; });
   const room = () => document.getElementById("join").value || document.getElementById("code").textContent;
   window.__OHMYGAME_PLAYTEST__ = { snapshot: () => ({ x, multiplayer: { roomId: room(), sequence: 1, phase: "playing", players: [] }, flag: new URL(location.href).searchParams.get("ohmygamePlaytest") }) };
 </script>`,
