@@ -1,4 +1,4 @@
-// The project's canvas (M6, docs/canvas.zh-CN.md): OhMyGame's boards drawn with React Flow. Everything it
+// The project's canvas: OhMyGame's boards drawn with React Flow. Everything it
 // shows comes from `canvas_board` and is read again on `canvas.changed`; every change goes through the same
 // entries agents use (`canvas edit`, `canvas gen`), so the agent and the person see each other's work.
 import "@xyflow/react/dist/base.css";

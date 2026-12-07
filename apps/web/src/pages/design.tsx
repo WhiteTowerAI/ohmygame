@@ -2,7 +2,7 @@
 // read as the game's design (canvas/index.json's `mainDocumentId`, which both apps keep). It reads like a document
 // with its outline beside it, edits as Markdown, or both side by side; it goes into the next message whole
 // ("Reference in chat") or as the text picked in it ("Add to chat"). The documents are the canvas's, read and changed
-// through `omg canvas documents|document`, so the canvas and this panel show the same ones (docs/research/gaps.zh-CN.md §3).
+// through `omg canvas documents|document`, so the canvas and this panel show the same ones.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { EngineClient } from "@omg/client";
 import type { CanvasChangedEvent } from "@omg/protocol";

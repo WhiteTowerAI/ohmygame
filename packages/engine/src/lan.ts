@@ -1,6 +1,6 @@
 // Phones on the same network: `omg pair` shows a code, a phone that opens it
 // becomes a paired device with its own cookie, and the engine listens on the
-// local network only while a device is paired. See docs/design.zh-CN.md.
+// local network only while a device is paired.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import type { IncomingMessage, Server } from "node:http";

@@ -367,7 +367,7 @@ export interface ChatDeltaEvent {
 }
 
 /**
- * A project's canvas as `canvas_board` reads it from OhMyGame's canvas files (`docs/canvas.zh-CN.md`). Nodes and
+ * A project's canvas as `canvas_board` reads it from OhMyGame's canvas files. Nodes and
  * edges are as the board file has them; the node kinds and their data are OhMyGame's, so they stay loosely typed.
  */
 export interface CanvasBoardData {

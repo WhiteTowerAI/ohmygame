@@ -1,5 +1,5 @@
 // Drives Pi for a chat (H9): one `pi --mode rpc` per chat, a JSON command a line on stdin and a response or event
-// a line on stdout (docs/research/pi.zh-CN.md). Pi comes with Next: its settings, models and sessions live in the
+// a line on stdout. Pi comes with Next: its settings, models and sessions live in the
 // engine's folder (`<home>/pi`), never in the person's own `~/.pi`, and keys reach it only through its environment.
 // It uses OhMyGame through the `omg` command, as Claude Code does. Pi asks no one before a tool call by itself:
 // OhMyGame's extension (`confirmExtension`) asks for the calls Codex would ask about, and they become questions in

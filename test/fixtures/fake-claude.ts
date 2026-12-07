@@ -1,5 +1,5 @@
 // A stand-in for `claude -p --input-format stream-json --output-format stream-json`, written from what Claude Code
-// 2.1.336 sent in experiments/H9. What it does depends on words in the message:
+// 2.1.336 sent. What it does depends on words in the message:
 //   edit   writes notes.txt (no question: the chat runs in acceptEdits)
 //   as a Skill   writes the Skill level-tips in the project's .agents/skills
 //   run    asks to run a command (can_use_tool) and says what it was told

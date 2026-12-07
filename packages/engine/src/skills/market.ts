@@ -1,4 +1,4 @@
-// The Skills market OhMyGame reads (WhiteTowerAI/ohmygame-skills, docs/research/skills.zh-CN.md): a pointer at
+// The Skills market OhMyGame reads (WhiteTowerAI/ohmygame-skills): a pointer at
 // `skills.url` names index v2 by its digest; the index lists categories, publishers, collections and Skills. Each
 // Skill is one zip (`<name>/…`), signed with the market's own key over `ohmygame-skill-release:2\n<id>\n<version>\n
 // <sha256>`. The index itself isn't signed, so only Skills whose signature checks are listed, and archives come only

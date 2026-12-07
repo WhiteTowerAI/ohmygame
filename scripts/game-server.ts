@@ -1,5 +1,5 @@
 // `node scripts/game-server.ts [--ref HEAD]`: copies the game service in sdk/ into
-// packages/game-server/ (docs/research/multiplayer.zh-CN.md). Shared games play in rooms on games.ohmygame.ai, which
+// packages/game-server/. Shared games play in rooms on games.ohmygame.ai, which
 // runs this code, so the rooms run on this computer are the same code, not a rewrite. Reads the commit with
 // `git show`, so files being edited don't slip in.
 //

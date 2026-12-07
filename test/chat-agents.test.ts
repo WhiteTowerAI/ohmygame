@@ -1,5 +1,5 @@
 // The Claude Code and Codex drivers (M6 tasks 3 and 4) against test/fixtures/fake-claude.ts and fake-codex.ts,
-// which speak what Claude Code 2.1.336 and codex-cli 0.172.0 spoke in experiments/H9; and paid calls an agent
+// which speak what Claude Code 2.1.336 and codex-cli 0.172.0 spoke; and paid calls an agent
 // makes from a chat waiting for the person there.
 import { execFile, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";

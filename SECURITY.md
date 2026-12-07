@@ -20,11 +20,16 @@ you updated until it is fixed.
 
 In scope:
 
-- The desktop app, the local daemon, and the web renderer in this repository
+- The engine, the `omg` CLI, the web UI, the desktop shell, and the MCP
+  server in this repository, and the install scripts
 - How provider keys, sign-in tokens, and project files are handled
-- The publish client and what it uploads
+- What sharing uploads, and what plugins can reach (their keys, hosts, and
+  the programs they start)
+- Pairing a phone on the local network
 - The hosted Publish and Community services. Their code is not public yet,
   so report issues with them through the same advisory link above.
 
-The local daemon is designed for a single trusted user on their own machine.
-See the trusted-local security boundary in [docs/runtime.md](docs/runtime.md).
+The engine is designed for a single trusted user on their own machine. It
+listens on 127.0.0.1 with a bearer token readable only by that user, and on
+the local network only while a device is paired; see
+[the protocol](docs/engine.md#the-protocol).

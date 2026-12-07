@@ -1,6 +1,5 @@
 // Conversations and settings as the OhMyGame app (beta.9) keeps them, for `omg import`'s tests: Pi session files in
-// data/projects/<id>/session/ (and archived/), with the app's own `ohmygame-*` entries (see
-// docs/research/chat-import.zh-CN.md); Pi's keys and providers, the app's own key files and proxy.
+// data/projects/<id>/session/ (and archived/), with the app's own `ohmygame-*` entries; Pi's keys and providers, the app's own key files and proxy.
 import { createCipheriv, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";

@@ -22,7 +22,7 @@
 //
 // On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_*) sign and notarize it: scripts/sign.ts.
 //
-// Why this shape: experiments/H6/RESULT.md. Then it tries the package in a temp home with no Node on the PATH,
+// Then it tries the package in a temp home with no Node on the PATH,
 // through a symlink to bin/omg as the installer makes, and deletes the temp folder.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

@@ -1344,7 +1344,7 @@ async function canvasContext(root: string, board: string, selected: string[]): P
 
 /**
  * The game's main design document, told when it is new to the agent or has changed since (renamed, rewritten or another
- * chosen), not every turn: the agent reads it when the work needs it (docs/research/gaps.zh-CN.md §3).
+ * chosen), not every turn: the agent reads it when the work needs it.
  */
 async function designContext(chat: Chat): Promise<string> {
   const index = await readIndex(chat.project).catch(() => undefined);

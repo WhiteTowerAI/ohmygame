@@ -1,11 +1,11 @@
 # 大块的设计
 
-2026-12-05 和维护者讨论定的：Next 里几块大的东西各自怎么做。小的界面差异以后边用边磨，这几块先打好基础。排期见[计划](plan.zh-CN.md) M25 起。
+2026-12-05 和维护者讨论定的：几块大的东西各自怎么做。
 
 ## Agent
 
 - **三个 Agent，同一个驱动接口**：Claude Code（`claude -p` stream-json）、Codex（`codex app-server`）、Pi（`pi --mode rpc`）。引擎只转发，里面没有 Agent 代码（H9 的结论不变）。
-- **Pi 随安装包默认装上**：没订阅 Claude 或 ChatGPT 的人打开就能用，开源软件要把门槛放低。旧版把 Pi 当库嵌在 daemon 里；Next 起它的命令行当子进程，和另两个一样。
+- **Pi 随安装包默认装上**：没订阅 Claude 或 ChatGPT 的人打开就能用，开源软件要把门槛放低。旧版把 Pi 当库嵌在 daemon 里；现在起它的命令行当子进程，和另两个一样。
 - **审批**：Pi 自己不逐个确认工具调用，OhMyGame 带一个 Pi 扩展，把要确认的调用变成对话里的确认卡（Pi 的 RPC 能转发确认）。
 - **原生的命令和特性**：
   - Pi 的 RPC 有 `get_commands`（扩展命令、提示模板、Skill），还能切模型、压缩上下文、分叉、中途插话，全部照着接。
@@ -18,7 +18,7 @@
 
 - 云端做一个模型中转，像 OpenRouter 和 Zed：用 OhMyGame 账号和订阅额度调各家模型。
 - 中转对外同时提供 OpenAI（Chat Completions、Responses）和 Anthropic（Messages）两种格式：Codex 只说前一种，Claude Code 只说后一种，Pi 都会。
-- 本机引擎开一个小网关，把账号的令牌加进请求转给中转。Agent、配置文件里都不出现令牌。M29 做成：引擎地址上的 `/gateway/v1/*`（只在本机的端口上），认引擎自己的令牌（`Authorization: Bearer` 或 `x-api-key`，引擎起的 Agent 和 `omg` 本来就有，随引擎重启一起换），转发时换上中转的 key；这个 key 用账号在云端 `POST /api/credential` 换来，存成引擎目录的机密，中转不认时重换一次，退出登录就删。`omg gateway` 说网关的地址和这个账号能用的模型。详见[研究](research/subscription.zh-CN.md)。
+- 本机引擎开一个小网关，把账号的令牌加进请求转给中转。Agent、配置文件里都不出现令牌。M29 做成：引擎地址上的 `/gateway/v1/*`（只在本机的端口上），认引擎自己的令牌（`Authorization: Bearer` 或 `x-api-key`，引擎起的 Agent 和 `omg` 本来就有，随引擎重启一起换），转发时换上中转的 key；这个 key 用账号在云端 `POST /api/credential` 换来，存成引擎目录的机密，中转不认时重换一次，退出登录就删。`omg gateway` 说网关的地址和这个账号能用的模型。详见[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/subscription.zh-CN.md)。
 - Pi 配一个「OhMyGame」服务商指向这个网关；Codex、Claude Code 用它们的自定义地址指过来；`omg gen` 加一个按额度扣费的「OhMyGame」服务商；终端里用 `omg claude`、`omg codex` 启动它们（只改这一次的环境和 `-c`，不写人的配置）。
 
 ## 服务商
@@ -72,12 +72,3 @@
 - 内置面板和插件面板在同一个登记表里，平起平坐；插件面板用插件的图标。
 - 手机上还是一个区一次一个面板。
 
-## 顺序
-
-1. Token（M24 任务 15）、桌面壳（M24 任务 19）：维护者开始长期用。
-2. 画布缺的、发布对话框（简介、页面名称、选封面）：M24 里补。
-3. Agent 驱动接口和 Pi，加服务商页：门槛和高频。
-4. 面板布局和插件图标。
-5. Skill 导航。
-6. 插件索引、市场和构建器。
-7. 订阅：等云端的中转。

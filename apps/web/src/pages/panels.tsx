@@ -1,5 +1,5 @@
 // The panels a project can show and where they are, as OhMyGame's panel layout (panel-layout.tsx,
-// workspace-layout.ts; docs/research/panels.zh-CN.md). Built-in and plugin panels are in one registry; the layout
+// workspace-layout.ts). Built-in and plugin panels are in one registry; the layout
 // puts them in four areas (left, center, right, bottom), each a group of tabs. Tabs drag to another area, or to a
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
 import { type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";

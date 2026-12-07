@@ -1,6 +1,6 @@
 # 插件
 
-一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](../experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/gemini/`](../plugins/gemini/)（Nano Banana，走 generateContent）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带一个项目面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）、[`plugins/blender/`](../plugins/blender/)（工具类加模板：`.blend` 导出 glTF，three.js 游戏）。
+一个插件是一个文件夹，根上有 `omg-plugin.json`。装上以后，它的条目和引擎自己的一样：命令行、MCP、网页、Agent 都看得见，风险和确认照引擎的规矩来。来历见 [H10](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/experiments/H10/RESULT.md)。例子：[`plugins/elevenlabs/`](../plugins/elevenlabs/)（模型商，要密钥）、[`plugins/fal/`](../plugins/fal/)（图片、视频、3D、音效，走 fal.ai 的队列）、[`plugins/openai/`](../plugins/openai/)（GPT Image）、[`plugins/gemini/`](../plugins/gemini/)（Nano Banana，走 generateContent）、[`plugins/pixel-sprites/`](../plugins/pixel-sprites/)（素材来源，下载数据到 `host.data`，带一个项目面板）、[`plugins/godot/`](../plugins/godot/)（引擎类：起 Godot、模板、网页导出）、[`plugins/aseprite/`](../plugins/aseprite/)（工具类：起 Aseprite 导出精灵表、跑 Lua 脚本）、[`plugins/tiled/`](../plugins/tiled/)（工具类加模板：Tiled 地图和读它的 Phaser 游戏）、[`plugins/blender/`](../plugins/blender/)（工具类加模板：`.blend` 导出 glTF，three.js 游戏）。
 
 ## omg-plugin.json
 
@@ -20,7 +20,6 @@
 - `displayName`：给人看的名字，比如 `ElevenLabs`，插件页用它；没有就用 `name`。
 - `icon`：插件的图标，插件文件夹里的一个 `.svg`、`.png` 或 `.webp`（不超过 64 KB），插件页、面板的标签和「+」菜单都用；没有就用名字的第一个字。单色的标志放在白底上，深色浅色都看得见。
 - `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg providers`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
-- 旧写法（密钥是一句说明，另有 `network` 列出主机）还能装：每个密钥当作能发往 `network` 里所有的主机。Next 第一次发布前去掉。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
 - `uses`：插件代码（`host.call`）和页面要调的别的条目，写完整名字：`["canvas_gen", "project_files"]`，引擎的、别的插件的都行，最多 50 个。装的时候预览和插件页列出它们的命令。本插件自己的条目不用写。规则见下面 `host.call`。
 - `pages`：插件的页面，每个是一个自带样式和脚本的 HTML 文件，最多 8 个：`[{ "id": "board", "place": "sidebar", "file": "ui/board.html", "title": "Board" }]`。`place` 说放在哪：`sidebar`（侧边栏多一项，点开是一整页）、`settings`（设置里「插件」下一个分区）、`project`（项目页「+」菜单里的一个面板，`area` 定它开在哪个区：`left`、`center`、`right`、`bottom`，默认中间）、`home`（首页一张卡片）。`title` 不写就用插件的名字。装上就出现，卸了就没。见下面「页面」。只要密钥的插件不用写设置页：密钥在「设置 › 服务商 › 插件密钥」里填。旧的 `ui` 不再认，装的时候会报错并给出改成 `pages` 的写法。
@@ -127,7 +126,7 @@ const call = (entry, input = {}) =>
 - 组件的名字、属性和例子见包里的 `ui/1/custom-elements.json`（编辑器能用它补全）和 `ui/1/index.d.ts`：布局（`omg-page`、`omg-section`、`omg-stack`、`omg-grid`、`omg-card`、`omg-list`）、表单（`omg-input`、`omg-textarea`、`omg-select`、`omg-switch`、`omg-checkbox`、`omg-slider`……）、按钮、状态、空状态、表格、标签页、弹出层。
 - `<omg-command-button command="<条目>">` 点了就跑那个条目（本插件的或 `uses` 里的，规则同上），结果在 `omg-command-result` 事件的 `detail.result` 里。
 - 页面脚本不能用 `src` 引别的文件（页面没有源），自己的脚本写在页面里。
-- 旧版的桥（`connect()`、`host.request` 读项目文件、进度）Next 没有：用到它的组件（`omg-image` 读项目文件）会显示出错。
+- 旧版的桥（`connect()`、`host.request` 读项目文件、进度）现在没有：用到它的组件（`omg-image` 读项目文件）会显示出错。
 
 试页面：`omg plugin ui <插件> --page <id>` 打印它的 HTML（不写 `--page` 是第一个）；`omg plugin shot <插件>` 在无头浏览器里用 OhMyGame 的组件和颜色把它画出来，存深浅两张 PNG（在项目里跑存进项目的 `.ohmygame/shots/`，页面的调用也在这个项目里跑；否则在引擎目录的 `shots/`），并列出页面上的脚本错误和失败的调用，`--width`（默认 480）、`--height`、`--appearance`、`--language`、`--out`，Agent 写完页面能自己看；`omg open` 打开网页去看它放的地方。条目先用命令行试。
 
@@ -136,7 +135,7 @@ const call = (entry, input = {}) =>
 - `omg plugin new <文件夹> [--name] [--page] [--skill]`：搭一个最小的插件。文件夹要不存在或是空的，名字默认是文件夹名。有 `omg-plugin.json`、`entries.mjs`（一个只读的条目，带一个例子）、`README.md`、`.gitignore`；`--page` 加一个用 OhMyGame 组件的项目面板，`--skill` 加一个 Skill。
 - `omg plugin check <文件夹>`：照安装时的规矩查：清单、它写到的文件（条目模块、页面、图标、模板、Skill）、模块导出的条目（名字、命令不重）、`uses` 里的条目这个引擎有没有、`web.build` 是不是它的条目、大小（隐藏文件和 `node_modules` 不算，最多 50 MB）。再跑例子：对不上 schema 的、跑出错的算问题；写的、花钱的不跑；`scope: "project"` 的在当前项目里跑，不在项目里就不跑。有问题时列出全部、退出码非 0。什么都不装。
 - `omg plugin dev <文件夹>`：把文件夹链接进已装的插件（不复制），存一下文件（隐藏文件和 `node_modules` 除外）过一会儿就重新加载：条目、页面、Skill 都跟着文件夹，版本号也跟着清单。开着的页面收到 `plugin.changed` 事件后重新读。和 `add` 一样先显示密钥和主机，带 `--yes` 才链接；同名的已装插件被替换。引擎重启后照样盯着。`omg plugin remove <名字>` 只拆链接，文件夹留着；`omg plugin update` 对它只说「改文件就行」。
-- `omg plugin publish <文件夹> [--repository]`：先照 `check` 查（有问题就停），再用 `omg github login` 登的账号发到公开仓库 `<login>/<名字>`（`--repository` 换个仓库名）：文件（隐藏文件和 `node_modules` 不算）提交到默认分支，上次发过、这次没有的文件删掉（隐藏文件和 LICENSE 留着），加 topic `ohmygame-next-plugin`，发 Release `v<版本>`，附上打好的 `<名字>-<版本>.tar.gz`（顶上一个 `<名字>/` 文件夹）。同一个版本只发一次，要再发就改 `version`；上次停在 Release 建好、包没传上的，再跑一次补上。同名仓库不是这个插件（顶上没有名字相同的 `omg-plugin.json`）就不动。发完 `omg plugin add <login>/<仓库>` 就能装；Next 的插件索引跑起来后以 `<login>/<名字>` 列出。
+- `omg plugin publish <文件夹> [--repository]`：先照 `check` 查（有问题就停），再用 `omg github login` 登的账号发到公开仓库 `<login>/<名字>`（`--repository` 换个仓库名）：文件（隐藏文件和 `node_modules` 不算）提交到默认分支，上次发过、这次没有的文件删掉（隐藏文件和 LICENSE 留着），加 topic `ohmygame-next-plugin`，发 Release `v<版本>`，附上打好的 `<名字>-<版本>.tar.gz`（顶上一个 `<名字>/` 文件夹）。同一个版本只发一次，要再发就改 `version`；上次停在 Release 建好、包没传上的，再跑一次补上。同名仓库不是这个插件（顶上没有名字相同的 `omg-plugin.json`）就不动。发完 `omg plugin add <login>/<仓库>` 就能装；新的插件索引跑起来后以 `<login>/<名字>` 列出。
 
 ### 插件项目
 
@@ -158,7 +157,7 @@ const call = (entry, input = {}) =>
 
 ## Skill
 
-插件的条目说清每条命令做什么；怎么做好一件事（先改源文件再导出、导出后在游戏里看什么）写成 Skill 跟插件一起来。Aseprite、Tiled、Blender 各带一个（`aseprite-assets`、`tiled-maps`、`blender-assets`），从旧版插件的 Skill 改成用这些命令。同名时项目自己的和给所有项目的盖住插件的；项目可以在 `ohmygame.json` 里关掉插件的 Skill。旧版只有 Skill 的插件，搬进了 Skills 市场的那些 Next 从市场装（`omg skill add <发布者>/<名字>`），不做成插件；Godot、Unity、Unreal 插件的 Skill 先不搬（Godot 的模板带 `AGENTS.md` 教这些命令），用的时候缺什么再补。
+插件的条目说清每条命令做什么；怎么做好一件事（先改源文件再导出、导出后在游戏里看什么）写成 Skill 跟插件一起来。Aseprite、Tiled、Blender 各带一个（`aseprite-assets`、`tiled-maps`、`blender-assets`），从旧版插件的 Skill 改成用这些命令。同名时项目自己的和给所有项目的盖住插件的；项目可以在 `ohmygame.json` 里关掉插件的 Skill。旧版只有 Skill 的插件，搬进了 Skills 市场的那些现在从市场装（`omg skill add <发布者>/<名字>`），不做成插件；Godot、Unity、Unreal 插件的 Skill 先不搬（Godot 的模板带 `AGENTS.md` 教这些命令），用的时候缺什么再补。
 
 ## 运行
 
@@ -166,18 +165,18 @@ const call = (entry, input = {}) =>
 
 ## 装、卸、配置
 
-- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指 Next 自带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
+- `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指随 OhMyGame 带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
 - `omg plugin list`：版本、条目数、哪些密钥没填、加载时的问题。`--all` 再列出没装的自带插件，各自要哪些密钥和程序（程序这台电脑有没有）；网页「添加插件」把它们列在填来源的框上面，点一个先看预览再装。
 - `omg plugin config <插件> [密钥] [值]`：列出、查看、设置（空值清掉）。密钥和登录存在一处（系统钥匙串，用不了就是只有本人可读的文件），任何输出里都没有。
 - 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、命令、面板、密钥和它发往的主机、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
-- `omg plugin update [插件]`：不带名字时，把 Next 自带、这个 Next 里有更新版本的插件都更新（`omg update` 之后）；带名字时，GitHub 来的也取它最新的 release。文件夹来的不认，重新 `add` 那个文件夹。不带 `--yes` 只列出要变的（版本、新的密钥、密钥新发往的主机、新起的程序）；没有可更新的就直接说，不用 `--yes`。密钥和设置都留着。`omg plugin list` 和插件页在有自带的新版本时提示。
+- `omg plugin update [插件]`：不带名字时，把随 OhMyGame 带、这一版里有更新版本的插件都更新（`omg update` 之后）；带名字时，GitHub 来的也取它最新的 release。文件夹来的不认，重新 `add` 那个文件夹。不带 `--yes` 只列出要变的（版本、新的密钥、密钥新发往的主机、新起的程序）；没有可更新的就直接说，不用 `--yes`。密钥和设置都留着。`omg plugin list` 和插件页在有自带的新版本时提示。
 - `omg plugin remove <插件>`：删文件夹和它的密钥。
 
 ### 插件索引
 
 照旧版的插件市场：一份签过名的索引，列出 GitHub 上带 `ohmygame-next-plugin` topic 的公开仓库里通过检查的 Release，包镜像在索引旁边。
 
-- 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件。**默认关着**：Next 的索引还没在跑（要维护者在 `ohmygame-plugins` 里加一个用 Next 检查的任务）。
+- 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件。**默认关着**：新的索引还没在跑（见下面「换掉旧版的插件仓库」）。
 - 索引的形状照旧版 v2：指针 `{latest, sha256}` 指向按摘要命名的索引，`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`。公钥用旧版插件市场的那把（`ohmygame-market-1`，见下面「换掉旧版的插件仓库」），验不过的版本不列；每个 id 只列最新的签过名的版本。
 - `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame/plugins-index.json`，半小时内不重读；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
 - `omg plugin add <owner/name>`：索引里有这个 id 就从索引装（没有才当 GitHub 仓库，`owner/repo@tag` 总是 GitHub）。下载顺序看 `plugins.download`：`auto`（默认，中国大陆的时区先镜像，别处先 GitHub）、`mirror`、`github`；一处失败换另一处，核对大小和 sha256 都对才装，清单的 `name` 要和 id 的名字一样。`plugins.json` 记来源 `market:<id>`；`omg plugin update` 从索引取新版本。
@@ -186,39 +185,39 @@ const call = (entry, input = {}) =>
 
 ### 换掉旧版的插件仓库
 
-维护者 2026-12-06 定的：换过来时 Next 的插件直接换掉 `WhiteTowerAI/ohmygame-plugins` 里旧的。M39 任务 6 对照了 `origin/main`（只读，2026-12-06）：
+维护者 2026-12-06 定的：换过来时现在的插件直接换掉 `WhiteTowerAI/ohmygame-plugins` 里旧的。对照过 `origin/main`（只读，2026-12-06）：
 
 | | 插件 |
 | --- | --- |
 | 两边都有 | antigravity-cli、aseprite、blender、elevenlabs、fal、gemini-cli、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
-| 只有 Next | gemini、openai、openrouter（旧版里是应用自带的）、opencode |
+| 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode |
 | 要写 | 语音：doubao-voice、fish-audio、gpt-sovits（本机服务）；图：pixellab、comfyui（本机服务）；面板：pixelfx、level-editor；引擎和平台：cocos-creator、wechat-minigame、douyin-minigame、taptap；Agent：codebuddy-code、command-code（先查有没有 ACP，有就像 opencode 那样） |
 | 不要了 | modelscope、siliconflow-cn（自定义服务商就是这个）、computer-use（Agent 自己有）、game-tests（`omg play` 和试玩记录；存下来的测试还没有，有人要再说）、feishu（手机配对代替，有人要再说） |
 
 换的时候（都在 `ohmygame-plugins` 里做，动之前问维护者）：
 
-1. 索引任务改用 Next 的检查（`omg plugin check` 的那套），清单是 `omg-plugin.json`；仓库里的 `plugins/` 换成 Next 的。
-2. 地址、topic、钥匙照旧：镜像 `https://plugins.ohmygame.ai/plugins`，topic `ohmygame-plugin`（`market.ts` 的 `TOPIC` 跟着改），签名钥匙 `ohmygame-market-1`（Next 已经认它的公钥）。
+1. 索引任务改用现在的检查（`omg plugin check` 的那套），清单是 `omg-plugin.json`；仓库里的 `plugins/` 换成这里的。
+2. 地址、topic、钥匙照旧：镜像 `https://plugins.ohmygame.ai/plugins`，topic `ohmygame-plugin`（`market.ts` 的 `TOPIC` 跟着改），签名钥匙 `ohmygame-market-1`（引擎已经认它的公钥）。
 3. 索引放在新路径（比如 `plugins/v3/index.json`），`plugins.url` 默认指过去；旧的 `v2/index.json` 停在最后一版，像当年的 npm 索引 v1，还没更新的旧版照样读得到。
-4. 旧版的官方插件 id 是 `ohmygame/<文件夹>`，Next 的照这个发，改了名的两个用新名字（旧版的用户换过来是新装，不迁插件）。
+4. 旧版的官方插件 id 是 `ohmygame/<文件夹>`，新版的照这个发，改了名的两个用新名字（旧版的用户换过来是新装，不迁插件）。
 
 ## 起程序
 
-插件自己的进程起不了子进程，要用这台电脑上的程序（Godot、Aseprite、Blender）就在 `programs` 里写出来，由引擎替它起。装的时候预览里有一行「Runs: godot (…), in the project's folder」。程序是这个人自己装的，能做的事不受插件的限制：所以只列真要用的。`find` 里还能写两种：`@node` 是跑 Next 的那个 Node（用 JavaScript 写的工具不用这个人装 Node），`@data/<路径>` 是插件下载到自己文件夹（`host.data`）里的程序（出不了这个文件夹）。这样起的程序同样不受限制：插件下载什么就跑什么，所以装的时候也列出来。`omg doctor` 不把只在 `@data/` 里的程序算作缺：那要插件自己先下载。
+插件自己的进程起不了子进程，要用这台电脑上的程序（Godot、Aseprite、Blender）就在 `programs` 里写出来，由引擎替它起。装的时候预览里有一行「Runs: godot (…), in the project's folder」。程序是这个人自己装的，能做的事不受插件的限制：所以只列真要用的。`find` 里还能写两种：`@node` 是跑引擎的那个 Node（用 JavaScript 写的工具不用这个人装 Node），`@data/<路径>` 是插件下载到自己文件夹（`host.data`）里的程序（出不了这个文件夹）。这样起的程序同样不受限制：插件下载什么就跑什么，所以装的时候也列出来。`omg doctor` 不把只在 `@data/` 里的程序算作缺：那要插件自己先下载。
 
-[`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去。导出发现没有模板时自己调它，不用人去终端）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；Next 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot、设置里选 Godot 的路径（按 PATH 和常见位置找）。
+[`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去。导出发现没有模板时自己调它，不用人去终端）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；新版 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot、设置里选 Godot 的路径（按 PATH 和常见位置找）。
 
-[`plugins/aseprite/`](../plugins/aseprite/)：`omg aseprite export <文件>` 把 `.aseprite` 导出成 `assets/` 里的 PNG 精灵表和 JSON（帧按序号命名的 hash 格式，Phaser 的 `load.aseprite` 加 `anims.createFromAseprite` 直接能用；默认紧排，`--grid` 等大格子，`--scale` 整数放大，`--trim`），导出后查每帧在图里、每个标签指向存在的帧；`script <lua>` 不开窗口跑 Lua 脚本（Aseprite 改图的正路，`--param` 给 `app.params`）；`open`、`status`。和旧版比：旧版是一份 Skill，教 Agent 自己找 Aseprite（含 Steam、Windows）、拼导出命令、自己检查；Next 把这些做进条目，Agent 只给文件名。没搬：Windows 上找 Aseprite。注意：macOS 上 Aseprite 不认 HOME，每次运行都会改写这个人的 `~/Library/Application Support/Aseprite/aseprite.ini`（批量模式不加最近文件），和他自己打开一样。
+[`plugins/aseprite/`](../plugins/aseprite/)：`omg aseprite export <文件>` 把 `.aseprite` 导出成 `assets/` 里的 PNG 精灵表和 JSON（帧按序号命名的 hash 格式，Phaser 的 `load.aseprite` 加 `anims.createFromAseprite` 直接能用；默认紧排，`--grid` 等大格子，`--scale` 整数放大，`--trim`），导出后查每帧在图里、每个标签指向存在的帧；`script <lua>` 不开窗口跑 Lua 脚本（Aseprite 改图的正路，`--param` 给 `app.params`）；`open`、`status`。和旧版比：旧版是一份 Skill，教 Agent 自己找 Aseprite（含 Steam、Windows）、拼导出命令、自己检查；新版把这些做进条目，Agent 只给文件名。没搬：Windows 上找 Aseprite。注意：macOS 上 Aseprite 不认 HOME，每次运行都会改写这个人的 `~/Library/Application Support/Aseprite/aseprite.ini`（批量模式不加最近文件），和他自己打开一样。
 
-[`plugins/tiled/`](../plugins/tiled/)：模板 `tiled/phaser`（`omg new <文件夹> --template tiled/phaser`）是一张 Tiled 的 JSON 地图 `maps/level.tmj` 加读它的 Phaser 平台跳跃：`ground` 层里属性 `solid` 的图块挡人，`objects` 层放玩家和金币，改地图不用改代码。`omg tiled export <地图>`：`.tmx` 用 Tiled 的 `--export-map json --embed-tilesets` 导出成 JSON（Phaser 只认嵌进去的图块集）；`.tmj` 本来就是游戏能读的，只检查。都查 Phaser 读得了：不是无限地图、图块集在文件里、图块集的图片在项目里。没装 Tiled 时 `.tmj` 照样查，`.tmx` 说去哪下。`open`、`status`。和旧版比：旧版是一份 Skill 加说明，教 Agent 自己找 Tiled、拼命令；Next 118 行条目加一个模板。没搬：Windows 上找 Tiled。真 Tiled 还没在本机跑过（见[真机清单](real-device.zh-CN.md#m7自己用-next-做一个游戏)第 7 行）。
+[`plugins/tiled/`](../plugins/tiled/)：模板 `tiled/phaser`（`omg new <文件夹> --template tiled/phaser`）是一张 Tiled 的 JSON 地图 `maps/level.tmj` 加读它的 Phaser 平台跳跃：`ground` 层里属性 `solid` 的图块挡人，`objects` 层放玩家和金币，改地图不用改代码。`omg tiled export <地图>`：`.tmx` 用 Tiled 的 `--export-map json --embed-tilesets` 导出成 JSON（Phaser 只认嵌进去的图块集）；`.tmj` 本来就是游戏能读的，只检查。都查 Phaser 读得了：不是无限地图、图块集在文件里、图块集的图片在项目里。没装 Tiled 时 `.tmj` 照样查，`.tmx` 说去哪下。`open`、`status`。和旧版比：旧版是一份 Skill 加说明，教 Agent 自己找 Tiled、拼命令；新版 118 行条目加一个模板。没搬：Windows 上找 Tiled。真 Tiled 还没在本机跑过。
 
 [`plugins/blender/`](../plugins/blender/)：`omg blender export <文件>.blend` 不开窗口跑 Blender，把整个场景导出成 `.glb`（默认放在 `.blend` 旁边、同名；应用修改器，每个动作一个动画片段，NLA 里的动作各自导出），再读回 `.glb` 说网格、三角形、材质和动画，三角形太多（20 万以上）提醒一句；`script <py>` 不开窗口跑 Python（`--file` 先打开一个 `.blend`，`--arg` 放在 `--` 后面），Python 出错就算失败；`open`、`status`。模板 `blender/three`：一个 Blender 做的小机器人（`models/hero.blend` 和导出的 `hero.glb`，有 Idle、Walk 两个动画），three.js 用 `GLTFLoader` 读，走路时放 Walk；GLTFLoader 也放进了引擎自带的 Three.js 模板（`vendor/addons/`，导入写 `three/addons/…`）。批量运行用出厂设置（`--factory-startup`），Blender 的用户文件夹指到插件自己的 `host.data`：在本机查过，Blender 5.0.1 这样跑不往这个人的 `~/Library/Application Support/Blender` 和程序包里写东西。`open` 用这个人自己的设置。旧版的 Blender 插件只有一份 Skill，改写后跟着这个插件来。没搬：Windows 上找 Blender。
 
-[`plugins/unity/`](../plugins/unity/)：用项目自己的 Unity 版本（读 `ProjectSettings/ProjectVersion.txt`，在 Unity Hub 的 `Hub/Editor/*/` 里找；版本不对的不用，那会升级项目，只给出 Unity Hub 的安装链接 `unityhub://版本/修订`）。`omg unity check` 不开窗口编译，报 C# 错误（`文件:行:列`）；`test` 跑 Test Framework 的测试（`--platform EditMode|PlayMode`、`--filter`），报每个失败和消息；`export` 构建不压缩的 WebGL 到 `.ohmygame/build/web/`，`web` 用它给预览、`omg play`、`omg share`；`open`、`status`。构建脚本放在项目里一个嵌入包 `Packages/ai.ohmygame.webbuild/`（只在编辑器里编译，不和项目自己的程序集定义混），缺了 `export` 就写。编辑器开着项目时批量模式用不了，没许可证、没装 WebGL 模块都直说怎么办。引擎扫描项目文件（预览要不要重建、对话的撤销）时跳过 Unity 的 `Library/`、`Temp/` 等。和旧版比：旧版是一份 Skill（教 Agent 用 Unity 的实验命令行）加「在编辑器里开始」的按钮；Next 把找版本、编译、测试、构建做进条目。Windows 上找 `C:/Program Files/Unity/Hub/Editor/*/Editor/Unity.exe`（2026-12-07 加）。没搬：Unity Hub 装在别处时的路径、新建 Unity 项目（用 Unity Hub）。真 Unity 还没跑过（见[真机清单](real-device.zh-CN.md)）。
+[`plugins/unity/`](../plugins/unity/)：用项目自己的 Unity 版本（读 `ProjectSettings/ProjectVersion.txt`，在 Unity Hub 的 `Hub/Editor/*/` 里找；版本不对的不用，那会升级项目，只给出 Unity Hub 的安装链接 `unityhub://版本/修订`）。`omg unity check` 不开窗口编译，报 C# 错误（`文件:行:列`）；`test` 跑 Test Framework 的测试（`--platform EditMode|PlayMode`、`--filter`），报每个失败和消息；`export` 构建不压缩的 WebGL 到 `.ohmygame/build/web/`，`web` 用它给预览、`omg play`、`omg share`；`open`、`status`。构建脚本放在项目里一个嵌入包 `Packages/ai.ohmygame.webbuild/`（只在编辑器里编译，不和项目自己的程序集定义混），缺了 `export` 就写。编辑器开着项目时批量模式用不了，没许可证、没装 WebGL 模块都直说怎么办。引擎扫描项目文件（预览要不要重建、对话的撤销）时跳过 Unity 的 `Library/`、`Temp/` 等。和旧版比：旧版是一份 Skill（教 Agent 用 Unity 的实验命令行）加「在编辑器里开始」的按钮；新版把找版本、编译、测试、构建做进条目。Windows 上找 `C:/Program Files/Unity/Hub/Editor/*/Editor/Unity.exe`（2026-12-07 加）。没搬：Unity Hub 装在别处时的路径、新建 Unity 项目（用 Unity Hub）。真 Unity 还没跑过。
 
-[`plugins/unreal/`](../plugins/unreal/)：用 `.uproject` 的 `EngineAssociation` 那个版本的引擎（Epic Games Launcher 装在 `UE_<版本>/`；别的版本不用，会转换项目；从源码编译的引擎找不到，直说）。`omg unreal build` 用引擎自带的 `Build.sh`（Windows 上 `Build.bat`）编译 `<项目>Editor`，C++ 错误按 `文件:行:列`；`check` 不开窗口跑 `CompileAllBlueprints`（Windows 上用往终端打字的 `UnrealEditor-Cmd.exe`，插件里是另一个程序 `commandlet`），报每个编译不过或加载不了的蓝图（C++ 没编译时说先 `build`）；`open`、`status`；`mcp` 看 Unreal 编辑器（5.8 起）的 MCP 服务在不在 `127.0.0.1`，给出加到 Claude Code、Codex 的命令，Agent 之后直接用它的工具（Next 的插件还没有 MCP 形式的条目，所以不经插件转）。没有网页版（Unreal 不出网页），预览和分享用不了。和旧版比：旧版是一份 Skill 加经插件转的编辑器 MCP；Next 把找版本、编译做进条目，MCP 交给 Agent CLI 自己接。Windows 上找 `C:/Program Files/Epic Games/UE_*`（2026-12-07 加，测试按这个布置）。没搬：源码编译的引擎、打包（`BuildCookRun`）。真 Unreal 还没跑过。
+[`plugins/unreal/`](../plugins/unreal/)：用 `.uproject` 的 `EngineAssociation` 那个版本的引擎（Epic Games Launcher 装在 `UE_<版本>/`；别的版本不用，会转换项目；从源码编译的引擎找不到，直说）。`omg unreal build` 用引擎自带的 `Build.sh`（Windows 上 `Build.bat`）编译 `<项目>Editor`，C++ 错误按 `文件:行:列`；`check` 不开窗口跑 `CompileAllBlueprints`（Windows 上用往终端打字的 `UnrealEditor-Cmd.exe`，插件里是另一个程序 `commandlet`），报每个编译不过或加载不了的蓝图（C++ 没编译时说先 `build`）；`open`、`status`；`mcp` 看 Unreal 编辑器（5.8 起）的 MCP 服务在不在 `127.0.0.1`，给出加到 Claude Code、Codex 的命令，Agent 之后直接用它的工具（插件还没有 MCP 形式的条目，所以不经插件转）。没有网页版（Unreal 不出网页），预览和分享用不了。和旧版比：旧版是一份 Skill 加经插件转的编辑器 MCP；新版把找版本、编译做进条目，MCP 交给 Agent CLI 自己接。Windows 上找 `C:/Program Files/Epic Games/UE_*`（2026-12-07 加，测试按这个布置）。没搬：源码编译的引擎、打包（`BuildCookRun`）。真 Unreal 还没跑过。
 
-[`plugins/taptap-maker/`](../plugins/taptap-maker/)：TapTap Maker 游戏（UrhoX 和 Lua），用 Maker 自己的命令行 `@taptap/maker`（钉在旧版验过的 0.0.39）。`omg taptap-maker prepare` 从 npm 下载它（核对 registry 的 sha512），放进插件自己的文件夹，再用这个人的 Python 3.8+ 在那里建一个虚拟环境装 Maker 的 Lua 检查（`maker-lua-lsp`），都只做一次、所有项目共用；它用 `@node` 跑，下载的 Python 用 `@data/python/bin/python`。`sign-in`（Maker 自己在浏览器里登，登录留在 `~/.taptap-maker`）、`projects`、`create <名字>`（`public`，先问）、`connect <id>`：Maker 的 `init` 把项目文件夹变成那个 Maker 项目的 Git 仓库，写 `.maker-mcp/config.json`；已经是 Git 仓库的文件夹不动；`init` 中途停了，记着的 id 让再跑一次接着做，不会多建一个。连上后把 `ohmygame.json`、`.ohmygame/`、`canvas/` 写进仓库的 `info/exclude`，Maker 构建时不带上。`preview start|refresh|stop|status|logs|install`：游戏在 Maker Runtime 自己的窗口里跑，「游戏」标签说在那里跑，按钮打开插件面板。`tools` 列出 Maker MCP 服务器的工具（生图、音效、配音、3D、视频……）和它们的输入，`tool <名字> --arguments '{…}'` 在这个项目里跑一个（`target_dir` 自动填项目），把游戏拿给别人看的三个（构建、测试二维码、测试白名单）只能走 `publish`（`public`，先问）。Maker 的输出可能带令牌（带令牌的 Git 地址），所以失败时只说哪条命令失败、退出码，不转它的输出。面板（项目里的「TapTap Maker」）：没准备好时是三步（准备、登录、新建或连接），连上后是预览（状态、启动、带上改动重启、停止、日志）和连接。两个 Skill：`taptap-maker`（怎么在 Maker 项目里干活）、`taptap-release`（用 `taptap-cli` 上 TapTap 商店）。和旧版比：旧版 1650 行，靠宿主的项目类型、MCP 服务器、原生命令；Next 是一个条目模块加页面，引擎多了 `@node`、`@data/`、`host.mcp`、分开的 stdout 和 stderr、`public` 的插件条目。没搬：新建项目时选「Maker 游戏」（先建通用项目再在面板里连）、发消息前检查连没连上（Skill 让 Agent 先 `status`）、Windows。测试用假的 Maker 命令行（`test/fixtures/fake-maker.mjs`）；真 Maker（账号、下载、Runtime 窗口、构建）要维护者真机验（[真机清单](real-device.zh-CN.md)）。
+[`plugins/taptap-maker/`](../plugins/taptap-maker/)：TapTap Maker 游戏（UrhoX 和 Lua），用 Maker 自己的命令行 `@taptap/maker`（钉在旧版验过的 0.0.39）。`omg taptap-maker prepare` 从 npm 下载它（核对 registry 的 sha512），放进插件自己的文件夹，再用这个人的 Python 3.8+ 在那里建一个虚拟环境装 Maker 的 Lua 检查（`maker-lua-lsp`），都只做一次、所有项目共用；它用 `@node` 跑，下载的 Python 用 `@data/python/bin/python`。`sign-in`（Maker 自己在浏览器里登，登录留在 `~/.taptap-maker`）、`projects`、`create <名字>`（`public`，先问）、`connect <id>`：Maker 的 `init` 把项目文件夹变成那个 Maker 项目的 Git 仓库，写 `.maker-mcp/config.json`；已经是 Git 仓库的文件夹不动；`init` 中途停了，记着的 id 让再跑一次接着做，不会多建一个。连上后把 `ohmygame.json`、`.ohmygame/`、`canvas/` 写进仓库的 `info/exclude`，Maker 构建时不带上。`preview start|refresh|stop|status|logs|install`：游戏在 Maker Runtime 自己的窗口里跑，「游戏」标签说在那里跑，按钮打开插件面板。`tools` 列出 Maker MCP 服务器的工具（生图、音效、配音、3D、视频……）和它们的输入，`tool <名字> --arguments '{…}'` 在这个项目里跑一个（`target_dir` 自动填项目），把游戏拿给别人看的三个（构建、测试二维码、测试白名单）只能走 `publish`（`public`，先问）。Maker 的输出可能带令牌（带令牌的 Git 地址），所以失败时只说哪条命令失败、退出码，不转它的输出。面板（项目里的「TapTap Maker」）：没准备好时是三步（准备、登录、新建或连接），连上后是预览（状态、启动、带上改动重启、停止、日志）和连接。两个 Skill：`taptap-maker`（怎么在 Maker 项目里干活）、`taptap-release`（用 `taptap-cli` 上 TapTap 商店）。和旧版比：旧版 1650 行，靠宿主的项目类型、MCP 服务器、原生命令；新版是一个条目模块加页面，引擎多了 `@node`、`@data/`、`host.mcp`、分开的 stdout 和 stderr、`public` 的插件条目。没搬：新建项目时选「Maker 游戏」（先建通用项目再在面板里连）、发消息前检查连没连上（Skill 让 Agent 先 `status`）、Windows。测试用假的 Maker 命令行（`test/fixtures/fake-maker.mjs`）；真 Maker（账号、下载、Runtime 窗口、构建）还要维护者真机验。
 
 ## 生成（M8）
 

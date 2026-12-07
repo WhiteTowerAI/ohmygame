@@ -1,5 +1,4 @@
-// The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts and
-// docs/research/skills.zh-CN.md.
+// The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts.
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";

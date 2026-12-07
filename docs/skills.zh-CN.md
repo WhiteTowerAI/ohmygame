@@ -1,6 +1,6 @@
 # Skill
 
-Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SKILL.md`（开头写 `name` 和 `description`），加上它要用的文件。Next 把 Skill 交给对话里的每个 Agent（Claude Code、Codex、Pi）。来历和取舍见[旧版的技能](research/skills.zh-CN.md)。
+Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SKILL.md`（开头写 `name` 和 `description`），加上它要用的文件。OhMyGame 把 Skill 交给对话里的每个 Agent（Claude Code、Codex、Pi）。来历和取舍见[旧版的技能](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/skills.zh-CN.md)。
 
 ## 装在哪
 
@@ -13,7 +13,7 @@ Skill 是标准的 [Agent Skills](https://agentskills.io) 文件夹：一个 `SK
 
 - 同名时项目自己的盖住给所有项目的，给所有项目的盖住插件的。
 - 项目在 `ohmygame.json` 里关掉一个不是自己的 Skill：`{ "skills": { "hit-feel": false } }`。
-- 项目 `.claude/skills` 里的只有 Claude Code 自己读，Next 列出来，不转给别的 Agent。
+- 项目 `.claude/skills` 里的只有 Claude Code 自己读，OhMyGame 列出来，不转给别的 Agent。
 
 ## 写多长
 
