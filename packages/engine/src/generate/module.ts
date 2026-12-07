@@ -372,6 +372,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     // Looked for each time: Codex installed while the engine runs counts at once.
     const codex = () => codexFound(options.codex ?? {});
     const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
+    // A default or the Codex Image switch changed on this computer: pages listing models mark them anew.
+    config.onChange((key) => key.startsWith("gen.") && publish("providers.changed", { setting: key }));
     /** The models there are for `media`, in the order the default is taken from. */
     const listed = (media: GenMedia) =>
       entryModels(catalog, media)

@@ -1,10 +1,10 @@
 // Where projects are: a folder with ohmygame.json, found from any folder inside it.
 import { existsSync } from "node:fs";
-import { readFile, realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
-import { keyedLock } from "../core/stored.ts";
+import { keyedLock, writeStored } from "../core/stored.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
 /** What `init` writes. The old app reads the same file and calls a web game "general". */
@@ -107,5 +107,6 @@ async function writeSettings(root: string, change: (settings: Record<string, unk
   }
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
   change(settings);
-  await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
+  // Written beside and renamed into place: a read meanwhile (choosing a model) sees the whole file, old or new.
+  writeStored(file, settings);
 }

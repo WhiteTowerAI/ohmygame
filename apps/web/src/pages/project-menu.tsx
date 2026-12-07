@@ -4,7 +4,7 @@
 // the list. Removing leaves the folder, as OhMyGame's does for a project outside its own folder.
 import { type ReactNode, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
+import { engine, isLocal, listProjects, onNewEvents, type Project, projectClient } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Sparkles, Trash2 } from "../icons.ts";
@@ -217,6 +217,8 @@ function ModelsDialog({ project, onClose }: { project: Project; onClose: () => v
       (cause: unknown) => setFailed(failure(cause)),
     );
   useEffect(() => void load(), [project.root]);
+  // Changed elsewhere too (the CLI, Settings): shown as it is now.
+  useEffect(() => onNewEvents((event) => event.type === "providers.changed" && void load()), [project.root]);
   const choose = async (media: MediaModels["media"], model: string) => {
     try {
       await client.run("project_models", model ? { media, model } : { media, clear: true }, { yes: true });

@@ -307,17 +307,23 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   const [mediaModels, setMediaModels] = useState<Record<string, MediaModel[] | "loading" | "failed">>({});
   const models = useCallback((media: string) => mediaModels[media] ?? "loading", [mediaModels]);
   const asked = useRef(new Set<string>());
+  // The latest request for each kind: an older answer arriving after it is dropped.
+  const latest = useRef(new Map<string, number>());
   const loadModels = useCallback(
     (media: string) => {
       if (asked.current.has(media)) return;
       asked.current.add(media);
+      const request = (latest.current.get(media) ?? 0) + 1;
+      latest.current.set(media, request);
       client.run("models", { media }).then(
         (result) => {
+          if (latest.current.get(media) !== request) return;
           const listed = (result.data as { media: { models: Listed[] }[] }).media[0]?.models ?? [];
           const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, ...(model.aspectRatios ? { aspectRatios: model.aspectRatios } : {}), ...(model.default ? { default: true } : {}) }));
           setMediaModels((list) => ({ ...list, [media]: shown }));
         },
         () => {
+          if (latest.current.get(media) !== request) return;
           asked.current.delete(media);
           setMediaModels((list) => ({ ...list, [media]: "failed" }));
         },
