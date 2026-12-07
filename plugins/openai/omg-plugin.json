@@ -1,7 +1,7 @@
 {
   "name": "openai",
   "displayName": "OpenAI",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "OpenAI image generation (GPT Image), on your OpenAI API account",
   "try": [{"en": "Draw an icon for the game: the main character's face on a bright background.", "zh-CN": "给游戏画一个图标：主角的脸，明亮的背景。"}],
   "icon": "assets/icon.svg",

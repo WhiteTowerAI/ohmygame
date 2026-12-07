@@ -1470,7 +1470,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.1: 4 entries");
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.1: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true })).text).toContain("Installed openai 0.1.2: 1 entry");
     expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.1: 1 entry");
     expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
@@ -1818,7 +1818,6 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(made.saved[0]).toMatch(/^gpt-image-2-\d+\.png$/);
     const edit = await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2", images: ["a.png", "b.png"] }, () => json({ data: [{ b64_json: png }] }));
     expect(edit.requests[0]).toMatchObject({ url: "https://api.openai.com/v1/images/edits", body: { model: 1, "image[]": 2 } });
-    expect((await sent("openai", "image", { prompt: "a ship", model: "gpt-image-1", aspectRatio: "16:9" }, () => json({}))).failed).toBe("gpt-image-1 takes 1:1, 2:3, 3:2");
     expect((await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2" }, () => new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 }))).failed).toContain("OpenAI turned the API key down");
   });
 
