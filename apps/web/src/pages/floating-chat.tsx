@@ -6,8 +6,9 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, use
 import { ChevronDown, Maximize, MessageCircle } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { IconButton } from "../ui/index.ts";
-import { type ChatState, Thread, turnCount, waitsForAnswer } from "./chat.tsx";
+import { type ChatState } from "./chat.tsx";
 import { place } from "./panels.tsx";
+import { Thread, turnCount, waitsForAnswer } from "./chat-thread.tsx";
 
 /** Turns the bar shows above its composer at most; the chat panel has the rest. */
 const SHOWN = 3;

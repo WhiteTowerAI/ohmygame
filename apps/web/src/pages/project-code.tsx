@@ -1,0 +1,443 @@
+// The project page's Code panel: the file tree, a file's view and its Git changes.
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HighlightedCode } from "../highlighted-code.tsx";
+import { fileUrl, projectClient } from "../engine.ts";
+import { t } from "../i18n.ts";
+import {
+  ChevronLeft,
+  ChevronRight,
+  CircleCheck,
+  FileCode2,
+  FileDocument,
+  FilePlain,
+  FileStyle,
+  Globe2,
+  Music2,
+  Folder,
+  FolderOpen,
+  Image,
+  MoreHorizontal,
+  Search,
+  RefreshCw,
+  Spinner,
+  type IconComponent,
+} from "../icons.ts";
+import { type FileTarget, useFileActions } from "./code-actions.tsx";
+import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
+import { DropdownMenu, Empty, IconButton, MenuAtPoint } from "../ui/index.ts";
+import { ModelView, viewable } from "./model-view.tsx";
+import { Markdown } from "../markdown.tsx";
+import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
+import { type ProjectFile } from "./project.tsx";
+
+interface FolderNode {
+  path: string;
+  folders: Map<string, FolderNode>;
+  files: ProjectFile[];
+}
+
+const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+export const extensionOf = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+
+export const MEDIA: Record<string, "image" | "audio" | "video"> = { png: "image", jpg: "image", jpeg: "image", webp: "image", gif: "image", svg: "image", mp3: "audio", ogg: "audio", wav: "audio", m4a: "audio", mp4: "video", webm: "video", mov: "video" };
+
+/** What the viewer reads at most; more shows "(truncated)". */
+const TEXT_LIMIT = 512 * 1024;
+
+/** A file's icon from its extension, tinted with the kind of file it is, as OhMyGame's code panel. Whole class names: the
+ * style copy keeps the classes the code names. */
+function fileIcon(name: string): { icon: IconComponent; tone: string } {
+  const extension = extensionOf(name);
+  if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "gd", "cs", "py"].includes(extension)) return { icon: FileCode2, tone: "tone-code" };
+  if (["css", "scss"].includes(extension)) return { icon: FileStyle, tone: "tone-video" };
+  if (["html", "htm"].includes(extension)) return { icon: Globe2, tone: "tone-data" };
+  if (["json", "toml", "yaml", "yml"].includes(extension)) return { icon: FileCode2, tone: "tone-audio" };
+  if (["md", "txt"].includes(extension)) return { icon: FileDocument, tone: "tone-document" };
+  if (MEDIA[extension] === "image") return { icon: Image, tone: "tone-image" };
+  if (MEDIA[extension] === "audio") return { icon: Music2, tone: "tone-audio" };
+  return { icon: FilePlain, tone: "tone-text" };
+}
+
+/**
+ * The project's files, as OhMyGame's code panel: a folding tree with a filter on the left, the picked file on the right
+ * (code with line numbers, Markdown read, media played, models turned). On a phone the file takes the panel, with a way back.
+ */
+export function CodePanel({ root, files, folders, git, actions, selected, onSelect, onRefresh, narrow }: { root: string; files: ProjectFile[] | undefined; folders: string[]; git: GitState | undefined; actions: ReturnType<typeof useFileActions>; selected: string | undefined; onSelect: (path: string | undefined) => void; onRefresh: () => void; narrow: boolean }) {
+  const [filter, setFilter] = useState("");
+  // As OhMyGame's: in a Git repository, the files or what changed since the last commit.
+  const [view, setView] = useState<"files" | "changes">("files");
+  const [changePath, setChangePath] = useState<string>();
+  const changes = git && "available" in git && git.available ? git.changes : undefined;
+  const changing = view === "changes" && !!changes;
+  const changed = useMemo(() => new Map((changes ?? []).map((item) => [item.path, item.change])), [changes]);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; target?: FileTarget }>();
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
+  useEffect(() => {
+    if (!selected?.includes("/")) return;
+    const parts = selected.split("/").slice(0, -1);
+    setOpen((current) => new Set([...current, ...parts.map((_, index) => parts.slice(0, index + 1).join("/"))]));
+  }, [selected]);
+  const [width, setWidth] = useState(240);
+  const box = useRef<HTMLDivElement>(null);
+  const tree = useMemo(() => {
+    const top: FolderNode = { path: "", folders: new Map(), files: [] };
+    const folderOf = (parts: string[]) => {
+      let folder = top;
+      for (const part of parts) {
+        if (!folder.folders.has(part)) folder.folders.set(part, { path: folder.path ? `${folder.path}/${part}` : part, folders: new Map(), files: [] });
+        folder = folder.folders.get(part)!;
+      }
+      return folder;
+    };
+    // Empty folders show too, so a new one has somewhere to be.
+    for (const path of folders) folderOf(path.split("/"));
+    for (const file of files ?? []) folderOf(file.path.split("/").slice(0, -1)).files.push(file);
+    return top;
+  }, [files, folders]);
+  const term = filter.trim().toLocaleLowerCase();
+  const rows = useMemo(() => treeRows(tree, term, open), [tree, term, open]);
+  const file = files?.find((each) => each.path === selected);
+  const toggle = (path: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+  if (!files) return null;
+  const showFile = narrow && (changing ? !!changePath : !!file);
+  const shownChanges = (changes ?? []).filter((item) => item.path.toLocaleLowerCase().includes(term));
+  return (
+    <div className="code-view" ref={box} style={{ "--file-explorer-width": `${width}px` } as CSSProperties}>
+      <div className="file-explorer" hidden={showFile}>
+        {git && ("failed" in git || git.available) ? (
+          <div className="file-explorer-views">
+            {"failed" in git ? (
+              <span className="git-changes-note" role="alert" title={git.failed}>
+                {t("files.gitFailed")}
+              </span>
+            ) : (
+              <nav aria-label={t("files.views")}>
+                <button type="button" aria-pressed={!changing} onClick={() => setView("files")}>
+                  {t("files.viewFiles")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={changing}
+                  onClick={() => {
+                    setView("changes");
+                    onRefresh();
+                  }}
+                >
+                  {t("files.viewChanges")}
+                  <span className="git-change-count">{changes?.length}</span>
+                </button>
+              </nav>
+            )}
+          </div>
+        ) : null}
+        <div className="file-explorer-filter">
+          <label className="file-filter">
+            <Search size="sm" aria-hidden="true" />
+            <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={t("files.filter")} aria-label={t("files.filterLabel")} />
+          </label>
+          <IconButton size="sm" label={t("files.refresh")} onClick={onRefresh}>
+            <RefreshCw size="xs" />
+          </IconButton>
+          {/* Right-click has these too; a phone has no right-click (a picked file's header has its own). */}
+          <DropdownMenu
+            placement="bottom-end"
+            items={actions.menu()}
+            trigger={(props) => (
+              <IconButton {...props} size="sm" label={t("files.more")}>
+                <MoreHorizontal size="xs" />
+              </IconButton>
+            )}
+          />
+        </div>
+        {changing ? (
+          <div className="git-changes-list scroll-on-hover" aria-label={t("files.viewChanges")}>
+            {shownChanges.length ? (
+              shownChanges.map((item) => (
+                <button key={item.path} type="button" className={`git-change-row${item.path === changePath ? " is-selected" : ""}`} aria-pressed={item.path === changePath} title={item.path} onClick={() => setChangePath(item.path)}>
+                  <span className={`git-change-kind git-change-kind-${item.change}`} title={item.untracked ? t("files.gitUntracked") : t(`chat.changes.kind.${item.change}`)}>
+                    {item.change === "added" ? "A" : item.change === "removed" ? "D" : "M"}
+                  </span>
+                  <span className="git-change-path">{item.path}</span>
+                  {item.added === undefined ? <span className="git-change-unknown">—</span> : <ChangeCounts added={item.added} removed={item.removed ?? 0} />}
+                </button>
+              ))
+            ) : (
+              <p className="git-changes-note">{changes?.length ? t("files.gitNoMatch") : t("files.gitClean")}</p>
+            )}
+          </div>
+        ) : null}
+        <div
+          hidden={changing}
+          className="file-tree scroll-on-hover"
+          role="tree"
+          aria-label={t("panels.files")}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            const row = (event.target as HTMLElement).closest<HTMLElement>("[data-path]");
+            setMenuAt({ x: event.clientX, y: event.clientY, ...(row ? { target: { path: row.dataset.path!, folder: row.dataset.folder === "true" } } : {}) });
+          }}
+        >
+          {rows.map(({ depth, folder, path, name }) => (
+            <div key={path} className="file-tree-row" role="treeitem" data-path={path} data-folder={folder} aria-expanded={folder ? !!term || open.has(path) : undefined} aria-selected={!folder && path === selected}>
+              <div
+                className={`file-tree-node${!folder && path === selected ? " file-tree-node-selected" : ""}`}
+                style={{ paddingLeft: depth * 12 }}
+                title={path}
+                onClick={() => (folder ? toggle(path) : onSelect(path))}
+              >
+                {folder ? (
+                  <button type="button" tabIndex={-1} className={`file-tree-toggle${term || open.has(path) ? " file-tree-toggle-open" : ""}`} aria-label={name}>
+                    <ChevronRight size="sm" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <span className="file-tree-spacer" />
+                )}
+                {folder ? (
+                  term || open.has(path) ? (
+                    <FolderOpen className="file-tree-folder-icon" size="sm" aria-hidden="true" />
+                  ) : (
+                    <Folder className="file-tree-folder-icon" size="sm" aria-hidden="true" />
+                  )
+                ) : (
+                  (() => {
+                    const { icon: Icon, tone } = fileIcon(name);
+                    return <Icon className={`file-tree-file-icon ${tone}`} size={14} aria-hidden="true" />;
+                  })()
+                )}
+                {(() => {
+                  const mark = folder ? undefined : changed.get(path);
+                  return mark === "added" || mark === "modified" ? (
+                    <span className={`file-tree-git-${mark}`} title={t(mark === "added" ? "files.gitAdded" : "files.gitModified")}>
+                      {name}
+                    </span>
+                  ) : (
+                    <span>{name}</span>
+                  );
+                })()}
+              </div>
+            </div>
+          ))}
+        </div>
+        <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target) : []} onClose={() => setMenuAt(undefined)} />
+      </div>
+      {!narrow && (
+        <div
+          className="file-explorer-resizer"
+          role="separator"
+          aria-label={t("files.resize")}
+          aria-orientation="vertical"
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            event.preventDefault();
+            const target = event.currentTarget;
+            target.setPointerCapture(event.pointerId);
+            const start = { x: event.clientX, width: target.previousElementSibling!.getBoundingClientRect().width, maximum: Math.min(480, box.current!.clientWidth - 241) };
+            const move = (moved: PointerEvent) => setWidth(Math.round(Math.max(140, Math.min(start.maximum, start.width + moved.clientX - start.x))));
+            const stop = () => {
+              target.removeEventListener("pointermove", move);
+              target.removeEventListener("lostpointercapture", stop);
+            };
+            target.addEventListener("pointermove", move);
+            target.addEventListener("lostpointercapture", stop);
+          }}
+        />
+      )}
+      <div className="file-content" aria-label={changing ? changePath : file?.path} hidden={narrow && !showFile}>
+        {changing ? (
+          changePath && changes?.some((item) => item.path === changePath) ? (
+            <GitDiff key={changePath} root={root} path={changePath} first={!(git as { head?: string }).head} reload={git} narrow={narrow} onBack={() => setChangePath(undefined)} />
+          ) : (
+            <Empty fill icon={<CircleCheck size="md" />} title={changes?.length ? t("files.pick") : t("files.gitClean")} />
+          )
+        ) : file ? (
+          <>
+            {narrow && (
+              <div className="file-content-header">
+                <button type="button" className="file-content-back" onClick={() => onSelect(undefined)} aria-label={t("files.back")}>
+                  <ChevronLeft size="sm" aria-hidden="true" />
+                </button>
+                <span className="file-content-path">{file.path}</span>
+                {/* What right-click has in the tree: a phone has no right-click. */}
+                <DropdownMenu
+                  placement="bottom-end"
+                  items={actions.menu({ path: file.path, folder: false })}
+                  trigger={(props) => (
+                    <IconButton {...props} size="sm" label={t("files.fileActions", { name: file.path.slice(file.path.lastIndexOf("/") + 1) })}>
+                      <MoreHorizontal size="xs" />
+                    </IconButton>
+                  )}
+                />
+              </div>
+            )}
+            <FileView key={file.path} root={root} file={file} onOpen={(path) => onSelect(path)} />
+          </>
+        ) : (
+          <Empty fill icon={<FolderOpen size="md" />} title={files.length ? t("files.pick") : t("files.none")} />
+        )}
+      </div>
+      {actions.dialogs}
+    </div>
+  );
+}
+
+/** The tree as the rows on screen: open folders' insides, or while filtering what matches and the folders it is in. */
+function treeRows(top: FolderNode, term: string, open: Set<string>): { depth: number; folder: boolean; path: string; name: string }[] {
+  const rows: { depth: number; folder: boolean; path: string; name: string }[] = [];
+  const matches = (name: string) => name.toLocaleLowerCase().includes(term);
+  const walk = (folder: FolderNode, depth: number, inMatch: boolean): boolean => {
+    let any = false;
+    for (const [name, inner] of [...folder.folders].sort(([left], [right]) => left.localeCompare(right))) {
+      const at = rows.length;
+      rows.push({ depth, folder: true, path: inner.path, name });
+      const self = !term || inMatch || matches(name);
+      const inside = term ? walk(inner, depth + 1, self) : open.has(inner.path) && walk(inner, depth + 1, true);
+      if (term && !self && !inside) rows.splice(at);
+      else any = true;
+    }
+    for (const file of [...folder.files].sort((left, right) => left.path.localeCompare(right.path))) {
+      const name = nameOf(file.path);
+      if (term && !inMatch && !matches(name)) continue;
+      rows.push({ depth, folder: false, path: file.path, name });
+      any = true;
+    }
+    return any;
+  };
+  walk(top, 0, false);
+  return rows;
+}
+
+/** One file as OhMyGame's code panel shows it. */
+/** A video in the code panel, as OhMyGame's: it plays and trims in place; the kept part is saved beside it and opened. */
+function FileVideo({ root, path, onSaved }: { root: string; path: string; onSaved: (path: string) => void }) {
+  const url = fileUrl(root, path);
+  const load = useCallback(() => videoFile(url, path), [url, path]);
+  return <VideoTrimmer url={url} label={nameOf(path)} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />;
+}
+
+function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onOpen: (path: string) => void }) {
+  const url = fileUrl(root, file.path);
+  const media = MEDIA[extensionOf(file.path)];
+  const [text, setText] = useState<{ content: string; truncated: boolean; binary: boolean } | "failed">();
+  useEffect(() => {
+    if (media || viewable(file.path)) return;
+    let current = true;
+    void fetch(url, { headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` } })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(String(response.status));
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const binary = bytes.subarray(0, 8000).includes(0);
+        const content = new TextDecoder().decode(bytes.subarray(0, TEXT_LIMIT));
+        if (current) setText({ content, truncated: file.size > TEXT_LIMIT, binary });
+      })
+      .catch(() => current && setText("failed"));
+    return () => {
+      current = false;
+    };
+  }, [url, media, file.path, file.size]);
+  if (media)
+    return (
+      <div className="workspace-media-preview">
+        {media === "image" ? <img src={url} alt={nameOf(file.path)} /> : media === "audio" ? <audio src={url} controls /> : <FileVideo root={root} path={file.path} onSaved={onOpen} />}
+      </div>
+    );
+  if (viewable(file.path))
+    return (
+      <div className="workspace-media-preview">
+        <ModelView url={url} label={nameOf(file.path)} />
+      </div>
+    );
+  if (!text) return <Empty fill icon={<Spinner size="md" />} title={t("files.loading")} />;
+  if (text === "failed") return <Empty fill tone="error" title={t("files.failed")} />;
+  if (text.binary) return <Empty fill title={t("files.binary")} />;
+  const note = text.truncated ? <p className="file-content-note">{t("files.truncated")}</p> : null;
+  if (extensionOf(file.path) === "md") {
+    const folder = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/") + 1) : "";
+    return (
+      <div className="file-content-markdown scroll-on-hover">
+        <Markdown text={text.content} root={root} onFile={(path) => onOpen(`${folder}${path}`)} />
+        {note}
+      </div>
+    );
+  }
+  return (
+    <>
+      <HighlightedCode path={file.path} content={text.content} />
+      {note}
+    </>
+  );
+}
+
+interface GitChange {
+  path: string;
+  change: "added" | "modified" | "removed";
+  untracked?: true;
+  added?: number;
+  removed?: number;
+}
+
+/** `omg file changes`, or why it couldn't be read. */
+export type GitState = { available: false } | { available: true; head?: string; changes: GitChange[]; truncated?: true } | { failed: string };
+
+/** One file against the last commit, as OhMyGame's Changes view: its path, counts and base, then the lines. */
+function GitDiff({ root, path, first, reload, narrow, onBack }: { root: string; path: string; first: boolean; reload: unknown; narrow: boolean; onBack: () => void }) {
+  const [diff, setDiff] = useState<FileDiff | { failed: string }>();
+  useEffect(() => {
+    let live = true;
+    void projectClient(root)
+      .run("file_diff", { path })
+      .then(
+        (result) => live && setDiff(result.data as FileDiff),
+        (cause: unknown) => live && setDiff({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) }),
+      );
+    return () => {
+      live = false;
+    };
+  }, [root, path, reload]);
+  let body: ReactNode;
+  if (!diff) body = <Empty fill icon={<Spinner size="md" />} title={t("files.loading")} />;
+  else if ("failed" in diff)
+    body = (
+      <p className="git-changes-note" role="alert">
+        {diff.failed}
+      </p>
+    );
+  else if (diff.unsupported) body = <p className="git-changes-note">{t("files.gitUnsupported")}</p>;
+  else if (diff.large) body = <p className="git-changes-note">{t("files.gitTooLarge")}</p>;
+  else if (diff.binary) body = <p className="git-changes-note">{t("files.gitBinary")}</p>;
+  else if (!diff.hunks?.length) body = <p className="git-changes-note">{diff.bytes.before && diff.bytes.after ? t("files.gitNoTextChanges") : t("chat.changes.emptyFile")}</p>;
+  else
+    body = (
+      <>
+        <DiffHunks hunks={diff.hunks} />
+        {diff.clipped ? <p className="git-changes-note">{t("chat.changes.diffTruncated")}</p> : null}
+      </>
+    );
+  return (
+    <>
+      <div className="file-content-header">
+        {narrow && (
+          <button type="button" className="file-content-back" onClick={onBack} aria-label={t("files.back")}>
+            <ChevronLeft size="sm" aria-hidden="true" />
+          </button>
+        )}
+        <span className="file-content-path" title={path}>
+          {path}
+        </span>
+        {diff && !("failed" in diff) && diff.hunks ? <ChangeCounts added={diff.added} removed={diff.removed} /> : null}
+        <span className="git-diff-base">{t(first ? "files.gitFirstCommit" : "files.gitBase")}</span>
+      </div>
+      <div className="git-diff-content scroll-on-hover">{body}</div>
+    </>
+  );
+}
+
+export function size(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
