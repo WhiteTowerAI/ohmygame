@@ -133,10 +133,10 @@ run(tar, ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_D
 writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
 writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
 
-if (!values["no-smoke"]) await smoke();
-
 const sizeOf = (file: string): number => (statSync(file).isDirectory() ? readdirSync(file).reduce((sum, entry) => sum + sizeOf(path.join(file, entry)), 0) : statSync(file).size);
+// Before trying it: what was packed.
 const size = sizeOf(root);
+if (!values["no-smoke"]) await smoke();
 process.stdout.write(`${root}  ${mb(size)}\n${archive}  ${mb(statSync(archive).size)}\n`);
 
 /** The desktop shell: an app bundle on macOS (ad-hoc signed; WebKit needs Info.plist to allow 127.0.0.1). */
@@ -269,6 +269,9 @@ async function smoke() {
       const shell = spawnSync(desktopShell, [], { env: { ...env, OMG_DESKTOP_SMOKE: "1" }, encoding: "utf8", timeout: 60_000 });
       const page = shell.stdout.split("\n").find((line) => line.startsWith("loaded "));
       if (!page || !page.includes(`${endpoint.url}/login`)) throw new Error(`The desktop shell didn't open the web UI:\n${shell.stdout}${shell.stderr}`);
+      // WebView2's own fallback when the shell names no data folder: inside the install, gone with each update.
+      const beside = `${desktopShell}.WebView2`;
+      if (existsSync(beside)) throw new Error(`The desktop shell kept its browser data in the package: ${beside}`);
       step("  desktop shell: ok");
     }
   } finally {
