@@ -465,7 +465,7 @@ function CustomDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () =
           {(field) => <Input {...field} type="password" value={key} onChange={(event) => setKey(event.target.value)} placeholder={t("settings.providerKeyOptional")} autoComplete="off" spellCheck={false} disabled={busy} />}
         </Field>
         <Field label={t("settings.providerModels")} hint={image ? t("settings.providerModelsImage") : t("settings.providerModelsHint")} error={failed}>
-          {(field) => <Input {...field} value={models} onChange={(event) => setModels(event.target.value)} placeholder={image ? "gpt-image-1" : "gpt-5, claude-sonnet-5"} spellCheck={false} disabled={busy} />}
+          {(field) => <Input {...field} value={models} onChange={(event) => setModels(event.target.value)} placeholder={image ? "gpt-image-2" : "gpt-5, claude-sonnet-5"} spellCheck={false} disabled={busy} />}
         </Field>
       </form>
     </Dialog>
