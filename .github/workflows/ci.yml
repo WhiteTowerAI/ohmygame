@@ -1,21 +1,61 @@
 name: CI
 
+# Pull requests and pushes to dev and main, except changes to docs alone. What runs depends on the event:
+#   pull request  `bun run check` on Ubuntu, macOS and Windows, and the SDK; the Windows package and the desktop
+#                 shell only when what builds them changed, the speed targets only when the CLI or protocol did
+#   push to dev   check on Ubuntu, the SDK and the Windows package (the one to hand out): the pull request ran the rest
+#   push to main  everything
 on:
   push:
     branches: [main, dev]
+    paths-ignore: ["docs/**", "*.md", "sdk/*.md", ".github/ISSUE_TEMPLATE/**", ".github/*.md"]
   pull_request:
+    paths-ignore: ["docs/**", "*.md", "sdk/*.md", ".github/ISSUE_TEMPLATE/**", ".github/*.md"]
 
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels the run it makes stale; pushes to dev and main each finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Which of the slower jobs this event needs.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      install: ${{ steps.what.outputs.install }}
+      desktop: ${{ steps.what.outputs.desktop }}
+      bench: ${{ steps.what.outputs.bench }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - id: what
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            main=$([ "$GITHUB_REF" = refs/heads/main ] && echo true || echo false)
+            printf 'install=true\ndesktop=%s\nbench=%s\n' "$main" "$main" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A pull request's checkout is its merge into the base: the first parent is the base.
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          has() { grep -qE "$1" <<<"$changed" && echo true || echo false; }
+          shared='^(package\.json|bun\.lock|\.github/workflows/ci\.yml)$'
+          {
+            echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign)\.ts$|^packages/engine/package\.json$")"
+            echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
+            echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"
+          } >> "$GITHUB_OUTPUT"
+
   # The SDK packages in sdk/, their own workspace.
   sdk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
@@ -24,23 +64,25 @@ jobs:
         working-directory: sdk
 
   check:
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.ref == 'refs/heads/dev' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       # Windows' Git would turn the files' line ends into CRLF, and the tests compare them byte for byte.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates/omg
       - run: bun install --frozen-lockfile
@@ -49,8 +91,8 @@ jobs:
         run: bunx playwright-core install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium-headless-shell
       - run: bun run check
       # The targets are for macOS and Linux, where people use omg so far; Windows gets them once it has its own.
-      - name: H3 speed targets
-        if: runner.os != 'Windows'
+      - name: Speed targets
+        if: runner.os != 'Windows' && needs.changes.outputs.bench == 'true'
         run: bun run bench
         env:
           RUNS: "20"
@@ -59,16 +101,20 @@ jobs:
   # What a person on Windows does: the package from this commit (with the desktop shell, as a release has it), installed with install.ps1 in Windows PowerShell (what
   # `irm … | iex` runs in), then `omg doctor`, a game and the web UI (scripts/installed-shots.ts), then uninstalled.
   install-windows:
+    needs: changes
+    if: needs.changes.outputs.install == 'true'
     runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             crates/omg
@@ -85,7 +131,7 @@ jobs:
           OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL || vars.VITE_SUPABASE_URL }}
           OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
           OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL || 'https://cloud.ohmygame.ai' }}
-      # The package to hand to someone trying Next on Windows: unzip, double-click install.cmd.
+      # The package to hand to someone trying OhMyGame on Windows: unzip, double-click install.cmd.
       - name: Package to hand out
         shell: bash
         run: |
@@ -106,12 +152,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) -Uninstall
           if (Test-Path $env:OMG_INSTALL_DIR) { throw "install.ps1 -Uninstall left $env:OMG_INSTALL_DIR" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omg-windows-x64
           path: ${{ runner.temp }}/hand-out
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: installed-windows
@@ -120,18 +166,21 @@ jobs:
 
   # The desktop shell on WebView2: built, started on the engine, and the screen saved in light and dark.
   desktop-windows:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             crates/omg
@@ -146,7 +195,7 @@ jobs:
           New-Item -Force HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize | Out-Null
           Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize -Name AppsUseLightTheme -Value 0 -Type DWord
           bun run check:desktop --no-build --shot "$env:RUNNER_TEMP\desktop\dark.png"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: desktop-windows
