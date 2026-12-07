@@ -328,15 +328,15 @@ describe("updating", () => {
     await client().run("plugin_config", { plugin: "demo", key: "apiKey", value: "sk-test" });
     expect((await client().run("demo_ask", { url: `${origin}/data` }, { yes: true })).text).toBe("200 key ok");
     // Up to date: nothing to say yes to.
-    expect((await client().run("plugin_update", {})).text).toBe("demo 0.1.0 is the newest that comes with this Next.");
+    expect((await client().run("plugin_update", {})).text).toBe("demo 0.1.0 is the newest that comes with this OhMyGame.");
 
     // A newer Next brings demo 0.2.0, which sends its key to one more host, has one more key and calls an entry.
     writePlugin(path.join(shipped, "demo"), { ...manifest, version: "0.2.0", uses: ["project_files"], secrets: { apiKey: { about: "The demo key", hosts: ["127.0.0.1", "example.test"] }, region: { about: "Where it runs", hosts: ["example.test"] } } });
-    expect((await client().run("plugin_list", {})).text).toContain("  0.2.0 comes with this Next: omg plugin update demo");
+    expect((await client().run("plugin_list", {})).text).toContain("  0.2.0 comes with this OhMyGame: omg plugin update demo");
     expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "demo", version: "0.1.0", update: "0.2.0" }] });
     const preview = (await client().run("plugin_update", {}).catch((cause: unknown) => cause)) as ConfirmRequired;
     expect(preview).toBeInstanceOf(ConfirmRequired);
-    expect(preview.confirm.text).toBe("Update demo 0.1.0 → 0.2.0, which comes with Next: A plugin for tests\nNew keys: region (Where it runs; sent only to example.test)\napiKey is now also sent to example.test\nNow calls: omg project files\nIts keys and settings stay.");
+    expect(preview.confirm.text).toBe("Update demo 0.1.0 → 0.2.0, which comes with OhMyGame: A plugin for tests\nNew keys: region (Where it runs; sent only to example.test)\napiKey is now also sent to example.test\nNow calls: omg project files\nIts keys and settings stay.");
     expect(preview.confirm.data).toEqual({ updates: [{ name: "demo", from: "0.1.0", to: "0.2.0", source: "demo", secrets: ["region"], keyHosts: { apiKey: ["example.test"] }, programs: [], uses: ["project_files"] }] });
     const updated = await client().run("plugin_update", { name: "demo" }, { yes: true });
     expect(updated.text).toContain("Updated demo 0.1.0 → 0.2.0: 7 entries");
@@ -354,7 +354,7 @@ describe("updating", () => {
     await start();
     await client().run("plugin_add", { source: "maker/demo@v1" }, { yes: true });
     // Without a name only what comes with Next is looked at, so GitHub isn't asked.
-    expect((await client().run("plugin_update", {})).text).toBe("None of the installed plugins comes with Next; name one to update it from GitHub (omg plugin update <name>).");
+    expect((await client().run("plugin_update", {})).text).toBe("None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>).");
     expect((await client().run("plugin_update", { name: "demo" })).text).toBe("demo 0.1.0 is the newest release of maker/demo.");
     writePlugin(source, { ...manifest, version: "0.3.0" });
     execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);

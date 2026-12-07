@@ -82,7 +82,7 @@ async function fetchExample(destination: string, base: string, commit: string, k
   const manifest = JSON.parse((await get(new URL("manifest.json", folder), MAX_MANIFEST_BYTES)).toString("utf8")) as { version?: number; commit?: string; archives?: Record<string, { sha256?: string; bytes?: number }> };
   const record = manifest.archives?.[key];
   if (manifest.version !== 1 || manifest.commit !== commit || !record || !/^[0-9a-f]{64}$/.test(record.sha256 ?? "") || !Number.isSafeInteger(record.bytes) || record.bytes! <= 0 || record.bytes! > MAX_ARCHIVE_BYTES)
-    throw new EngineError("failed", `The examples download has no valid ${key} for this version of Next.`);
+    throw new EngineError("failed", `The examples download has no valid ${key} for this version of OhMyGame.`);
   progress(`Downloading ${key.split("/")[0]} (${(record.bytes! / 1_048_576).toFixed(1)} MB)`);
   const archive = await get(new URL(`${record.sha256}.zip`, folder), record.bytes!);
   if (archive.length !== record.bytes || createHash("sha256").update(archive).digest("hex") !== record.sha256) throw new EngineError("failed", `The download of ${key} doesn't match its SHA-256; nothing was kept.`);

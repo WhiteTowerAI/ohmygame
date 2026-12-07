@@ -59,7 +59,7 @@ const pictureType = (bytes: Buffer) =>
         ? "webp"
         : undefined;
 
-const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with Next", plugin: "comes with a plugin", global: "every project", project: "this project" };
+const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with OhMyGame", plugin: "comes with a plugin", global: "every project", project: "this project" };
 
 export function skillsModule(): EngineModule {
   return ({ home, catalog, config }) => {

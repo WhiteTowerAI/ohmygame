@@ -391,7 +391,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["canvas", "gen"],
         summary: "Run canvas nodes: each makes a new version of its file with its prompt, model and inputs",
         description:
-          "Runs image, video, audio and 3D nodes as they are on the board; each node's file becomes its new version and the canvas shows them generating. A node that reads another of them (its text, its pictures, a line into it) runs once that one has made its file; the rest run together, a few at a time. Change a node's prompt or model with `omg canvas edit` first. Nodes set to one of the OhMyGame app's models run in the app.",
+          "Runs image, video, audio and 3D nodes as they are on the board; each node's file becomes its new version and the canvas shows them generating. A node that reads another of them (its text, its pictures, a line into it) runs once that one has made its file; the rest run together, a few at a time. Change a node's prompt or model with `omg canvas edit` first.",
         risk: "paid",
         scope: "project",
         positional: ["nodes"],
@@ -488,7 +488,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         name: "models",
         command: ["models"],
         summary: "List the models `omg gen` can use, and which one it uses by default",
-        description: "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures on its credits, 3D on its free daily quota) and, while it is set up, the OhMyGame app. Use a name with `omg gen <media> --model <name>`, or make it the default with `omg config set gen.<media> <name>`.",
+        description: "Models come from plugins that provide them, and your OhMyGame account when you are signed in (pictures on its credits, 3D on its free daily quota). Use a name with `omg gen <media> --model <name>`, or make it the default with `omg config set gen.<media> <name>`.",
         risk: "read",
         scope: "global",
         positional: ["media"],

@@ -243,13 +243,13 @@ describe("before the engine runs", () => {
       expect(chats).toContain("fix the door");
       const chat = chats.split(" ")[0]!;
       const shown = run({ home: other, cwd: game, env }, ["chat", "show", "--chat", chat]).stdout;
-      expect(shown).toContain("Brought over from the OhMyGame app.");
+      expect(shown).toContain("Brought over from the old OhMyGame app.");
       expect(shown).toContain("fix the door");
       expect(shown).toContain("Fixed the red door.");
       // Its first message tells a new Claude Code session what was said in the app.
       const reply = run({ home: other, cwd: game, env }, ["chat", "send", "and the window", "--chat", chat]);
       expect(reply).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: and the window") });
-      expect(reply.stdout).toContain("This chat was brought over from the OhMyGame app");
+      expect(reply.stdout).toContain("This chat was brought over from the old OhMyGame app");
       expect(reply.stdout).toContain("Person: fix the door");
       expect(reply.stdout).toContain("You: Fixed the red door.");
       // Once only: the next message goes in the session that has it.
@@ -671,13 +671,13 @@ describe("with the engine", () => {
     // Whether Tiled is on this computer differs; that it's needed doesn't.
     expect(available.find((plugin) => plugin.name === "tiled")).toMatchObject({ programs: [{ name: "tiled", about: expect.stringContaining("Tiled") }], templates: [{ name: "tiled/phaser" }], skills: ["tiled-maps"] });
     expect(available.filter((plugin) => plugin.skills.length).map((plugin) => `${plugin.name}:${plugin.skills.join(",")}`)).toEqual(["aseprite:aseprite-assets", "blender:blender-assets", "taptap-maker:taptap-maker,taptap-release", "tiled:tiled-maps"]);
-    expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with Next \(omg plugin add <name>\):\n {2}antigravity-cli {2}/);
+    expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with OhMyGame \(omg plugin add <name>\):\n {2}antigravity-cli {2}/);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "pixel-sprites"));
-    expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.2.0, which comes with Next: Search") });
+    expect(omg("plugin", "add", "pixel-sprites")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install pixel-sprites 0.2.0, which comes with OhMyGame: Search") });
     expect(omg("plugin", "add", "pixel-sprites", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed pixel-sprites 0.2.0") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.2.0 is the newest that comes with this Next." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "pixel-sprites 0.2.0 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: { name: string; source: string }[]; available: { name: string }[] } } }).result;
     expect(after.data.plugins).toMatchObject([{ name: "pixel-sprites", displayName: "Pixel Sprites", source: "pixel-sprites", categories: ["art"] }]);
     expect(after.data.available.map((plugin) => plugin.name)).not.toContain("pixel-sprites");

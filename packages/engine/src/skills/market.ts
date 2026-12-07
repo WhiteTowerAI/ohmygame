@@ -88,7 +88,7 @@ export function signed(release: MarketRelease): boolean {
 /** The index without what can't be trusted: Skills whose signature, id or archive address doesn't check. */
 function trusted(raw: unknown, url: string): MarketIndex {
   const index = raw as Partial<MarketIndex> & { schemaVersion?: number };
-  if (!index || index.schemaVersion !== 2 || !Array.isArray(index.skills)) throw new Error("the market's index isn't one Next reads");
+  if (!index || index.schemaVersion !== 2 || !Array.isArray(index.skills)) throw new Error("the market's index isn't one OhMyGame reads");
   const origin = new URL(url).origin;
   const skills = index.skills.filter((skill) => {
     const release = skill?.release;

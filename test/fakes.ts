@@ -662,7 +662,7 @@ export interface FakePluginIndex {
 /**
  * Next's plugin index (src/plugins/market.ts) as the index job would write it: ada/tint (a plugin with one entry and a
  * key for api.tint.test), a version whose signature doesn't check, a rejected one, and bob/openai, named as a plugin
- * that comes with Next. Archives on a mirror and on "GitHub", both paths here.
+ * that comes with OhMyGame. Archives on a mirror and on "GitHub", both paths here.
  */
 export async function fakePluginIndex(): Promise<FakePluginIndex> {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -716,7 +716,7 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
   files.set("/plugins/v2/assets/tint.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#c0784a"/></svg>'));
   publish("ada/tint", "0.1.0", "Tints sprites");
   publish("ada/forged", "1.0.0", "Signed with a key the market doesn't have", {}, true);
-  publish("bob/openai", "9.0.0", "Not the OpenAI plugin that comes with Next");
+  publish("bob/openai", "9.0.0", "Not the OpenAI plugin that comes with OhMyGame");
   versions.push({ repository: "eve/bad-plugin", tag: "v1.0.0", commit: "0".repeat(40), version: "1.0.0", rejected: ["omg-plugin.json is missing"] });
   write();
   return {

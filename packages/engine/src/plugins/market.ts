@@ -121,7 +121,7 @@ const https = (value: unknown) => {
 /** The newest signed version of each plugin, with what can't be trusted left out. */
 function trusted(raw: unknown): PluginIndex {
   const index = raw as { schemaVersion?: number; versions?: IndexedVersion[]; repositories?: Record<string, { stars?: number }>; featured?: unknown };
-  if (!index || index.schemaVersion !== 2 || !Array.isArray(index.versions)) throw new Error("the plugin index isn't one Next reads");
+  if (!index || index.schemaVersion !== 2 || !Array.isArray(index.versions)) throw new Error("the plugin index isn't one OhMyGame reads");
   const newest = new Map<string, MarketPlugin>();
   for (const version of index.versions) {
     const { plugin, release } = version ?? {};

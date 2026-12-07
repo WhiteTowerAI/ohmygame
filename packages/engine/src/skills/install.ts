@@ -200,7 +200,7 @@ function readRecords(home: string): Records {
     return { version: 1, places: {} };
   }
   const records = JSON.parse(text) as Records;
-  if (records.version !== 1 || typeof records.places !== "object") throw new EngineError("conflict", `${recordsFile(home)} is from a newer Next or damaged; it was left as it is`);
+  if (records.version !== 1 || typeof records.places !== "object") throw new EngineError("conflict", `${recordsFile(home)} is from a newer OhMyGame or damaged; it was left as it is`);
   return records;
 }
 
