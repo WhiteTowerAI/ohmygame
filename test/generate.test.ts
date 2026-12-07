@@ -139,7 +139,7 @@ describe("with plugins", () => {
 
   test("a paid card names the plugin's model, and cancelling stops the plugin", async () => {
     await start();
-    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship", model: "pics/paint" }, context())).toEqual({ model: "pics/paint", free: false, note: "The pics plugin runs it on your pics account; OhMyGame doesn't know the price." });
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship", model: "pics/paint" }, context())).toEqual({ model: "pics/paint", free: false });
     const started = await client().call("gen_image", { prompt: "slow", model: "pics/sketch" }, { wait: 100 });
     if (!("job" in started)) throw new Error("expected a job");
     await client().cancel(started.job.id);
@@ -249,7 +249,7 @@ describe("Codex Image", () => {
     expect(thread).toMatchObject({ ephemeral: true, approvalPolicy: "never", permissions: "ohmygame-image" });
     expect(thread.config).toMatchObject({ "features.shell_tool": false, "features.image_generation": true, "mcp_servers.mine.enabled": false, web_search: "disabled" });
     expect(thread.cwd).not.toBe(game);
-    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Codex Image", free: true, note: "No extra cost: it runs on your own Codex sign-in." });
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Codex Image", free: true });
     // Its three sizes, asked for in the request; others are refused with what it takes (H1 in M8: every agent asked for one).
     expect((await client().run("gen_image", { prompt: "a tall sky", aspectRatio: "2:3" })).data).toMatchObject({ revisedPrompt: "a tall sky\n\nMake it a portrait picture, 1024×1536." });
     // Other shapes: drawn at the nearest size and cropped around the middle (the border's top and bottom go).

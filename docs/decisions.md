@@ -221,11 +221,11 @@ Newest first. Each entry: the decision, why, and what it replaces.
   chat a non-zero exit shows as a failed step (H9 comparison). `omg job
   wait|get|cancel` take several ids with one shared wait, so waiting for
   three images is one `omg` command an agent's allow rule covers.
-- **A paid entry may say what it runs on (`cost`): model, whether it is free
-  for the person, and who pays.** The chat card for a free one says
-  "Generate" instead of "Spend credits". Bridged generations ask the old
-  app's `inspect_media_models`; it knows no prices, so a paid model's card
-  says which account pays and that the price isn't known.
+- **A paid entry may say what it runs on (`cost`): the model, and whether it
+  is free for the person.** A free one (Codex Image, OhMyGame's daily 3D
+  quota) runs without asking; a paid one's card names the model and nothing
+  more. A sentence on who pays (2026-12-07 review) was noise: no agent app
+  says it, and we don't know other providers' prices.
 - **Paid asks in a chat can be answered "Always"; public ones can't.**
   "Always" allows that entry for the rest of the chat (kept in memory while
   the engine runs) and answers the chat's other open asks for it, so three

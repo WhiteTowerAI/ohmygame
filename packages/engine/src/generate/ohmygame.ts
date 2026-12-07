@@ -120,7 +120,7 @@ function imageEntry(gateway: Gateway, models: string[]): Entry {
       images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 8, description: "Reference pictures in the project" })),
     }),
     async cost(input) {
-      return { model: input.model ?? models[0]!, free: false, note: "Paid from your OhMyGame account's credits." };
+      return { model: input.model ?? models[0]!, free: false };
     },
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
@@ -176,16 +176,8 @@ function threeDEntry(gateway: Gateway, models: CloudModel[]): Entry {
       polycount: Type.Optional(Type.Integer({ minimum: 500, maximum: 2_000_000, description: "About how many faces" })),
       pbr: Type.Optional(Type.Boolean({ description: "Physically based materials as well as the texture" })),
     }),
-    async cost(input, context) {
-      const model = find(input.model);
-      const left = await quota(model, context.signal).catch(() => undefined);
-      const remaining = left?.personal?.remaining;
-      const limit = left?.personal?.limit;
-      return {
-        model: model.name,
-        free: true,
-        note: typeof remaining === "number" && typeof limit === "number" ? `Free: from OhMyGame's daily quota, ${remaining} of ${limit} left today.` : "Free: from OhMyGame's daily quota.",
-      };
+    async cost(input) {
+      return { model: find(input.model).name, free: true };
     },
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
