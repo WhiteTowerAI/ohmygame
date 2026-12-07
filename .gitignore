@@ -1,11 +1,36 @@
 node_modules/
 dist/
+target/
 .data/
 *.log
 .DS_Store
+
+# Secrets: sdk/server/.env and any other; examples stay.
+.env
+.env.*
+!.env.example
+
+# The room service's local data (bun run start:multiplayer).
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Local tools.
+.claude/worktrees/
+.claude/settings.local.json
+.playwright-cli/
+coverage/
+
+# Left in checkouts from before the switch (the Electron app's builds and private docs).
+release/
+.runtime/
+.vite/
+/output/
+docs/PRD/
+docs/DesignSpec/
+docs/TechSpec/
+
 experiments/**/raw/
 experiments/cli-runtime/out/
-experiments/cli-runtime/rust/target/
 experiments/cli-runtime/rust/Cargo.lock
-target/
 apps/desktop/gen/
