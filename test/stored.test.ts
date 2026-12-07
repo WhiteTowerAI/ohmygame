@@ -79,10 +79,3 @@ describe.each([
   });
 });
 
-test("settings written before they had a version are read, and get one when changed", () => {
-  writeFileSync(path.join(home, "config.json"), '{"mcp.server":"off"}');
-  const config = new Config(home);
-  expect(config.get("mcp.server")).toEqual({ value: "off", from: "file" });
-  config.set("network.proxy", "http://127.0.0.1:7890");
-  expect(JSON.parse(readFileSync(path.join(home, "config.json"), "utf8"))).toEqual({ version: 1, "mcp.server": "off", "network.proxy": "http://127.0.0.1:7890" });
-});

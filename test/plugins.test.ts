@@ -79,7 +79,6 @@ const writePlugin = (folder: string, manifest: Record<string, unknown>, entries 
 
 const manifest = { name: "demo", version: "0.1.0", description: "A plugin for tests", secrets: { apiKey: { about: "The demo key", hosts: ["127.0.0.1"] } }, entries: "./entries.mjs" };
 /** As plugins wrote it before M28: a secret was its description and "network" listed the hosts every key went to. */
-const oldManifest = { ...manifest, secrets: { apiKey: "The demo key" }, network: ["127.0.0.1"] };
 
 beforeEach(async () => {
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-plugins-")));
@@ -323,8 +322,7 @@ describe("updating", () => {
   test("a plugin that comes with Next updates to the version this Next has, keeping its keys, and says what changes", async () => {
     const shipped = path.join(home, "shipped");
     process.env.OMG_PLUGINS_DIR = shipped;
-    // Installed as plugins wrote their manifest before M28: it still loads, and the update reads its keys' hosts.
-    writePlugin(path.join(shipped, "demo"), oldManifest);
+    writePlugin(path.join(shipped, "demo"), manifest);
     await start();
     await client().run("plugin_add", { source: "demo" }, { yes: true });
     await client().run("plugin_config", { plugin: "demo", key: "apiKey", value: "sk-test" });
@@ -374,7 +372,7 @@ describe("providers", () => {
     delete process.env.OMG_PLUGINS_DIR;
   });
 
-  test("a provider's first key installs its plugin; the plugin and Pi share that one key, and a key the plugin had becomes the provider's", async () => {
+  test("a provider's first key installs its plugin; the plugin and Pi share that one key", async () => {
     // The openai plugin that comes with Next, played by the demo.
     process.env.OMG_PLUGINS_DIR = path.join(home, "shipped");
     writePlugin(path.join(home, "shipped/openai"), { ...manifest, name: "openai", displayName: "OpenAI" });
@@ -393,14 +391,6 @@ describe("providers", () => {
     expect((await client().run("plugin_config", { plugin: "openai", key: "apiKey", value: "" })).text).toBe("Cleared openai apiKey, OpenAI's key for every use (kept in a file only you can read)");
     expect(await openai()).toMatchObject({ set: false });
     await expect(client().run("provider_key", { provider: "nope", value: "x" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg providers" } });
-
-    // A key given to the plugin before keys were shared moves to the provider when the engine starts.
-    await engine!.close();
-    writeFileSync(path.join(home, "plugin-keys.json"), JSON.stringify({ openai: { apiKey: "sk-test" } }));
-    await begin();
-    expect((await client().run("openai_ask", { url: `${origin}/data` }, { yes: true })).text).toBe("200 key ok");
-    expect(await openai()).toMatchObject({ set: true });
-    expect(existsSync(path.join(home, "plugin-keys.json"))).toBe(false);
   });
 });
 

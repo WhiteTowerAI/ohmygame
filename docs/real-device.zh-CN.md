@@ -8,7 +8,7 @@
 
 M4 任务 8：H4（手机）和 H7（账号）里只有真手机、真账号才能验证的部分。Claude 用手机视口、假登录服务和假云端都走过一遍（`experiments/web-flows.ts --lan`），这里是剩下的。大约 15 分钟。
 
-全部在一个临时数据目录里做，不碰 `~/.ohmygame-next`；做完删掉。
+全部在一个临时数据目录里做，不碰 `~/.ohmygame`；做完删掉。
 
 ### 准备
 
@@ -39,7 +39,7 @@ cd "$(mktemp -d)" && omg new real-test && cd real-test
 | # | 做什么 | 应该看到 |
 | --- | --- | --- |
 | 5 | `omg login github`（或 google） | 浏览器打开授权页；授权后页面写「Signed in to OhMyGame as …」；终端写同样的名字 |
-| 6 | `omg whoami --json`；`ls "$OMG_HOME"` | 名字和邮箱，`keptIn` 是 `macOS Keychain`；目录里没有 `account.json`。「钥匙串访问」里能搜到「OhMyGame Next」，账户是 `$OMG_HOME` 的路径 |
+| 6 | `omg whoami --json`；`ls "$OMG_HOME"` | 名字和邮箱，`keptIn` 是 `macOS Keychain`；目录里没有 `account.json`。「钥匙串访问」里能搜到「OhMyGame」，账户是 `$OMG_HOME` 的路径 |
 | 7 | `omg logout`，再 `omg login 你的邮箱`，收到邮件后 `omg login 你的邮箱 --code <码>` | 两步都成功 |
 | 8 | 手机上点右上角头像 | 同一个账号（手机用电脑的登录） |
 
@@ -101,7 +101,7 @@ cp install.sh dist/ && cd dist && python3 -m http.server 8000
 | 3 | 照着加 PATH，开一个新终端，`omg status` | 一秒左右出来引擎信息 |
 | 4 | `omg config list` | 设了默认值的三项后面写着 `(default)` |
 | 5 | `cd ~/Desktop && omg new test-game && cd test-game && omg play` | `Played "test-game" …`。没有 Chrome 时会说找不到浏览器：记下来 |
-| 6 | 在「应用程序」或 `~/Applications` 里双击「OhMyGame Next」 | 不弹安全警告；窗口打开，是项目列表，有 test-game；程序坞有图标；菜单栏有一个小圆角方块 |
+| 6 | 在「应用程序」或 `~/Applications` 里双击「OhMyGame」 | 不弹安全警告；窗口打开，是项目列表，有 test-game；程序坞有图标；菜单栏有一个小圆角方块 |
 | 7 | 聚焦搜索（⌘ 空格）输入 OhMyGame | 能不能搜到这个 app：记下来（它是个链接） |
 | 8 | 点 test-game；再点游戏上方的「Open in browser」 | 窗口里游戏能玩，方向键能动；默认浏览器打开同一个游戏 |
 | 9 | 关掉窗口，再点程序坞的图标 | 关掉后菜单栏图标还在；点程序坞图标窗口回来 |
@@ -114,8 +114,8 @@ cp install.sh dist/ && cd dist && python3 -m http.server 8000
 
 ```sh
 curl -fsSL http://<开发机>:8000/install.sh | OMG_DOWNLOAD_URL=http://<开发机>:8000 sh -s -- --uninstall
-ls ~/Applications ~/.local/bin      # 没有 OhMyGame Next.app 和 omg
-rm -rf ~/Desktop/test-game ~/.ohmygame-next
+ls ~/Applications ~/.local/bin      # 没有 OhMyGame.app 和 omg
+rm -rf ~/Desktop/test-game ~/.ohmygame
 ```
 
 开发机上 Ctrl-C 停掉 `http.server`，删掉 `dist/install.sh`。
@@ -197,7 +197,7 @@ M7 任务 11：用 Next 做一个你真想做的游戏，记下卡住、绕路�
 
 ```sh
 cd ~/Git/ohmygame-next && bun install && bun run build:web && bun run build:cli
-alias omg="$PWD/crates/omg/target/release/omg"    # 数据在默认的 ~/.ohmygame-next
+alias omg="$PWD/crates/omg/target/release/omg"    # 数据在默认的 ~/.ohmygame
 omg import                                         # 先看会搬什么：复制到 ~/Games，自己文件夹里的原地登记
 omg import --yes
 omg plugin add ~/Git/ohmygame-next/plugins/pixel-sprites --yes
@@ -238,7 +238,7 @@ omg open
 
 每次卡住就记一行：在做什么、想要什么、Next 做了什么（或者找不到在哪）。出错时在设置页「这台电脑」点「诊断」（或跑 `omg doctor --bundle 某个名字.zip`），把这个包和记录一起给 Claude：里面是检查结果、引擎日志的最后一段和设置，令牌和 key 已经去掉（文件路径还在）。比「哪一步不对」更要紧的是「哪里比旧应用慢、绕、少了东西」。记完在 [计划](plan.zh-CN.md) 里勾上 M7 任务 11，把记录交给 Claude 排下一个里程碑。
 
-不想用了：`rm -rf ~/.ohmygame-next`，`~/Games` 里复制出来的项目照你的意思留或删；旧应用的数据从头到尾没动过。
+不想用了：`rm -rf ~/.ohmygame`，`~/Games` 里复制出来的项目照你的意思留或删；旧应用的数据从头到尾没动过。
 
 ## M40：Windows 电脑
 
@@ -255,7 +255,7 @@ CI 的 Windows Server 上检查、安装、桌面壳都过了（`.github/workflo
 3. 桌面壳 `%LOCALAPPDATA%\omg\bin\omg-desktop.exe`：开得起来；任务栏右下角的托盘图标在深色、浅色任务栏上都看得见；关窗后托盘「Open OhMyGame」能回来，「Quit」退出；导出 ZIP 落在「下载」并在资源管理器里选中；网页里的外部链接在默认浏览器打开；系统是中文时菜单是中文。
 4. 在桌面壳里玩一会儿游戏：键盘、声音、帧率（这里游戏还在页面的 iframe 里，独立视图只做了 macOS）。
 5. 装了 Unity 或 Unreal 的话：在项目里 `omg unity status`、`omg unreal status` 找得到对的版本。
-6. `& ([scriptblock]::Create((irm <地址>/install.ps1))) -Uninstall`（或本地 `.\install.ps1 -Uninstall`）：`%LOCALAPPDATA%\omg` 没了、用户 PATH 里那一项去掉了，`~\.ohmygame-next` 和游戏还在。
+6. `& ([scriptblock]::Create((irm <地址>/install.ps1))) -Uninstall`（或本地 `.\install.ps1 -Uninstall`）：`%LOCALAPPDATA%\omg` 没了、用户 PATH 里那一项去掉了，`~\.ohmygame` 和游戏还在。
 
 ### 记下来
 

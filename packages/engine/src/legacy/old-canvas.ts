@@ -1,4 +1,4 @@
-// compat: since the first release, remove from two series later and 90 days after it shipped, with import-app.ts.
+// compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-03-07. Two series and 90 days after the first release; the date moves to 90 days after it really ships, with import-app.ts.
 // Canvas files as the OhMyGame app wrote them before it updated them on opening a project (beta.9 still does): a
 // version 1 board, whose nodes' places were in canvas/editor/<id>.json, and .ohmygame/assets.json version 1, records
 // by path, with the canvas's media named in canvas/assets.json. Next reads them as version 2 and writes that with its

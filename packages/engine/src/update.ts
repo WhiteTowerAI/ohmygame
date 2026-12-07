@@ -17,7 +17,7 @@ import { EngineError } from "./errors.ts";
 import { ENGINE_VERSION } from "./version.ts";
 import { netFetch } from "./network.ts";
 
-export const DEFAULT_DOWNLOAD = "https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download";
+export const DEFAULT_DOWNLOAD = "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download";
 const EXE = process.platform === "win32" ? ".exe" : "";
 /** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
 export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -58,7 +58,18 @@ export function newer(candidate: string, current: string): boolean {
   if (one.pre === other.pre) return false;
   if (one.pre === undefined) return true;
   if (other.pre === undefined) return false;
-  return one.pre > other.pre;
+  // As semver orders pre-releases: part by part, numbers as numbers (beta.10 after beta.6), more parts later.
+  const mine = one.pre.split(".");
+  const theirs = other.pre.split(".");
+  for (let index = 0; index < Math.min(mine.length, theirs.length); index++) {
+    const [a = "", b = ""] = [mine[index], theirs[index]];
+    if (a === b) continue;
+    const [x, y] = [/^\d+$/.test(a) ? Number(a) : undefined, /^\d+$/.test(b) ? Number(b) : undefined];
+    if (x !== undefined && y !== undefined) return x > y;
+    if (x !== undefined || y !== undefined) return y !== undefined;
+    return a > b;
+  }
+  return mine.length > theirs.length;
 }
 
 /** This computer or the local network (where a maintainer serves a test build), the only places plain http is used. */

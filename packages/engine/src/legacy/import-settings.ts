@@ -1,4 +1,4 @@
-// compat: since the first release, remove from two series later and 90 days after it shipped, with import-app.ts.
+// compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-03-07. Two series and 90 days after the first release; the date moves to 90 days after it really ships, with import-app.ts.
 // `omg import`'s settings: the OhMyGame app's keys, custom providers and proxy, into Next's own stores. Reads the
 // app's files as of beta.9: pi-agent/auth.json and models.json (Pi's), data/meshy.json and tripo.json,
 // data/plugin-configuration.json with its key file (AES-256-GCM: iv, tag, data), data/network-settings.json. Only

@@ -106,6 +106,6 @@ jobs:
           merge-multiple: true
       # scripts/release.ts imports only the engine's version, so no install is needed.
       - run: node scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME"
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame Next ${GITHUB_REF_NAME#v}" --generate-notes "$RUNNER_TEMP"/release/*
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --generate-notes "$RUNNER_TEMP"/release/*
         env:
           GH_TOKEN: ${{ github.token }}

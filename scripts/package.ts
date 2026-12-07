@@ -1,4 +1,4 @@
-// `bun run package [--out dir] [--desktop] [--no-smoke] [--version x.y.z]`: OhMyGame Next as one folder and a .tar.gz
+// `bun run package [--out dir] [--desktop] [--no-smoke] [--version x.y.z]`: OhMyGame as one folder and a .tar.gz
 // of it (with its SHA-256 and version, for install.sh and `omg update`), for this platform. --desktop adds the desktop shell (apps/desktop).
 //
 //   omg-<os>-<arch>/
@@ -18,7 +18,7 @@
 //     lib/omg/engine/node_modules/@silvia-odwyer/photon-node/  what Pi makes large pictures smaller with
 //     lib/omg/engine/node_modules/jiti/  what Pi loads extensions with (OhMyGame's confirmations are one)
 //     lib/omg/engine/skills/ohmygame/  OhMyGame's Skill, which the engine gives Pi
-//     OhMyGame Next.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
+//     OhMyGame.app          with --desktop, on macOS; bin/omg-desktop elsewhere. Finds bin/omg beside it
 //
 // On macOS, OMG_CODESIGN_IDENTITY (and OMG_NOTARY_*) sign and notarize it: scripts/sign.ts.
 //
@@ -119,7 +119,7 @@ writeFileSync(path.join(engine, "defaults.json"), `${JSON.stringify(defaults, nu
 const missing = ["auth.url", "auth.key", "cloud.url"].filter((key) => !(key in defaults));
 if (missing.length) step(`No default for ${missing.join(", ")}, so this package can't sign in, show the community or share until they are set with omg config set. Give OMG_DEFAULT_AUTH_URL, OMG_DEFAULT_AUTH_KEY and OMG_DEFAULT_CLOUD_URL to build one that can.`);
 
-const app = path.join(root, "OhMyGame Next.app");
+const app = path.join(root, "OhMyGame.app");
 if (values.desktop) desktop();
 // The team's Developer ID, when the build has one (scripts/sign.ts); ad hoc otherwise.
 if (process.platform === "darwin") for (const line of signMac(root, existsSync(app) ? { app } : {})) step(`  ${line}`);
@@ -156,9 +156,9 @@ function desktop() {
   const version = JSON.parse(readFileSync(path.join(crate, "tauri.conf.json"), "utf8")).version as string;
   const plist = {
     CFBundleExecutable: "ohmygame-desktop",
-    CFBundleIdentifier: "ai.ohmygame.next",
-    CFBundleName: "OhMyGame Next",
-    CFBundleDisplayName: "OhMyGame Next",
+    CFBundleIdentifier: "ai.ohmygame.desktop",
+    CFBundleName: "OhMyGame",
+    CFBundleDisplayName: "OhMyGame",
     CFBundleIconFile: "icon",
     CFBundlePackageType: "APPL",
     CFBundleShortVersionString: version,
@@ -221,7 +221,7 @@ async function smoke() {
     TMPDIR: os.tmpdir(),
     // What Windows programs expect to find; Playwright's browsers are under LOCALAPPDATA.
     ...(windows ? { SystemRoot: system, TEMP: os.tmpdir(), TMP: os.tmpdir(), USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: process.env.LOCALAPPDATA } : {}),
-    OMG_HOME: path.join(home, ".ohmygame-next"),
+    OMG_HOME: path.join(home, ".ohmygame"),
     OMG_LAN_ADDRESS: "127.0.0.1",
     OMG_NO_BROWSER: "1",
     OMG_NO_UPDATE_CHECK: "1",
@@ -229,7 +229,7 @@ async function smoke() {
   };
   const omg = (args: string[], cwd = path.join(temp, "games")) => run(omgPath, args, { cwd, env });
   // The desktop shell's browser data: WebKit's on macOS, WebView2's on Windows.
-  const webkitData = windows ? (process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "ai.ohmygame.next")] : []) : ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.next"));
+  const webkitData = windows ? (process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "ai.ohmygame.desktop")] : []) : ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ai.ohmygame.desktop"));
   const existed = new Set(webkitData.filter((folder) => existsSync(folder)));
   try {
     const status = JSON.parse(omg(["status", "--json"])) as { result: { data: { pid: number } } };

@@ -54,6 +54,11 @@ test("versions compare by their numbers, and a pre-release comes before its rele
   expect(newer("0.1.0", "0.1.0-next")).toBe(true);
   expect(newer("0.1.0-next", "0.1.0")).toBe(false);
   expect(newer("v1.0.0", "0.9.9")).toBe(true);
+  expect(newer("0.0.0-beta.10", "0.0.0-beta.6")).toBe(true);
+  expect(newer("0.0.0-beta.6", "0.0.0-beta.5.14")).toBe(true);
+  expect(newer("0.0.0-beta.6.1", "0.0.0-beta.6")).toBe(true);
+  expect(newer("0.0.0-beta.1", "0.0.0-alpha.9")).toBe(true);
+  expect(newer("0.0.0-beta", "0.0.0-beta.1")).toBe(false);
 });
 
 describe("applying an update", () => {

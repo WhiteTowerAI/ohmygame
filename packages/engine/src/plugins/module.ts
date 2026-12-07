@@ -113,21 +113,6 @@ export function pluginsModule(): EngineModule {
         }
       return all;
     };
-    // compat: until the first release. A key given to a plugin before providers shared them (M25 task 8) becomes its
-    // provider's, so Pi uses it too.
-    const shareOldKeys = () => {
-      const all = ownKeys();
-      let moved = false;
-      for (const [name, secrets] of Object.entries(all))
-        for (const [secret, value] of Object.entries(secrets)) {
-          const provider = sharedProvider(name, secret);
-          if (!provider) continue;
-          if (!shared.get(provider.id)) shared.set(provider.id, value);
-          delete secrets[secret];
-          moved = true;
-        }
-      if (moved) writeKeys(all);
-    };
 
     /**
      * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
@@ -1267,7 +1252,6 @@ export function pluginsModule(): EngineModule {
 
     loading(
       exclusive(async () => {
-        shareOldKeys();
         const state = await readState();
         await Promise.all(Object.keys(state.plugins).map((name) => load(name).catch((cause: unknown) => log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`))));
         for (const [name, installed] of Object.entries(state.plugins))

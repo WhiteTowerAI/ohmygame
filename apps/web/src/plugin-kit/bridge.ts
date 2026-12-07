@@ -23,7 +23,7 @@ const call = (entry: string, input: unknown) =>
     parent.postMessage({ omg: "call", id, entry, input }, "*");
   });
 
-const missing = (what: string) => Promise.reject(new Error(`${what} isn't available to plugin pages in OhMyGame Next`));
+const missing = (what: string) => Promise.reject(new Error(`${what} isn't available to plugin pages in OhMyGame`));
 
 const host = {
   request(method: string, params?: { command?: string; input?: unknown }) {

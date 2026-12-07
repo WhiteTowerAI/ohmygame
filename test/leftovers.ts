@@ -13,7 +13,7 @@ import path from "node:path";
 const ours = () => new Set(readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-")));
 const home = () => new Set(readdirSync(os.homedir()));
 /** macOS only: whether the login keychain has an item the engine would make. */
-const keychainItem = () => process.platform === "darwin" && spawnSync("security", ["find-generic-password", "-s", "OhMyGame Next"]).status === 0;
+const keychainItem = () => process.platform === "darwin" && spawnSync("security", ["find-generic-password", "-s", "OhMyGame"]).status === 0;
 
 export default function setup(): () => void {
   const before = ours();
@@ -29,7 +29,7 @@ export default function setup(): () => void {
     if (left.length) problems.push(`Tests left ${left.length} folder(s) in ${os.tmpdir()}: ${left.slice(0, 5).join(", ")}. Delete them in afterEach/afterAll.`);
     const added = [...home()].filter((name) => !homeBefore.has(name));
     if (added.length) problems.push(`Something new appeared in ${os.homedir()} during the tests: ${added.join(", ")}. Tests stay in temp folders; check it, and delete it if a test made it.`);
-    if (!itemBefore && keychainItem()) problems.push('The login keychain now has an "OhMyGame Next" item: a test signed in outside a temp keychain. Find it in Keychain Access and delete it.');
+    if (!itemBefore && keychainItem()) problems.push('The login keychain now has an "OhMyGame" item: a test signed in outside a temp keychain. Find it in Keychain Access and delete it.');
     if (problems.length) throw new Error(problems.join("\n"));
   };
 }

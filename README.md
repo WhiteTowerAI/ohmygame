@@ -1,4 +1,4 @@
-# OhMyGame Next
+# OhMyGame
 
 An experiment in rebuilding OhMyGame around its engine. The engine holds
 projects, models, generation, plugins, playtesting, the account and
@@ -35,9 +35,9 @@ bun run omg project forget some/old-game   # off the projects list; the folder s
 bun run omg project cover art/title.png   # the card shows this picture; --auto goes back to the latest playtest
 ```
 
-The engine keeps its state in `~/.ohmygame-next` (or `OMG_HOME`) and stops
+The engine keeps its state in `~/.ohmygame` (or `OMG_HOME`) and stops
 after 30 idle minutes; `omg stop` stops it now. `omg doctor` checks that this
-computer has what Next needs (an agent, a browser for playtests, the programs
+computer has what OhMyGame needs (an agent, a browser for playtests, the programs
 plugins start, a local network address) and says how to fix what it lacks;
 `omg doctor --bundle report.zip` adds the engine's log and settings, tokens and
 keys taken out, to send with a problem report.
@@ -49,7 +49,7 @@ nothing else installed. It then tries the result in a temp home. Set
 while building to give the package defaults for the three settings below.
 
 `bun run package --desktop` adds the desktop shell (`apps/desktop`, Tauri):
-`OhMyGame Next.app` on macOS, `bin\omg-desktop.exe` on Windows (a release
+`OhMyGame.app` on macOS, `bin\omg-desktop.exe` on Windows (a release
 has it on both). It runs `omg open` and shows the web UI in a window, with a
 menu bar or tray icon; closing the window keeps the icon, and the engine keeps
 running for agents and phones. `bun run check:desktop` lints and
@@ -66,7 +66,7 @@ opens the dev server instead of the engine's page.
 `~/.local/share/omg`, links `omg` and `ohmygame` in `~/.local/bin` (and the
 app in `~/Applications`), and
 checks the download's SHA-256; `--uninstall` removes it and keeps
-`~/.ohmygame-next`. Until there are releases, point it at a local build:
+`~/.ohmygame`. Until there are releases, point it at a local build:
 `OMG_DOWNLOAD_URL=dist sh install.sh`. `omg update` later fetches a newer package from
 the same place (the `update.url` setting), checks it and swaps it in; an
 installed engine looks once a day and `omg status` says when there is one.

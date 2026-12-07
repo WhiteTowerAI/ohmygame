@@ -4,7 +4,7 @@
 // saves the screen with the shell's window on it, a few seconds after it loaded.
 //
 // WebKit keeps an unbundled program's data in ~/Library/{Caches,WebKit}/ohmygame-desktop, WebView2 in
-// %LOCALAPPDATA%\ai.ohmygame.next; folders this run made there are deleted afterwards.
+// %LOCALAPPDATA%\ai.ohmygame.desktop; folders this run made there are deleted afterwards.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -30,7 +30,7 @@ const webkitData =
   process.platform === "darwin"
     ? ["Caches", "WebKit"].map((folder) => path.join(os.homedir(), "Library", folder, "ohmygame-desktop"))
     : process.platform === "win32" && process.env.LOCALAPPDATA
-      ? [path.join(process.env.LOCALAPPDATA, "ai.ohmygame.next")]
+      ? [path.join(process.env.LOCALAPPDATA, "ai.ohmygame.desktop")]
       : [];
 const existed = new Set(webkitData.filter((folder) => existsSync(folder)));
 const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-desktop-")));

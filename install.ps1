@@ -1,11 +1,11 @@
-# Installs OhMyGame Next's `omg` for you alone, no admin rights, on Windows (10 1803 or later, for its tar):
+# Installs OhMyGame's `omg` for you alone, no admin rights, on Windows (10 1803 or later, for its tar):
 #
 #   irm <where this file is>/install.ps1 | iex
 #   & ([scriptblock]::Create((irm <where this file is>/install.ps1))) -Uninstall
 #
 # As install.sh does on macOS and Linux: the package (from `bun run package`) goes to %LOCALAPPDATA%\omg, and its
 # bin folder, with `omg` and `ohmygame`, onto your PATH. Uninstalling removes those and leaves your games and
-# ~\.ohmygame-next alone.
+# ~\.ohmygame alone.
 #
 # OMG_DOWNLOAD_URL  where omg-win32-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer; without
 #                   it, this file's own folder when the package is there, else the latest release
@@ -15,7 +15,7 @@ param([switch]$Uninstall)
 $ErrorActionPreference = "Stop"
 
 # Run from a folder that has the package beside it (a downloaded build), that folder.
-$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { "https://github.com/WhiteTowerAI/ohmygame-next/releases/latest/download" }
+$Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download" }
 $Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
 $Bin = Join-Path $Data "bin"
 
@@ -53,7 +53,7 @@ if ($Uninstall) {
   Stop-Engine
   if (-not $KeepPath -and (Test-OnPath $Bin)) { Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_ -ne $Bin }) -join ";") }
   Remove-Item -Recurse -Force $Data
-  Write-Output "Removed omg. Your games, and its settings and sign-in in ~\.ohmygame-next, are still there."
+  Write-Output "Removed omg. Your games, and its settings and sign-in in ~\.ohmygame, are still there."
   exit 0
 }
 

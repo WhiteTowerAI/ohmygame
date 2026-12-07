@@ -86,7 +86,7 @@ async function writeBundle(doctor: Doctor, report: string, file: string): Promis
     return `${key} = ${shown(key, value) ?? "(unset)"}${from === "env" ? "  (from the environment)" : from === "default" ? "  (default)" : ""}`;
   });
   const log = await tail(path.join(doctor.home, "run/engine.log"), LOG_BYTES);
-  const about = `OhMyGame Next ${doctor.version}, ${process.platform}-${process.arch}, Node ${process.versions.node}, ${new Date().toISOString()}`;
+  const about = `OhMyGame ${doctor.version}, ${process.platform}-${process.arch}, Node ${process.versions.node}, ${new Date().toISOString()}`;
   const files: Record<string, string> = {
     "doctor.txt": redact(`${about}\n\n${report}\n`, endpoint),
     "settings.txt": redact(`${settings.join("\n")}\n`, endpoint),
@@ -111,7 +111,7 @@ export function doctorBundleRoute(doctor: Doctor): RouteHandler {
     try {
       const file = path.join(folder, "bundle.zip");
       await writeBundle(doctor, (await runChecks(doctor.checks)).report, file);
-      const name = `ohmygame-next-diagnostics-${new Date().toISOString().slice(0, 10)}.zip`;
+      const name = `ohmygame-diagnostics-${new Date().toISOString().slice(0, 10)}.zip`;
       response.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" });
       response.end(await readFile(file));
     } finally {

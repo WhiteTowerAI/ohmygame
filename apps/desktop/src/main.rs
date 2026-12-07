@@ -1,4 +1,4 @@
-//! OhMyGame Next's desktop shell (H8): starts the engine through `omg`, shows the engine's web UI in a window, and
+//! OhMyGame's desktop shell (H8): starts the engine through `omg`, shows the engine's web UI in a window, and
 //! keeps an icon in the menu bar. Everything else belongs to the engine; the shell holds only what the OS gives.
 //!
 //! `omg` is found from `OMG_BIN`, the package this app sits in, `~/.local/bin` (where install.sh links it; apps
@@ -35,7 +35,7 @@ fn omg() -> PathBuf {
     }
     let folder = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok()).and_then(|exe| exe.parent().map(Path::to_path_buf));
     let name = format!("omg{}", std::env::consts::EXE_SUFFIX);
-    // Inside a package: <package>/OhMyGame Next.app/Contents/MacOS/<this>, or <package>/bin/<this>.
+    // Inside a package: <package>/OhMyGame.app/Contents/MacOS/<this>, or <package>/bin/<this>.
     let beside = folder.iter().flat_map(|folder| [folder.join("../../../bin/omg"), folder.join(&name)]);
     let installed = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(|data| Path::new(&data).join("omg").join("bin").join(&name))
@@ -413,18 +413,18 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     }
     let application = Submenu::with_items(
         app,
-        "OhMyGame Next",
+        "OhMyGame",
         true,
         &[
-            &PredefinedMenuItem::about(app, Some(say("About OhMyGame Next", "关于 OhMyGame Next")), None)?,
+            &PredefinedMenuItem::about(app, Some(say("About OhMyGame", "关于 OhMyGame")), None)?,
             &separator()?,
             &PredefinedMenuItem::services(app, Some(say("Services", "服务")))?,
             &separator()?,
-            &PredefinedMenuItem::hide(app, Some(say("Hide OhMyGame Next", "隐藏 OhMyGame Next")))?,
+            &PredefinedMenuItem::hide(app, Some(say("Hide OhMyGame", "隐藏 OhMyGame")))?,
             &PredefinedMenuItem::hide_others(app, Some(say("Hide Others", "隐藏其他")))?,
             &PredefinedMenuItem::show_all(app, Some(say("Show All", "全部显示")))?,
             &separator()?,
-            &PredefinedMenuItem::quit(app, Some(say("Quit OhMyGame Next", "退出 OhMyGame Next")))?,
+            &PredefinedMenuItem::quit(app, Some(say("Quit OhMyGame", "退出 OhMyGame")))?,
         ],
     )?;
     let file = Submenu::with_items(app, say("File", "文件"), true, &[&PredefinedMenuItem::close_window(app, Some(say("Close Window", "关闭窗口")))?])?;
