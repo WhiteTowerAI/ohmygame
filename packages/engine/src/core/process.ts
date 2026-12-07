@@ -114,26 +114,55 @@ export function recordLine(record: unknown): string {
 }
 
 /**
- * Calls `record` with each JSON record a program writes, one a line; others are skipped. Lines end at "\n" only: a
- * record may hold U+2028, which Node's readline would take for a line end, splitting the record in two.
+ * Splits text that comes in pieces into lines, at "\n" only: a JSON record may hold U+2028, which Node's readline would
+ * take for a line end and cut the record at. A long line's pieces are joined once, when it ends.
  */
+export class Lines {
+  readonly #line: (line: string) => void;
+  #pieces: string[] = [];
+
+  constructor(line: (line: string) => void) {
+    this.#line = line;
+  }
+
+  push(text: string): void {
+    let start = 0;
+    let end: number;
+    while ((end = text.indexOf("\n", start)) >= 0) {
+      this.#pieces.push(text.slice(start, end));
+      this.#take();
+      start = end + 1;
+    }
+    if (start < text.length) this.#pieces.push(text.slice(start));
+  }
+
+  /** The text is all there: a last line without "\n" is one too. */
+  end(): void {
+    if (this.#pieces.length) this.#take();
+  }
+
+  #take(): void {
+    const line = this.#pieces.join("").replace(/\r$/, "");
+    this.#pieces = [];
+    if (line.trim()) this.#line(line);
+  }
+}
+
+/** Calls `record` with each JSON record a program writes, one a line; lines that aren't one are skipped. */
 export function readRecords(stream: Readable, record: (record: Message) => void): void {
   const decoder = new StringDecoder("utf8");
-  let buffered = "";
-  stream.on("data", (chunk: Buffer) => {
-    buffered += decoder.write(chunk);
-    let end: number;
-    while ((end = buffered.indexOf("\n")) >= 0) {
-      const line = buffered.slice(0, end).replace(/\r$/, "");
-      buffered = buffered.slice(end + 1);
-      if (!line.trim()) continue;
-      let parsed: Message;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      record(parsed);
+  const lines = new Lines((line) => {
+    let parsed: Message;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
     }
+    record(parsed);
+  });
+  stream.on("data", (chunk: Buffer) => lines.push(decoder.write(chunk)));
+  stream.on("end", () => {
+    lines.push(decoder.end());
+    lines.end();
   });
 }
