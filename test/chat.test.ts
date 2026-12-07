@@ -504,6 +504,8 @@ describe("chats", () => {
     for (let tries = 0; tries < 100 && !texts((await shown()).items).includes("agent:You said: later on"); tries++) await sleep(50);
     expect(texts((await shown()).items).slice(-2)).toEqual(["user:later on", "agent:You said: later on"]);
     expect((await shown()).later).toEqual([]);
+    // It went as a job, as `chat send` does: an update waits for it, and stopping the job stops the turn.
+    expect(((await client.run("jobs_list", {})).data as { jobs: { entry: string; subject?: string }[] }).jobs).toContainEqual(expect.objectContaining({ entry: "chat_send", subject: "later on" }));
 
     // Without words it asks to carry on; taken out, it doesn't go.
     const out = ((await client.run("chat_later", { when: "2h" })).data as { later: Later }).later;

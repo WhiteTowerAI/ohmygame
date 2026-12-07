@@ -10,9 +10,9 @@ import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, 
 import { chime, notificationsAvailable } from "../run-alerts.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
-import { CopyCommand } from "./parts.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
 import { useConfig, Group, Row, TextControl, failure } from "./settings.tsx";
+import { downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
 
 export function General() {
   const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
@@ -316,17 +316,35 @@ export function Network() {
 }
 
 export function About() {
-  const [version, setVersion] = useState<{ current: string; latest?: string }>();
+  const [version, setVersion] = useState<string>();
+  const update = useUpdate();
   useEffect(() => {
-    // The engine looks for a newer version once a day; the page only shows what it found.
     void engine.run("status", {}).then(
-      (status) => {
-        const found = status.data as { engineVersion?: string; updateAvailable?: string };
-        if (found.engineVersion) setVersion({ current: found.engineVersion, ...(found.updateAvailable ? { latest: found.updateAvailable } : {}) });
-      },
+      (status) => setVersion((status.data as { engineVersion?: string }).engineVersion),
       () => {},
     );
   }, []);
+  // The engine looks for a newer version once a day; the page only shows what it found.
+  const description =
+    update.state === "available"
+      ? t("settings.updateAvailable", { latest: update.version, version: version ?? "" })
+      : update.state === "ready"
+        ? t("update.ready", { version: update.version })
+        : update.state === "downloading"
+          ? `${t("update.downloading")} · ${update.percent}%`
+          : update.state === "installing"
+            ? (update.message ?? t("update.installing"))
+            : update.state === "error"
+              ? `${t("update.failed")}: ${update.message}`
+              : t("settings.newest");
+  const action =
+    update.state === "available"
+      ? { label: t("update.update"), run: downloadUpdate }
+      : update.state === "ready"
+        ? { label: t("update.restart"), run: installUpdate }
+        : update.state === "error"
+          ? { label: t("update.retry"), run: retryUpdate }
+          : undefined;
   return (
     <>
       <Group label={t("settings.nav.about")}>
@@ -336,14 +354,18 @@ export function About() {
           </span>
           <div className="settings-identity-text">
             <strong>OhMyGame</strong>
-            {version ? <span className="settings-mono">v{version.current}</span> : null}
+            {version ? <span className="settings-mono">v{version}</span> : null}
           </div>
         </div>
       </Group>
       {version ? (
         <Group>
-          <Row title={t("settings.updates")} description={version.latest ? t("settings.updateAvailable", { latest: version.latest, version: version.current }) : t("settings.newest")}>
-            {version.latest && isLocal() ? <CopyCommand command="omg update" /> : null}
+          <Row title={t("settings.updates")} description={description}>
+            {action && isLocal() ? (
+              <Button size="sm" variant={update.state === "error" ? "secondary" : "primary"} onClick={action.run}>
+                {action.label}
+              </Button>
+            ) : null}
           </Row>
         </Group>
       ) : null}

@@ -39,8 +39,11 @@ app in `~/Applications`), and
 checks the download's SHA-256; `--uninstall` removes it and keeps
 `~/.ohmygame`. To try a local build:
 `OMG_DOWNLOAD_URL=dist sh install.sh`. `omg update` later fetches a newer package from
-the same place (the `update.url` setting), checks it and swaps it in; an
-installed engine looks once a day and `omg status` says when there is one.
+the same place (the `update.url` setting), checks it and swaps it in once no
+chat or generation is running, and the engine starts again with it
+(`--download` only fetches it). An installed engine looks once a day; `omg
+status` says when there is one, and the web UI shows an update button beside
+the account.
 On Windows, `install.ps1` does the same in PowerShell: the package goes to
 `%LOCALAPPDATA%\omg` and its `bin` onto your PATH (`-Uninstall` removes it);
 try a local build with `$env:OMG_DOWNLOAD_URL = "dist"; .\install.ps1`.

@@ -222,8 +222,18 @@ export function chatModule(options: ChatOptions): EngineModule {
             return context.log(`scheduled message ${item.id} not sent: ${cause instanceof Error ? cause.message : String(cause)}`);
           }
           if (!chat) return;
-          // Waits in the queue when the agent is busy, as a message the person sends does.
-          void chats.send(chat, { text: item.text }, () => {}, new AbortController().signal).catch((cause: unknown) => context.log(`scheduled message ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+          const failed = (cause: unknown) => context.log(`scheduled message ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`);
+          // Waits in the queue when the agent is busy, as a message the person sends does; a job like `chat send`, so an
+          // update waits for its turn and stopping the job stops it.
+          const target = chat;
+          try {
+            context.job("chat_send", { cwd: item.project, subject: item.text.slice(0, 200) }, async (signal) => {
+              await chats.send(target, { text: item.text }, () => {}, signal).catch(failed);
+              return { text: `Sent the scheduled message ${item.id}.` };
+            });
+          } catch (cause) {
+            failed(cause);
+          }
         },
         changed(project, chat) {
           context.publish("chat.later", { chat, project, later: later.list(project, chat) } satisfies ChatLaterEvent);

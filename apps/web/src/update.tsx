@@ -1,0 +1,140 @@
+import { useEffect, useSyncExternalStore } from "react";
+import { navigate } from "./app.tsx";
+import { engine, isLocal, onEvents, onResync } from "./engine.ts";
+import { t } from "./i18n.ts";
+import { ArrowDownToLine, DangerCircle, RefreshCw, Spinner } from "./icons.ts";
+
+/**
+ * A newer omg, as this computer's engine sees it: found by its daily check, downloaded beside the install, then put in
+ * place with the engine starting again. Only a page on this computer offers it: the update changes this computer.
+ */
+export type Update =
+  | { state: "none" }
+  | { state: "available"; version: string }
+  | { state: "downloading"; percent: number }
+  | { state: "ready"; version: string }
+  | { state: "installing"; message?: string }
+  | { state: "error"; message: string; download: boolean };
+
+let update: Update = { state: "none" };
+let running = "";
+/** The engine's version when the page first asked: a different one means it was updated, so the page loads again. */
+let known = "";
+let watching = false;
+const listeners = new Set<() => void>();
+
+function set(next: Update): void {
+  update = next;
+  for (const listener of Array.from(listeners)) listener();
+}
+
+async function read(): Promise<string | undefined> {
+  const status = (await engine.run("status", {}).catch(() => undefined))?.data as
+    | { engineVersion?: string; updateAvailable?: string; updateDownloaded?: string }
+    | undefined;
+  if (!status?.engineVersion) return undefined;
+  known ||= status.engineVersion;
+  if (status.engineVersion !== known) location.reload();
+  // A failure stays until tried again from Settings › About.
+  else if (running || update.state === "error") return status.engineVersion;
+  else if (status.updateDownloaded) set({ state: "ready", version: status.updateDownloaded });
+  else if (status.updateAvailable) set({ state: "available", version: status.updateAvailable });
+  else set({ state: "none" });
+  return status.engineVersion;
+}
+
+function watch(): void {
+  if (watching || !isLocal()) return;
+  watching = true;
+  void read();
+  // An update run from here or from the command line: its download shows its share done, the rest what it does now.
+  onEvents((event) => {
+    // The daily check found one, or one was downloaded or put in place.
+    if (event.type === "update.changed") return void read();
+    const data = event.data as { entry?: string; progress?: { message: string; fraction?: number } };
+    if (data.entry !== "update") return;
+    if (event.type === "job.progress" && data.progress) {
+      set(data.progress.fraction === undefined ? { state: "installing", message: data.progress.message } : { state: "downloading", percent: Math.round(data.progress.fraction * 100) });
+    } else if (event.type === "job.finished" && !running) void read();
+  });
+  onResync(() => void read());
+}
+
+/** Runs `update`: `download` only fetches it; without, it goes in place and the page loads again on the new engine. */
+async function run(download: boolean): Promise<void> {
+  if (running) return;
+  running = download ? "download" : "install";
+  set(download ? { state: "downloading", percent: 0 } : { state: "installing" });
+  const failed = (message: string) => {
+    running = "";
+    set({ state: "error", message, download });
+  };
+  try {
+    await engine.run("update", download ? { download: true } : {});
+  } catch (cause) {
+    failed(cause instanceof Error ? cause.message : String(cause));
+    return;
+  }
+  if (download) {
+    running = "";
+    await read();
+    return;
+  }
+  // The engine stops and starts again with the new omg; `read` loads the page again once it answers with it.
+  for (let tries = 0; tries < 120; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await read();
+  }
+  failed(t("update.noRestart"));
+}
+
+export const downloadUpdate = () => void run(true);
+export const installUpdate = () => void run(false);
+/** Tries a failed step again: the download, or putting it in place. */
+export const retryUpdate = () => void run(update.state === "error" && update.download);
+
+export function useUpdate(): Update {
+  useEffect(watch, []);
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => update,
+  );
+}
+
+/** The sidebar's accent dot beside the account: it opens to its name on hover, and fills while it downloads. */
+export function UpdatePill() {
+  const update = useUpdate();
+  if (update.state === "none") return null;
+  if (update.state === "downloading") {
+    return (
+      <div className="sidebar-update-progress" role="progressbar" aria-label={t("update.downloading")} title={t("update.downloading")} aria-valuenow={update.percent} aria-valuemin={0} aria-valuemax={100}>
+        <span className="sidebar-update-fill" style={{ width: `${update.percent}%` }} />
+        <span className="sidebar-update-percent">{update.percent}%</span>
+      </div>
+    );
+  }
+  if (update.state === "installing") {
+    // Nothing to click: the engine is putting it in place and starting again.
+    return (
+      <span className="sidebar-update is-busy" role="status" aria-label={update.message ?? t("update.installing")} title={update.message ?? t("update.installing")}>
+        <Spinner size="sm" />
+        <span>{t("update.installing")}</span>
+      </span>
+    );
+  }
+  const action =
+    update.state === "available"
+      ? { icon: <ArrowDownToLine size="sm" />, name: t("update.update"), label: t("update.updateTo", { version: update.version }), run: downloadUpdate }
+      : update.state === "ready"
+        ? { icon: <RefreshCw size="sm" />, name: t("update.restart"), label: t("update.restartToUpdate", { version: update.version }), run: installUpdate }
+        : { icon: <DangerCircle size="sm" />, name: t("update.issue"), label: t("update.failed"), run: () => navigate("/settings/about") };
+  return (
+    <button type="button" className={`sidebar-update${update.state === "error" ? " is-warning" : ""}`} aria-label={action.label} title={action.label} onClick={action.run}>
+      {action.icon}
+      <span>{action.name}</span>
+    </button>
+  );
+}

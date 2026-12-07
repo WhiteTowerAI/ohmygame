@@ -1,5 +1,5 @@
 import type { EntryCatalog } from "./catalog.ts";
-import type { EntryDescriptor, EventType } from "@omg/protocol";
+import type { CallResult, EntryDescriptor, EventType } from "@omg/protocol";
 import type { Config } from "./config.ts";
 import type { AccountAccess } from "../account/module.ts";
 import type { LanAccess } from "../lan/module.ts";
@@ -33,6 +33,11 @@ export interface ModuleContext {
   publish(type: EventType, data: unknown): void;
   /** Counts as use, so the engine doesn't stop for being idle (e.g. a preview being played). */
   activity(): void;
+  /**
+   * Runs work the engine starts by itself as a job, as a call is: listed, cancellable, keeping the engine up, and
+   * waited for by an update. Throws while the engine takes no new work (an update is being put in place).
+   */
+  job(entry: string, about: { cwd?: string; subject?: string }, work: (signal: AbortSignal) => Promise<CallResult>): void;
   /** Hears every call as it starts (after its input is checked), with the caller's folder. */
   onCall(listener: (entry: EntryDescriptor, cwd: string | undefined) => void): void;
   /** Adds a read-only `GET /v1/<name>` route, signed in like the rest. Part of the protocol: document it. */

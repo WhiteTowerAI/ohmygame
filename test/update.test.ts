@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
-import { applyUpdate, newer, newest, packageName, TAR } from "../packages/engine/src/update/module.ts";
+import { applyUpdate, installStaged, newer, newest, packageName, stageUpdate, TAR } from "../packages/engine/src/update/module.ts";
 
 let temp: string;
 let root: string;
@@ -104,13 +104,18 @@ describe("applying an update", () => {
     const server: Server = createServer((request, response) => {
       const file = path.join(release, path.basename(request.url ?? ""));
       if (!existsSync(file)) return void response.writeHead(404).end();
-      response.writeHead(200).end(readFileSync(file));
+      const bytes = readFileSync(file);
+      response.writeHead(200, { "content-length": bytes.length }).end(bytes);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
       expect(await newest(["http://127.0.0.1:1/", url])).toEqual({ version: "0.3.0", source: url });
-      expect(await applyUpdate(root, url)).toBe("0.3.0");
+      // How much has come, as it comes.
+      const fractions: number[] = [];
+      const staged = await stageUpdate(root, url, undefined, (fraction) => fractions.push(fraction));
+      expect(fractions.at(-1)).toBe(1);
+      expect(await installStaged(root, staged)).toBe("0.3.0");
     } finally {
       server.close();
     }
@@ -126,19 +131,48 @@ describe("omg update", () => {
     else process.env.OMG_DOWNLOAD_URL = previous;
   });
 
-  test("--check says what there is; updating installs it, then the engine stops; a source engine only reports", async () => {
+  test("--check says what there is; --download keeps it beside the install; updating waits for running work, puts it in place and starts again; a source engine only reports", async () => {
     process.env.OMG_DOWNLOAD_URL = release;
     publish("0.1.0");
-    const engine = await startEngine({ home: path.join(temp, "home"), installRoot: root });
-    const client = new EngineClient({ url: engine.url, token: engine.token });
+    let engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
+    let client = new EngineClient({ url: engine.url, token: engine.token });
     expect((await client.run("update", { check: true })).text).toBe("omg 0.1.0 is the newest version.");
     publish("0.2.0");
     expect((await client.run("update", { check: true })).text).toBe("omg 0.2.0 is available (this is 0.1.0). `omg update` installs it.");
     expect((await client.run("status", {})).text).toContain("omg 0.2.0 is available: omg update");
-    expect((await client.run("update", {})).text).toBe("Updated omg 0.1.0 → 0.2.0. The engine restarts with it on the next command.");
+    // Downloaded while work goes on: the install doesn't change yet.
+    expect((await client.run("update", { download: true })).text).toBe("Downloaded omg 0.2.0. `omg update` puts it in place and starts the engine again.");
+    expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0", updateDownloaded: "0.2.0" });
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+    expect(readdirSync(path.dirname(root)).filter((entry) => entry !== "omg")).toHaveLength(1);
+    // An engine that starts again (it stopped when idle) still has it.
+    await engine.close();
+    engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
+    client = new EngineClient({ url: engine.url, token: engine.token });
+    expect((await client.run("status", {})).data).toMatchObject({ updateDownloaded: "0.2.0" });
+    const seen: unknown[] = [];
+    void (async () => {
+      for await (const event of client.events()) if (event.type === "update.changed") seen.push(event.data);
+    })().catch(() => {});
+    // Put in place once the running generation has finished, from the download even with its source gone; one at a
+    // time; and the engine stops to start again from the new package, taking no new work meanwhile.
+    process.env.OMG_DOWNLOAD_URL = path.join(temp, "gone");
+    const slow = await client.call("test_slow", { ms: 1500 }, { wait: 0, yes: true });
+    const started = Date.now();
+    const updating = client.run("update", {});
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect(client.run("update", {})).rejects.toMatchObject({ body: { code: "conflict", message: "OhMyGame is already being updated." } });
+    expect((await updating).text).toBe("Updated omg 0.1.0 → 0.2.0. The engine starts again with it.");
+    await expect(client.run("status", {})).rejects.toMatchObject({ body: { code: "unavailable", message: "OhMyGame is updating to 0.2.0 and starts again in a moment." } });
+    expect(seen).toContainEqual({});
+    expect(Date.now() - started).toBeGreaterThan(1000);
+    expect(await client.job((slow as { job: { id: string } }).job.id)).toMatchObject({ result: { text: "Done after 1500 ms" } });
     expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
+    expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
     await engine.closed;
+    expect(engine.relaunch).toBe(path.join(root, "bin", omg));
 
+    process.env.OMG_DOWNLOAD_URL = release;
     const source = await startEngine({ home: path.join(temp, "home"), installRoot: undefined });
     publish("9.0.0");
     await expect(new EngineClient({ url: source.url, token: source.token }).run("update", {})).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("runs from the source repository") } });

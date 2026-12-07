@@ -40,6 +40,7 @@ import {
   Umbrella,
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
+import { UpdatePill } from "./update.tsx";
 import { IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
 
 const NARROW = "(max-width: 720px)";
@@ -253,6 +254,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         <div className="sidebar-group">
           <div className="sidebar-account-row">
             <AccountMenu avatarSize={collapsed ? 28 : 24} />
+            <UpdatePill />
           </div>
         </div>
       </nav>
