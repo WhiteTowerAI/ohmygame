@@ -507,7 +507,8 @@ class CodexSession {
     };
     switch (message.method) {
       case "item/commandExecution/requestApproval":
-        return reply({ decision: await ask(`Run ${command(params.command)}`, `codex\0command\0${JSON.stringify(params.command ?? null)}`, commandStep(params.command)) });
+        // The command where it runs; a request without one (network access) is yes or no only.
+        return reply({ decision: await ask(`Run ${command(params.command)}`, typeof params.command === "string" ? `codex\0command\0${JSON.stringify([params.command, params.cwd ?? null])}` : undefined, commandStep(params.command)) });
       case "item/fileChange/requestApproval":
         // Without a folder it doesn't say which files: yes or no only.
         return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? `codex\0files\0${params.grantRoot}` : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });

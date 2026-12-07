@@ -350,11 +350,8 @@ class AcpSession {
     if (this.#planning && CHANGES.has(String(call.kind))) return select(pick("reject_once", "reject_always"));
     // OhMyGame's own tools ask the person themselves about anything that spends or publishes.
     if (step.action === "mcp" && step.server === "ohmygame") return select(allow);
-    // The key: the kind (edit, delete, move… apart) and the whole command, else every file it names.
-    const command = call.rawInput?.command;
-    const paths = Array.isArray(call.locations) ? call.locations.map((location: Message) => location?.path) : [];
-    const exact = typeof command === "string" || Array.isArray(command) ? command : paths.length && paths.every((each: unknown) => typeof each === "string") ? paths : undefined;
-    const key = exact === undefined ? undefined : `acp\0${call.kind ?? ""}\0${JSON.stringify(exact)}`;
+    // The key: the kind (edit, delete, move… apart) and all of the tool's input; none without its input.
+    const key = call.rawInput && typeof call.rawInput === "object" ? `acp\0${call.kind ?? ""}\0${JSON.stringify(call.rawInput)}` : undefined;
     let answer: ChatAnswer;
     try {
       answer = await this.#sink.confirm({ title, always: Boolean(key), ...(key ? { key } : {}), step });
