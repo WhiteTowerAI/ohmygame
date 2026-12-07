@@ -17,7 +17,8 @@ import { EngineError } from "./errors.ts";
 import { ENGINE_VERSION } from "./version.ts";
 import { netFetch } from "./network.ts";
 
-export const DEFAULT_DOWNLOAD = "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download";
+/** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
+export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/latest", "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"];
 const EXE = process.platform === "win32" ? ".exe" : "";
 /** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
 export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -130,9 +131,18 @@ function untar(archive: string, folder: string): Promise<void> {
   });
 }
 
-/** The newest version at `source`, for this computer's package. */
-export function latestVersion(source: string, signal?: AbortSignal): Promise<string> {
-  return readText(source, `${packageName()}.version`, signal);
+/** The newest version for this computer's package, from the first of `sources` that answers, and that place. */
+export async function newest(sources: string[], signal?: AbortSignal): Promise<{ version: string; source: string }> {
+  let failure: unknown;
+  for (const source of sources) {
+    try {
+      return { version: await readText(source, `${packageName()}.version`, signal), source };
+    } catch (cause) {
+      signal?.throwIfAborted();
+      failure = cause;
+    }
+  }
+  throw failure;
 }
 
 /**
@@ -192,12 +202,15 @@ async function move(from: string, to: string): Promise<void> {
 export function updateEntries(options: { config: Config; root: string | undefined; stop: () => void; log: (message: string) => void }): { entries: Entry[]; available: () => string | undefined; stop(): void } {
   const { config, root } = options;
   const current = installedVersion(root);
-  const source = () => config.get("update.url").value ?? DEFAULT_DOWNLOAD;
+  const sources = () => {
+    const chosen = config.get("update.url").value;
+    return chosen ? [chosen] : DEFAULT_DOWNLOADS;
+  };
   let available: string | undefined;
   const look = async () => {
     try {
-      const latest = await latestVersion(source());
-      available = newer(latest, current) ? latest : undefined;
+      const { version } = await newest(sources());
+      available = newer(version, current) ? version : undefined;
     } catch (cause) {
       options.log(`update check: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
@@ -213,12 +226,12 @@ export function updateEntries(options: { config: Config; root: string | undefine
     name: "update",
     command: ["update"],
     summary: "Update omg to the newest version",
-    description: `Downloads the newest package for this computer from where install.sh does (the update.url setting; ${DEFAULT_DOWNLOAD} by default), checks its SHA-256 and puts it in place of this one; the engine then stops, and the next command starts the new version. --check only says whether there is one. Your games and settings stay as they are.`,
+    description: `Downloads the newest package for this computer from where install.sh does (the update.url setting; OhMyGame's mirror, else the latest GitHub release, by default), checks its SHA-256 and puts it in place of this one; the engine then stops, and the next command starts the new version. --check only says whether there is one. Your games and settings stay as they are.`,
     risk: "write",
     scope: "global",
     input: Type.Object({ check: Type.Boolean({ default: false, description: "Only say whether a newer version is there" }) }),
     async run(input, context) {
-      const latest = await latestVersion(source(), context.signal);
+      const { version: latest, source } = await newest(sources(), context.signal);
       const later = newer(latest, current);
       available = later ? latest : undefined;
       if (input.check || !later) {
@@ -227,7 +240,7 @@ export function updateEntries(options: { config: Config; root: string | undefine
       }
       if (!root) throw new EngineError("invalid_input", `omg ${latest} is available, but this engine runs from the source repository; update that with git, or install the package with install.sh.`);
       context.progress(`Downloading omg ${latest}`);
-      const version = await applyUpdate(root, source(), context.signal);
+      const version = await applyUpdate(root, source, context.signal);
       available = undefined;
       // After the answer is on its way: the next command starts the new engine.
       setTimeout(options.stop, 300).unref();
