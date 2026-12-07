@@ -76,7 +76,7 @@ type Dropped = File | { folder: string; entry: FileSystemDirectoryEntry } | { pa
 
 const MEDIA = new Set(["image", "video", "audio", "model-3d", "animate-3d"]);
 const kind = (type: string) => (MEDIA.has(type) ? "media" : type === "text" || type === "group" || type === "document" || type === "table" || type === "file" ? type : "other");
-/** What Add, a double-click on the board and a node's ports make, as OhMyGame's; Next has no 3D animation or plugin nodes. */
+/** What Add, a double-click on the board and a node's ports make, as the old app's, without its 3D animation or plugin nodes. */
 type AddType = "text" | "document" | "table" | "image" | "video" | "audio" | "model-3d";
 const ADDABLE: { type: AddType; icon: IconComponent; label: string }[] = [
   { type: "text", icon: Type, label: "canvas.kind.text" },

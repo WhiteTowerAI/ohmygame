@@ -1,5 +1,5 @@
 // Settings (/settings/<section>), as OhMyGame's (settings-page.tsx, settings-sections.ts): a page of its own, its
-// sections in the side column under the way back, one section at a time. Next has fewer settings, so fewer sections:
+// sections in the side column under the way back, one section at a time. This app has fewer settings than the old one, so fewer sections:
 // General (the language, where the app opens, the send key and a run's notification and sound, kept in the browser;
 // where new projects go and keeping a Mac awake, `projects.folder` and `power.keepAwake`), Appearance (theme and
 // palette, OhMyGame's tiles; the chat's font), Agents (which chats use), Providers (the default model for each kind of

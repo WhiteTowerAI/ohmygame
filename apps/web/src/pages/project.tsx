@@ -163,7 +163,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // A phone has no room for the rail: hidden until the title bar's button shows it.
   const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "1" || matchMedia("(max-width: 720px)").matches);
   const [preview, setPreview] = useState<string>();
-  // The project has no game page yet (an assets project, a game not made yet), or never will in Next (TapTap Maker).
+  // The project has no game page yet (an assets project, a game not made yet), or never will here (TapTap Maker).
   const [noPage, setNoPage] = useState<false | "empty" | "taptap-maker">(false);
   const [playtest, setPlaytest] = useState<Playtest | null>();
   const [playing, setPlaying] = useState(false);

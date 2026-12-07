@@ -214,7 +214,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
   );
 }
 
-/** What Next tells the chat's agent, the person's own instructions, and the Skills and MCP servers it gets. */
+/** What OhMyGame tells the chat's agent, the person's own instructions, and the Skills and MCP servers it gets. */
 function InstructionsDialog({ load, onClose }: { load: () => Promise<ChatInstructions>; onClose: () => void }) {
   const [shown, setShown] = useState<ChatInstructions>();
   const [error, setError] = useState<string>();

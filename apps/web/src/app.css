@@ -1,4 +1,4 @@
-/* Next's own rules, after OhMyGame's (ohmygame.css). Values come from ui/tokens.css. */
+/* The web UI's own rules, after those taken over from the old app (ohmygame.css). Values come from ui/tokens.css. */
 
 /* OhMyGame's sidebar items and cards are buttons; here they are links, so the page's address follows them. :where()
    keeps their own colours (a sidebar item not chosen is quieter) above this. */
@@ -184,7 +184,7 @@
   white-space: nowrap;
 }
 
-/* Publish: the dialog is OhMyGame's (publish-*, publication-*); these are the parts Next adds. */
+/* Publish: the dialog is the old app's (publish-*, publication-*); these are the parts added here. */
 /* OhMyGame's fields sit in the dialog body; here the form wraps them, so it spaces them as the body does. */
 .publish-dialog .publish-form {
   gap: var(--space-3);
@@ -241,7 +241,7 @@
   }
 }
 
-/* OhMyGame's prompt editor is a rich editor; Next's is a textarea, which brings its own frame and handle. */
+/* The old app's prompt editor is a rich editor; this one is a textarea, which brings its own frame and handle. */
 textarea.prompt-editor {
   resize: none;
   border: 0;
@@ -250,21 +250,13 @@ textarea.prompt-editor {
   font-size: var(--text-md);
 }
 
-/* OhMyGame's step summary takes the page's size; Next's page is 16px, so it is set to the rows'. A failure count
+/* The old app's step summary takes the page's size; this page is 16px, so it is set to the rows'. A failure count
    adds a column. */
 .tool-group-summary {
   font-size: var(--text-sm);
 }
 
-.tool-group-summary:has(.tool-group-failed) {
-  grid-template-columns: 14px minmax(0, auto) auto 14px;
-}
-
-.tool-group-failed {
-  color: var(--color-danger);
-}
-
-/* OhMyGame folds a turn's work into one line with space below it; Next shows the steps and answered questions in
+/* The old app folds a turn's work into one line with space below it; this one shows the steps and answered questions in
    place, so the text after a run of them gets that space. */
 .timeline > :is(.tool-activity-group, .timeline-event) + :not(.tool-activity-group, .timeline-event) {
   margin-top: 10px;
@@ -313,7 +305,7 @@ textarea.prompt-editor {
   font-size: var(--text-sm);
 }
 
-/* The canvas, on OhMyGame's canvas classes. What Next adds: notes take the size the board gives them, groups, the
+/* The canvas, on the old app's canvas classes. What this one adds: notes take the size the board gives them, groups, the
    board picker (OhMyGame's sits in its pane header), and the board's problems. */
 .canvas-surface {
   height: 100%;
@@ -900,15 +892,6 @@ a.settings-nav-item {
   gap: var(--space-4);
 }
 
-/* An example's cover beside its name, in the list and the chosen value. */
-.new-project-cover {
-  display: block;
-  width: 40px;
-  height: 24px;
-  border-radius: var(--radius-sm);
-  object-fit: cover;
-}
-
 /* The chat without an agent: each agent's install command, outlined, then "Check again". */
 .agent-install {
   display: flex;
@@ -1151,78 +1134,6 @@ button.project-name > svg {
   cursor: default;
 }
 
-/* No project yet: three numbered steps in place of the empty list. */
-.first-steps {
-  width: min(100%, 520px);
-  margin: 48px auto 0;
-}
-
-.first-steps h2 {
-  margin: 0 0 var(--space-6);
-  font-size: var(--text-lg);
-  font-weight: 600;
-}
-
-.first-steps ol {
-  display: grid;
-  gap: var(--space-6);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.first-steps li {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  gap: var(--space-3);
-}
-
-.first-step-mark {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 50%;
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.first-steps li.is-done .first-step-mark {
-  border-color: var(--color-success);
-  color: var(--color-success);
-}
-
-.first-step-body {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding-top: 2px;
-}
-
-.first-step-body strong {
-  font-size: var(--text-md);
-  font-weight: 500;
-}
-
-.first-step-body p {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-}
-
-.first-step-command {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-1);
-  width: 100%;
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
-}
-
 /* A text node written in place, in the note's own type. */
 .canvas-text-output > textarea.canvas-text-editor {
   flex: 1;
@@ -1254,12 +1165,6 @@ button.project-name > svg {
 .canvas-document-body .is-placeholder {
   margin: 0;
   color: var(--color-text-tertiary);
-}
-
-/* Settings → Agents: an agent's state where its button would be. */
-.settings-agent-state {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
 }
 
 /* The assets panel's toolbar, as OhMyGame's: the kinds on the left, the search on the right. */
@@ -1323,8 +1228,6 @@ button.project-name > svg {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-
 
 /* Hidden actions leave the text its room, and stay reachable by keyboard. */
 .message-queue-actions {
@@ -1699,7 +1602,7 @@ a.project-row-open {
   padding-inline: var(--space-2);
 }
 
-/* Next's own entries in the / menu are names, not commands. */
+/* The app's own entries in the / menu are names, not commands. */
 .composer-context-menu-command.is-plain {
   font-family: inherit;
 }
@@ -1831,7 +1734,6 @@ a.project-row-open {
 
 .canvas-node-trim:hover,
 .canvas-node-open:hover { background: var(--color-hover); color: var(--color-text); }
-
 
 /* The media picker (media-picker.tsx): kinds, project and search on one row, then the files. */
 .media-picker { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; }

@@ -43,7 +43,7 @@ interface Agent {
 
 export type ChatState = ReturnType<typeof useChat>;
 
-/** `chat_instructions`' data: Next's instructions for the agent, the person's own, and what else it gets. */
+/** `chat_instructions`' data: OhMyGame's instructions for the agent, the person's own, and what else it gets. */
 export interface ChatInstructions {
   agent: string;
   instructions?: string;
@@ -381,7 +381,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     restore: (id: string) => client.run("chat_archive", { chat: id, restore: true }).then(() => undefined),
     /** For good: asked first in the menu. */
     remove: (id: string) => client.run("chat_delete", { chat: id }, { yes: true }).then(() => undefined),
-    /** What Next tells the chat's agent (`omg chat instructions`). */
+    /** What OhMyGame tells the chat's agent (`omg chat instructions`). */
     instructions: (id: string) => client.run("chat_instructions", { chat: id }).then((result) => result.data as ChatInstructions),
     /** A new chat with the conversation through the turn `item` is in; it is shown. */
     branch: (item: string) =>
@@ -1847,8 +1847,8 @@ const CARRY_OUT_PLAN = "Go ahead with the plan.";
 const SAVE_SKILL_TEXT = "Save this as a Skill.";
 const SAVE_STYLE_TEXT = "Save this style as a Skill.";
 
-/** A row of the / menu: one of the agent's commands, or Next's own (Save as Skill). */
-/** Next's own entries: Save as Skill, Send later. */
+/** A row of the / menu: one of the agent's commands, or OhMyGame's own (Save as Skill). */
+/** OhMyGame's own entries: Save as Skill, Send later. */
 type MenuCommand = ChatCommand & { builtin?: "skill" | "later" | "plan" };
 
 function useSlashMenu(text: string, state: ChatState) {
@@ -1862,7 +1862,7 @@ function useSlashMenu(text: string, state: ChatState) {
   const query = typed?.[1]!.toLowerCase() ?? "";
   useEffect(() => setSelected(0), [query]);
   const known = Array.isArray(state.commands) ? state.commands : [];
-  // Next's own first: Save as Skill, found by its name in either language.
+  // OhMyGame's own first: Save as Skill, found by its name in either language.
   const own: MenuCommand[] = [
     { name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: "skill" as const, words: "save skill" },
     { name: "later", description: t("chat.laterCommand"), builtin: "later" as const, words: "later schedule" },

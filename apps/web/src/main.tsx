@@ -7,7 +7,7 @@ import { language, onLanguage } from "./i18n.ts";
 import { startPath } from "./preferences.ts";
 import { ToastProvider, TooltipLayer } from "./ui/index.ts";
 import "./ohmygame.css";
-import "./next.css";
+import "./app.css";
 
 followAppearance();
 // Opened at Home: the last project instead, when Settings › General asks for it (only as the page loads).
