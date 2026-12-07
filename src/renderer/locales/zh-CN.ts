@@ -1050,6 +1050,17 @@ const zhCN: typeof en = {
   runAlerts: {
     finished: "Agent 这一轮做完了，打开项目看看改了什么。",
   },
+  moveOver: {
+    title: "OhMyGame 换新了",
+    description: "新版更快、更轻。装好后，新版首页可以把这里的项目和设置搬过去。这个旧版留着，随时能回来。",
+    install: "安装并打开",
+    installing: "正在安装…",
+    open: "打开新版",
+    later: "以后再说",
+    failed: "没装上：{{message}}",
+    website: "去官网下载",
+    linux: "Linux 上新版在浏览器里用，去官网安装。",
+  },
   sidebar: {
     mainNavigation: "主导航",
     projectNavigation: "项目导航",

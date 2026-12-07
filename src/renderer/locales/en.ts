@@ -1064,6 +1064,17 @@ const en = {
   runAlerts: {
     finished: "The agent finished. Open the project to see what changed.",
   },
+  moveOver: {
+    title: "OhMyGame is new",
+    description: "The new OhMyGame is faster and lighter. Once it's installed, its Home brings over your projects and settings. This version stays, so you can come back any time.",
+    install: "Install and open",
+    installing: "Installing…",
+    open: "Open the new OhMyGame",
+    later: "Later",
+    failed: "Couldn't install it: {{message}}",
+    website: "Download from the website",
+    linux: "On Linux the new OhMyGame runs in your browser. Install it from the website.",
+  },
   sidebar: {
     mainNavigation: "Main navigation",
     projectNavigation: "Project navigation",

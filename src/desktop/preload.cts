@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { DesktopUpdateState } from "../shared/desktop-update.js";
+import type { MoveOverState } from "../shared/move-over.js";
 import type { ProjectFileEditor, ProjectFileOpenMode } from "../shared/contracts.js";
 import type { PlaytestWatchState } from "../shared/playtest.js";
 import type { DesktopClipboardFile } from "../shared/file-transfer.js";
@@ -216,6 +217,16 @@ if (process.isMainFrame) {
         const callback = (_event: Electron.IpcRendererEvent, state: DesktopUpdateState) => listener(state);
         ipcRenderer.on("ohmygame:update-state", callback);
         return () => ipcRenderer.removeListener("ohmygame:update-state", callback);
+      },
+    }),
+    moveOver: Object.freeze({
+      state: () => ipcRenderer.invoke("ohmygame:move-over-state") as Promise<MoveOverState>,
+      install: () => ipcRenderer.invoke("ohmygame:move-over-install") as Promise<void>,
+      open: () => ipcRenderer.invoke("ohmygame:move-over-open") as Promise<void>,
+      onState: (listener: (state: MoveOverState) => void) => {
+        const callback = (_event: Electron.IpcRendererEvent, state: MoveOverState) => listener(state);
+        ipcRenderer.on("ohmygame:move-over-state", callback);
+        return () => ipcRenderer.removeListener("ohmygame:move-over-state", callback);
       },
     }),
     auth: Object.freeze({

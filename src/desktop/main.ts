@@ -30,6 +30,7 @@ import { createDesktopWindow, isValidPlaytestViewport, waitForRenderer } from ".
 import { applicationMenuTemplate, isApplicationMenuLabels, windowContextMenuTemplate } from "./application-menu.js";
 import { openInBrowser } from "./open-in-browser.js";
 import { DesktopUpdatePreparationError, DesktopUpdater } from "./updater.js";
+import { MoveOver } from "./move-over.js";
 import { DesktopUpdateCheckScheduler } from "./update-check-scheduler.js";
 import { ElectronPlaytestDriver } from "./playtest-driver.js";
 import { GameRecorder, type GameRecordingFile } from "./game-recorder.js";
@@ -902,6 +903,18 @@ handle("ohmygame:update-state", () => updater?.state() ?? null);
 handle("ohmygame:check-for-update", () => (updateChecks ? updateChecks.manual() : updater?.check()));
 handle("ohmygame:download-update", () => updater?.download());
 handle("ohmygame:install-update", () => updater?.install());
+// beta.5.15: OhMyGame is a new program now; this app installs and opens it, and stays.
+const moveOver = new MoveOver();
+moveOver.subscribe((state) => mainWindow?.webContents.send("ohmygame:move-over-state", state));
+handle("ohmygame:move-over-state", () => moveOver.state());
+handle("ohmygame:move-over-install", (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid move-over source");
+  return moveOver.install();
+});
+handle("ohmygame:move-over-open", (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Invalid move-over source");
+  moveOver.open();
+});
 // Settings → General: the main window says when an agent is working and the person wants no sleep.
 let keepAwakeBlocker: number | undefined;
 function setKeepAwake(enabled: boolean): void {
