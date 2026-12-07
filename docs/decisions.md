@@ -104,6 +104,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
   the files for the UI) and a `canvas.changed` event from watching the
   folder, which catches every writer. Next takes over writing, with the
   ported `canvas-core`, when it has its own generation (`docs/canvas.zh-CN.md`).
+  Since done; the files have moved into `.ohmygame/canvas/` (2026-12-07, below).
 - **The web canvas uses React Flow (`@xyflow/react`).** The old editor does;
   panning, zooming, edges and selection aren't worth writing again.
 
@@ -641,7 +642,7 @@ M33 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/doc
 
 ## 2026-12-06 主设计文档用旧版的字段，只在变了时说路径；录屏在预览的桥里；`try` 只放进输入框
 
-M34 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/gaps.zh-CN.md)）。主设计文档是 `canvas/index.json` 的 `mainDocumentId`，和旧版读写同一个字段；没有或指向没了的文档时第一份算主的。Agent 只在主设计文档新给这个对话、换了或改了（标题和内容的哈希）时，在下一条消息里收到路径和 `omg canvas documents --main`，不带全文；要带全文的是人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 自己看图定，引擎不分析图片。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio 的声音，`MediaRecorder`，先 MP4 后 WebM），canvas 上面的 HTML 不录，要带的用 `omg play --record`。插件清单的 `try` 最多 3 句，「试一试」把一句放进所选项目新对话的输入框，不替人发。新项目沿用最近的布局，但不沿用插件项目的。
+M34 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/gaps.zh-CN.md)）。主设计文档是画布 `index.json` 的 `mainDocumentId`，和旧版读写同一个字段；没有或指向没了的文档时第一份算主的。Agent 只在主设计文档新给这个对话、换了或改了（标题和内容的哈希）时，在下一条消息里收到路径和 `omg canvas documents --main`，不带全文；要带全文的是人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 自己看图定，引擎不分析图片。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio 的声音，`MediaRecorder`，先 MP4 后 WebM），canvas 上面的 HTML 不录，要带的用 `omg play --record`。插件清单的 `try` 最多 3 句，「试一试」把一句放进所选项目新对话的输入框，不替人发。新项目沿用最近的布局，但不沿用插件项目的。
 
 ## 2026-12-06 登录问 Agent 自己；出错在一处翻译；打断的回复在关的时候补；对话框不用 autoFocus
 
@@ -693,3 +694,4 @@ Next 换成 OhMyGame 以后，实验期的东西不再往下写：计划（里�
 
 架构评审第 2 块定的。原来同一个「总是」各家意思不同：花钱的条目记在引擎内存里，重启就忘；Claude Code 把它建议的规则交回去，可能写进项目的 `.claude/settings.local.json`，以后所有对话都不问；Codex 的 `acceptForSession`、Pi 和 ACP 进程里的集合只管这个进程，对话闲 10 分钟进程关掉就失效。现在「总是」记在对话里（`ChatMeta.allowed`），按问题的键：花钱条目是条目名，Agent 的提问是它请求里的原样内容：Bash 的完整命令（Codex 连同运行的目录）、内置编辑工具的文件，其余工具用它的完整输入；不用卡片上显示的那行字（会截断、合并空白，编辑和删除也显示成一样）。给不出精确键的提问（Codex 改文件却没说哪些、只要网络不带命令）不提供「总是」。之后同样的事再问，对话直接答应，不出卡片；换 Agent、进程重开、引擎重启都还在，分出去的对话也带着。各家 Agent 只被告知「这次允许」，不往它们自己的设置里写东西。想处处不问的用「自动」。
 - **默认模型：项目的、这台电脑的、列表第一个；Codex Image 不再特殊。** 2026-12-07 架构评审第 3 块：没设默认时，`omg gen` 以前是「装了 Codex 就用 Codex Image，否则目录里第一个」，第一个取决于插件加载顺序，等于没定。现在 `omg models` 的列表按固定顺序排（不额外花钱的、OhMyGame 账号、自己的 key），第一个就是默认，人看得见。Codex Image 和别的模型一样是服务商页上的一行，带开关（`gen.codex-image`）。项目可以有自己的默认（ohmygame.json 的 `gen`，`omg project models`），跟着项目走；放在项目菜单而不在画布上，因为画布节点本来就各自选模型，项目默认是给 Agent 和没选模型的节点用的。旧版的「这一类不生成」没做：没人要过。
+- **画布在 `.ohmygame/canvas/`，不在项目根目录。** 2026-12-07 架构评审第 3 块：旧版把画布放在项目自己的 `canvas/`，和游戏文件混在一起。分享静态游戏时只跳过点开头的文件，画板和设计文档会一起传到社区；游戏自己叫 `canvas` 的文件夹也会撞上。现在画布和媒体、对话一样在 `.ohmygame/` 里：分享、文件列表、检查点都不带它，导出照样带。旧项目第一次读画布时整个搬进去（`legacy/old-canvas.ts`，只搬带旧版 index 的，`.ohmygame/canvas` 已有时不动）。代价是旧版应用不再认得搬过的项目；这一版发出后旧版就不再用了。

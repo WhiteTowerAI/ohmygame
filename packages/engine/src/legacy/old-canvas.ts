@@ -1,19 +1,48 @@
 // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-03-07. Two series and 90 days after the first release; the date moves to 90 days after it really ships, with import-app.ts.
 // Canvas files as the OhMyGame app wrote them before it updated them on opening a project (beta.9 still does): a
-// version 1 board, whose nodes' places were in canvas/editor/<id>.json, and .ohmygame/assets.json version 1, records
-// by path, with the canvas's media named in canvas/assets.json. Next reads them as version 2 and writes that with its
+// version 1 board, whose nodes' places were in .ohmygame/canvas/editor/<id>.json, and .ohmygame/assets.json version 1, records
+// by path, with the canvas's media named in .ohmygame/canvas/assets.json. Next reads them as version 2 and writes that with its
 // next change; the old files are only read.
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, rename } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { readJson, type Asset } from "../canvas/store.ts";
+import { CANVAS_FOLDER, readJson, type Asset } from "../canvas/store.ts";
 import type { Board, Json } from "../canvas/edit.ts";
+
+/**
+ * The app kept the canvas in the project's own `canvas/`, among the game's files (shared with the game, and in the
+ * way of a game's folder of that name). It moves into .ohmygame once, the first time the canvas is read: only a
+ * folder with the app's index, and only while .ohmygame has no canvas yet.
+ */
+export async function moveOldCanvas(root: string): Promise<void> {
+  const old = path.join(root, "canvas");
+  const now = path.join(root, CANVAS_FOLDER);
+  if (existsSync(now) || !existsSync(path.join(old, "index.json"))) return;
+  const index = await readJson(path.join(old, "index.json")).catch(() => undefined);
+  // The app's index exactly, beside its boards: a game's own canvas/ stays where it is.
+  if (!isRecord(index) || index.version !== 1 || !Array.isArray(index.documents) || !Array.isArray(index.boards) || !index.boards.length) return;
+  if (!index.boards.every((board) => isRecord(board) && typeof board.id === "string") || !existsSync(path.join(old, "boards"))) return;
+  await mkdir(path.dirname(now), { recursive: true });
+  // Two reads at once: one moves it, the other finds it moved.
+  await rename(old, now).catch((cause: unknown) => {
+    if (!existsSync(now)) throw cause;
+  });
+}
+
+/**
+ * A checkpoint file in the canvas's old folder that is now in .ohmygame/canvas: undo and redo leave it, since the canvas moved and
+ * checkpoints don't cover .ohmygame. Writing it back would start a stray canvas/ among the game's files.
+ */
+export const movedCanvasFile = (root: string, file: string) =>
+  file.startsWith("canvas/") && !existsSync(path.join(root, "canvas")) && existsSync(path.join(root, CANVAS_FOLDER, file.slice("canvas/".length)));
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /** A version 1 board as version 2: each node at the place its layout file gave it, the rest beside them as the app placed them. */
 export async function boardFromV1(root: string, id: string, board: Record<string, unknown>): Promise<Board> {
-  const name = `canvas/editor/${id}.json`;
+  const name = `.ohmygame/canvas/editor/${id}.json`;
   let layout: unknown;
   try {
     layout = await readJson(path.join(root, name));
@@ -22,7 +51,7 @@ export async function boardFromV1(root: string, id: string, board: Record<string
   }
   const places = layout === undefined ? {} : isRecord(layout) && isRecord(layout.nodes) ? layout.nodes : undefined;
   if (!places || !Array.isArray(board.nodes) || !board.nodes.every((node) => isRecord(node) && typeof node.id === "string"))
-    throw new EngineError("conflict", `canvas/boards/${id}.json is from an older OhMyGame and ${name} can't be read, so both were left as they are.`);
+    throw new EngineError("conflict", `.ohmygame/canvas/boards/${id}.json is from an older OhMyGame and ${name} can't be read, so both were left as they are.`);
   const placed = (node: Json) => {
     const place = places[node.id as string];
     return isRecord(place) && typeof place.x === "number" && typeof place.y === "number" ? { x: place.x, y: place.y } : undefined;
@@ -46,13 +75,13 @@ const idFor = (assetPath: string) => {
 };
 
 /**
- * Version 1 asset records (`records`, undefined when the project has none) and canvas/assets.json as version 2's
+ * Version 1 asset records (`records`, undefined when the project has none) and .ohmygame/canvas/assets.json as version 2's
  * assets; undefined when either isn't what that version wrote.
  */
 export async function assetsFromV1(root: string, records: unknown): Promise<Record<string, Asset> | undefined> {
   let manifest: unknown;
   try {
-    manifest = await readJson(path.join(root, "canvas", "assets.json"));
+    manifest = await readJson(path.join(root, CANVAS_FOLDER, "assets.json"));
   } catch {
     return undefined;
   }

@@ -165,8 +165,9 @@ Pi's models, taking the models it lists when none are named; an image one
 (`openai-images`) becomes `omg <id> image` and a model `omg gen image` can use.
 `omg provider remove <id>` takes it out again.
 
-The canvas keeps the old app's `canvas/` files, so a project made there opens
-as it was. `omg canvas read` summarizes the canvas, `omg canvas
+The canvas keeps the old app's files in `.ohmygame/canvas/`, apart from the
+game's own; a project made there has its `canvas/` moved in the first time it's
+read. `omg canvas read` summarizes the canvas, `omg canvas
 edit` changes boards, `omg canvas boards` adds, renames, moves and removes
 them, `omg canvas gen` runs nodes, `omg canvas documents` and `omg canvas
 document` read and change its documents and the main design document agents

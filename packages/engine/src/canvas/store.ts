@@ -1,6 +1,6 @@
-// Writing the canvas's files as the OhMyGame app writes them, so both apps keep working on the same project:
-// canvas/index.json, canvas/boards/<id>.json, canvas/documents/<id>.md, canvas/tables/<id>.json, the asset registry .ohmygame/assets.json
-// and a record per generation in .ohmygame/jobs/. Each file is written beside and renamed into place; one change at
+// Writing the canvas's files in the old app's formats, in .ohmygame/canvas: index.json, boards/<id>.json,
+// documents/<id>.md and tables/<id>.json; the asset registry .ohmygame/assets.json and a record per generation in
+// .ohmygame/jobs/. Each file is written beside and renamed into place; one change at
 // a time per project, in this engine.
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { keyedLock } from "../core/stored.ts";
 import type { CanvasTable } from "@omg/protocol";
 import { defaults, mergePatch, nextPlace, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";
-import { assetsFromV1, boardFromV1 } from "../legacy/old-canvas.ts";
+import { assetsFromV1, boardFromV1, moveOldCanvas } from "../legacy/old-canvas.ts";
 
 const ID = /^[a-zA-Z0-9_-]{1,120}$/;
 
@@ -72,15 +72,19 @@ async function writeAtomic(file: string, text: string): Promise<void> {
 }
 const writeJson = (file: string, value: unknown) => writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 
-const indexFile = (root: string) => path.join(root, "canvas", "index.json");
-const boardFile = (root: string, id: string) => path.join(root, "canvas", "boards", `${id}.json`);
+/** Where a project's canvas is: OhMyGame's, beside its other files in .ohmygame, apart from the game's. */
+export const CANVAS_FOLDER = path.join(".ohmygame", "canvas");
+
+const indexFile = (root: string) => path.join(root, CANVAS_FOLDER, "index.json");
+const boardFile = (root: string, id: string) => path.join(root, CANVAS_FOLDER, "boards", `${id}.json`);
 const assetsFile = (root: string) => path.join(root, ".ohmygame", "assets.json");
 const jobsFolder = (root: string) => path.join(root, ".ohmygame", "jobs");
 
 export async function readIndex(root: string): Promise<CanvasIndex | undefined> {
+  await moveOldCanvas(root);
   const value = (await readJson(indexFile(root))) as CanvasIndex | undefined;
   if (value === undefined) return undefined;
-  if (value.version !== 1 || !Array.isArray(value.boards) || !Array.isArray(value.documents)) throw new EngineError("conflict", "canvas/index.json isn't a canvas index this version knows.");
+  if (value.version !== 1 || !Array.isArray(value.boards) || !Array.isArray(value.documents)) throw new EngineError("conflict", ".ohmygame/canvas/index.json isn't a canvas index this version knows.");
   return value;
 }
 
@@ -88,7 +92,7 @@ export async function readIndex(root: string): Promise<CanvasIndex | undefined> 
 export async function ensureIndex(root: string): Promise<CanvasIndex> {
   const current = await readIndex(root);
   if (current) return current;
-  if (await lstat(path.join(root, "canvas")).catch(() => undefined)) throw new EngineError("conflict", "The canvas folder has no index.json. Restore it before changing the canvas.");
+  if (await lstat(path.join(root, CANVAS_FOLDER)).catch(() => undefined)) throw new EngineError("conflict", "The canvas folder has no index.json. Restore it before changing the canvas.");
   const id = randomUUID();
   await writeJson(boardFile(root, id), emptyBoard(id));
   const index: CanvasIndex = { version: 1, boards: [{ id, name: "Untitled" }], documents: [] };
@@ -133,7 +137,7 @@ export async function changeBoards(root: string, change: BoardChange): Promise<{
   if ("remove" in change) {
     await rm(boardFile(root, id), { force: true });
     // A version 1 board kept its layout here (legacy/old-canvas.ts).
-    await rm(path.join(root, "canvas", "editor", `${id}.json`), { force: true });
+    await rm(path.join(root, CANVAS_FOLDER, "editor", `${id}.json`), { force: true });
   }
   return { board: id, index };
 }
@@ -149,9 +153,9 @@ export async function readBoard(root: string, id: string): Promise<Board> {
   if (!ID.test(id)) throw new EngineError("invalid_input", `Board id ${id} isn't a file name`);
   const value = (await readJson(boardFile(root, id))) as Board | undefined;
   if (value === undefined) return { id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] };
-  if (typeof value !== "object" || !Array.isArray(value.nodes)) throw new EngineError("conflict", `canvas/boards/${id}.json isn't a board.`);
+  if (typeof value !== "object" || !Array.isArray(value.nodes)) throw new EngineError("conflict", `.ohmygame/canvas/boards/${id}.json isn't a board.`);
   if (value.version === 1) return boardFromV1(root, id, value);
-  if (value.version !== 2) throw new EngineError("conflict", `canvas/boards/${id}.json is from another version of OhMyGame, so it was left as it is.`);
+  if (value.version !== 2) throw new EngineError("conflict", `.ohmygame/canvas/boards/${id}.json is from another version of OhMyGame, so it was left as it is.`);
   return { ...value, edges: Array.isArray(value.edges) ? value.edges : [] };
 }
 
@@ -183,7 +187,7 @@ export async function writeDocuments(root: string, index: CanvasIndex, documents
   if (next !== index) await writeJson(indexFile(root), next);
 }
 
-const documentFile = (root: string, id: string) => path.join(root, "canvas", "documents", `${id}.md`);
+const documentFile = (root: string, id: string) => path.join(root, CANVAS_FOLDER, "documents", `${id}.md`);
 const namedMain = (index: CanvasIndex) => (typeof index.mainDocumentId === "string" && index.documents.some((document) => document.id === index.mainDocumentId) ? index.mainDocumentId : undefined);
 
 /**
@@ -207,18 +211,20 @@ export async function readDocument(root: string, id: string): Promise<string | u
   return readFile(documentFile(root, id), "utf8").catch(() => undefined);
 }
 
-const tableFile = (root: string, id: string) => path.join(root, "canvas", "tables", `${id}.json`);
+const tableFile = (root: string, id: string) => path.join(root, CANVAS_FOLDER, "tables", `${id}.json`);
 
 /** The table `id`, undefined when there's no file; a file that isn't a table is an error that names it. */
 export async function readTable(root: string, id: string): Promise<CanvasTable | undefined> {
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) return undefined;
   const value = await readJson(tableFile(root, id));
   if (value === undefined) return undefined;
-  if (!isTable(value) || value.id !== id) throw new EngineError("conflict", `canvas/tables/${id}.json isn't a table this version knows.`);
+  if (!isTable(value) || value.id !== id) throw new EngineError("conflict", `.ohmygame/canvas/tables/${id}.json isn't a table this version knows.`);
   return value;
 }
 
 export async function readAssets(root: string): Promise<Record<string, Asset>> {
+  // The app's canvas media list is read from where the move puts it.
+  await moveOldCanvas(root);
   const value = (await readJson(assetsFile(root))) as { version?: number; assets?: Record<string, Asset> } | undefined;
   if (value?.version === 2 && typeof value.assets === "object" && value.assets) return value.assets;
   const old = value === undefined || value.version === 1 ? await assetsFromV1(root, value) : undefined;

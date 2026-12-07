@@ -70,7 +70,7 @@ async function designContext(chat: Chat): Promise<string> {
   chat.designTold = now;
   if (!now) return "\n\n(This project has no main game design document now.)";
   const told = before ? "changed since you were last told; " : "";
-  return `\n\n(The game's main design document is "${oneLine(document!.title, 80)}", canvas/documents/${document!.id}.md (${told}\`omg canvas documents --main\` reads it). Follow it where the work touches the game's design.)`;
+  return `\n\n(The game's main design document is "${oneLine(document!.title, 80)}", .ohmygame/canvas/documents/${document!.id}.md (${told}\`omg canvas documents --main\` reads it). Follow it where the work touches the game's design.)`;
 }
 
 /** A copy of a canvas document the person sent with the message, as it was when sent. */
@@ -82,7 +82,7 @@ async function documentContext(root: string, id: string): Promise<{ context: str
   const title = oneLine(document.title, 80);
   return {
     title,
-    context: `\n\n(The person sent the canvas document "${title}" (canvas/documents/${id}.md) with this message; here it is as it was when sent. Their request comes first; leave the document as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
+    context: `\n\n(The person sent the canvas document "${title}" (.ohmygame/canvas/documents/${id}.md) with this message; here it is as it was when sent. Their request comes first; leave the document as it is unless they want it changed, and read the file again before editing it.\n\n${markdown.length > MAX_DOCUMENT_CONTEXT ? `${markdown.slice(0, MAX_DOCUMENT_CONTEXT)}\n\n… (cut short; the file has the rest)` : markdown})`,
   };
 }
 const MAX_DOCUMENT_CONTEXT = 100_000;

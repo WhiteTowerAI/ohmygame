@@ -1,5 +1,5 @@
 // The Design panel, as OhMyGame's (design-document-panel.tsx): the project's game design, the canvas document agents
-// read as the game's design (canvas/index.json's `mainDocumentId`, which both apps keep). It reads like a document
+// read as the game's design (.ohmygame/canvas/index.json's `mainDocumentId`, the old app's field). It reads like a document
 // with its outline beside it, edits as Markdown, or both side by side; it goes into the next message whole
 // ("Reference in chat") or as the text picked in it ("Add to chat"). The documents are the canvas's, read and changed
 // through `omg canvas documents|document`, so the canvas and this panel show the same ones.
