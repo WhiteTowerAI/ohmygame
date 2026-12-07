@@ -1,9 +1,12 @@
 name: CI
 
 # Pull requests and pushes to dev and main, except changes to docs alone. What runs depends on the event:
-#   pull request  `bun run check` on Ubuntu, macOS and Windows, and the SDK; the Windows package and the desktop
-#                 shell only when what builds them changed, the speed targets only when the CLI or protocol did
-#   push to dev   check on Ubuntu, the SDK and the Windows package (the one to hand out): the pull request ran the rest
+#   pull request  `bun run check` on Ubuntu and Windows, and the SDK; on macOS, whose runners often queue for long,
+#                 only when the change touches what differs there (the CLI, the shell, packaging, code that asks
+#                 for darwin or process.platform); the Windows package and the desktop shell only when what
+#                 builds them changed, the speed targets only when the CLI or protocol did
+#   push to dev   check on Ubuntu and macOS (every change gets a macOS run after it merges), the SDK and the
+#                 Windows package (the one to hand out): the pull request ran the rest
 #   push to main  everything
 on:
   push:
@@ -28,6 +31,7 @@ jobs:
       install: ${{ steps.what.outputs.install }}
       desktop: ${{ steps.what.outputs.desktop }}
       bench: ${{ steps.what.outputs.bench }}
+      os: ${{ steps.what.outputs.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +41,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             main=$([ "$GITHUB_REF" = refs/heads/main ] && echo true || echo false)
             printf 'install=true\ndesktop=%s\nbench=%s\n' "$main" "$main" >> "$GITHUB_OUTPUT"
+            if [ "$main" = true ]; then echo 'os=["ubuntu-latest", "macos-latest", "windows-latest"]'; else echo 'os=["ubuntu-latest", "macos-latest"]'; fi >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # A pull request's checkout is its merge into the base: the first parent is the base.
@@ -47,6 +52,9 @@ jobs:
             echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign)\.ts$|^packages/engine/package\.json$")"
             echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
             echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"
+            macos=$(has "$shared|^crates/omg/|^apps/desktop/|^install\.sh$|^scripts/(package|sign|desktop|release)\.ts$")
+            if [ "$macos" = false ] && git diff HEAD^1 HEAD | grep -qE '^[+-].*(darwin|process\.platform)'; then macos=true; fi
+            if [ "$macos" = true ]; then echo 'os=["ubuntu-latest", "macos-latest", "windows-latest"]'; else echo 'os=["ubuntu-latest", "windows-latest"]'; fi
           } >> "$GITHUB_OUTPUT"
 
   # The SDK packages in sdk/, their own workspace.
@@ -68,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.ref == 'refs/heads/dev' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     runs-on: ${{ matrix.os }}
     steps:
       # Windows' Git would turn the files' line ends into CRLF, and the tests compare them byte for byte.
