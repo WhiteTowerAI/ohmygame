@@ -613,7 +613,7 @@ describe.each(AGENTS)("$title", (agent) => {
     await client.run("chat_answer", { question: no.question.id, answer: "no" });
     const said = await no.finish();
     expect(said).toContain(agent.refusedSpend);
-    expect(said).toContain("The person said no in the chat.");
+    expect(said).toContain("The person said no to omg test slow in the chat.");
 
     // "Always" lets the same entry spend for the rest of the chat without asking.
     const always = await sendAndAsk("spend it all");
