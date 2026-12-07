@@ -1135,6 +1135,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_ui",
         command: ["plugin", "ui"],
+        agents: false,
         summary: "The HTML of one of a plugin's pages, for the web UI to show",
         description: "Its first page when --page is left out. The web UI shows a page in a sandboxed frame that can call the plugin's own entries and those its manifest uses, as host.call can.",
         risk: "read",

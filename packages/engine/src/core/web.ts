@@ -203,6 +203,7 @@ export function webEntries(access: WebAccess, engineUrl: () => string): Entry[] 
     defineEntry({
       name: "web_open",
       command: ["open"],
+      agents: false,
       summary: "Open OhMyGame in the browser",
       description: "Opens the web UI, signed in. The address works once, within two minutes; run it again for a new one. With --no-browser it is only printed, to open elsewhere on this computer.",
       risk: "write",

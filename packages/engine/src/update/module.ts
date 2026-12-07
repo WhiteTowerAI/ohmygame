@@ -225,6 +225,7 @@ export function updateEntries(options: { config: Config; root: string | undefine
   const entry = defineEntry({
     name: "update",
     command: ["update"],
+    agents: false,
     summary: "Update omg to the newest version",
     description: `Downloads the newest package for this computer from where install.sh does (the update.url setting; OhMyGame's mirror, else the latest GitHub release, by default), checks its SHA-256 and puts it in place of this one; the engine then stops, and the next command starts the new version. --check only says whether there is one. Your games and settings stay as they are.`,
     risk: "write",

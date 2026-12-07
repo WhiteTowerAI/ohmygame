@@ -335,6 +335,7 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
     defineEntry({
       name: "account_login",
       command: ["login"],
+      agents: false,
       summary: "Sign in to OhMyGame",
       description:
         "`omg login github` or `omg login google` signs in in the browser on this computer. `omg login you@example.com` emails a code; then `omg login you@example.com --code <code>` signs in, from anywhere, including SSH. The engine keeps the sign-in; paired phones use it too.",
@@ -373,6 +374,7 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
     defineEntry({
       name: "account_logout",
       command: ["logout"],
+      agents: false,
       summary: "Sign out of OhMyGame on this computer",
       risk: "write",
       scope: "global",

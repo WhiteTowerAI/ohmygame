@@ -198,6 +198,7 @@ export function configEntries(config: Config): Entry[] {
     defineEntry({
       name: "config_list",
       command: ["config", "list"],
+      agents: false,
       summary: "Show every setting and where its value comes from",
       risk: "read",
       scope: "global",
@@ -216,6 +217,7 @@ export function configEntries(config: Config): Entry[] {
     defineEntry({
       name: "config_get",
       command: ["config", "get"],
+      agents: false,
       summary: "Print one setting",
       risk: "read",
       scope: "global",
@@ -231,6 +233,7 @@ export function configEntries(config: Config): Entry[] {
     defineEntry({
       name: "config_set",
       command: ["config", "set"],
+      agents: false,
       summary: "Change a setting",
       risk: "write",
       scope: "global",
@@ -254,6 +257,7 @@ export function configEntries(config: Config): Entry[] {
     defineEntry({
       name: "config_unset",
       command: ["config", "unset"],
+      agents: false,
       summary: "Remove a setting",
       risk: "write",
       scope: "global",

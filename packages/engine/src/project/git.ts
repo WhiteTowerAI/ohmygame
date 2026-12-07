@@ -149,6 +149,7 @@ export function gitEntries(): Entry[] {
     defineEntry({
       name: "file_changes",
       command: ["file", "changes"],
+      agents: false,
       summary: "List the project's files changed since its last Git commit",
       description: `When the project is the top of a Git repository: files changed, added (new ones Git doesn't know yet too) or removed since the last commit, or every file before a first commit, with lines added and removed. Leaves out .ohmygame; at most ${MAX_CHANGES}. Reads only: nothing is staged or committed.`,
       risk: "read",
@@ -168,6 +169,7 @@ export function gitEntries(): Entry[] {
     defineEntry({
       name: "file_diff",
       command: ["file", "diff"],
+      agents: false,
       summary: "Show how a file differs from the project's last Git commit",
       description: "A unified diff of one file against the last commit (before a first commit, against nothing). Files over 1 MB or not text are told in bytes; links and submodules aren't compared.",
       risk: "read",

@@ -511,6 +511,7 @@ export function projectModule(): EngineModule {
       defineEntry({
         name: "project_forget",
         command: ["project", "forget"],
+        agents: false,
         summary: "Take a project off the projects list, leaving its folder as it is",
         description: "Only the list changes: the folder and its files stay, and working in it again (or `omg init` there) puts it back. Its preview stops and its chats' idle agents close; not while an agent is working in it.",
         risk: "write",
@@ -576,6 +577,7 @@ export function projectModule(): EngineModule {
       defineEntry({
         name: "project_reveal",
         command: ["project", "reveal"],
+        agents: false,
         summary: "Show a project file in Finder",
         description: "Opens the folder that holds a file of the project, the file selected, in Finder (Explorer on Windows, the file manager elsewhere). On the computer running the engine only.",
         risk: "read",

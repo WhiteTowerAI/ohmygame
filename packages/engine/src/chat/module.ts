@@ -1725,6 +1725,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "usage_stats",
         command: ["usage"],
+        agents: false,
         summary: "Show the tokens agents used in chats on this computer, by model and project",
         description:
           'Adds up what each turn\'s agent reported in the chats of every project on the projects list: the last --days days (0 for all), the models and projects that used the most, and the agents\' time. --json has every day\'s rows for the whole history, by project, agent and model ("" for the agent\'s default); --time-zone sets which day a turn falls on, this computer\'s by default. The API-price figure is the agent\'s own; a subscription isn\'t charged it.',
@@ -1754,6 +1755,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chats",
         command: ["chats"],
+        agents: false,
         summary: "List this project's chats with coding agents",
         risk: "read",
         scope: "project",
@@ -1782,6 +1784,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "agents",
         command: ["agents"],
+        agents: false,
         summary: "List the coding agents chats can use: installed or not, their versions, and which one new chats use",
         description: "New chats use the chat.agent setting's agent while it is installed (`omg config set chat.agent codex`), else the first one installed. One not installed comes with its official install command.",
         risk: "read",
@@ -1811,6 +1814,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_models",
         command: ["chat", "models"],
+        agents: false,
         summary: "List the models a chat's agent offers",
         description: "Asks the agent's own program (no model request, so no cost). Pass one to `omg chat start --model` or `omg chat send --model`, and one of its effort levels to `omg chat send --effort`.",
         risk: "read",
@@ -1833,6 +1837,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_limits",
         command: ["chat", "limits"],
+        agents: false,
         summary: "Show how much of the agents' subscription limits is used",
         description: "Claude Code's and Codex's 5-hour and weekly windows on the person's subscription: asked from the agent's own program (no model request) at most once a minute, else as its last turn reported them. An agent signed in with an API key has none.",
         risk: "read",
@@ -1863,6 +1868,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_commands",
         command: ["chat", "commands"],
+        agents: false,
         summary: "List the / commands a chat's agent runs in this project",
         description: "Its Skills, the person's own commands and the built-in ones that work in a chat, asked from the agent's own program (no model request). A message that starts with `/<name>` runs one.",
         risk: "read",
@@ -1886,6 +1892,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_start",
         command: ["chat", "start"],
+        agents: false,
         summary: "Start a chat with a coding agent in this project",
         description: "Makes a chat and starts its agent, ready for the first message. Chats are kept in .ohmygame/chats/ in the project.",
         risk: "write",
@@ -1900,6 +1907,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_send",
         command: ["chat", "send"],
+        agents: false,
         summary: "Send a message to a chat's agent and wait for its reply",
         description:
           "Sends the message to the chat (the project's latest, or a new one with --agent when there is none) and waits until the agent's turn ends. With --chat and another --agent, the chat moves to that agent from this message on: each agent keeps its own session in the chat, and one coming back is told what happened since it left. While the agent is busy the message waits in the chat's queue and goes when the turns before it end (`omg chat unqueue`, `omg chat send-now`). Its reply, tool calls and questions are also events (chat.item, chat.delta) for every frontend. When the agent asks for a yes, answer with `omg chat answer`. Cancelling the job stops the turn.",
@@ -1961,6 +1969,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_edit",
         command: ["chat", "edit"],
+        agents: false,
         summary: "Go back to one of your messages in a chat and send it again, changed or as it was",
         description:
           "Everything after the message is folded (still there to read) and the files later turns changed are put back, as `omg chat undo` does: a file edited since is a conflict, and nothing goes until you choose --conflicts keep or overwrite. The agent carries on from just before the message in its own session (Pi, Claude Code and Codex can), else in a new one told what was said. Waits for the reply as `omg chat send` does.",
@@ -1986,6 +1995,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_branch",
         command: ["chat", "branch"],
+        agents: false,
         summary: "Start a new chat from a chat's conversation up to the end of one turn",
         description: "The new chat has the messages through the turn the item is in (the latest turn by default) and its agent carries on from there; this chat and the project's files stay as they are.",
         risk: "write",
@@ -2007,6 +2017,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_later",
         command: ["chat", "later"],
+        agents: false,
         summary: "Send a message to a chat later: at a time, or once the agent's usage limit resets",
         description:
           "when: 30m, 2h, 1d (a plain number is hours) or 02:30 (its next time on this computer's clock), or limit: once the usage limit the agent reported resets. The engine keeps running while messages wait. One that comes due while the engine is stopped isn't sent by itself: `omg chat show` lists it as missed, to send or take out (`omg chat unschedule`). Without text it says to continue where it left off.",
@@ -2031,6 +2042,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_unschedule",
         command: ["chat", "unschedule"],
+        agents: false,
         summary: "Take out a message set to go later",
         risk: "write",
         scope: "project",
@@ -2046,6 +2058,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_unqueue",
         command: ["chat", "unqueue"],
+        agents: false,
         summary: "Take a queued message out before it is sent",
         description: "A message sent while the agent is busy waits in the chat's queue (`omg chat show` lists it as [q1]) and goes when the turn ends. Taken out, it isn't sent; its `omg chat send` ends.",
         risk: "write",
@@ -2062,6 +2075,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_send_now",
         command: ["chat", "send-now"],
+        agents: false,
         summary: "Send a queued message now: into the agent's turn when it can take one (Pi), else stop the turn and send it next",
         risk: "write",
         scope: "project",
@@ -2077,6 +2091,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_rename",
         command: ["chat", "rename"],
+        agents: false,
         summary: "Rename a chat",
         risk: "write",
         scope: "project",
@@ -2092,6 +2107,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_archive",
         command: ["chat", "archive"],
+        agents: false,
         summary: "Archive a chat: out of the list, its agent closed; or bring one back",
         description: "The record stays in .ohmygame/chats/ (`omg chats --archived` lists them). Sending a message to an archived chat brings it back too. Not while its agent works.",
         risk: "write",
@@ -2107,6 +2123,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_delete",
         command: ["chat", "delete"],
+        agents: false,
         summary: "Delete an archived chat for good",
         description: "Its record in .ohmygame/chats/ and its scheduled messages go; the project's files and the agent's own session files (Claude Code's, Codex's, Pi's) stay. Only an archived chat: `omg chat archive` first.",
         risk: "write",
@@ -2128,6 +2145,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_instructions",
         command: ["chat", "instructions"],
+        agents: false,
         summary: "Show what OhMyGame tells a chat's agent: its instructions, yours, and the Skills and MCP servers it gets",
         description: "The agent's own system prompt isn't included: Claude Code, Codex and Pi keep it themselves. Your instructions for every agent are the chat.instructions setting.",
         risk: "read",
@@ -2149,6 +2167,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_stop",
         command: ["chat", "stop"],
+        agents: false,
         summary: "Stop what a chat's agent is doing",
         risk: "write",
         scope: "project",
@@ -2163,6 +2182,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_answer",
         command: ["chat", "answer"],
+        agents: false,
         summary: "Answer a chat agent's question: yes, always or no, or its questions with choices",
         description:
           "A yes-or-no question (`?` in `omg chat show`) takes yes, always (don't ask again for this) or no. Questions with choices take --answers, a JSON object from each question's id (as `omg chat show` lists them; 0 when there is one) to a list of its options' labels, or the person's own words where the question takes them, e.g. --answers '{\"0\":[\"Pixel art\"]}'; or --skip to tell the agent they weren't answered.",
@@ -2194,6 +2214,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         defineEntry({
           name: `chat_${direction}`,
           command: ["chat", direction],
+          agents: false,
           summary: direction === "undo" ? "Put back the project files a chat turn changed" : "Put a turn's file changes back after undoing them",
           description:
             direction === "undo"
@@ -2223,6 +2244,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "file_history",
         command: ["file", "history"],
+        agents: false,
         summary: "Show the project's file history: the turns whose file changes can be undone, and the disk they take",
         description: "Every chat turn that changed files is kept so it can be undone, until you clear that time's history (`omg file history-clear`) or the files.historyDays setting clears it. With --before, also what clearing would take.",
         risk: "read",
@@ -2240,6 +2262,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "file_history_clear",
         command: ["file", "history-clear"],
+        agents: false,
         summary: "Clear the project's file history from before a time: those turns can no longer be undone",
         description: "Your files and chats stay as they are. Not while an agent works in the project.",
         risk: "write",
@@ -2260,6 +2283,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_diff",
         command: ["chat", "diff"],
+        agents: false,
         summary: "Show what a chat turn changed in the project's files, line by line",
         description:
           "The turn's changes item (`omg chat show` lists it as ~ [<id>]; the chat's latest by default), as a unified diff of each file or of the one named, from the contents kept when the turn ran: what the turn did, not what the files are now. A binary file, or one over 1 MB, is told in sizes only; past 2,000 lines a file's diff is cut short.",
@@ -2291,6 +2315,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       defineEntry({
         name: "chat_show",
         command: ["chat", "show"],
+        agents: false,
         summary: "Show a chat: messages, tool calls and questions",
         risk: "read",
         scope: "project",

@@ -124,6 +124,7 @@ export function doctorEntry(doctor: Doctor): Entry {
   return defineEntry({
     name: "doctor",
     command: ["doctor"],
+    agents: false,
     summary: "Check that this computer has what OhMyGame needs, and say how to fix what doesn't",
     description:
       "One line each: the engine, the agents (Claude Code, Codex), the browser playtests use, the programs installed plugins start, the local network phones use, sign-in and updates; what's missing says how to get it. --bundle <file.zip> also writes this report, the end of the engine's log and the settings into a zip to send with a problem report, with tokens and keys taken out (file paths stay). The settings page shows the same and downloads the same zip.",

@@ -323,6 +323,7 @@ export function lanEntries(lan: Lan): Entry[] {
     defineEntry({
       name: "pair",
       command: ["pair"],
+      agents: false,
       summary: "Pair a phone on the same Wi-Fi to use OhMyGame from it",
       description:
         "Shows a QR code (and a code to type) that signs a phone in. The engine then listens on the local network while any device is paired, and stays running for them; `omg devices` lists them and `omg unpair` removes one. Traffic on the network is not encrypted: pair on networks you trust.",
@@ -346,6 +347,7 @@ export function lanEntries(lan: Lan): Entry[] {
     defineEntry({
       name: "device_list",
       command: ["devices"],
+      agents: false,
       summary: "List the paired phones and other devices",
       description: "Devices paired with `omg pair`, and the address they use. `omg unpair <name>` removes one.",
       risk: "read",
@@ -362,6 +364,7 @@ export function lanEntries(lan: Lan): Entry[] {
     defineEntry({
       name: "device_unpair",
       command: ["unpair"],
+      agents: false,
       summary: "Remove a paired device",
       description: "The device is signed out at once. With no devices left, the engine stops listening on the local network.",
       risk: "write",

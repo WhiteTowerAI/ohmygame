@@ -176,8 +176,12 @@ describe("before the engine runs", () => {
       // A model the account doesn't have, or of the other kind.
       expect(await runAsync({ home: other, env }, ["claude", "--model", "gpt-5.1"])).toMatchObject({ code: 2, stderr: expect.stringContaining("gpt-5.1 isn't one of OhMyGame's models for Claude Code: claude-sonnet-4-5") });
       expect(run({ home: other }, ["help"]).stdout).toContain("claude|codex [--model <id>] [args]");
-      // The engine's own command under the word stays the engine's.
-      expect(run({ home: other, env }, ["codex", "image", "--help"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Usage: omg codex image <prompt>") });
+      // Models aren't commands, so `omg codex …` is always Codex: Codex Image is a model of `omg gen image`.
+      const help = run({ home: other }, ["help"]).stdout;
+      expect(help).toContain("gen image");
+      expect(help).not.toContain("codex image");
+      expect(run({ home: other }, ["__complete", "codex", ""]).stdout).toBe("");
+      expect(run({ home: other }, ["call", "codex_image", "--help"]).code).not.toBe(2);
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();
@@ -1570,8 +1574,8 @@ describe("generating", () => {
 });
 
 describe("omg mcp", () => {
-  async function session(env: Record<string, string> = {}) {
-    const child = spawn(binary, ["mcp"], {
+  async function session(env: Record<string, string> = {}, args = ["mcp"]) {
+    const child = spawn(binary, args, {
       cwd: home,
       env: { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, ...env },
       stdio: ["pipe", "pipe", "inherit"],
@@ -1598,8 +1602,9 @@ describe("omg mcp", () => {
     child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     const { tools } = (await request("tools/list")).result;
     const names = tools.map((tool: { name: string }) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["status", "test_echo", "test_publish", "job_wait", "config_set"]));
-    expect(names).not.toContain("stop");
+    expect(names).toEqual(expect.arrayContaining(["status", "test_echo", "test_publish", "job_wait", "gen_image"]));
+    // Not what only a person does, a key to set, or a model, which `gen_image` reaches.
+    for (const name of ["stop", "login", "chat_send", "config_set", "provider_key", "codex_image"]) expect(names).not.toContain(name);
     expect(tools.find((tool: { name: string }) => tool.name === "test_publish").inputSchema.properties.yes.type).toBe("boolean");
 
     expect(await callTool("test_echo", { message: "hi", times: 2 })).toMatchObject({ content: [{ type: "text", text: "hi\nhi" }], structuredContent: { input: { message: "hi" } } });
@@ -1612,9 +1617,20 @@ describe("omg mcp", () => {
     expect(invalid.isError).toBe(true);
     expect(invalid.content[0].text).toContain("/times");
     expect(invalid.content[0].text).toContain("Next: check the tool's input schema");
-    expect((await callTool("test_fail", { code: "auth_required" })).content[0].text).toContain("Next: call the login tool");
+    expect((await callTool("test_fail", { code: "auth_required" })).content[0].text).toContain("Next: ask the person to run `omg login`");
+    expect(await callTool("chat_send", { chat: "x", message: "hi" })).toMatchObject({ isError: true, content: [{ text: "Unknown tool chat_send" }] });
     expect(await callTool("nope")).toMatchObject({ isError: true, content: [{ text: "Unknown tool nope" }] });
     expect((await callTool("job_get", { job_id: "missing" })).isError).toBe(true);
+    child.stdin!.end();
+    await new Promise((resolve) => child.once("exit", resolve));
+  });
+
+  test("--all gives every command, also what only a person does", async () => {
+    const { child, request } = await session({}, ["mcp", "--all"]);
+    await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    const names = (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(["status", "login", "chat_send", "config_set", "provider_key"]));
+    expect(names).not.toContain("codex_image");
     child.stdin!.end();
     await new Promise((resolve) => child.once("exit", resolve));
   });

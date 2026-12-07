@@ -35,8 +35,13 @@ export interface EntryDescriptor {
   input: JsonSchema;
   /** Not part of the stable contract yet; may change or go. */
   experimental?: boolean;
-  /** What it makes, for `omg gen` and the canvas: a generation whose `model` input lists its models. */
+  /**
+   * What it makes, for `omg gen`, `omg assets` and the canvas: a model or an asset source, reached through those and
+   * by name (`omg call`), not a command of its own.
+   */
   provides?: Provides;
+  /** What only a person does (signing in, pairing a phone): agents don't get it as an MCP tool unless `omg mcp --all`. */
+  agents?: false;
 }
 
 export interface Catalog {

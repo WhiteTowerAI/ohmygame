@@ -121,6 +121,7 @@ export function fileEntries(): Entry[] {
     defineEntry({
       name: "file_new",
       command: ["file", "new"],
+      agents: false,
       summary: "Make a file or folder in the project, empty or a copy of another file",
       description:
         "Makes an empty file (or with --folder, a folder) at a path in the project, with the folders it is in; with --from, a copy of that file (one on this computer, or one a page uploaded, as a trimmed video), which may also go in .ohmygame/media/. Never over something already there: with --free, a number is added to the name until it is free. Not elsewhere in .ohmygame, nor in .git.",
@@ -163,6 +164,7 @@ export function fileEntries(): Entry[] {
     defineEntry({
       name: "file_rename",
       command: ["file", "rename"],
+      agents: false,
       summary: "Rename a file or folder in the project",
       description: "Gives a file or folder a new name in the same folder, never over something already there. References to it in the code aren't changed.",
       risk: "write",
@@ -189,6 +191,7 @@ export function fileEntries(): Entry[] {
     defineEntry({
       name: "file_delete",
       command: ["file", "delete"],
+      agents: false,
       summary: "Delete a file or folder in the project, for 7 days undoable",
       description: "Moves a file or folder (with everything in it) into the project's recently deleted (.ohmygame/trash/), where `omg file restore` brings it back for 7 days. References to it in the code aren't changed.",
       risk: "write",
@@ -214,6 +217,7 @@ export function fileEntries(): Entry[] {
     defineEntry({
       name: "file_restore",
       command: ["file", "restore"],
+      agents: false,
       summary: "Bring back a file or folder deleted in the last 7 days",
       description: "Puts what `omg file delete` (or the code panel) deleted back where it was, unless something is there now. Without an id, lists what can be brought back, newest first.",
       risk: "write",
@@ -242,6 +246,7 @@ export function fileEntries(): Entry[] {
     defineEntry({
       name: "file_open",
       command: ["file", "open"],
+      agents: false,
       summary: "Open a project file in an editor, its default app, or its folder",
       description: `On the computer running the engine only. --with default (its default app; a folder opens in the file manager), reveal (shown in its folder), ${EDITORS.map((editor) => `${editor.id} (${editor.name})`).join(", ")}, or text (TextEdit on macOS, Notepad on Windows). Without a path, lists the editors found here.`,
       risk: "read",

@@ -87,6 +87,7 @@ export function mcpClientEntries(clients: McpClients, home: string): Entry[] {
     defineEntry({
       name: "mcp_clients",
       command: ["mcp-clients"],
+      agents: false,
       summary: "How outside agents connect to OhMyGame over MCP, and which have",
       description:
         "OhMyGame's MCP server (`omg mcp`) lets agents outside OhMyGame, such as Claude Code and Codex in a terminal, use its tools. `omg setup claude` or `omg setup codex` connects one; any other MCP client runs the command and arguments given here, and can copy the Skill folder. Lists the clients that have called, newest first. `mcp.server` off refuses them.",
