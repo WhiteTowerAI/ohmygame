@@ -112,6 +112,11 @@ fn builder(label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
         Some(configuration) => builder.with_webview_configuration(configuration),
         None => builder,
     };
+    #[cfg(not(target_os = "macos"))]
+    let builder = match crate::webview_data() {
+        Some(folder) => builder.data_directory(folder),
+        None => builder,
+    };
     builder
 }
 
