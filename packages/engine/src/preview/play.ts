@@ -122,6 +122,8 @@ export interface PlayReport {
   stoppedAt?: string;
   /** The playtest as a WebM video, with --record. */
   video?: string;
+  /** Why --record made no video. */
+  noVideo?: string;
 }
 
 export async function play(options: PlayOptions): Promise<PlayReport> {
@@ -219,7 +221,9 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
     if (recording) {
       options.progress("Saving the recording");
       const video = path.join(folder, VIDEO);
-      if (await recording.finish(video)) report.video = video;
+      const saved = await recording.finish(video);
+      if (saved.saved) report.video = video;
+      else report.noVideo = saved.why;
     }
     await writeFile(path.join(folder, REPORT), `${JSON.stringify({ version: 1, ...report, screenshots: report.screenshots.map((file) => path.basename(file)), ...(report.video ? { video: VIDEO } : {}) }, null, 2)}\n`);
     return report;

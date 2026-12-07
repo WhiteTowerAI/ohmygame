@@ -36,10 +36,8 @@ interface EntrySpecBase<S extends TObject> {
 export interface Cost {
   /** The model, as people know it. */
   model: string;
-  /** True when it costs nothing beyond what the person already pays for (an agent CLI's plan, a free quota). */
+  /** True when it costs nothing beyond what the person already pays for (an agent CLI's plan, a free quota): no one is asked. */
   free: boolean;
-  /** One sentence on who pays and how much, as far as it is known. */
-  note: string;
 }
 
 /**

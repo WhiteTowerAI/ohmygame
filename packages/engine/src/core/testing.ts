@@ -41,7 +41,7 @@ export function testEntries(events: EventLog): Entry[] {
       // A paid entry that can say what it runs on, as generations do; 0 ms is free, 404 names no model there is.
       async cost(input) {
         if (input.ms === 404) throw new EngineError("not_found", "No test model 404.");
-        return input.ms === 0 ? { model: "Test model", free: true, note: "Free: it does nothing." } : { model: "Test model", free: false, note: "It spends nothing real." };
+        return { model: "Test model", free: input.ms === 0 };
       },
       async run(input, context) {
         const steps = 4;

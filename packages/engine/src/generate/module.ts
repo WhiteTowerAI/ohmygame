@@ -410,8 +410,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             await inProject(context.cwd);
             const { choice, call } = await prepare(media, value as GenInput, context.cwd);
             if (choice.entry.cost) return choice.entry.cost(call, context);
-            const owner = choice.model.slice(0, choice.model.indexOf("/"));
-            return { model: choice.model, free: false, note: `The ${owner} plugin runs it on your ${owner} account; OhMyGame doesn't know the price.` } satisfies Cost;
+            return { model: choice.model, free: false } satisfies Cost;
           },
           async run(value, context) {
             await inProject(context.cwd);
@@ -458,8 +457,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           if (!known.length) return undefined;
           if (value.nodes.length === 1) return known[0];
           const models = [...new Set(known.map((cost) => cost.model))];
-          const notes = [...new Set(known.map((cost) => cost.note))];
-          return { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: known.length === value.nodes.length && known.every((cost) => cost.free), note: notes.join(" ") } satisfies Cost;
+          return { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: known.length === value.nodes.length && known.every((cost) => cost.free) } satisfies Cost;
         },
         async run(value, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
@@ -499,6 +497,9 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 // What ran first changed the board and the files it reads.
                 const now = before.length ? await readBoard(root, boardId) : board;
                 const node = now.nodes.find((candidate) => candidate.id === id)!;
+                // The person said yes (or wasn't asked, it being free) to the models the nodes had when the batch began.
+                const was = board.nodes.find((candidate) => candidate.id === id)!;
+                if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");
                 const media = NODE_MEDIA[node.type]!;
                 const request = await nodeRequest(root, now, node, await readAssets(root));
                 const choice = await chooseFor(media, request.model, context.cwd);

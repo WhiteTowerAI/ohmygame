@@ -1,4 +1,4 @@
-// Design tokens and base components every screen builds on; see docs/design.md.
+// Design tokens and base components every screen builds on.
 // Class names start with `ui-` so they never collide with a screen's own.
 import "./tokens.css";
 import "./base.css";
