@@ -25,7 +25,9 @@
     "build:web": "bun run --cwd apps/web build",
     "package": "node scripts/package.ts",
     "release": "node scripts/release.ts",
-    "check:desktop": "node scripts/desktop.ts"
+    "check:desktop": "node scripts/desktop.ts",
+    "build:multiplayer": "cd sdk && bun install --frozen-lockfile && bun run build:service",
+    "start:multiplayer": "node --env-file-if-exists=sdk/server/.env sdk/games/dist/server.js"
   },
   "devDependencies": {
     "@types/node": "^24.3.0",

@@ -333,7 +333,11 @@ describe.each(AGENTS)("$title", (agent) => {
       const switched = (await client.run("chat_send", { text: "which model now", model: agent.models[0] })).data as Turn;
       expect(texts(switched.items).at(-1)).toBe(`agent:Model: ${agent.models[0]}`);
       expect(readFileSync(`${argsFile}.env`, "utf8")).not.toContain(engine.token);
-      expect(readFileSync(argsFile, "utf8")).not.toContain("ohmygame/");
+      // Off the gateway: neither its address nor its models (a checkout's path may well say "ohmygame/").
+      const ownArgs = readFileSync(argsFile, "utf8");
+      expect(ownArgs).not.toContain(`${engine.url}/gateway`);
+      expect(ownArgs).not.toContain("model_providers.ohmygame");
+      expect(ownArgs).not.toMatch(/["= ]ohmygame\//);
       expect(readFileSync(argsFile, "utf8")).not.toContain("model_providers");
     } finally {
       for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)

@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "bun run --cwd game-sdk build",
-    "check": "bun run typecheck && bun run test && bun run build"
+    "check": "bun run typecheck && bun run test && bun run build",
+    "build:service": "bun run --cwd game-sdk build && tsc -p server/tsconfig.build.json && tsc -p games/tsconfig.build.json"
   },
   "devDependencies": {
     "@colyseus/sdk": "^0.18.5",

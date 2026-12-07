@@ -11,6 +11,10 @@ still build, publish and export as before; OhMyGame does not check for it.
 
 ## Local playtests
 
+> This section and the commands in it (`multiplayer_setup`, `bun run multiplayer:local`) describe the Electron
+> app. The rebuilt app runs the same service on the computer from `packages/game-server/` (a copy of `sdk/server`
+> and `sdk/games`), started by the engine for `omg play` and the preview.
+
 The game agent calls `multiplayer_setup` with `adapterId: "gomoku"`, `"stones"`,
 `"arena"`, `"roam"`, `"custom"`, or `"owner"`, and optionally `maxClients` for the room size.
 `custom` loads the game's own rules from `server/rules.ts` beside
@@ -165,10 +169,10 @@ game. Each adapter declares the `mode` it plays, and a deployment of another mod
 is rejected.
 
 OhMyGame's built-in rules, `gomoku`, `stones`, `arena`, and `roam`, live in the
-private `@ohmygame/games` package (`packages/games/`). `createBuiltInAdapters()`
+private `@ohmygame/games` package (`sdk/games/`). `createBuiltInAdapters()`
 returns them by ID; the desktop's local service, `bun run multiplayer:local`, and
 OhMyGame's hosted service (`bun run start:multiplayer`,
-`packages/games/src/server.ts`) register them the same way any operator registers
+`sdk/games/src/server.ts`) register them the same way any operator registers
 custom rules.
 
 Each adapter declares the seats its rules support as `players: { min, max }`.
@@ -602,7 +606,7 @@ play; use lockstep where every screen must agree.
 #### Direct connections (`p2p`)
 
 `createMultiplayerClient(game, callbacks, { p2p: true })` connects an owner room's pages
-straight to each other over WebRTC (`packages/game-sdk/src/peers.ts`), so states and
+straight to each other over WebRTC (`sdk/game-sdk/src/peers.ts`), so states and
 messages skip the trip to the service and the wait for its tick. A test between
 two phones on 5G (China Telecom and China Mobile, both with IPv6) measured a 70 ms
 median round trip; through the service the same state took about 400 ms.
@@ -747,7 +751,7 @@ hosted entry, `MULTIPLAYER_CLIENT_IP_HEADER` or `MULTIPLAYER_TRUST_PROXY_HOPS`):
 
 Colyseus reads WebSocket clients' addresses from forwarding headers itself, so
 the service rewrites them on every upgrade to the address it trusts
-(`packages/server/src/client-address.ts`).
+(`sdk/server/src/client-address.ts`).
 
 ## Publishing
 
@@ -789,9 +793,9 @@ backend operation; public deployment is independent of local testing.
 
 ### Running OhMyGame's game service
 
-`bun run start:multiplayer` (`packages/games/src/server.ts`) runs the hosted
-service with the built-in rules. It and `bun run dev:multiplayer` read
-`packages/server/.env` when it exists (copy `packages/server/.env.example`);
+`bun run start:multiplayer` (`sdk/games/src/server.ts`), from the repository
+root after `bun run build:multiplayer`, runs the hosted service with the
+built-in rules. It reads `sdk/server/.env` when it exists (copy `sdk/server/.env.example`);
 variables already set, such as Railway's, take precedence. Its settings:
 
 | Variable | Purpose |
@@ -817,11 +821,13 @@ and add a Postgres service for `GAME_DATA_DATABASE_URL`.
 Every service this repository deploys, such as the game service, follows one
 layout, so another service is added the same way:
 
-- It lives in its own package under `packages/`.
+- It lives in its own package under `sdk/`.
 - The root `package.json` has `build:<service>` and `start:<service>` for it:
-  `build:multiplayer` and `start:multiplayer` for the game service.
+  `build:multiplayer` (installs and builds `sdk/`) and `start:multiplayer` for
+  the game service, run from the repository root.
 - On Railway the service uses this repository with the **root directory left at
-  the repository root**, since the packages share code and one lockfile. Its
+  the repository root**, so the start command and relative paths stay the same
+  as before `sdk/` existed. Its
   variables name the two scripts for Railpack, and its settings hold the health
   check and the watch paths:
 
@@ -830,9 +836,7 @@ layout, so another service is added the same way:
   | `RAILPACK_BUILD_CMD` (variable) | `bun run build:multiplayer` |
   | `RAILPACK_START_CMD` (variable) | `bun run start:multiplayer` |
   | Healthcheck path | `/healthz` |
-  | Watch paths | `/packages/games/**`, `/packages/server/**`, `/packages/game-sdk/**`, `/package.json`, `/bun.lock` |
+  | Watch paths | `/sdk/**`, `/package.json` |
 
-  Watch paths cover the service's package, the shared packages it uses, the root
-  `package.json` and `bun.lock`, so a change elsewhere, such as to the desktop
-  app, deploys nothing. Without the start command, Railway falls back to the root
-  `start` script, which runs the desktop daemon and fails.
+  Watch paths cover `sdk/` and the root `package.json` that names the scripts,
+  so a change to the app deploys nothing.

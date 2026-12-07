@@ -7,10 +7,10 @@ as the multiplayer service, accept the token in place of a guest.
 
 This document is the contract between three parties:
 
-- the browser SDK in a game (`packages/game-sdk/src/account.ts`, `game.auth`);
+- the browser SDK in a game (`sdk/game-sdk/src/account.ts`, `game.auth`);
 - the OhMyGame account service in `ohmygame-cloud` (its `docs/game-sign-in.md`), which
   signs players in and issues tokens;
-- game services that verify tokens (`packages/server/src/auth.ts`), for rooms and for
+- game services that verify tokens (`sdk/server/src/auth.ts`), for rooms and for
   [cloud saves and leaderboards](cloud-saves.md).
 
 Until the account service is deployed with game sign-in configured,
@@ -33,7 +33,7 @@ Public publishing writes the account service to the game's `manifest.json`:
 The desktop app takes the issuer from `OHMYGAME_ACCOUNT_ISSUER`, or else the cloud API
 URL it publishes to, and writes it only when that URL uses HTTPS. Locally, the manifest
 names OhMyGame's local game service instead (`localAccounts` in `@ohmygame/server`,
-`packages/server/src/local-accounts.ts`), which speaks this protocol with test
+`sdk/server/src/local-accounts.ts`), which speaks this protocol with test
 players: its sign-in page signs in anyone by name, the same name being the same
 player in every browser, and its tokens are good for every local game. The desktop
 app lets that page open from previews and playtests, and lets a playtest's page

@@ -3,9 +3,9 @@
 This guide is for an agent writing or changing a browser game that uses
 `@ohmygame/game-sdk`. It says what to call, in what order, and what not to do. Type
 signatures are in the package's `.d.ts` files; the repository's
-[multiplayer](https://github.com/WhiteTowerAI/ohmygame/blob/main/docs/multiplayer.md),
-[cloud saves](https://github.com/WhiteTowerAI/ohmygame/blob/main/docs/cloud-saves.md)
-and [game sign-in](https://github.com/WhiteTowerAI/ohmygame/blob/main/docs/game-sign-in.md)
+[multiplayer](https://github.com/WhiteTowerAI/ohmygame/blob/main/sdk/multiplayer.md),
+[cloud saves](https://github.com/WhiteTowerAI/ohmygame/blob/main/sdk/cloud-saves.md)
+and [game sign-in](https://github.com/WhiteTowerAI/ohmygame/blob/main/sdk/game-sign-in.md)
 guides describe the service side.
 
 ## Rules that always apply

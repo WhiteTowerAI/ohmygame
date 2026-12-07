@@ -2,8 +2,8 @@
 
 Games keep a player's progress with `game.storage` and rank scores with
 `game.leaderboard`, both from `init()` in the browser SDK
-(`packages/game-sdk/src/cloud.ts`). The game service keeps them
-(`packages/server/src/game-data-routes.ts`) behind a replaceable store.
+(`sdk/game-sdk/src/cloud.ts`). The game service keeps them
+(`sdk/server/src/game-data-routes.ts`) behind a replaceable store.
 
 ## Where saves live
 
@@ -130,7 +130,7 @@ reached.
 - `adminToken`: enables the operator route. Call it when an OhMyGame account is
   deleted.
 
-The hosted entry (`packages/games/src/server.ts`) enables cloud data when
+The hosted entry (`sdk/games/src/server.ts`) enables cloud data when
 `GAME_DATA_DATABASE_URL` is set, and then requires `OHMYGAME_CLOUD_API_URL` for the
 published-game check; `GAME_DATA_ADMIN_TOKEN` sets the operator token.
 
