@@ -12,7 +12,7 @@ let home: string;
 let game: string;
 let engine: RunningEngine | undefined;
 
-// A picture plugin: two models and their ratios; a blue square on magenta, so --transparent has something to remove.
+// A picture plugin: two models and their ratios; a blue square on magenta.
 // "slow" waits until the job is cancelled.
 const ENTRIES = `
 import fs from "node:fs";
@@ -141,20 +141,13 @@ describe("with plugins", () => {
     await expect(client().run("gen_video", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable" } });
   });
 
-  test("--save-as copies it into the game and --transparent removes the background", async () => {
+  test("--save-as copies it into the game", async () => {
     await start();
     mkdirSync(path.join(game, "src"));
     const saved = await client(path.join(game, "src")).run("gen_image", { prompt: "a ship", model: "pics/sketch", saveAs: "../assets/ship.jpg" });
     expect(saved.text).toContain("Copied to ../assets/ship.png (the file is .png).");
     expect(existsSync(path.join(game, "assets/ship.png"))).toBe(true);
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", saveAs: "../away.png" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
-
-    const clear = await client().run("gen_image", { prompt: "a ship.", model: "pics/sketch", transparent: true, saveAs: "assets/clear.png" });
-    expect((clear.data as { prompt: string }).prompt).toMatch(/^a ship\. Draw it on a plain, flat, solid magenta/);
-    expect(clear.text).toContain("Removed the #ff00ff background");
-    const picture = await readPicture(path.join(game, "assets/clear.png"));
-    expect(picture.data[3]).toBe(0);
-    expect(clear.files).toContain(path.join(game, "assets/clear.png"));
   });
 
   test("a paid card names the plugin's model, and cancelling stops the plugin", async () => {

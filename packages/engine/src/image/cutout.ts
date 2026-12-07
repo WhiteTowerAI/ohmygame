@@ -47,7 +47,7 @@ export function cutout(source: Picture, options: CutoutOptions = {}): CutoutResu
   const { width, height } = source;
   const data = Uint8Array.from(source.data);
   const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
-  // A sprite already cut out, as `gen --transparent` makes them: cropping is all that is left to do.
+  // A sprite already cut out: cropping is all that is left to do.
   if (options.trim && transparentEdges(source)) return { picture: shrink(trim(source), options.maxSize), background: "", removed: 0, trimmedOnly: true };
   const background = borderColor(source);
   const distance = (index: number) =>
@@ -159,7 +159,7 @@ function borderColor({ width, height, data }: Picture): [number, number, number]
   const best = [...buckets.values()].sort((a, b) => b.count - a.count)[0];
   if (!best) throw new EngineError("conflict", "The picture's edges are already transparent; there is no background to remove. --trim crops it to the sprite.");
   if (best.count / total < 0.5)
-    throw new EngineError("conflict", "The picture's edges are not one color, so there is no flat background to remove. Generate it on a plain color (`omg gen image --transparent`).");
+    throw new EngineError("conflict", "The picture's edges are not one color, so there is no flat background to remove. Draw it on a plain color.");
   return best.sum.map((value) => Math.round(value / best.count)) as [number, number, number];
 }
 

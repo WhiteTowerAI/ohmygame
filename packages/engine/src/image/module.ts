@@ -10,11 +10,7 @@ import { cropPicture, freeName, gridPieces, MAX_PIECES, writePictures } from "./
 import { cutout, readPicture, writePicture, type CutoutOptions } from "./cutout.ts";
 import { relativePath } from "../core/relative.ts";
 
-/** Added to a prompt for a sprite whose background `cutoutFile` then removes. */
-export const ON_MAGENTA =
-  "Draw it on a plain, flat, solid magenta (#FF00FF) background that fills the whole image, with no shadow, gradient, ground or scenery, and use no magenta in the subject itself.";
-
-export interface CutoutDone {
+interface CutoutDone {
   file: string;
   background: string;
   removed: number;
@@ -26,7 +22,7 @@ export interface CutoutDone {
 }
 
 /** Removes `source`'s flat background into `target` (always a PNG). */
-export async function cutoutFile(source: string, target: string, options: CutoutOptions = {}): Promise<CutoutDone> {
+async function cutoutFile(source: string, target: string, options: CutoutOptions = {}): Promise<CutoutDone> {
   const renamed = path.extname(target).toLowerCase() !== ".png";
   if (renamed) target = `${target.slice(0, target.length - path.extname(target).length)}.png`;
   const result = cutout(await readPicture(source), options);
@@ -36,7 +32,7 @@ export async function cutoutFile(source: string, target: string, options: Cutout
 }
 
 /** One line about a cutout, for command output. */
-export function describeCutout(done: CutoutDone, cwd: string): string {
+function describeCutout(done: CutoutDone, cwd: string): string {
   const where = relativePath(cwd, done.file) || path.basename(done.file);
   if (done.trimmedOnly) return `Its edges were already transparent, so it was only cropped: ${where}, ${done.width}×${done.height}${done.renamed ? ", saved as PNG" : ""}.`;
   const share = Math.round(done.removed * 100);
@@ -53,7 +49,7 @@ export function imageModule(): EngineModule {
         command: ["image", "cutout"],
         summary: "Make a picture's flat background transparent, on this computer and for free",
         description:
-          "Removes the background of a sprite drawn on one plain color (the color most of the picture's edge has), keeping the same color inside the sprite unless --all. Edge pixels get soft alpha. Writes a PNG; the original stays as it is. For new sprites, `omg gen image --transparent` does this for you.",
+          "Removes the background of a sprite drawn on one plain color (the color most of the picture's edge has), keeping the same color inside the sprite unless --all. Edge pixels get soft alpha. Writes a PNG; the original stays as it is.",
         risk: "write",
         scope: "project",
         positional: ["file"],

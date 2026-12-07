@@ -1,6 +1,6 @@
 // `omg gen <media>` and `omg models`: one way to generate, whoever does it. A model is an entry that `provides` the
-// media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry, and does --save-as and
-// --transparent itself, so providers only make the file. See docs/plugins.zh-CN.md, 生成.
+// media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry and does --save-as
+// itself, so providers only make the file. See docs/plugins.zh-CN.md, 生成.
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CallResult, EntryDescriptor } from "@omg/protocol";
@@ -9,7 +9,6 @@ import type { EntryCatalog } from "../core/catalog.ts";
 import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { cutoutFile, describeCutout, ON_MAGENTA } from "../image/module.ts";
 import { readPicture } from "../image/cutout.ts";
 import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
@@ -143,12 +142,11 @@ const input = (media: GenMedia) =>
     images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference pictures in the project" })),
     options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "The model's own inputs, beyond these, as `omg models` and the model's command list them" })),
     saveAs: Type.Optional(Type.String({ minLength: 1, description: "Also copy the result to this path in the project, e.g. assets/player.png" })),
-    ...(media === "image" ? { transparent: Type.Boolean({ default: false, description: "Draw on a plain magenta background and remove it on this computer, for a sprite with transparency" }) } : {}),
     board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The canvas board it goes on; the first when left out" })),
     node: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Make a new version of this canvas node instead of adding a node" })),
     title: Type.Optional(Type.String({ maxLength: 200, description: "The canvas node's title" })),
   });
-type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number; kind?: string; transparent?: boolean };
+type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number; kind?: string };
 
 /** The node a run puts its file on, and what the canvas shows meanwhile. */
 interface Placing {
@@ -171,7 +169,6 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
     if (allowed && typeof item === "string" && !allowed.includes(item)) throw new EngineError("invalid_input", `${choice.model} takes ${what} ${allowed.join(", ")}, not ${item}.`, next);
     result[key] = item;
   }
-  if (value.transparent && typeof result.prompt === "string") result.prompt = `${result.prompt.trim().replace(/[.\s]*$/, ".")} ${ON_MAGENTA}`;
   return { ...result, ...value.options };
 }
 
@@ -188,35 +185,17 @@ async function copyInto(source: string, saveAs: string, cwd: string, root: strin
 }
 
 /**
- * --save-as and --transparent for an entry's result: the first file is what it made. Never fails a paid call.
- * `file` is what the canvas node shows: the cutout when there is one.
+ * --save-as for an entry's result: the first file is what it made. Never fails a paid call.
+ * `file` is what the canvas node shows.
  */
 async function finish(result: CallResult, value: GenInput, context: CallContext): Promise<CallResult & { file?: string }> {
   const made = result.files?.[0];
-  if (!value.saveAs && !value.transparent) return { ...result, ...(made ? { file: made } : {}) };
+  if (!value.saveAs) return { ...result, ...(made ? { file: made } : {}) };
   const cwd = context.cwd ?? process.cwd();
-  if (!made) return { ...result, text: `${result.text}\nThe model named no file, so ${value.transparent ? "the background was not removed" : `nothing was copied to ${value.saveAs}`}.` };
-  const root = await projectRoot(cwd);
-  const lines = [result.text];
-  const files = [...(result.files ?? [])];
-  if (value.transparent) {
-    const target = value.saveAs ? path.resolve(cwd, value.saveAs) : path.join(path.dirname(made), `${path.basename(made, path.extname(made))}-cutout.png`);
-    if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${relativePath(cwd, made)}.`);
-    try {
-      const done = await cutoutFile(made, target);
-      lines.push(describeCutout(done, cwd));
-      files.push(done.file);
-      return { ...result, text: lines.join("\n"), files, file: done.file };
-    } catch (cause) {
-      lines.push(`The background was not removed: ${cause instanceof Error ? cause.message : String(cause)}`);
-      if (!value.saveAs) return { ...result, text: lines.join("\n"), file: made };
-    }
-  }
-  const copy = await copyInto(made, value.saveAs!, cwd, root);
-  const note = path.extname(copy) !== path.extname(path.resolve(cwd, value.saveAs!)) ? ` (the file is ${path.extname(made)})` : "";
-  lines.push(`Copied to ${relativePath(cwd, copy)}${note}.`);
-  files.push(copy);
-  return { ...result, text: lines.join("\n"), files, file: made };
+  if (!made) return { ...result, text: `${result.text}\nThe model named no file, so nothing was copied to ${value.saveAs}.` };
+  const copy = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
+  const note = path.extname(copy) !== path.extname(path.resolve(cwd, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
+  return { ...result, text: `${result.text}\nCopied to ${relativePath(cwd, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
 }
 
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
@@ -251,7 +230,7 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
   }
   const { file: _file, ...rest } = result;
   // What the picture is, so the agent needn't open it to check its size or background: each check is another request.
-  if (media === "image" && !value.transparent) note = (await describePicture(rest.files?.at(-1), context.cwd ?? process.cwd())) + note;
+  if (media === "image") note = (await describePicture(rest.files?.at(-1), context.cwd ?? process.cwd())) + note;
   return { ...rest, text: rest.text + note, data: { ...(rest.data as object | undefined), model: choice.model, ...(run ? { board: run.boardId, node: run.nodeId } : {}) } };
 }
 
@@ -401,7 +380,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           name: `gen_${media}`,
           command: ["gen", media],
           summary: `Make ${MEDIA_WORD[media]} with a model, into the project`,
-          description: `Runs the model --model names (\`omg models ${media}\` lists them), or the default: the project's (\`omg project models\`), else the gen.${media} setting, else the first model \`omg models ${media}\` lists. The file goes in the project; --save-as also copies it where the game wants it.${media === "image" ? " --transparent removes a plain background on this computer, for sprites." : ""} Settings the model doesn't take are refused, not ignored; --options passes its own.`,
+          description: `Runs the model --model names (\`omg models ${media}\` lists them), or the default: the project's (\`omg project models\`), else the gen.${media} setting, else the first model \`omg models ${media}\` lists. The file goes in the project; --save-as also copies it where the game wants it. Settings the model doesn't take are refused, not ignored; --options passes its own.`,
           risk: "paid",
           scope: "project",
           positional: ["prompt"],
