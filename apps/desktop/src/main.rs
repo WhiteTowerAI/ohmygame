@@ -311,7 +311,23 @@ fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWi
 
 #[cfg(not(target_os = "macos"))]
 fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    WebviewWindowBuilder::new(app, label, url)
+    let builder = WebviewWindowBuilder::new(app, label, url);
+    match webview_data() {
+        Some(folder) => builder.data_directory(folder),
+        None => builder,
+    }
+}
+
+/// Where WebView2 keeps the pages' data on Windows: %LOCALAPPDATA%\ai.ohmygame.desktop, the folder Tauri picks, said
+/// outright. When Tauri can't resolve it, WebView2 falls back to a folder beside the program, inside the install
+/// that `omg update` replaces (and the package's own folder when it is tried). Other systems leave it to Tauri.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn webview_data() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|data| PathBuf::from(data).join("ai.ohmygame.desktop"))
+    } else {
+        None
+    }
 }
 
 /// The page knows it is in the macOS shell before it draws (desktop-macos), and marks where it drags the window
