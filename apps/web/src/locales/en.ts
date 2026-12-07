@@ -476,6 +476,8 @@ export default {
     ownModels: "{{count}} models, paid from your account",
     ownModelsNone: "No models for your account yet",
     ownConnected: "Connected",
+    codexImage: "Draws with your Codex sign-in, at no extra cost",
+    codexImageSwitch: "Use Codex Image",
     providerCustomTitle: "Custom provider",
     providerCustomHint: "A service that speaks OpenAI's or Anthropic's API.",
     providerCustomAdd: "Add",
@@ -545,6 +547,9 @@ export default {
     export: "Export project",
     copyPath: "Copy folder path",
     pathCopied: "Path copied",
+    models: "Models",
+    modelsComputer: "Same as this computer · {{model}}",
+    modelsNone: "Nothing here makes images, video, 3D or audio yet. Connect a provider in Settings → Providers.",
   },
   skills: {
     title: "Skills",

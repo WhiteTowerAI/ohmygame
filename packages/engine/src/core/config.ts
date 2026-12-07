@@ -27,6 +27,10 @@ export const CONFIG_KEYS = {
   "gen.video": { description: "The model `omg gen video` uses when --model is left out" },
   "gen.3d": { description: "The model `omg gen 3d` uses when --model is left out" },
   "gen.audio": { description: "The model `omg gen audio` uses when --model is left out" },
+  "gen.codex-image": {
+    description: "on (the default): Codex Image is one of the image models while Codex is installed; off: it isn't",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "gen.codex-image is on or off"),
+  },
   "chat.agent": {
     description: "The agent new chats use, as `omg chat agents` names it (claude, codex); the first one installed when unset or not installed",
   },

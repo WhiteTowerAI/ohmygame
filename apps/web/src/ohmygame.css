@@ -3309,6 +3309,10 @@
   min-height: 44px;
   padding-block: var(--space-2);
 }
+/* A compact row's title is a word or two: the control gives way, not it. */
+.settings-row.is-compact .settings-row-text {
+  flex: 1 0 auto;
+}
 .settings-row.is-compact .settings-row-control {
   flex: 0 1 auto;
   min-width: 0;

@@ -30,7 +30,7 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import { createContext, type CSSProperties, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, isLocal, onEvents, projectClient, upload, useNow } from "../engine.ts";
+import { fileUrl, isLocal, onEvents, onNewEvents, projectClient, upload, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eye, FileText, Film, Folder, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, Skill, Star, Trash2, Type, Undo2, Upload } from "../icons.ts";
 import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
@@ -307,23 +307,40 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   const [mediaModels, setMediaModels] = useState<Record<string, MediaModel[] | "loading" | "failed">>({});
   const models = useCallback((media: string) => mediaModels[media] ?? "loading", [mediaModels]);
   const asked = useRef(new Set<string>());
+  // The latest request for each kind: an older answer arriving after it is dropped.
+  const latest = useRef(new Map<string, number>());
   const loadModels = useCallback(
     (media: string) => {
       if (asked.current.has(media)) return;
       asked.current.add(media);
+      const request = (latest.current.get(media) ?? 0) + 1;
+      latest.current.set(media, request);
       client.run("models", { media }).then(
         (result) => {
+          if (latest.current.get(media) !== request) return;
           const listed = (result.data as { media: { models: Listed[] }[] }).media[0]?.models ?? [];
           const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, ...(model.aspectRatios ? { aspectRatios: model.aspectRatios } : {}), ...(model.default ? { default: true } : {}) }));
           setMediaModels((list) => ({ ...list, [media]: shown }));
         },
         () => {
+          if (latest.current.get(media) !== request) return;
           asked.current.delete(media);
           setMediaModels((list) => ({ ...list, [media]: "failed" }));
         },
       );
     },
     [client],
+  );
+  // A provider connected or a default changed: the lists shown are asked for again, kept until the new ones come.
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type !== "providers.changed") return;
+        const shown = [...asked.current];
+        asked.current.clear();
+        for (const media of shown) loadModels(media);
+      }),
+    [loadModels],
   );
 
   const run = useCallback(

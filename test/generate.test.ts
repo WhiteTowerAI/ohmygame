@@ -70,7 +70,7 @@ describe("with plugins", () => {
   test("models lists what plugins provide; gen runs the default or the one asked for", async () => {
     await start();
     const models = await client().run("models", { media: "image" });
-    // Codex Image first, when there is a Codex.
+    // Codex Image first, when there is a Codex: it costs nothing extra.
     expect(models.text).toBe("image:\n  codex/codex-image  Codex Image  (default)\n  pics/sketch\n  pics/paint");
     expect((await client().run("models", { media: "audio" })).text).toContain("pics/beep  (default)");
 
@@ -88,6 +88,25 @@ describe("with plugins", () => {
     await client().run("config_set", { key: "gen.image", value: "pics/paint" });
     expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/paint" });
     expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint  (default)");
+
+    // The project's own default wins over this computer's, and is kept in ohmygame.json, as the model's full name.
+    expect((await client().run("project_models", { media: "image", model: "sketch" })).text).toMatch(/^image: pics\/sketch\nvideo: this computer's\n/);
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).gen).toEqual({ image: "pics/sketch" });
+    expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/sketch" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch  (this project's default)\n  pics/paint");
+    await expect(client().run("project_models", { media: "image", model: "acme/x" })).rejects.toMatchObject({ body: { code: "not_found" } });
+    expect((await client().run("project_models", { clear: true })).text).toMatch(/^image: this computer's \(pics\/paint\)\n/);
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).gen).toBeUndefined();
+    // Two at once both stay.
+    await Promise.all([client().run("project_models", { media: "image", model: "pics/sketch" }), client().run("project_models", { media: "audio", model: "pics/beep" })]);
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).gen).toEqual({ image: "pics/sketch", audio: "pics/beep" });
+    await client().run("project_models", { clear: true });
+
+    // Turned off, Codex Image isn't a model at all.
+    await client().run("config_unset", { key: "gen.image" });
+    await client().run("config_set", { key: "gen.codex-image", value: "off" });
+    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+    await client().run("config_unset", { key: "gen.codex-image" });
   });
 
   test("an image provider added by its address is a model gen runs, with its key", async () => {
@@ -287,12 +306,16 @@ describe("Codex Image", () => {
     await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toThrow("Codex isn't installed on this computer. Install it with `npm install -g @openai/codex` and sign in with `codex login`, or set OMG_CODEX to where it is.");
   });
 
-  test("without Codex it isn't the default, and with nothing else gen says the ways to get pictures", async () => {
+  test("without Codex there's no Codex Image, and with nothing else gen says the ways to get pictures", async () => {
     process.env.OMG_CODEX = "no-codex-here";
     try {
       engine = await startEngine({ home, modules: [projectModule(), canvasModule(), pluginsModule(), generateModule({})] });
       await client().run("plugin_add", { source: path.join(home, "pics") }, { yes: true });
-      expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch  (default)\n  pics/paint");
+      expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+      // Codex installed while the engine runs counts at once.
+      process.env.OMG_CODEX = path.join(home, "codex");
+      expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image  (default)\n  pics/sketch\n  pics/paint");
+      process.env.OMG_CODEX = "no-codex-here";
       await engine!.close();
       engine = await startEngine({ home, modules: [projectModule(), generateModule({})] });
       await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toMatchObject({

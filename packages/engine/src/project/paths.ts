@@ -4,6 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
+import { keyedLock, writeStored } from "../core/stored.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
 /** What `init` writes. The old app reads the same file and calls a web game "general". */
@@ -56,7 +57,7 @@ export async function chosenSymbol(root: string): Promise<{ icon?: string; tone?
 }
 
 /** What ohmygame.json says under `key`. */
-async function projectSetting(root: string, key: string): Promise<unknown> {
+export async function projectSetting(root: string, key: string): Promise<unknown> {
   const text = await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined);
   try {
     return text === undefined ? undefined : (JSON.parse(text) as Record<string, unknown>)[key];
@@ -81,4 +82,31 @@ async function chosenPicture(root: string, key: "cover" | "icon"): Promise<strin
   if (typeof picture !== "string" || !COVER_IMAGE.test(picture)) return undefined;
   const file = path.resolve(root, picture);
   return file.startsWith(`${root}${path.sep}`) && existsSync(file) ? file : undefined;
+}
+
+const settingsLock = keyedLock();
+
+/**
+ * Changes ohmygame.json: only a file that reads as an object is written back, with everything else in it kept. Changes
+ * to one project wait for each other, so two at once both stay.
+ */
+export function changeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
+  return settingsLock(root, () => writeSettings(root, change));
+}
+
+async function writeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
+  const file = path.join(root, PROJECT_FILE);
+  const text = await readFile(file, "utf8").catch(() => {
+    throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
+  });
+  let settings: Record<string, unknown>;
+  try {
+    settings = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
+  }
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
+  change(settings);
+  // Written beside and renamed into place: a read meanwhile (choosing a model) sees the whole file, old or new.
+  writeStored(file, settings);
 }

@@ -477,6 +477,8 @@ const zhCN: typeof en = {
     ownModels: "{{count}} 个模型，用账号额度",
     ownModelsNone: "这个账号还没有能用的模型",
     ownConnected: "已连接",
+    codexImage: "用你的 Codex 登录画图，不额外花钱",
+    codexImageSwitch: "使用 Codex 出图",
     providerCustomTitle: "自定义服务商",
     providerCustomHint: "兼容 OpenAI 或 Anthropic 接口的服务。",
     providerCustomAdd: "添加",
@@ -546,6 +548,9 @@ const zhCN: typeof en = {
     export: "导出项目",
     copyPath: "复制文件夹路径",
     pathCopied: "已复制路径",
+    models: "模型",
+    modelsComputer: "跟随本机 · {{model}}",
+    modelsNone: "还没有能生成图片、视频、3D 或声音的模型。到 设置 → 服务商 连接一个。",
   },
   skills: {
     title: "技能",
