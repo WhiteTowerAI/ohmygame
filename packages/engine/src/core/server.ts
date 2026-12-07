@@ -107,6 +107,8 @@ export function createEngineServer(options: ServerOptions): Server {
       if (typeof code !== "string" || !options.lan.codes.redeem(code))
         return fail(response, new EngineError("unauthorized", "This code was used, has expired or is wrong. Run `omg device pair` on the computer for a new one."));
       const { device, token } = options.lan.devices.add(request.headers["user-agent"]);
+      // Kept before the phone gets its cookie, so an engine that restarts right after still knows it.
+      await options.lan.devices.flush();
       response.setHeader("set-cookie", deviceCookie(token));
       return send(response, 200, { ok: true, device });
     }
