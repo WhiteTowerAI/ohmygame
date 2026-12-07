@@ -22,6 +22,7 @@ export default [
     input: { type: "object", properties: { prompt: { type: "string" }, model: { enum: ["sketch", "paint"], default: "sketch" }, aspectRatio: { enum: ["1:1", "16:9"] } }, required: ["prompt"] },
     run: async (input, host) => {
       if (input.prompt.includes("slow")) await new Promise((resolve, reject) => host.signal.addEventListener("abort", () => reject(new Error("stopped"))));
+      if (input.prompt.includes("held")) await new Promise((resolve) => setTimeout(resolve, 1500));
       const file = await host.save("drawing.png", sprite);
       return { text: "Drew " + file.split(/[\\\\/]/).pop(), data: { prompt: input.prompt, model: input.model, aspectRatio: input.aspectRatio ?? null } };
     } },
@@ -223,6 +224,20 @@ describe("on the canvas", () => {
     // Run before hero had a picture, pose would have failed for reading nothing.
     expect(hero.data.assetId).toBeTruthy();
     expect(pose.data.assetId).toBeTruthy();
+    // A node whose model changed while the batch ran is skipped: the yes (or not asking, when free) was for the models it began with.
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "image", id: "first", data: { prompt: "held a while", model: { provider: "pics", id: "sketch" } } },
+        { op: "add", type: "image", id: "second", data: { prompt: "after it", model: { provider: "pics", id: "sketch" } } },
+        { op: "connect", from: "first", to: "second" },
+      ],
+    });
+    const batch = client().run("canvas_gen", { nodes: ["first", "second"] });
+    // Once first is generating, the batch has the board it began with.
+    const jobs = path.join(game, ".ohmygame/jobs");
+    while (!(existsSync(jobs) && readdirSync(jobs).some((name) => readFileSync(path.join(jobs, name), "utf8").includes('"running"')))) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client().run("canvas_edit", { edits: [{ op: "update", id: "second", data: { model: { provider: "pics", id: "paint" } } }] });
+    expect((await batch).text.split("\n")).toEqual(["first: .ohmygame/media/plugins/pics/drawing.png", "second: skipped: its model changed while the batch ran; run it again"]);
     // Nodes that read each other can't run.
     await client().run("canvas_edit", { edits: [{ op: "connect", from: "pose", to: "hero" }] });
     await expect(client().run("canvas_gen", { nodes: ["hero", "pose"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("read each other") } });

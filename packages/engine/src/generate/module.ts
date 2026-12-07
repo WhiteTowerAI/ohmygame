@@ -463,6 +463,9 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 // What ran first changed the board and the files it reads.
                 const now = before.length ? await readBoard(root, boardId) : board;
                 const node = now.nodes.find((candidate) => candidate.id === id)!;
+                // The person said yes (or wasn't asked, it being free) to the models the nodes had when the batch began.
+                const was = board.nodes.find((candidate) => candidate.id === id)!;
+                if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");
                 const media = NODE_MEDIA[node.type]!;
                 const request = await nodeRequest(root, now, node, await readAssets(root));
                 const choice = choose(catalog, config, media, request.model, codex);
