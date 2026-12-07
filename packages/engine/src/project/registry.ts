@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { parseStored } from "../stored.ts";
+import { parseStored } from "../core/stored.ts";
 import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, PROJECT_FILE } from "./paths.ts";
 
 export interface ProjectRecord {

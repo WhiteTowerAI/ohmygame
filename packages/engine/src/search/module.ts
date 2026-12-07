@@ -5,13 +5,13 @@
 // OMG_SEARCH_PARALLEL_URL point tests at fake servers.
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
-import type { Config } from "./config.ts";
-import { defineEntry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import type { EngineModule } from "./module.ts";
-import { netFetch } from "./network.ts";
-import { Secret } from "./secrets.ts";
-import { parseStored, refuseUnreadable, stringsOf } from "./stored.ts";
+import type { Config } from "../core/config.ts";
+import { defineEntry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import type { EngineModule } from "../core/module.ts";
+import { netFetch } from "../core/network.ts";
+import { Secret } from "../core/secrets.ts";
+import { parseStored, refuseUnreadable, stringsOf } from "../core/stored.ts";
 
 const EXA = "https://mcp.exa.ai/mcp";
 const PARALLEL = "https://search.parallel.ai/mcp";

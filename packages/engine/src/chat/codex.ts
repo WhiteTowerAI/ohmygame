@@ -3,9 +3,9 @@
 // command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
-import { killProgram, spawnProgram } from "../process.ts";
-import type { McpForAgent } from "../mcp-servers.ts";
-import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway.ts";
+import { killProgram, spawnProgram } from "../core/process.ts";
+import type { McpForAgent } from "../mcp/module.ts";
+import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -14,7 +14,7 @@ import { createInterface } from "node:readline";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
-import { relativePath } from "../relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =

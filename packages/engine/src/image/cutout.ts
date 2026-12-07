@@ -11,7 +11,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 
 export interface Picture {
   width: number;

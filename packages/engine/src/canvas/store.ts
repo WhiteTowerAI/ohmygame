@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import type { CanvasTable } from "@omg/protocol";
 import { defaults, mergePatch, nextPlace, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";

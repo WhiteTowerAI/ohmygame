@@ -4,7 +4,7 @@
 // Agents give a table as column titles and rows of cells; ids are made here, and kept for what stays.
 import { randomUUID } from "node:crypto";
 import type { CanvasCell, CanvasTable } from "@omg/protocol";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 
 export const MAX_ROWS = 1000;
 export const MAX_COLUMNS = 100;

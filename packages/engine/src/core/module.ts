@@ -1,8 +1,8 @@
 import type { EntryCatalog } from "./catalog.ts";
 import type { EntryDescriptor, EventType } from "@omg/protocol";
 import type { Config } from "./config.ts";
-import type { AccountAccess } from "./account.ts";
-import type { LanAccess } from "./lan.ts";
+import type { AccountAccess } from "../account/module.ts";
+import type { LanAccess } from "../lan/module.ts";
 import type { AskInChat } from "./consent.ts";
 import type { RouteHandler } from "./server.ts";
 

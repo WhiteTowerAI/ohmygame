@@ -1,6 +1,6 @@
 name: Release
 
-# A tag like v0.2.0 (the version in packages/engine/src/version.ts and crates/omg/Cargo.toml) packages omg for each
+# A tag like v0.2.0 (the version in packages/engine/src/core/version.ts and crates/omg/Cargo.toml) packages omg for each
 # platform, puts the packages, install.sh, install.ps1 and SHA256SUMS on a draft Release, and copies them to the
 # mirror's folder for that version (R2, updates.ohmygame.ai/desktop/omg/v<version>/). Publishing the Release is the
 # maintainer's step; when a Release that isn't a pre-release is published, its files become the mirror's latest/,

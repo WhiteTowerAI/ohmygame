@@ -5,7 +5,7 @@
 // next change; the old files are only read.
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { readJson, type Asset } from "../canvas/store.ts";
 import type { Board, Json } from "../canvas/edit.ts";
 

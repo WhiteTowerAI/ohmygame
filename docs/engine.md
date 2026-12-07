@@ -49,6 +49,23 @@ try a local build with `$env:OMG_DOWNLOAD_URL = "dist"; .\install.ps1`.
 
 Versions, the changelog, tags and signing: [the maintainer guide](maintaining.md#release-preparation).
 
+## The code
+
+`packages/engine/src/` has three files at its root and a folder for each area:
+
+- `main.ts` starts the engine and lists the modules; `engine.ts` puts it
+  together; `index.ts` is what tests and scripts import.
+- `core/` is the machinery every frontend shares, and knows nothing about
+  games: the catalog and entries, the server, jobs, events, consent, errors,
+  stores, settings, secrets, and the engine's own entries (`status`, `doctor`).
+- Every other folder is one area, with its entry point in `module.ts`. Most are
+  modules (`EngineModule`) listed in `main.ts`. The few that the core or other
+  modules use (the account, the local network, the model gateway, updates, MCP
+  clients) are made in `engine.ts` and handed on, to modules in `ModuleContext`.
+
+A new area gets its own folder and a module; code that more than one area needs
+goes in `core/` only when it has nothing to do with games.
+
 ## The protocol
 
 Plain HTTP and JSON on 127.0.0.1, with a bearer token from

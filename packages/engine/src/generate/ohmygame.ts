@@ -6,10 +6,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import type { EntryCatalog } from "../catalog.ts";
-import { defineEntry, type Entry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
-import { type Gateway, relayError } from "../gateway.ts";
+import type { EntryCatalog } from "../core/catalog.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { type Gateway, relayError } from "../gateway/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { pictureType } from "./codex-image.ts";
 

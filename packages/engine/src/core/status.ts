@@ -1,6 +1,6 @@
 import { Type } from "typebox";
-import { defineEntry, type Entry } from "../entry.ts";
-import type { Jobs } from "../jobs.ts";
+import { defineEntry, type Entry } from "./entry.ts";
+import type { Jobs } from "./jobs.ts";
 
 export interface CoreOptions {
   version: string;

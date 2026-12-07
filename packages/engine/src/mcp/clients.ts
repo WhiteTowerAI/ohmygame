@@ -7,11 +7,11 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import type { Config } from "./config.ts";
-import { defineEntry, type Entry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import { builtinSkill } from "./skills/library.ts";
-import { readStored } from "./stored.ts";
+import type { Config } from "../core/config.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { builtinSkill } from "../skills/library.ts";
+import { readStored } from "../core/stored.ts";
 
 const FILE = "mcp-clients.json";
 const VERSION = 1;

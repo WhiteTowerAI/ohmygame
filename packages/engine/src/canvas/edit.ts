@@ -4,7 +4,7 @@
 // board's `edges` list is kept as it is.
 import { randomUUID } from "node:crypto";
 import type { CanvasTable } from "@omg/protocol";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { changeTable, newTable } from "./table.ts";
 
 export type Json = Record<string, any>;

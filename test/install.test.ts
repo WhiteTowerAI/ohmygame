@@ -6,8 +6,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { TAR } from "../packages/engine/src/update.ts";
-import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
+import { TAR } from "../packages/engine/src/update/module.ts";
+import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");

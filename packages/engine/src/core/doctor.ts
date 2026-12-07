@@ -5,11 +5,11 @@ import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import { CONFIG_KEYS, type Config, type ConfigKey, shown } from "../config.ts";
-import { defineEntry, type Entry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
-import type { Check } from "../module.ts";
-import type { RouteHandler } from "../server.ts";
+import { CONFIG_KEYS, type Config, type ConfigKey, shown } from "./config.ts";
+import { defineEntry, type Entry } from "./entry.ts";
+import { EngineError } from "./errors.ts";
+import type { Check } from "./module.ts";
+import type { RouteHandler } from "./server.ts";
 import { writeZip } from "../share/pack.ts";
 
 export type CheckSource = () => Check[] | Promise<Check[]>;

@@ -8,14 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectRenamedEvent } from "@omg/protocol";
 import { Type } from "typebox";
-import { type CallContext, defineEntry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
-import { serveFile } from "../files.ts";
-import type { EngineModule } from "../module.ts";
+import { type CallContext, defineEntry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { serveFile } from "../core/files.ts";
+import type { EngineModule } from "../core/module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { fileEntries } from "./edit.ts";
 import { gitEntries } from "./git.ts";
-import { UPLOADS } from "../server.ts";
+import { UPLOADS } from "../core/server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { chosenCover, chosenIcon, chosenSymbol, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
@@ -26,7 +26,7 @@ import { ProjectRegistry } from "./registry.ts";
 import { ensureWebBuild } from "./web.ts";
 import { buildGame, gameContents, writeZip } from "../share/pack.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
-import { openProgram } from "../process.ts";
+import { openProgram } from "../core/process.ts";
 
 export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
 

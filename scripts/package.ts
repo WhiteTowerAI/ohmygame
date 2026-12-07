@@ -31,7 +31,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
+import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { signMac } from "./sign.ts";
 
 const { values } = parseArgs({ options: { out: { type: "string" }, desktop: { type: "boolean" }, "no-smoke": { type: "boolean" }, version: { type: "string" } } });

@@ -21,7 +21,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type AgentDriver, withInstructions } from "./driver.ts";
-import { relativePath } from "../relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 let sessions = 0;
 /** Each session's messages, with the mark of the turn each started. */

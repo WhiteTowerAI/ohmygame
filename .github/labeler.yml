@@ -15,7 +15,7 @@
   - changed-files:
       - any-glob-to-any-file:
           - "packages/engine/src/generate/**"
-          - "packages/engine/src/{providers,custom-providers}.ts"
+          - "packages/engine/src/providers/**"
 
 "area: runtime":
   - changed-files:

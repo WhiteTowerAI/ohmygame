@@ -7,8 +7,8 @@ import { defineEntry, EngineRunningError, EntryCatalog, flagName, startEngine, T
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
-import { packageName } from "../packages/engine/src/update.ts";
-import { KEEP_FINISHED } from "../packages/engine/src/jobs.ts";
+import { packageName } from "../packages/engine/src/update/module.ts";
+import { KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
 import { fakeProxy } from "./fakes.ts";
 
 let home: string;

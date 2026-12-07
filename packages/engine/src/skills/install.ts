@@ -8,12 +8,12 @@ import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { EngineError } from "../errors.ts";
-import { netFetch } from "../network.ts";
-import { unzip } from "../zip.ts";
+import { EngineError } from "../core/errors.ts";
+import { netFetch } from "../core/network.ts";
+import { unzip } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, withLinks } from "./market.ts";
-import { relativePath } from "../relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 const MAX_FILES = 5_000;
 

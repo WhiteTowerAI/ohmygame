@@ -2,7 +2,7 @@
 // `codex app-server` per picture, in an empty folder, with a thread that can use nothing but Codex's built-in
 // image generation: no shell, no MCP servers, no project instructions, no approvals. As the old app does it
 // (src/daemon/agent-runtimes/codex-image-provider.ts), so the same Codex versions work.
-import { killProgram, spawnProgram } from "../process.ts";
+import { killProgram, spawnProgram } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -12,8 +12,8 @@ import { createInterface } from "node:readline";
 import { Type } from "typebox";
 import { CODEX_INSTALL, codexPath } from "../chat/codex.ts";
 import { couldNotRun } from "../chat/driver.ts";
-import { defineEntry, type Entry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
 import { cropMiddle, decodePicture, encodePng } from "../image/cutout.ts";
 import { projectRoot } from "../project/module.ts";
 

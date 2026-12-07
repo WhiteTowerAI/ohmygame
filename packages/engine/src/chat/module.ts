@@ -2,28 +2,28 @@
 // say and do on the event stream, so the web UI, a phone and `omg chat` all follow the same chat and any of them
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
-import { isOwnModel } from "../gateway.ts";
-import { OHMYGAME_PROVIDER } from "../custom-providers.ts";
+import { isOwnModel } from "../gateway/module.ts";
+import { OHMYGAME_PROVIDER } from "../providers/custom.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { UPLOADS } from "../server.ts";
+import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
 import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatUsage } from "@omg/protocol";
 import { type Static, Type } from "typebox";
-import { defineEntry } from "../entry.ts";
-import { EngineError, fileProblem } from "../errors.ts";
-import type { EngineModule, ModuleContext } from "../module.ts";
+import { defineEntry } from "../core/entry.ts";
+import { EngineError, fileProblem } from "../core/errors.ts";
+import type { EngineModule, ModuleContext } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
-import { piHasKey, providerKeys } from "../providers.ts";
-import { KeepAwake } from "../keep-awake.ts";
-import { mcpServers } from "../mcp-servers.ts";
+import { piHasKey, providerKeys } from "../providers/module.ts";
+import { KeepAwake } from "../core/keep-awake.ts";
+import { mcpServers } from "../mcp/module.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
 import { PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, type FileDiff, history, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
-import { unified } from "../line-diff.ts";
+import { unified } from "../core/line-diff.ts";
 import { type AgentDriver, type AgentInstall, type AgentLimit, type DriverSession, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, LIMIT_MARGIN_MS, Later, laterTime } from "./later.ts";
 import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/store.ts";

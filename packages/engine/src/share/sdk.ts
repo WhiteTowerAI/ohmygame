@@ -8,8 +8,8 @@ import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { isMultiplayerManifestConfig, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
-import { defineEntry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
+import { defineEntry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
 import { projectRoot } from "../project/paths.ts";
 import { gameContents } from "./pack.ts";
 

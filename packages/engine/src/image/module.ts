@@ -2,13 +2,13 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
-import type { EngineModule } from "../module.ts";
+import { defineEntry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { cropPicture, freeName, gridPieces, MAX_PIECES, writePictures } from "./crop.ts";
 import { cutout, readPicture, writePicture, type CutoutOptions } from "./cutout.ts";
-import { relativePath } from "../relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 /** Added to a prompt for a sprite whose background `cutoutFile` then removes. */
 export const ON_MAGENTA =

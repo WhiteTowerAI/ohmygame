@@ -1,7 +1,7 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
 // `agents`, driver "acp"): Gemini CLI, Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn).
-import { killProgram, spawnProgram } from "../process.ts";
+import { killProgram, spawnProgram } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,7 +11,7 @@ import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@o
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, withInstructions } from "./driver.ts";
-import { relativePath } from "../relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 type Message = Record<string, any>;
 

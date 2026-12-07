@@ -10,7 +10,7 @@ import { access } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { packageFile } from "./sdk.ts";
 
 /** Where a game keeps rules it writes itself, and tests of them. */

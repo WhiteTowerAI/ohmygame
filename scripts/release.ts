@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { ENGINE_VERSION } from "../packages/engine/src/version.ts";
+import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
 const repo = path.resolve(import.meta.dirname, "..");
@@ -31,7 +31,7 @@ function versionOf(tag: string | undefined): string {
   if (!tag) fail("--tag is needed, like --tag v0.2.0.");
   const version = tag.replace(/^v/, "");
   const cli = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(path.join(repo, "crates/omg/Cargo.toml"), "utf8"))?.[1];
-  if (version !== ENGINE_VERSION || version !== cli) fail(`the tag ${tag} doesn't match this checkout: the engine is ${ENGINE_VERSION} (packages/engine/src/version.ts), the CLI ${cli} (crates/omg/Cargo.toml). Change both, commit, and tag that.`);
+  if (version !== ENGINE_VERSION || version !== cli) fail(`the tag ${tag} doesn't match this checkout: the engine is ${ENGINE_VERSION} (packages/engine/src/core/version.ts), the CLI ${cli} (crates/omg/Cargo.toml). Change both, commit, and tag that.`);
   return version;
 }
 

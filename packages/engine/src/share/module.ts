@@ -9,10 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import type { MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
-import { defineEntry, type CallContext } from "../entry.ts";
-import { EngineError } from "../errors.ts";
-import { parseStored, refuseUnreadable, writeStored } from "../stored.ts";
-import type { EngineModule } from "../module.ts";
+import { defineEntry, type CallContext } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { parseStored, refuseUnreadable, writeStored } from "../core/stored.ts";
+import type { EngineModule } from "../core/module.ts";
 import { chosenCover, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { ensureWebBuild, webBuildOf } from "../project/web.ts";
@@ -21,7 +21,7 @@ import { COVER_PATH, coverWebp, shareCover } from "./cover.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
 import { gameSdkSetup, gameService, localMultiplayer, registerDeployment, sharedManifest } from "./sdk.ts";
-import { relativePath } from "../relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 const LISTED = 20;
 

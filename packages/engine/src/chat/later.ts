@@ -5,8 +5,8 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type { ChatLater } from "@omg/protocol";
-import { EngineError } from "../errors.ts";
-import { readStored, unreadableError, writeStored } from "../stored.ts";
+import { EngineError } from "../core/errors.ts";
+import { readStored, unreadableError, writeStored } from "../core/stored.ts";
 
 const TICK_MS = 30_000;
 const MINUTE_MS = 60_000;

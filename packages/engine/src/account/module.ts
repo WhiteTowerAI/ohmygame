@@ -7,11 +7,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { Type } from "typebox";
-import type { Config } from "./config.ts";
-import { defineEntry, type Entry } from "./entry.ts";
-import { EngineError } from "./errors.ts";
-import { Secret } from "./secrets.ts";
-import { netFetch } from "./network.ts";
+import type { Config } from "../core/config.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
+import { Secret } from "../core/secrets.ts";
+import { netFetch } from "../core/network.ts";
 
 export const CALLBACK_PATH = "/auth/callback/";
 /** Refreshed when less than this is left, so a call never starts with a token about to lapse. */

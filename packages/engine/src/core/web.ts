@@ -125,7 +125,7 @@ export function sessionCookie(session: string): string {
 
 /** The built web UI: OMG_WEB_DIR, else web/ beside the bundled engine, else apps/web/dist in this checkout. */
 export function webDirectory(): string | undefined {
-  const folders = process.env.OMG_WEB_DIR ? [process.env.OMG_WEB_DIR] : [path.join(import.meta.dirname, "web"), path.resolve(import.meta.dirname, "../../../apps/web/dist")];
+  const folders = process.env.OMG_WEB_DIR ? [process.env.OMG_WEB_DIR] : [path.join(import.meta.dirname, "web"), path.resolve(import.meta.dirname, "../../../../apps/web/dist")];
   return folders.find((folder) => existsSync(path.join(folder, "index.html")));
 }
 

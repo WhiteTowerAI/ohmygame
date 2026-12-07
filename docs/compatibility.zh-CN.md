@@ -22,7 +22,7 @@
 - **每一步迁移有测试**，用一份旧数据当样本。
 - **能不需要就不需要。** 会改措辞的文字旁边存一个 key；不给 Agent 或插件留只为旧数据存在的参数。
 
-引擎里用 `packages/engine/src/stored.ts`：`readStored`、`parseStored` 读（读不懂的当空的，并记下），改之前 `refuseUnreadable`，写用 `writeStored`（先写旁边再改名）。新的存储照这样写，并加进 `test/stored.test.ts` 的表里。钥匙串里的密钥（键值对）不带 `version`，但同样读不懂就不覆盖。`config.json` 在 2026-12-06 之前写的没有 `version`，当 1 读。
+引擎里用 `packages/engine/src/core/stored.ts`：`readStored`、`parseStored` 读（读不懂的当空的，并记下），改之前 `refuseUnreadable`，写用 `writeStored`（先写旁边再改名）。新的存储照这样写，并加进 `test/stored.test.ts` 的表里。钥匙串里的密钥（键值对）不带 `version`，但同样读不懂就不覆盖。`config.json` 在 2026-12-06 之前写的没有 `version`，当 1 读。
 
 只读旧数据、不写回，是没办法时的办法，留给写不回去的：对话的历史、别人电脑上的项目包、别的程序的文件（比如旧版的数据目录）。
 

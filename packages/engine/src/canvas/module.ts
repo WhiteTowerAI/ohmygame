@@ -7,17 +7,17 @@ import { cp, copyFile, lstat, mkdir, readdir, readFile, rm, stat } from "node:fs
 import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
-import { defineEntry } from "../entry.ts";
+import { defineEntry } from "../core/entry.ts";
 import { applyEdits, openSpot, RESIZABLE, sourceIds, type Edit } from "./edit.ts";
 import { type BoardChange, changeBoards, chooseBoard, ensureIndex, mainDocument, MAX_BOARDS, readAssets, readBoard, readDocument, readIndex, readJobs, readTable, registerAsset, setMainDocument, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import { boardFromV1 } from "../legacy/old-canvas.ts";
-import type { EngineModule } from "../module.ts";
+import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
-import { UPLOADS } from "../server.ts";
-import { unzip } from "../zip.ts";
-import { relativePath } from "../relative.ts";
+import { UPLOADS } from "../core/server.ts";
+import { unzip } from "../core/zip.ts";
+import { relativePath } from "../core/relative.ts";
 
 const SETTLE_MS = 100;
 const MAX_WATCHED = 20;

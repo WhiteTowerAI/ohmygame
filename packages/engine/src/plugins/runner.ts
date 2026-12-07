@@ -7,7 +7,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import os from "node:os";
 import type { CallResult } from "@omg/protocol";
-import { EngineError } from "../errors.ts";
+import { EngineError } from "../core/errors.ts";
 import type { EntrySpec } from "./manifest.ts";
 import { McpServers, type McpRequest } from "./mcp.ts";
 

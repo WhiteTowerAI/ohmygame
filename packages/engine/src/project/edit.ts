@@ -2,16 +2,16 @@
 // only inside the project, never through a symlink out of it. Deleting moves the file into the project's
 // `.ohmygame/trash/`, where it can be brought back for 7 days: the engine has no Electron to put it in the system's
 // trash, and a phone can undo it too. Opening in an editor is for the computer running the engine.
-import { onPath, openProgram } from "../process.ts";
+import { onPath, openProgram } from "../core/process.ts";
 import { spawnSync } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry, type Entry } from "../entry.ts";
-import { EngineError } from "../errors.ts";
+import { defineEntry, type Entry } from "../core/entry.ts";
+import { EngineError } from "../core/errors.ts";
 import { PROJECT_FILE, projectRoot } from "./paths.ts";
-import { UPLOADS } from "../server.ts";
+import { UPLOADS } from "../core/server.ts";
 
 const TRASH = path.join(".ohmygame", "trash");
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
