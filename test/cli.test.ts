@@ -1152,6 +1152,10 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "undo", gone]).stdout).toBe("Put back 1 file: canvas/level.lua");
     rmSync(path.join(game, "canvas"), { recursive: true, force: true });
     rmSync(path.join(game, ".ohmygame/canvas"), { recursive: true });
+    // The canvas is in .ohmygame, and a turn's canvas edits are undone with it.
+    const board = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "write .ohmygame/canvas/boards/b.json {}"]).stdout)![1]!;
+    expect(run({ home, cwd: game }, ["chat", "undo", board]).stdout).toBe("Put back 1 file: .ohmygame/canvas/boards/b.json");
+    expect(existsSync(path.join(game, ".ohmygame/canvas/boards/b.json"))).toBe(false);
     // What the turn did, line by line: the chat's latest changes by default.
     expect(run({ home, cwd: game }, ["chat", "send", "write notes.txt one\\ntwo\\n"]).code).toBe(0);
     expect(run({ home, cwd: game }, ["chat", "diff"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Changes \[\d+\]: 2 lines added, 1 removed in 1 file\n\n--- a\/notes\.txt\n\+\+\+ b\/notes\.txt\n@@ -1,1 \+1,2 @@\n-hi\n\+one\n\+two$/) });
