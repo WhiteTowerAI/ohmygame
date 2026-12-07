@@ -1,7 +1,7 @@
 // A scripted stand-in for a coding agent, for tests (`OMG_TEST_ENTRIES=1` adds it as agent `fake`). What it does
 // depends on words in the message:
 //   tool   runs a pretend tool call
-//   ask    asks for a yes before going on, and says what it got
+//   ask    asks for a yes to write notes.txt (or the .txt file the message names) before going on, and says what it got
 //   (plan mode)  proposes a two-step plan for the message and changes nothing
 //   choose asks two questions with choices (an art style, one or your own; levels, several) and says the answers
 //   slow   writes a line every 20 ms, up to 500, until stopped
@@ -94,7 +94,8 @@ export const fakeDriver: AgentDriver = {
         sink.tool(`${id}-tool`, "Ran omg status", "done", "engine running", { action: "command", target: "omg status" });
       }
       if (text.includes("ask")) {
-        const answer = await sink.confirm({ title: "Write notes.txt", detail: "notes.txt in the project", always: true, key: "fake\0write\0notes.txt", step: { action: "write", target: "notes.txt" } });
+        const file = /[\w-]+\.txt/.exec(text)?.[0] ?? "notes.txt";
+        const answer = await sink.confirm({ title: `Write ${file}`, detail: `${file} in the project`, always: true, key: `fake\0write\0${file}`, step: { action: "write", target: file } });
         if (stopped) return sink.ended({ stopped: true });
         sink.text(`${id}-answer`, `Got ${answer}.`);
       }
