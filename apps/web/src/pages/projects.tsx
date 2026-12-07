@@ -14,7 +14,8 @@ import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
-import { type Check, checkTitle } from "./settings.tsx";
+
+import { type Check, checkTitle } from "./settings-agents.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();

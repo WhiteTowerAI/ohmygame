@@ -9,8 +9,9 @@ import { t } from "../i18n.ts";
 import { CirclePlus, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Dialog, Field, IconButton, Input, Select, Switch, Tabs } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
-import { failure, Group, KeyControl, money, Row, SettingsMark, type Usage, useConfig } from "./settings.tsx";
+import { failure, Group, KeyControl, Row, SettingsMark, useConfig } from "./settings.tsx";
 import { ProviderMark } from "./model-picker.tsx";
+import { money, type Usage } from "./settings-account.tsx";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
 const KINDS = ["language", "image", "video", "3d", "audio"] as const;
