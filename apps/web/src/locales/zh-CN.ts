@@ -428,6 +428,7 @@ const zhCN: typeof en = {
         someSignedOut: "用下面的命令登录，就能用它自己的模型。",
       },
       playtests: {
+        none: "装上 Google Chrome（google.com/chrome）或 Microsoft Edge（microsoft.com/edge）后再试。",
         missing: "让 OMG_BROWSER 指向 Chrome 或 Chromium，或者去掉它。",
       },
       plugin: {

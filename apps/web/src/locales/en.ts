@@ -427,6 +427,7 @@ export default {
         someSignedOut: "Sign in with the command below to use its own models.",
       },
       playtests: {
+        none: "Install Google Chrome (google.com/chrome) or Microsoft Edge (microsoft.com/edge), then try again.",
         missing: "Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
       },
       plugin: {
