@@ -32,7 +32,8 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
 - Build UI from the tokens and components in `apps/web/src/ui/` and the page
   classes in `apps/web/src/ohmygame.css` (taken over from the Electron app;
   change them there); the web UI's own rules go in `apps/web/src/next.css`,
-  text through `t()`. Check dark, light and phone.
+  text through `t()`. Check dark and light; check phone width only when a page's
+  layout changes (a dialog or new text reuses components that already adapt).
 - Read third-party Skills and guides online to learn from them; never
   download or install them here.
 
