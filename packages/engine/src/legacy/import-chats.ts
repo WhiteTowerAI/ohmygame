@@ -8,11 +8,9 @@
 // Only the branch the app showed is brought over: from the file's last entry back along `parentId`. A file is read
 // twice, line by line, so a session holding pictures is never in memory whole: first for the tree, then for the
 // entries on the branch.
-import { createReadStream } from "node:fs";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import type { ChatItem, ChatQuestion, ChatStep, ChatUsage } from "@omg/protocol";
 import { appendItem, CHATS_FOLDER, createChat, handoffOf } from "../chat/store.ts";
 
@@ -36,8 +34,8 @@ const record = (value: unknown): Json | undefined => (value && typeof value === 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
 async function* lines(file: string): AsyncGenerator<Json> {
-  const reader = createInterface({ input: createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
-  for await (const line of reader) {
+  // Records end at "\n" only: one may hold U+2028, which readline would take for a line end.
+  for (const line of (await readFile(file, "utf8")).split("\n")) {
     if (!line.trim()) continue;
     try {
       const value = record(JSON.parse(line));

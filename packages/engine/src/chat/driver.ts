@@ -1,13 +1,14 @@
 // How the chat module talks to one coding agent. A driver starts the agent's own process for a chat and
-// translates its protocol (Claude Code's stream-json, Codex's app-server) into these calls; it runs no model
-// and no tool loop of its own (H9).
+// translates its protocol (Claude Code's stream-json, Codex's app-server, Pi's rpc, ACP) into these calls; it runs
+// no model and no tool loop of its own (H9).
 import type { McpForAgent } from "../mcp/module.ts";
+import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execProgram, programIn } from "../core/process.ts";
+import { execProgram, killProgram, type Message, programIn, readRecords, recordLine } from "../core/process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
 import { relativePath } from "../core/relative.ts";
 
@@ -292,4 +293,108 @@ export function agentQuestions(value: unknown, agent: "claude" | "codex"): ChatQ
   // Claude Code takes the answers by the question's words, Codex by its id.
   if (new Set(questions.map((question) => (agent === "claude" ? question.question : question.id))).size !== questions.length) return undefined;
   return questions;
+}
+
+/** A stuck agent is ended this long after it was asked to stop. */
+const STOP_GRACE_MS = 3_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+
+/**
+ * An agent's process, spoken to in JSON records a line each way. It keeps the end of what the agent says on stderr,
+ * says once why it couldn't start or quit (or nothing, when it was closed), and fails the requests still waiting with it.
+ */
+export class AgentProcess {
+  readonly child: ChildProcess;
+  readonly exited: Promise<void>;
+  readonly #title: string;
+  readonly #pending = new Map<string | number, { resolve(result: Message): void; reject(error: Error): void }>();
+  #closing = false;
+  #stderr = "";
+
+  constructor(child: ChildProcess, options: { title: string; notRun(cause: Error): string; record(record: Message): void; exited(why?: string): void }) {
+    this.child = child;
+    this.#title = options.title;
+    child.stdin!.on("error", () => {});
+    child.stderr!.on("data", (chunk: Buffer) => {
+      this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
+    });
+    readRecords(child.stdout!, options.record);
+    let failed = false;
+    this.exited = new Promise((resolve) => {
+      child.once("error", (cause) => {
+        failed = true;
+        const why = options.notRun(cause);
+        this.#failPending(why);
+        options.exited(why);
+        resolve();
+      });
+      child.once("exit", (code, signal) => {
+        if (failed) return;
+        if (this.#closing) {
+          this.#failPending(`${this.#title} stopped.`);
+          options.exited();
+        } else {
+          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
+          const why = `${this.#title} quit (${code ?? signal})${said ? `: ${said}` : "."}`;
+          this.#failPending(why);
+          options.exited(why);
+        }
+        resolve();
+      });
+    });
+  }
+
+  get closing(): boolean {
+    return this.#closing;
+  }
+
+  write(record: Message): void {
+    if (this.child.stdin!.writable) this.child.stdin!.write(recordLine(record));
+  }
+
+  /** Writes `record` and waits for `settle(id)`; `what` names it if the agent doesn't answer in time (0: no limit). */
+  request(id: string | number, record: Message, what: string, timeout = REQUEST_TIMEOUT_MS): Promise<Message> {
+    return new Promise((resolve, reject) => {
+      const timer = timeout
+        ? setTimeout(() => {
+            this.#pending.delete(id);
+            reject(new Error(`${this.#title} didn't answer ${what}`));
+          }, timeout)
+        : undefined;
+      this.#pending.set(id, {
+        resolve: (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      this.write(record);
+    });
+  }
+
+  /** The agent's answer to request `id`: an error, or its result. */
+  settle(id: string | number, error: Error | undefined, result?: Message): void {
+    const pending = this.#pending.get(id);
+    this.#pending.delete(id);
+    if (error) pending?.reject(error);
+    else pending?.resolve(result ?? {});
+  }
+
+  /** Closes its input and waits for it to end; `kill` ends it at once too, else only when it hasn't ended in a while. */
+  async close(kill = true): Promise<void> {
+    this.#closing = true;
+    this.child.stdin!.end();
+    const timer = setTimeout(() => void killProgram(this.child, "SIGKILL"), STOP_GRACE_MS);
+    if (kill) void killProgram(this.child);
+    await this.exited;
+    clearTimeout(timer);
+  }
+
+  #failPending(reason: string): void {
+    for (const { reject } of this.#pending.values()) reject(new Error(reason));
+    this.#pending.clear();
+  }
 }

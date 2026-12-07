@@ -6,6 +6,8 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import crossSpawn from "cross-spawn";
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 
 /** The file `name` names in `folder`, if there is one (on Windows trying PATHEXT's extensions). */
 export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
@@ -97,5 +99,41 @@ export function execProgram(command: string, args: readonly string[], options: S
       clearTimeout(timer);
       resolve({ stdout, stderr, code: signal ? null : code });
     });
+  });
+}
+
+/** A JSON record a program reads or writes, such as an agent's or an MCP server's. */
+export type Message = Record<string, any>;
+
+/**
+ * A record as a line for a program to read: JSON with U+2028 and U+2029 escaped, which JSON may hold as they are but a
+ * reader splitting lines with Node's readline would cut at.
+ */
+export function recordLine(record: unknown): string {
+  return `${JSON.stringify(record).replace(/[\u2028\u2029]/g, (separator) => `\\u${separator.charCodeAt(0).toString(16)}`)}\n`;
+}
+
+/**
+ * Calls `record` with each JSON record a program writes, one a line; others are skipped. Lines end at "\n" only: a
+ * record may hold U+2028, which Node's readline would take for a line end, splitting the record in two.
+ */
+export function readRecords(stream: Readable, record: (record: Message) => void): void {
+  const decoder = new StringDecoder("utf8");
+  let buffered = "";
+  stream.on("data", (chunk: Buffer) => {
+    buffered += decoder.write(chunk);
+    let end: number;
+    while ((end = buffered.indexOf("\n")) >= 0) {
+      const line = buffered.slice(0, end).replace(/\r$/, "");
+      buffered = buffered.slice(end + 1);
+      if (!line.trim()) continue;
+      let parsed: Message;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      record(parsed);
+    }
   });
 }

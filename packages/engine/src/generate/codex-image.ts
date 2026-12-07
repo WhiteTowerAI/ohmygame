@@ -2,22 +2,18 @@
 // `codex app-server` per picture, in an empty folder, with a thread that can use nothing but Codex's built-in
 // image generation: no shell, no MCP servers, no project instructions, no approvals. As the old app does it
 // (src/daemon/agent-runtimes/codex-image-provider.ts), so the same Codex versions work.
-import { killProgram, spawnProgram } from "../core/process.ts";
-import type { ChildProcess } from "node:child_process";
+import { type Message, spawnProgram } from "../core/process.ts";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { Type } from "typebox";
 import { CODEX_INSTALL, codexPath } from "../chat/codex.ts";
-import { couldNotRun } from "../chat/driver.ts";
+import { AgentProcess, couldNotRun } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { cropMiddle, decodePicture, encodePng } from "../image/cutout.ts";
 import { projectRoot } from "../project/module.ts";
-
-type Message = Record<string, any>;
 
 const TIMEOUT_MS = 5 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -62,77 +58,42 @@ function sealed(configured: Message | undefined): Message {
 
 /** One app-server, spoken to a JSON line at a time. */
 class AppServer {
-  readonly #child: ChildProcess;
-  readonly #pending = new Map<number, { resolve(value: Message): void; reject(error: Error): void }>();
+  readonly #process: AgentProcess;
   #next = 0;
-  #stderr = "";
+  /** Why the process ended, when it did. */
   readonly exited: Promise<string>;
   onNotification: (method: string, params: Message) => void = () => {};
 
   constructor(command: string[], cwd: string) {
     const [program, ...first] = command;
-    this.#child = spawnProgram(program!, [...first, "app-server"], { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
-    this.#child.stdin!.on("error", () => {});
-    this.#child.stderr!.on("data", (chunk: Buffer) => (this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000)));
-    createInterface({ input: this.#child.stdout! }).on("line", (line) => {
-      let message: Message;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        return;
-      }
-      if (message.id !== undefined && message.method === undefined) {
-        const waiting = this.#pending.get(message.id);
-        this.#pending.delete(message.id);
-        if (message.error) waiting?.reject(new Error(String(message.error.message ?? "Codex refused the request")));
-        else waiting?.resolve(message.result ?? {});
-      } else if (message.id !== undefined) {
-        // A question for the person: this thread may do nothing that needs one.
-        this.#write({ id: message.id, result: { decision: "decline" } });
-      } else if (typeof message.method === "string") this.onNotification(message.method, message.params ?? {});
-    });
-    this.exited = new Promise((resolve) => {
-      this.#child.once("error", (cause) => resolve(couldNotRun("Codex", program ?? "codex", cause, CODEX_INSTALL, "OMG_CODEX")));
-      this.#child.once("exit", (code, signal) => {
-        const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
-        resolve(`Codex quit (${code ?? signal})${said ? `: ${said}` : "."}`);
-      });
-    });
-    void this.exited.then((why) => {
-      for (const waiting of this.#pending.values()) waiting.reject(new Error(why));
-      this.#pending.clear();
+    let ended!: (why: string) => void;
+    this.exited = new Promise((resolve) => (ended = resolve));
+    this.#process = new AgentProcess(spawnProgram(program!, [...first, "app-server"], { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] }), {
+      title: "Codex",
+      notRun: (cause) => couldNotRun("Codex", program ?? "codex", cause, CODEX_INSTALL, "OMG_CODEX"),
+      record: (message) => this.#handle(message),
+      exited: (why) => ended(why ?? "Codex stopped."),
     });
   }
 
-  #write(message: Message): void {
-    this.#child.stdin!.write(`${JSON.stringify(message)}\n`);
+  #handle(message: Message): void {
+    if (message.id !== undefined && message.method === undefined) this.#process.settle(message.id, message.error ? new Error(String(message.error.message ?? "Codex refused the request")) : undefined, message.result);
+    // A question for the person: this thread may do nothing that needs one.
+    else if (message.id !== undefined) this.#process.write({ id: message.id, result: { decision: "decline" } });
+    else if (typeof message.method === "string") this.onNotification(message.method, message.params ?? {});
   }
 
   notify(method: string, params: Message = {}): void {
-    this.#write({ method, params });
+    this.#process.write({ method, params });
   }
 
   request(method: string, params: Message): Promise<Message> {
     const id = ++this.#next;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#pending.delete(id);
-        reject(new Error(`Codex didn't answer ${method}`));
-      }, REQUEST_TIMEOUT_MS);
-      this.#pending.set(id, {
-        resolve: (value) => (clearTimeout(timer), resolve(value)),
-        reject: (error) => (clearTimeout(timer), reject(error)),
-      });
-      this.#write({ id, method, params });
-    });
+    return this.#process.request(id, { id, method, params }, method, REQUEST_TIMEOUT_MS);
   }
 
-  async stop(): Promise<void> {
-    if (this.#child.exitCode !== null || this.#child.signalCode !== null) return;
-    await killProgram(this.#child);
-    const killed = setTimeout(() => void killProgram(this.#child, "SIGKILL"), 3_000);
-    await this.exited;
-    clearTimeout(killed);
+  stop(): Promise<void> {
+    return this.#process.close();
   }
 }
 

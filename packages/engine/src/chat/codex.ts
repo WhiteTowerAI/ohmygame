@@ -3,26 +3,21 @@
 // command and file approvals become questions in the chat. Codex's sandbox can't reach the engine on 127.0.0.1,
 // so it uses OhMyGame through `omg mcp`, registered for this process with the chat's OMG_HOME and OMG_CHAT, so
 // spending and publishing ask in the chat as they do for Claude Code. The person's own Codex settings apply.
-import { killProgram, spawnProgram } from "../core/process.ts";
+import { spawnProgram, type Message } from "../core/process.ts";
 import type { McpForAgent } from "../mcp/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
 const INSTRUCTIONS =
   "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with `play`); the `omg` command can't reach OhMyGame from your sandbox. Make images with its `gen_image` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. Run the OhMyGame tools that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask.";
-const STOP_GRACE_MS = 3_000;
-const REQUEST_TIMEOUT_MS = 60_000;
-
-type Message = Record<string, any>;
 
 export interface CodexOptions {
   /** The program and its first arguments; by default `codex` found as `codexPath()` does. */
@@ -268,10 +263,9 @@ const minus = (after: ChatUsage, before: ChatUsage): ChatUsage => ({
 });
 
 class CodexSession {
-  readonly #child: ChildProcess;
+  readonly #process: AgentProcess;
   readonly #sink: DriverSink;
   readonly #cwd: string;
-  readonly #pending = new Map<number, { resolve(result: Message): void; reject(error: Error): void }>();
   /** Agent messages whose text came as deltas. */
   readonly #streamed = new Set<string>();
   readonly #ready: Promise<string>;
@@ -289,49 +283,14 @@ class CodexSession {
   #ownEffort: string | undefined;
   #effort: string | undefined;
   #stopWanted = false;
-  #closing = false;
-  #stderr = "";
-  readonly #exited: Promise<void>;
 
   /** `thread`: false for a process that only answers requests, like listing models. */
   #skills: StartOptions["skills"];
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink, thread = true) {
-    this.#child = child;
     this.#sink = sink;
     this.#cwd = start.cwd;
-    child.stdin!.on("error", () => {});
-    child.stderr!.on("data", (chunk: Buffer) => {
-      this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
-    });
-    createInterface({ input: child.stdout! }).on("line", (line) => {
-      if (!line.trim()) return;
-      let message: Message;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        return;
-      }
-      this.#handle(message);
-    });
-    let failed = false;
-    this.#exited = new Promise((resolve) => {
-      child.once("error", (cause) => {
-        failed = true;
-        this.#failPending(cause.message);
-        sink.exited(couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"));
-        resolve();
-      });
-      child.once("exit", (code, signal) => {
-        if (failed) return;
-        this.#failPending("Codex quit");
-        if (!this.#closing) {
-          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
-          sink.exited(`Codex quit (${code ?? signal})${said ? `: ${said}` : "."}`);
-        } else sink.exited();
-        resolve();
-      });
-    });
+    this.#process = new AgentProcess(child, { title: "Codex", notRun: (cause) => couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
     this.#skills = start.skills;
     this.#ready = thread ? this.#open(start) : this.#handshake().then(() => "");
     this.#ready.catch(() => {});
@@ -439,56 +398,23 @@ class CodexSession {
     void this.#ready.then((threadId) => this.#request("turn/interrupt", { threadId, turnId: this.#turn })).catch(() => {});
   }
 
-  async close(): Promise<void> {
-    this.#closing = true;
-    this.#child.stdin!.end();
-    const timer = setTimeout(() => void killProgram(this.#child, "SIGKILL"), STOP_GRACE_MS);
-    void killProgram(this.#child);
-    await this.#exited;
-    clearTimeout(timer);
-  }
-
-  #write(message: Message): void {
-    if (this.#child.stdin!.writable) this.#child.stdin!.write(`${JSON.stringify(message)}\n`);
+  close(): Promise<void> {
+    return this.#process.close();
   }
 
   #notify(method: string, params?: Message): void {
-    this.#write({ method, ...(params ? { params } : {}) });
+    this.#process.write({ method, ...(params ? { params } : {}) });
   }
 
   #request(method: string, params: Message): Promise<Message> {
     const id = ++this.#next;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#pending.delete(id);
-        reject(new Error(`Codex didn't answer ${method}`));
-      }, REQUEST_TIMEOUT_MS);
-      this.#pending.set(id, {
-        resolve: (result) => {
-          clearTimeout(timer);
-          resolve(result);
-        },
-        reject: (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      });
-      this.#write({ id, method, params });
-    });
-  }
-
-  #failPending(reason: string): void {
-    for (const { reject } of this.#pending.values()) reject(new Error(reason));
-    this.#pending.clear();
+    return this.#process.request(id, { id, method, params }, method);
   }
 
   #handle(message: Message): void {
     // A response to one of ours.
     if (message.id !== undefined && message.method === undefined) {
-      const pending = this.#pending.get(message.id);
-      this.#pending.delete(message.id);
-      if (message.error) pending?.reject(new Error(String(message.error.message ?? "Codex refused")));
-      else pending?.resolve(message.result ?? {});
+      this.#process.settle(message.id, message.error ? new Error(String(message.error.message ?? "Codex refused")) : undefined, message.result);
       return;
     }
     // A request from Codex: it waits for our answer.
@@ -571,7 +497,7 @@ class CodexSession {
 
   async #answer(message: Message): Promise<void> {
     const params: Message = message.params ?? {};
-    const reply = (result: Message) => this.#write({ id: message.id, result });
+    const reply = (result: Message) => this.#process.write({ id: message.id, result });
     const decisions: unknown[] = Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline"];
     const always = decisions.includes("acceptForSession");
     const ask = async (title: string, step?: ChatStep) => {
@@ -591,7 +517,7 @@ class CodexSession {
       }
       default:
         // Sign-in forms and broader permissions need their own cards; until then Codex hears no.
-        this.#write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
+        this.#process.write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
     }
   }
 }

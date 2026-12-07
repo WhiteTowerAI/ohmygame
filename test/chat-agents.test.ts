@@ -398,8 +398,9 @@ describe.each(AGENTS)("$title", (agent) => {
   });
 
   test("replies stream in, it starts as the chat needs, and a new process resumes its session", async () => {
-    const first = await send("hello");
-    expect(texts(first.items)).toEqual(["user:hello", `agent:You said: hello`]);
+    // With a line separator, which JSON may hold as it is: the records come whole both ways.
+    const first = await send("hello\u2028there");
+    expect(texts(first.items)).toEqual(["user:hello\u2028there", "agent:You said: hello\u2028there"]);
     agent.checkArgs(JSON.parse(readFileSync(argsFile, "utf8")) as string[]);
     const session = sessionOf(first.chat.id);
     expect(session).toBeTruthy();
