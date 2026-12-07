@@ -2,7 +2,7 @@
 
 日期：2026-12-04 · 草图在 [`design/sketch/`](design/sketch/)，截图在 [`design/shots/`](design/shots/)（用 `omg play` 截的，暗色加 `?dark`）。
 
-> **2026-12-05 起外观换了。** 网页现在复刻 OhMyGame（M7 任务 3）：token、`ui/` 组件、图标和页面样式由 `scripts/ohmygame-ui.ts` 从主仓库搬来，Next 自己的规则只写 `apps/web/src/next.css`，文字走 `t()`。对照图在 [`design/reference/`](design/reference/)，取舍见 [decisions.md](decisions.md)。下面 M3–M6 的草图和截图是 PawKit 时期的旧外观，留作记录；页面上有什么、用哪些目录条目、为什么这样排，大多还成立。
+> **2026-12-05 起外观换了。** 网页现在复刻 OhMyGame（M7 任务 3）：token、`ui/` 组件、图标和页面样式从旧版搬来（2026-12-07 换过来以后就是自己的，直接改），Next 自己的规则只写 `apps/web/src/next.css`，文字走 `t()`。对照图在 [`design/reference/`](design/reference/)，取舍见 [decisions.md](decisions.md)。下面 M3–M6 的草图和截图是 PawKit 时期的旧外观，留作记录；页面上有什么、用哪些目录条目、为什么这样排，大多还成立。
 
 规则来自 [前端调研](research/frontend.zh-CN.md)：PawKit 的原则（不是它的样式），加维护者的偏好——扁平不用阴影、输入框描边、默认不加动效、文案短、宽屏最大 1400 px、不显示页面标题。OhMyGame 本来就按这些做。
 

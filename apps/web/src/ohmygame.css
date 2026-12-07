@@ -1,5 +1,5 @@
-/* OhMyGame's page styles from 375a53f61, only the rules the web UI uses.
-   Made by scripts/ohmygame-ui.ts: don't edit; Next's own rules go in next.css. */
+/* The Electron app's page styles as of 375a53f61, only the rules the web UI uses. Ours since the switch
+   (2026-12-07): change them here; rules of the web UI's own go in next.css. */
 /*  app-sidebar.css  */.page-frame {
   --sidebar-width: 232px;
   display: grid;

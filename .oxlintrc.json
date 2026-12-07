@@ -1,1 +1,6 @@
-{ "rules": {} }
+{
+  "rules": {},
+  "ignorePatterns": [
+    "sdk/**"
+  ]
+}

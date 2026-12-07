@@ -1,26 +1,25 @@
-// `node scripts/game-server.ts [--repo ~/Git/ohmygame] [--ref origin/dev]`: copies OhMyGame's game service into
+// `node scripts/game-server.ts [--ref HEAD]`: copies the game service in sdk/ into
 // packages/game-server/ (docs/research/multiplayer.zh-CN.md). Shared games play in rooms on games.ohmygame.ai, which
-// runs this code, so the rooms Next runs on this computer are the same code, not a rewrite. Reads the OhMyGame
-// checkout with `git show`, so it never touches that checkout's files or branch.
+// runs this code, so the rooms run on this computer are the same code, not a rewrite. Reads the commit with
+// `git show`, so files being edited don't slip in.
 //
-//   packages/game-server/src/server/  OhMyGame's packages/server/src, without what only the hosted service or the
+//   packages/game-server/src/server/  sdk/server/src, without what only the hosted service or the
 //                                     standalone command line uses (Postgres, cli.ts, dev.ts)
-//   packages/game-server/src/games/   OhMyGame's built-in rules (packages/games/src), without the hosted entry
+//   packages/game-server/src/games/   the built-in rules (sdk/games/src), without the hosted entry
 //
 // Imports are rewritten to the copied files (`./x.js` → `./x.ts`, `@ohmygame/server` → the copy), and constructor
 // parameter properties become fields, which Node's type stripping needs; nothing else changes. Don't edit the
-// copies: change OhMyGame and copy again. Next's own code is packages/game-server/src/index.ts.
+// copies: change sdk/ and copy again. Our own code is packages/game-server/src/index.ts.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
 const flag = (name: string, fallback: string) => {
   const at = process.argv.indexOf(name);
   return at === -1 ? fallback : process.argv[at + 1]!;
 };
-const repo = flag("--repo", process.env.OHMYGAME_REPO ?? path.join(os.homedir(), "Git/ohmygame"));
-const ref = flag("--ref", "origin/dev");
+const repo = path.join(import.meta.dirname, "..");
+const ref = flag("--ref", "HEAD");
 const target = path.join(import.meta.dirname, "../packages/game-server/src");
 
 const SERVER = ["adapters", "auth", "client-address", "define-game", "deployment-registration", "game", "game-data", "game-data-routes", "local-accounts", "service", "store", "turn-room"];
@@ -68,11 +67,11 @@ function withoutParameterProperties(source: string): string {
   });
 }
 
-const header = (file: string) => `// Copied from OhMyGame ${file} at ${commit} by scripts/game-server.ts; don't edit, copy again.\n`;
+const header = (file: string) => `// Copied from ${file} at ${commit} by scripts/game-server.ts; don't edit, copy again.\n`;
 
 rmSync(path.join(target, "server"), { recursive: true, force: true });
 rmSync(path.join(target, "games"), { recursive: true, force: true });
-for (const [folder, from, names] of [["server", "packages/server/src", SERVER], ["games", "packages/games/src", GAMES]] as const) {
+for (const [folder, from, names] of [["server", "sdk/server/src", SERVER], ["games", "sdk/games/src", GAMES]] as const) {
   mkdirSync(path.join(target, folder), { recursive: true });
   for (const name of names) {
     const file = `${from}/${name}.ts`;

@@ -2,13 +2,27 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
+  # The SDK packages in sdk/, their own workspace.
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+        working-directory: sdk
+      - run: bun run check
+        working-directory: sdk
+
   check:
     strategy:
       fail-fast: false
@@ -68,9 +82,9 @@ jobs:
         shell: bash
         run: bun run package --desktop --out "$RUNNER_TEMP/package"
         env:
-          OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL }}
-          OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY }}
-          OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL }}
+          OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL || vars.VITE_SUPABASE_URL }}
+          OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL || 'https://cloud.ohmygame.ai' }}
       # The package to hand to someone trying Next on Windows: unzip, double-click install.cmd.
       - name: Package to hand out
         shell: bash

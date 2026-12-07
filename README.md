@@ -1,14 +1,17 @@
 # OhMyGame
 
-An experiment in rebuilding OhMyGame around its engine. The engine holds
+OhMyGame, rebuilt around its engine (it began as "OhMyGame Next"; the Electron
+app it replaces is in this repository's history up to `2e054723`). The engine holds
 projects, models, generation, plugins, playtesting, the account and
 publishing behind one self-describing command catalog. The `omg` CLI, a web
 UI served by the engine, a thin desktop shell, an MCP adapter and anyone's own
 client are equal frontends of it, and agents such as Claude Code and Codex use
 it the same way people do.
 
-Nothing here is stable. See [the plan](docs/plan.zh-CN.md) (Chinese) and
-[decisions](docs/decisions.md).
+It is in beta. See [the plan](docs/plan.zh-CN.md) (Chinese) and
+[decisions](docs/decisions.md). The packages games and plugin pages use
+(`@ohmygame/game-sdk`, `@ohmygame/plugin-ui`) and the multiplayer room service
+are in [sdk/](sdk/README.md).
 
 ## Try it
 

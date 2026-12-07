@@ -25,10 +25,10 @@ and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
 - Code, comments and commit messages in English; plans and results in Chinese.
 - A correction becomes a rule here at once; a rule broken twice becomes a
   test, check or hook, and its text goes ([docs/evolution.zh-CN.md](docs/evolution.zh-CN.md)).
-- Build UI as OhMyGame's: its tokens, `ui/` components and page classes come
-  from `scripts/ohmygame-ui.ts` (run it again after using a new class); Next's
-  own rules go in `apps/web/src/next.css`, text through `t()`. Fix the old
-  app's detours instead of copying them. Check dark, light and phone.
+- Build UI from the tokens and components in `apps/web/src/ui/` and the page
+  classes in `apps/web/src/ohmygame.css` (taken over from the Electron app;
+  change them there); the web UI's own rules go in `apps/web/src/next.css`,
+  text through `t()`. Check dark, light and phone.
 - Read third-party Skills and guides online to learn from them; never
   download or install them here.
 
@@ -65,3 +65,17 @@ and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
   in the temp folder.
 - On macOS temp folders are symlinks (`/var` → `/private/var`); tests that
   compare paths use `realpathSync` on them.
+- `sdk/` is its own workspace (`cd sdk && bun install && bun run check`); its
+  packages are released on their own, see [sdk/README.md](sdk/README.md).
+
+## Git
+
+- Start branches from `dev`, named `feat/`, `fix/`, `chore/`, `refactor/` or
+  `docs/<short-name>`, and target pull requests at `dev`; `main` receives the
+  maintainers' release pull requests from `dev`.
+- Never open a pull request whose head is `dev` or `main`: head branches are
+  deleted after merge, and deleting `dev` closes every pull request on it.
+  Release and sync pull requests use a temporary `chore/` branch.
+- One feature, fix, docs change, chore or refactor per pull request, with a
+  Conventional Commit title such as `fix(chat): keep the queue after a stop`.
+  The description says what changed, why, and how it was checked.

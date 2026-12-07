@@ -77,9 +77,9 @@ jobs:
       - run: bun run release package --tag "$GITHUB_REF_NAME" --out "$RUNNER_TEMP/release"
         shell: bash
         env:
-          OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL }}
-          OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY }}
-          OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL }}
+          OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL || vars.VITE_SUPABASE_URL }}
+          OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL || 'https://cloud.ohmygame.ai' }}
           OMG_DEFAULT_GAMES_URL: ${{ vars.OMG_DEFAULT_GAMES_URL }}
       - uses: actions/upload-artifact@v4
         with:
