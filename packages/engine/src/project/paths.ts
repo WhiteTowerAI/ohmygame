@@ -7,8 +7,8 @@ import { EngineError } from "../core/errors.ts";
 import { keyedLock, writeStored } from "../core/stored.ts";
 
 export const PROJECT_FILE = "ohmygame.json";
-/** What `init` writes. The old app reads the same file and calls a web game "general". */
-export const PROJECT_FILE_TEXT = `${JSON.stringify({ type: "general" }, null, 2)}\n`;
+/** What `init` writes: the file marks the folder; its fields are settings, each written when one is chosen. */
+export const PROJECT_FILE_TEXT = "{}\n";
 
 /** Marks a project whose folder is named for now: the first chat message in it names it (see chat/naming.ts). */
 export const UNNAMED_FILE = path.join(".ohmygame", "unnamed");

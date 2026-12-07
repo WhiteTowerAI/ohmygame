@@ -275,7 +275,7 @@ export function projectModule(): EngineModule {
           }
           if (start && !start.template) {
             await mkdir(root, { recursive: true });
-            await writeFile(path.join(root, PROJECT_FILE), start.plugin ? `${JSON.stringify({ type: "plugin", plugin: PLUGIN_FOLDER }, null, 2)}\n` : PROJECT_FILE_TEXT);
+            await writeFile(path.join(root, PROJECT_FILE), start.plugin ? `${JSON.stringify({ plugin: PLUGIN_FOLDER }, null, 2)}\n` : PROJECT_FILE_TEXT);
             await writeNotes(root, start.notes);
             if (start.plugin) {
               // Named after the folder when that can be a plugin's name; the agent names it for what it does.

@@ -264,7 +264,7 @@ describe("projects", () => {
     const plain = path.join(home, "plain");
     mkdirSync(path.join(plain, "inner"), { recursive: true });
     expect((await client(plain).run("project_init", {})).text).toBe("Made plain a project.");
-    expect(JSON.parse(readFileSync(path.join(plain, "ohmygame.json"), "utf8"))).toEqual({ type: "general" });
+    expect(JSON.parse(readFileSync(path.join(plain, "ohmygame.json"), "utf8"))).toEqual({});
     expect((await client(path.join(plain, "inner")).run("project_init", {})).text).toBe(`${plain} is already a project.`);
     expect(readdirSync(path.join(plain, "inner"))).toEqual([]);
   });
