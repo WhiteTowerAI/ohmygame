@@ -28,11 +28,10 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
 
 - See what will be used: `omg models image` (also `audio`, `video`, `3d`). Pick a different model only when the person asks or the
   default can't do the job.
-- Generate: `omg gen image "pixel-art spaceship, side view, transparent background" --aspect-ratio 1:1`.
+- Generate: `omg gen image "pixel-art spaceship, side view" --aspect-ratio 1:1`.
   Also `omg gen audio`, `omg gen video`, `omg gen 3d`.
-- Sprites need transparency: add `--transparent` (the model draws on plain
-  magenta, which is then removed on this computer for free). For a picture
-  you already have on a flat color, `omg image cutout <file> --trim`.
+- `omg image cutout <file> --trim` removes a picture's plain one-color
+  background, on this computer and for free.
 - Put the result where the game loads it with `--save-as`:
   `omg gen image "…" --save-as assets/ship.png`. The output names both files;
   the extension follows the real file type, so use the name it prints.

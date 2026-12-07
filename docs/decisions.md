@@ -38,7 +38,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
   its entry's input schema.** `omg gen <media>` and `omg models <media>` become
   the engine's own entries: they list every `provides` entry's `model` enum
   (as `<plugin>/<model>`) plus the old daemon's models while it is connected,
-  route a run to the right entry, and do `--save-as`, `--transparent`, jobs and
+  route a run to the right entry, and do `--save-as`, jobs and
   the spending question in one place. Codex Image is the engine's own entry
   (`codex/codex-image`), reusing the chat's Codex app-server driver, and the
   default image model when Codex is installed. The first providers to port are
@@ -395,7 +395,8 @@ Newest first. Each entry: the decision, why, and what it replaces.
   catches up from the last event it saw; when the engine started again or
   no longer has every missed event, the page reads its state again.
 - **Transparent sprites are made on this computer: `omg image cutout` and
-  `omg gen image --transparent`.** Image models don't give alpha, a fresh
+  `omg gen image --transparent`** (`--transparent` was removed on 2026-12-07; see
+  that day's entry on generation not changing prompts). Image models don't give alpha, a fresh
   setup has no background-removal model, and in H1 every agent keyed colors
   out by hand. `--transparent` asks for a flat magenta background and removes
   it: flood fill from the edges (the sprite's own magenta stays), edge alpha
@@ -658,7 +659,7 @@ M38 前和维护者定的（[调研](https://github.com/WhiteTowerAI/ohmygame/bl
 
 ## 2026-12-06 换过来：先放 `next` 分支；插件直接换掉旧的；导入到期删；去背景不留；Windows 要做
 
-和维护者定的。仓库先推到公开的 `WhiteTowerAI/ohmygame` 的 `next` 分支，`main`、`dev` 不动，替换的方案定了再说；名字还是 OhMyGame。插件少，替换时 Next 的直接换掉 `ohmygame-plugins` 里旧的，不留旧格式的兼容。从旧版搬数据本来就是兼容代码，照旧版的规则写成 [兼容](compatibility.zh-CN.md)：替换的那一版起往后两个系列、并且 90 天后删（比旧版的 30 天长，因为旧版最后一次更新带人过来，很久不开的人也要能搬）。旧版的「去除背景」是服务商的付费抠图，Next 只是桥接，旧版一停就没了；本机的 `cutout` 和生成时 `--transparent` 够做游戏素材，不再单独做。Windows 版要做，在 GitHub Actions 的 Windows 机器上测（不装虚拟机，CrossOver 是 Wine 不算）。见计划的 M39、M40。
+和维护者定的。仓库先推到公开的 `WhiteTowerAI/ohmygame` 的 `next` 分支，`main`、`dev` 不动，替换的方案定了再说；名字还是 OhMyGame。插件少，替换时 Next 的直接换掉 `ohmygame-plugins` 里旧的，不留旧格式的兼容。从旧版搬数据本来就是兼容代码，照旧版的规则写成 [兼容](compatibility.zh-CN.md)：替换的那一版起往后两个系列、并且 90 天后删（比旧版的 30 天长，因为旧版最后一次更新带人过来，很久不开的人也要能搬）。旧版的「去除背景」是服务商的付费抠图，Next 只是桥接，旧版一停就没了；本机的 `cutout` 够做游戏素材，不再单独做。Windows 版要做，在 GitHub Actions 的 Windows 机器上测（不装虚拟机，CrossOver 是 Wine 不算）。见计划的 M39、M40。
 
 ## 2026-12-07 Windows：包还是 `.tar.gz`；路径用 `/`；系统的标题栏；钥匙串用文件
 
@@ -693,3 +694,4 @@ Next 换成 OhMyGame 以后，实验期的东西不再往下写：计划（里�
 
 架构评审第 2 块定的。原来同一个「总是」各家意思不同：花钱的条目记在引擎内存里，重启就忘；Claude Code 把它建议的规则交回去，可能写进项目的 `.claude/settings.local.json`，以后所有对话都不问；Codex 的 `acceptForSession`、Pi 和 ACP 进程里的集合只管这个进程，对话闲 10 分钟进程关掉就失效。现在「总是」记在对话里（`ChatMeta.allowed`），按问题的键：花钱条目是条目名，Agent 的提问是它请求里的原样内容：Bash 的完整命令（Codex 连同运行的目录）、内置编辑工具的文件，其余工具用它的完整输入；不用卡片上显示的那行字（会截断、合并空白，编辑和删除也显示成一样）。给不出精确键的提问（Codex 改文件却没说哪些、只要网络不带命令）不提供「总是」。之后同样的事再问，对话直接答应，不出卡片；换 Agent、进程重开、引擎重启都还在，分出去的对话也带着。各家 Agent 只被告知「这次允许」，不往它们自己的设置里写东西。想处处不问的用「自动」。
 - **默认模型：项目的、这台电脑的、列表第一个；Codex Image 不再特殊。** 2026-12-07 架构评审第 3 块：没设默认时，`omg gen` 以前是「装了 Codex 就用 Codex Image，否则目录里第一个」，第一个取决于插件加载顺序，等于没定。现在 `omg models` 的列表按固定顺序排（不额外花钱的、OhMyGame 账号、自己的 key），第一个就是默认，人看得见。Codex Image 和别的模型一样是服务商页上的一行，带开关（`gen.codex-image`）。项目可以有自己的默认（ohmygame.json 的 `gen`，`omg project models`），跟着项目走；放在项目菜单而不在画布上，因为画布节点本来就各自选模型，项目默认是给 Agent 和没选模型的节点用的。旧版的「这一类不生成」没做：没人要过。
+- **生成不改提示词：去掉 `omg gen image --transparent`，只留本机的 `omg image cutout`。** 2026-12-07 架构评审第 3 块：`--transparent` 往提示词后面加一句「画在纯品红底上」再抠掉。引擎替人改提示词不对，可能拉低画质；模型自己出透明图要按家按模型查参数（中转也没有），不值得。用 Codex Image 试了 5 张：硬边的像素角色、卡通、宝石抠得干净，毛发和光晕留一圈底色。所以生成只管调模型；要透明图时，Agent 自己决定提示词怎么写，画在纯色底上的用 `omg image cutout` 抠，Skill 里只写这个工具能做什么。

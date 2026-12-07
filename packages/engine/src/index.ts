@@ -11,7 +11,7 @@ export type { EngineModule, ModuleContext } from "./core/module.ts";
 export { importModule } from "./legacy/import.ts";
 export { previewModule, Previews } from "./preview/module.ts";
 export { findBrowser, launchBrowser } from "./preview/browser.ts";
-export { cutoutFile, imageModule } from "./image/module.ts";
+export { imageModule } from "./image/module.ts";
 export { canvasModule, readCanvas } from "./canvas/module.ts";
 export { cutout, readPicture, writePicture, type Picture } from "./image/cutout.ts";
 export { findProject, projectModule, projectRoot } from "./project/module.ts";
