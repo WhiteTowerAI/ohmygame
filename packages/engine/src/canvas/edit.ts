@@ -1,7 +1,7 @@
 // What `canvas edit` does to a board, as the OhMyGame app does it (src/daemon/canvas-edit.ts and
 // src/shared/canvas-core/ in that repository): edits an agent can write become node and data changes on the
 // board as its file stores it, all applied or none. Connecting is a data reference on the node that reads; the
-// board's `edges` list is kept as it is.
+// board's `edges` (lines the old app drew) go only when disconnected or with their nodes.
 import { randomUUID } from "node:crypto";
 import type { CanvasTable } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
@@ -291,9 +291,12 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const from = node(edit.from);
       const to = node(edit.to);
       if (edit.op === "disconnect") {
+        // A line the old app drew between them goes too: it reads nothing, and only this takes it away.
+        const drawn = edges.filter((edge) => edge.source === from.id && edge.target === to.id);
+        edges = edges.filter((edge) => !drawn.includes(edge));
         const patch = withoutSource(to, from.id);
-        if (!patch) throw fail(`Node ${to.id} doesn't read node ${from.id}`);
-        update(to.id, { data: patch });
+        if (patch) update(to.id, { data: patch });
+        else if (!drawn.length) throw fail(`Node ${to.id} doesn't read node ${from.id}`);
         continue;
       }
       const field = readsAs(from, to, edit.input);

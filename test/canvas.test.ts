@@ -94,6 +94,11 @@ test("reads a board whole: nodes, lines, the files they made, their latest runs 
 
   const second = await board({ board: "second" });
   expect(second.data.board).toEqual({ id: "second", name: "Levels", nodes: [], edges: [] });
+
+  // A line the old app drew, which reads nothing, goes when it is disconnected; disconnecting it again says so.
+  await client.run("canvas_edit", { board: BOARD, edits: [{ op: "disconnect", from: "note", to: "enemy" }] });
+  expect((await board()).data.board?.edges).toEqual([]);
+  await expect(client.run("canvas_edit", { board: BOARD, edits: [{ op: "disconnect", from: "note", to: "enemy" }] })).rejects.toMatchObject({ body: { message: expect.stringContaining("Node enemy doesn't read node note") } });
 });
 
 test("a board's document nodes come with their documents' Markdown", async () => {
