@@ -1,5 +1,5 @@
 // Plugins (/plugins, /plugins/<name>): OhMyGame's page (plugins.tsx, plugin-discover.tsx, plugin-store.tsx) over
-// `omg plugin list --all`, `add`, `update`, `remove` and `config`. Discover lists every plugin that comes with Next in
+// `omg plugin list --all`, `add`, `update`, `remove` and `config`. Discover lists every plugin that comes with OhMyGame in
 // OhMyGame's groups, by the categories a manifest names (a plugin with keys and no category is an AI model); Installed
 // lists what's installed beside the open one's page. Add takes a folder or a GitHub repository and shows what the
 // plugin reaches and keeps before it installs, as `omg plugin add` does without --yes. Keys are typed here instead of
@@ -51,7 +51,7 @@ interface Installed {
   keyHosts: Record<string, string[]>;
   uses?: Used[];
   problems: string[];
-  /** A newer version that comes with this Next. */
+  /** A newer version that comes with this version of OhMyGame. */
   update?: string;
   /** Linked from a folder with `omg plugin dev`: this person is making it. */
   dev?: boolean;
@@ -82,13 +82,13 @@ interface Used {
 /** What a plugin's AsksList shows for the entries it calls. */
 const usedCommands = (uses: Used[] | undefined) => (uses ?? []).map((each) => (each.command ? `omg ${each.command}` : each.name));
 
-/** A plugin that comes with Next, or one in the plugin index, that isn't installed. */
+/** A plugin that comes with OhMyGame, or one in the plugin index, that isn't installed. */
 interface Available {
   name: string;
-  /** What `plugin add` installs: the name for one that comes with Next, `<owner>/<name>` from the index. */
+  /** What `plugin add` installs: the name for one that comes with OhMyGame, `<owner>/<name>` from the index. */
   source?: string;
   repository?: string;
-  /** Whether it has code that runs on this computer; one that comes with Next is taken to. */
+  /** Whether it has code that runs on this computer; one that comes with OhMyGame is taken to. */
   code?: boolean;
   displayName?: string;
   icon?: string;
@@ -151,7 +151,7 @@ const failure = (cause: unknown) => (cause as { body?: { message?: string } }).b
 const titleOf = (plugin: { name: string; displayName?: string }) => plugin.displayName ?? plugin.name;
 const needsKey = (plugin: Installed) => Object.values(plugin.keys).some((set) => !set);
 
-/** OhMyGame's Discover groups, in its order; Next has no agent plugins. */
+/** OhMyGame's Discover groups, in its order. */
 const GROUPS = [
   { id: "engine", categories: ["engine"] },
   { id: "models", categories: ["gateway"] },
@@ -213,14 +213,14 @@ export function Plugins({ selected }: { selected?: string }) {
 
   const load = useCallback(async () => {
     try {
-      // The plugin index is off until Next's runs, and can't be reached offline: Discover lists what comes with Next.
+      // The plugin index can be off or out of reach: Discover still lists what comes with OhMyGame.
       const [listed, catalog, market] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog(), engine.run("plugin_market", {}).catch(() => undefined)]);
       setEntries(new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry])));
       const data = listed.data as { plugins: Installed[]; available?: Available[] };
       const names = new Set(data.plugins.map((plugin) => plugin.name));
       const indexed = ((market?.data as { plugins?: Indexed[] } | undefined)?.plugins ?? []).filter((plugin) => !names.has(plugin.name)).map(fromIndex);
       setPlugins(data.plugins);
-      // The agents that come with Next work without adding their plugins: Settings › Agents has them.
+      // The agents that come with OhMyGame work without adding their plugins: Settings › Agents has them.
       setAvailable([...(data.available ?? []).filter((plugin) => !plugin.categories?.includes("agent")), ...indexed]);
       setFailed(undefined);
     } catch (cause) {
@@ -831,7 +831,7 @@ function TryProject({ name, words, onClose }: { name: string; words: string; onC
   );
 }
 
-/** A plugin that comes with Next and isn't installed, over Discover as OhMyGame's plugin dialog: what it is, adds and asks for, and Install. */
+/** A plugin that comes with OhMyGame and isn't installed, over Discover as OhMyGame's plugin dialog: what it is, adds and asks for, and Install. */
 function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Available; local: boolean; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
@@ -980,7 +980,7 @@ function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: strin
   );
 }
 
-/** Add a plugin from a folder or a GitHub repository: what it would reach and keep, then install. Discover has the ones that come with Next. */
+/** Add a plugin from a folder or a GitHub repository: what it would reach and keep, then install. Discover has the ones that come with OhMyGame. */
 function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [source, setSource] = useState("");
   // What the preview is of: a bundled plugin's name or the typed source.

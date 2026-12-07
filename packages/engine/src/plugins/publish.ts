@@ -1,6 +1,6 @@
 // Publishing a plugin from its folder (`omg plugin publish`), as OhMyGame's Plugin Builder "Publish to GitHub": from
 // the person's GitHub account (github/account.ts), to the public repository `<login>/<name>` with the plugin's files
-// at the top, the topic Next's plugin index searches for, and a release `v<version>` carrying the plugin packed as
+// at the top, the topic the plugin index searches for, and a release `v<version>` carrying the plugin packed as
 // `<name>-<version>.tar.gz`, which `omg plugin add <login>/<repository>` and the index's mirror take. A version is
 // published once; a repository of that name that isn't this plugin is left alone. All through GitHub's REST API.
 import { spawnSync } from "node:child_process";
@@ -15,7 +15,7 @@ import { type Manifest, MANIFEST } from "./manifest.ts";
 import { TOPIC } from "./market.ts";
 
 export interface PublishedPlugin {
-  /** What Next's plugin index calls it: `<login>/<name>`. */
+  /** What the plugin index calls it: `<login>/<name>`. */
   id: string;
   repository: string;
   tag: string;

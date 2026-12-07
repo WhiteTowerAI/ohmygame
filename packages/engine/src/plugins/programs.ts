@@ -10,7 +10,7 @@ import type { Program } from "./manifest.ts";
 import type { ExecAnswer, ExecRequest } from "./runner.ts";
 
 const OUTPUT_MAX = 40_000;
-/** The places in "find" that aren't on this computer before Next or the plugin put them there. */
+/** The places in "find" that aren't on this computer before OhMyGame or the plugin put them there. */
 export const NODE = "@node";
 export const DATA = "@data/";
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -54,7 +54,7 @@ function expand(pattern: string): string[] {
 /**
  * Every one of the program's places that is there, in the order `find` lists them: names on the PATH, then paths.
  * A `*` in a path's part matches any name there (`/Applications/Unity/Hub/Editor/*\/Unity.app/…`), newest first, so
- * a plugin can pick the version a project needs. `@node` is the Node that runs Next (for a tool written in
+ * a plugin can pick the version a project needs. `@node` is the Node that runs OhMyGame (for a tool written in
  * JavaScript, which needs no Node of the person's), and `@data/<path>` a program the plugin downloaded into its own
  * folder `data`.
  */
