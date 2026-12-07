@@ -2471,3 +2471,8 @@ a.project-row-open {
 .app-import-facts dt {
   flex-basis: 128px;
 }
+
+/* A project's models (project-menu.tsx): the settings page's rows, in its type size. */
+.project-models .settings-row {
+  font-size: var(--text-md);
+}

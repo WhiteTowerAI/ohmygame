@@ -14,6 +14,7 @@ import { projectPath, publishProjects, SYMBOL_ICONS } from "../shell.tsx";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol } from "@omg/protocol";
 import { Alert, Button, Dialog, Input, type MenuEntry, Select, useConfirm, useToast } from "../ui/index.ts";
 import { ProviderMark } from "./model-picker.tsx";
+import { Group, Row } from "./settings.tsx";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const refresh = () => listProjects().then(publishProjects, () => {});
@@ -232,21 +233,27 @@ function ModelsDialog({ project, onClose }: { project: Project; onClose: () => v
     <Dialog open onClose={onClose} size="sm" title={t("projectMenu.models")} footer={<Button onClick={onClose}>{t("common.close")}</Button>}>
       {failed ? <Alert tone="danger" title={failed} /> : null}
       {shown && !shown.length ? <p className="settings-meta">{t("projectMenu.modelsNone")}</p> : null}
-      {shown?.map((list) => (
-        <div key={list.media} className="ui-field">
-          <Select
-            size="sm"
-            label={t(`settings.media.${list.media}`)}
-            value={list.project ?? ""}
-            options={[
-              { value: "", label: list.computer ? t("projectMenu.modelsComputer", { model: labelOf(list, list.computer) }) : t("settings.automatic") },
-              ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} /> })),
-              ...(list.project && !list.models.some((model) => model.name === list.project) ? [{ value: list.project, label: list.project }] : []),
-            ]}
-            onChange={(next) => void choose(list.media, next)}
-          />
+      {shown?.length ? (
+        <div className="project-models">
+          <Group label={t("projectMenu.models")}>
+            {shown.map((list) => (
+              <Row key={list.media} compact title={t(`settings.media.${list.media}`)}>
+                <Select
+                  size="sm"
+                  label={t(`settings.media.${list.media}`)}
+                  value={list.project ?? ""}
+                  options={[
+                    { value: "", label: list.computer ? t("projectMenu.modelsComputer", { model: labelOf(list, list.computer) }) : t("settings.automatic"), ...(list.computer ? { icon: <ProviderMark provider={list.computer.split("/")[0]} /> } : {}) },
+                    ...list.models.map((model) => ({ value: model.name, label: model.label ?? model.name, icon: <ProviderMark provider={model.name.split("/")[0]} /> })),
+                    ...(list.project && !list.models.some((model) => model.name === list.project) ? [{ value: list.project, label: list.project }] : []),
+                  ]}
+                  onChange={(next) => void choose(list.media, next)}
+                />
+              </Row>
+            ))}
+          </Group>
         </div>
-      ))}
+      ) : null}
     </Dialog>
   );
 }
