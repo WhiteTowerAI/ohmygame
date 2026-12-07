@@ -3,7 +3,7 @@
 // General (the language, where the app opens, the send key and a run's notification and sound, kept in the browser;
 // where new projects go and keeping a Mac awake, `projects.folder` and `power.keepAwake`), Appearance (theme and
 // palette, OhMyGame's tiles; the chat's font), Agents (which chats use), Providers (the default model for each kind of
-// media, `gen.<media>`, and the providers' keys, as on their plugin page), Network (the proxy), Account (who is signed
+// media, `gen.<media>`, Codex Image's switch, and the providers' keys, as on their plugin page), Network (the proxy), Account (who is signed
 // in and the games they've shared: `omg share list`, `omg share remove --game`), This computer (`omg doctor`, the diagnostics
 // zip) and About (the version and a newer one, when the engine found
 // one). The rest of `omg config` (sign-in and cloud addresses) is for development and stays on the command line. On a

@@ -18,7 +18,7 @@ import { gitEntries } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
-import { chosenCover, chosenIcon, chosenSymbol, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
+import { changeSettings, chosenCover, chosenIcon, chosenSymbol, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
 import { PLUGIN_NAME } from "../plugins/manifest.ts";
 import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
 import { PROJECT_SKILLS } from "../skills/library.ts";
@@ -28,7 +28,7 @@ import { buildGame, gameContents, writeZip } from "../share/pack.ts";
 import { allTemplates, copyTemplate, DEFAULT_TEMPLATE } from "./templates.ts";
 import { openProgram } from "../core/process.ts";
 
-export { findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot } from "./paths.ts";
+export { changeSettings, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, projectSetting } from "./paths.ts";
 
 /**
  * The kinds of project Home starts (the web UI's cards): what each puts in the folder. A kind does its work once,
@@ -639,21 +639,4 @@ async function projectPicture(root: string, cwd: string, image: string): Promise
   if (!picture.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${image} isn't in the project; copy it in first.`);
   if (!COVER_IMAGE.test(picture) || !(await stat(picture)).isFile()) throw new EngineError("invalid_input", `${image} isn't a png, jpg, webp or gif picture.`);
   return path.relative(root, picture).split(path.sep).join("/");
-}
-
-/** Changes ohmygame.json: only a file that reads as an object is written back, with everything else in it kept. */
-async function changeSettings(root: string, change: (settings: Record<string, unknown>) => void): Promise<void> {
-  const file = path.join(root, PROJECT_FILE);
-  const text = await readFile(file, "utf8").catch(() => {
-    throw new EngineError("not_found", `${root} has no ${PROJECT_FILE}.`, { next: "omg init" });
-  });
-  let settings: Record<string, unknown>;
-  try {
-    settings = JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    throw new EngineError("conflict", `${file} isn't JSON, so it was left as it is; fix it first.`);
-  }
-  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new EngineError("conflict", `${file} doesn't hold an object, so it was left as it is.`);
-  change(settings);
-  await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
 }

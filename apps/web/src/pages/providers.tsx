@@ -7,7 +7,7 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CirclePlus, SettingsMinimal } from "../icons.ts";
-import { Alert, Button, Dialog, Field, IconButton, Input, Select, Tabs } from "../ui/index.ts";
+import { Alert, Button, Dialog, Field, IconButton, Input, Select, Switch, Tabs } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, money, Row, SettingsMark, type Usage, useConfig } from "./settings.tsx";
 import { ProviderMark } from "./model-picker.tsx";
@@ -61,11 +61,15 @@ export function Providers() {
   const [open, setOpen] = useState<ModelProvider>();
   const [adding, setAdding] = useState(false);
   const [own, setOwn] = useState<OwnModels>();
+  // Whether Codex Image is on; undefined without Codex.
+  const [codexImage, setCodexImage] = useState<boolean>();
   const user = useUser();
   const load = useCallback(async () => {
     try {
       const [listed, offered, installed] = await Promise.all([engine.run("models", {}), engine.run("providers", {}), engine.run("plugin_list", {}).catch(() => undefined)]);
-      setModels(Object.fromEntries((listed.data as { media: { media: string; models: Listed[] }[] }).media.map((list) => [list.media, list.models])));
+      const lists = listed.data as { media: { media: string; models: Listed[] }[]; codexImage?: boolean };
+      setModels(Object.fromEntries(lists.media.map((list) => [list.media, list.models])));
+      setCodexImage(lists.codexImage);
       setProviders((offered.data as { providers: ModelProvider[] }).providers);
       setOwn((offered.data as { ohmygame?: OwnModels }).ohmygame);
       setPlugins((installed?.data as { plugins?: Plugin[] } | undefined)?.plugins ?? []);
@@ -122,6 +126,27 @@ export function Providers() {
         })}
       </Group>
   ) : null;
+  // What OhMyGame brings without a key: the account's models, and Codex Image with Codex.
+  const ownRow = own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn));
+  const codexRow = codexImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && codexImage));
+  const builtIn =
+    ownRow || codexRow ? (
+      <section className="settings-group" aria-label="OhMyGame">
+        <div className="settings-card">
+          {ownRow ? <OwnModelsRow own={own} /> : null}
+          {codexRow ? (
+            <CodexImageRow
+              on={codexImage}
+              onChange={async (on) => {
+                setCodexImage(on);
+                await config.change("gen.codex-image", on ? "" : "off");
+                await load();
+              }}
+            />
+          ) : null}
+        </div>
+      </section>
+    ) : null;
   return (
     <>
       {error ? <Alert tone="danger" title={error} /> : null}
@@ -160,7 +185,7 @@ export function Providers() {
           <div className="settings-catalogue-filters">
             <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={setKind} />
           </div>
-          {own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn)) ? <OwnModelsRow own={own} /> : null}
+          {builtIn}
           {added.length && (shown === "all" || shown === "added" || added.some(matches)) ? (
             <ProviderGroup title={t("settings.providerFilter.added")} providers={added.filter(matches)} local={local} onOpen={setOpen} />
           ) : null}
@@ -201,32 +226,48 @@ function OwnModelsRow({ own }: { own: OwnModels }) {
     };
   }, [own.signedIn]);
   return (
-    <section className="settings-group" aria-label="OhMyGame">
-      <div className="settings-card">
-        <div className="settings-row settings-provider-row">
-          <span className="settings-row-icon">
-            <span className="settings-mark is-color" aria-hidden="true">
-              <BrandLogo size={20} />
-            </span>
-          </span>
-          <div className="settings-row-text">
-            <strong>
-              <span className="settings-provider-name">OhMyGame</span>
-            </strong>
-            <span className="settings-meta">{own.signedIn ? [own.models.length ? t("settings.ownModels", { count: own.models.length }) : t("settings.ownModelsNone"), ...(balance === undefined ? [] : [t("settings.ownBalance", { amount: money(balance) })])].join(" · ") : t("settings.ownSignIn")}</span>
-          </div>
-          <div className="settings-row-control">
-            {own.signedIn ? (
-              <span className="settings-key-state">{t("settings.ownConnected")}</span>
-            ) : (
-              <Button size="sm" onClick={openSignIn}>
-                {t("sidebar.signIn")}
-              </Button>
-            )}
-          </div>
-        </div>
+    <div className="settings-row settings-provider-row">
+      <span className="settings-row-icon">
+        <span className="settings-mark is-color" aria-hidden="true">
+          <BrandLogo size={20} />
+        </span>
+      </span>
+      <div className="settings-row-text">
+        <strong>
+          <span className="settings-provider-name">OhMyGame</span>
+        </strong>
+        <span className="settings-meta">{own.signedIn ? [own.models.length ? t("settings.ownModels", { count: own.models.length }) : t("settings.ownModelsNone"), ...(balance === undefined ? [] : [t("settings.ownBalance", { amount: money(balance) })])].join(" · ") : t("settings.ownSignIn")}</span>
       </div>
-    </section>
+      <div className="settings-row-control">
+        {own.signedIn ? (
+          <span className="settings-key-state">{t("settings.ownConnected")}</span>
+        ) : (
+          <Button size="sm" onClick={openSignIn}>
+            {t("sidebar.signIn")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Codex Image: draws with the person's Codex sign-in, so it has a switch instead of a key. */
+function CodexImageRow({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className="settings-row settings-provider-row">
+      <span className="settings-row-icon">
+        <SettingsMark id="codex" name="Codex" />
+      </span>
+      <div className="settings-row-text">
+        <strong>
+          <span className="settings-provider-name">Codex Image</span>
+        </strong>
+        <span className="settings-meta">{t("settings.codexImage")}</span>
+      </div>
+      <div className="settings-row-control">
+        <Switch checked={on} label={t("settings.codexImageSwitch")} onChange={onChange} />
+      </div>
+    </div>
   );
 }
 

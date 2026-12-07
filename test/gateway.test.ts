@@ -139,16 +139,18 @@ describe("the gateway to OhMyGame's models", () => {
 
 describe("omg gen on the account: the relay's pictures and the cloud's free 3D", () => {
   const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-  // No Codex here: OhMyGame's models are the defaults.
-  const start = async () => {
-    const before = process.env.OMG_CODEX;
+  // No Codex here, whatever this computer has (it's looked for on every call): OhMyGame's models are the defaults.
+  let codex: string | undefined;
+  beforeEach(() => {
+    codex = process.env.OMG_CODEX;
     process.env.OMG_CODEX = "no-codex";
-    try {
-      engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
-    } finally {
-      if (before === undefined) delete process.env.OMG_CODEX;
-      else process.env.OMG_CODEX = before;
-    }
+  });
+  afterEach(() => {
+    if (codex === undefined) delete process.env.OMG_CODEX;
+    else process.env.OMG_CODEX = codex;
+  });
+  const start = async () => {
+    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
   };
   const game = () => {
     const root = path.join(home, "game");

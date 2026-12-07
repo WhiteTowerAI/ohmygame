@@ -14,7 +14,7 @@ import { readPicture } from "../image/cutout.ts";
 import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
-import { findProject, projectRoot } from "../project/module.ts";
+import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
 import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import type { Board, Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
@@ -67,9 +67,35 @@ export function nodeModel(name: string): { provider: string; id: string } {
   return { provider: old.slice(0, old.indexOf("/")), id: old.slice(old.indexOf("/") + 1) };
 }
 
-/** The default when none is set: Codex Image while Codex is here (no extra cost), else the first of the others. */
-const preferred = (own: Model[], codex: boolean) => (codex ? (own.find((model) => model.name === CODEX_IMAGE) ?? own[0]) : own.find((model) => model.name !== CODEX_IMAGE));
 const CODEX_IMAGE = "codex/codex-image";
+/**
+ * The order models are listed in, whose first is the default when none is set: what costs nothing extra (Codex
+ * Image), then OhMyGame's account, then the person's own keys in the order their plugins came.
+ */
+const rank = (model: Model) => (model.name === CODEX_IMAGE ? 0 : model.name.startsWith("ohmygame/") ? 1 : 2);
+
+/** A default set for `media`: the project's (`"gen"` in ohmygame.json) over this computer's (gen.<media>). */
+interface Chosen {
+  name: string;
+  /** Where it is set, for a message when it isn't a model there is. */
+  from: string;
+  project: boolean;
+}
+
+/** The project's own defaults, `{ "gen": { "image": "<model>" } }` in ohmygame.json. */
+async function projectDefaults(root: string | undefined): Promise<Partial<Record<GenMedia, string>>> {
+  const gen = root ? await projectSetting(root, "gen") : undefined;
+  if (!gen || typeof gen !== "object" || Array.isArray(gen)) return {};
+  return Object.fromEntries(Object.entries(gen).filter(([media, name]) => (GEN_MEDIA as readonly string[]).includes(media) && typeof name === "string" && name));
+}
+
+async function chosenDefault(config: Config, media: GenMedia, cwd: string | undefined): Promise<Chosen | undefined> {
+  const root = await findProject(cwd ?? process.cwd()).catch(() => undefined);
+  const project = (await projectDefaults(root))[media];
+  if (project) return { name: project, from: `gen.${media} in ${PROJECT_FILE}`, project: true };
+  const set = config.get(`gen.${media}` as ConfigKey).value;
+  return set ? { name: set, from: `gen.${media}`, project: false } : undefined;
+}
 
 interface Choice {
   model: string;
@@ -78,11 +104,10 @@ interface Choice {
   id?: string;
 }
 
-/** Which entry runs `model` (or the default) for `media`. */
-function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: string | undefined, codex: boolean): Choice {
-  const named = model ?? config.get(`gen.${media}` as ConfigKey).value;
+/** Which entry runs `model` (or the default set) for `media`, from `ours`, the models there are. */
+function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: string | undefined, set: Chosen | undefined): Choice {
+  const named = model ?? set?.name;
   const asked = named && own(named);
-  const ours = entryModels(catalog, media);
   const pick = (found: Model): Choice => {
     const entry = catalog.get(found.entry)!;
     const id = choices(propertiesOf(entry.descriptor).model) ? found.name.slice(found.name.indexOf("/") + 1) : undefined;
@@ -94,10 +119,9 @@ function choose(catalog: EntryCatalog, config: Config, media: GenMedia, model: s
     const found = ours.find((candidate) => candidate.name === asked) ?? (alone.length === 1 ? alone[0] : undefined);
     if (found) return pick(found);
     const names = ours.map((candidate) => candidate.name);
-    throw new EngineError("not_found", `No ${media} model ${asked}${model ? "" : ` (set as gen.${media})`}.${names.length ? ` Models: ${names.join(", ")}.` : ""}`, { next: `omg models ${media}` });
+    throw new EngineError("not_found", `No ${media} model ${asked}${model ? "" : ` (set as ${set!.from})`}.${names.length ? ` Models: ${names.join(", ")}.` : ""}`, { next: `omg models ${media}` });
   }
-  const first = preferred(ours, codex);
-  if (first) return pick(first);
+  if (ours[0]) return pick(ours[0]);
   // Signed in to OhMyGame, there are pictures and 3D from the account.
   const signIn =
     media === "image"
@@ -344,8 +368,18 @@ export interface GenerateOptions {
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
-  return ({ catalog, config }) => {
-    const codex = codexFound(options.codex ?? {});
+  return ({ catalog, config, publish }) => {
+    // Looked for each time: Codex installed while the engine runs counts at once.
+    const codex = () => codexFound(options.codex ?? {});
+    const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
+    // A default or the Codex Image switch changed on this computer: pages listing models mark them anew.
+    config.onChange((key) => key.startsWith("gen.") && publish("providers.changed", { setting: key }));
+    /** The models there are for `media`, in the order the default is taken from. */
+    const listed = (media: GenMedia) =>
+      entryModels(catalog, media)
+        .filter((model) => model.name !== CODEX_IMAGE || codexOn())
+        .sort((one, other) => rank(one) - rank(other));
+    const chooseFor = async (media: GenMedia, model: string | undefined, cwd: string | undefined) => choose(catalog, listed(media), media, model, model ? undefined : await chosenDefault(config, media, cwd));
     // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
     const running = new Set<Promise<unknown>>();
     const onCanvas: typeof runOnCanvas = (...args) => {
@@ -354,8 +388,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       running.add(settled);
       return work;
     };
-    const prepare = (media: GenMedia, value: GenInput) => {
-      const choice = choose(catalog, config, media, value.model, codex);
+    const prepare = async (media: GenMedia, value: GenInput, cwd: string | undefined) => {
+      const choice = await chooseFor(media, value.model, cwd);
       const call = entryInput(choice, value);
       catalog.validate(choice.entry, call);
       return { choice, call };
@@ -367,20 +401,20 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           name: `gen_${media}`,
           command: ["gen", media],
           summary: `Make ${MEDIA_WORD[media]} with a model, into the project`,
-          description: `Runs the model --model names (\`omg models ${media}\` lists them), or the default: the gen.${media} setting, else the first model there is. The file goes in the project; --save-as also copies it where the game wants it.${media === "image" ? " --transparent removes a plain background on this computer, for sprites." : ""} Settings the model doesn't take are refused, not ignored; --options passes its own.`,
+          description: `Runs the model --model names (\`omg models ${media}\` lists them), or the default: the project's (\`omg project models\`), else the gen.${media} setting, else the first model \`omg models ${media}\` lists. The file goes in the project; --save-as also copies it where the game wants it.${media === "image" ? " --transparent removes a plain background on this computer, for sprites." : ""} Settings the model doesn't take are refused, not ignored; --options passes its own.`,
           risk: "paid",
           scope: "project",
           positional: ["prompt"],
           input: input(media),
           async cost(value, context) {
             await inProject(context.cwd);
-            const { choice, call } = prepare(media, value as GenInput);
+            const { choice, call } = await prepare(media, value as GenInput, context.cwd);
             if (choice.entry.cost) return choice.entry.cost(call, context);
             return { model: choice.model, free: false } satisfies Cost;
           },
           async run(value, context) {
             await inProject(context.cwd);
-            const { choice, call } = prepare(media, value as GenInput);
+            const { choice, call } = await prepare(media, value as GenInput, context.cwd);
             return onCanvas(media, choice, call, value as GenInput, context);
           },
         }),
@@ -413,7 +447,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               try {
                 const request = await nodeRequest(root, board, node, assets, true);
                 // As the run sends it: without the settings its model has no place for.
-                return await catalog.get(`gen_${media}`)?.cost?.(fitted(choose(catalog, config, media, request.model, codex), request), context);
+                return await catalog.get(`gen_${media}`)?.cost?.(fitted(await chooseFor(media, request.model, context.cwd), request), context);
               } catch {
                 return undefined;
               }
@@ -468,7 +502,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");
                 const media = NODE_MEDIA[node.type]!;
                 const request = await nodeRequest(root, now, node, await readAssets(root));
-                const choice = choose(catalog, config, media, request.model, codex);
+                const choice = await chooseFor(media, request.model, context.cwd);
                 const asked = { ...fitted(choice, request), board: boardId, node: id };
                 const call = entryInput(choice, asked);
                 catalog.validate(choice.entry, call);
@@ -489,28 +523,70 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         name: "models",
         command: ["models"],
         summary: "List the models `omg gen` can use, and which one it uses by default",
-        description: "Models come from plugins that provide them, and your OhMyGame account when you are signed in (pictures on its credits, 3D on its free daily quota). Use a name with `omg gen <media> --model <name>`, or make it the default with `omg config set gen.<media> <name>`.",
+        description:
+          "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures on its credits, 3D on its free daily quota) and Codex Image while Codex is installed (gen.codex-image off hides it). Use a name with `omg gen <media> --model <name>`, or make it the default: `omg project models <media> <name>` for this project, `omg config set gen.<media> <name>` for this computer. With neither, the first listed is the default.",
         risk: "read",
         scope: "global",
         positional: ["media"],
         input: Type.Object({
           media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "Only this kind; all when left out" })),
         }),
-        async run(value) {
+        async run(value, context) {
           const lists = [];
           for (const media of value.media ? [value.media] : GEN_MEDIA) {
-            const configured = config.get(`gen.${media}` as ConfigKey).value;
-            const models = entryModels(catalog, media).map((model) => ({ ...model, node: nodeModel(model.name), default: !!configured && model.name === own(configured) }));
-            const first = !configured ? preferred(models, codex) : undefined;
-            if (first) first.default = true;
-            lists.push({ media, models });
+            const set = await chosenDefault(config, media, context.cwd);
+            const models = listed(media).map((model) => ({ ...model, node: nodeModel(model.name), default: !!set && model.name === own(set.name) }));
+            if (!set && models[0]) models[0].default = true;
+            // What it would be without the project's: for "this computer's" in a project's settings.
+            const computer = set?.project ? (config.get(`gen.${media}` as ConfigKey).value ?? models[0]?.name) : models.find((model) => model.default)?.name;
+            lists.push({ media, models, ...(set?.project ? { project: set.name } : {}), ...(computer ? { computer: own(computer) } : {}) });
           }
           const text = lists
-            .map(({ media, models }) =>
-              [`${media}:`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? "  (default)" : ""}`) : ["  none"])].join("\n"),
+            .map(({ media, models, project }) =>
+              [`${media}:`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}`) : ["  none"])].join("\n"),
             )
             .join("\n");
-          return { text, data: { media: lists } };
+          return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "project_models",
+        command: ["project", "models"],
+        agents: false,
+        summary: "Choose the models `omg gen` uses in this project",
+        description: `A project's own default for a kind of media, over this computer's (gen.<media>), kept in ${PROJECT_FILE} so it goes with the project. \`omg project models image openai/gpt-image-2\` sets one, \`--clear\` goes back to this computer's (all kinds when no media is named), and with nothing given it lists them. --model on \`omg gen\` still wins.`,
+        risk: "write",
+        scope: "project",
+        positional: ["media", "model"],
+        input: Type.Object({
+          media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "The kind of media" })),
+          model: Type.Optional(Type.String({ minLength: 1, description: "The model, as `omg models <media>` names it" })),
+          clear: Type.Optional(Type.Boolean({ description: "Go back to this computer's default" })),
+        }),
+        async run(input, context) {
+          const root = await findProject(context.cwd ?? process.cwd());
+          if (!root) throw new EngineError("not_found", "This folder isn't an OhMyGame project.", { next: "omg init" });
+          if (input.model && !input.media) throw new EngineError("invalid_input", "Name the kind of media before the model: `omg project models image <model>`.");
+          if (input.model && input.clear) throw new EngineError("invalid_input", "Give a model or --clear, not both.");
+          if (input.model || input.clear) {
+            // Checked before it's kept: a default that isn't a model fails every generation later.
+            const name = input.model ? choose(catalog, listed(input.media!), input.media!, input.model, undefined).model : undefined;
+            await changeSettings(root, (settings) => {
+              const gen = settings.gen && typeof settings.gen === "object" && !Array.isArray(settings.gen) ? { ...(settings.gen as Record<string, unknown>) } : {};
+              for (const media of input.media ? [input.media] : GEN_MEDIA) delete gen[media];
+              if (input.media && name) gen[input.media] = name;
+              if (Object.keys(gen).length) settings.gen = gen;
+              else delete settings.gen;
+            });
+            // Pages listing models (the canvas's) mark the default anew.
+            publish("providers.changed", { project: root });
+          }
+          const chosen = await projectDefaults(root);
+          const lines = GEN_MEDIA.map((media) => {
+            const computer = config.get(`gen.${media}` as ConfigKey).value ?? listed(media)[0]?.name;
+            return `${media}: ${chosen[media] ?? `this computer's${computer ? ` (${computer})` : ""}`}`;
+          });
+          return { text: lines.join("\n"), data: { root, models: chosen } };
         },
       }),
     );
