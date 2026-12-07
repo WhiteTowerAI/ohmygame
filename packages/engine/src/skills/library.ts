@@ -1,4 +1,4 @@
-// Skills: standard Agent Skills folders (agentskills.io), as OhMyGame's (docs/research/skills.zh-CN.md). OhMyGame's
+// Skills: standard Agent Skills folders (agentskills.io), as OhMyGame's. OhMyGame's
 // own comes with Next; an installed plugin brings its own (its manifest's `skills`); one for every project is in the
 // engine's `skills/`; a project's own is in its `.agents/skills/`. A project turns one of the others off in its
 // ohmygame.json (`"skills": { "name": false }`). Of the same name, the project's wins, then the one for every project,

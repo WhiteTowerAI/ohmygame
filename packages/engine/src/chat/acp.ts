@@ -1,6 +1,6 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
 // `agents`, driver "acp"): Gemini CLI, Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
-// own, which reach what ACP doesn't have (subscription windows, forking at a turn). docs/research/agents.zh-CN.md.
+// own, which reach what ACP doesn't have (subscription windows, forking at a turn).
 import { killProgram, spawnProgram } from "../process.ts";
 import type { ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";

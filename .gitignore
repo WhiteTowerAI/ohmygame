@@ -30,7 +30,4 @@ docs/PRD/
 docs/DesignSpec/
 docs/TechSpec/
 
-experiments/**/raw/
-experiments/cli-runtime/out/
-experiments/cli-runtime/rust/Cargo.lock
 apps/desktop/gen/

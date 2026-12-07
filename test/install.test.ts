@@ -1,5 +1,5 @@
 // install.sh against a small stand-in package in a fake HOME: installing, reinstalling over a running copy,
-// a damaged download, someone else's `omg`, and uninstalling. The real package: see docs/plan.zh-CN.md M5 task 3.
+// a damaged download, someone else's `omg`, and uninstalling.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";

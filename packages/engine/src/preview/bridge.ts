@@ -1,7 +1,7 @@
 // The script the preview puts in each page of the game the project has (not a plugin's build, nor a playtest), for the
 // web UI showing it: as OhMyGame's preview bridge (preview-proxy.ts), the next click picks an element for the chat
 // when asked, instead of reaching the game, and goes to the page that asked by postMessage. And it records the game
-// while the person plays, when asked (docs/research/gaps.zh-CN.md §1): the largest canvas and the game's Web Audio, a
+// while the person plays, when asked: the largest canvas and the game's Web Audio, a
 // piece each second to the page, which saves them. In the desktop shell the game is a view of its own, not a frame
 // (apps/desktop/src/game_view.rs): the shell gives it __omgHost to tell the page, and passes the page's asks as omg-host.
 export const BRIDGE = `(() => {

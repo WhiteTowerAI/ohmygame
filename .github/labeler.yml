@@ -10,7 +10,6 @@
       - any-glob-to-any-file:
           - "packages/engine/src/canvas/**"
           - "apps/web/src/**/canvas*"
-          - "docs/canvas.zh-CN.md"
 
 "area: models":
   - changed-files:

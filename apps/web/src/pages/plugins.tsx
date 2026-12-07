@@ -7,7 +7,7 @@
 // network. A plugin's tile shows its icon (`icon` in its manifest), or the name's first letter, as OhMyGame's does for
 // a plugin without one. Mine, as OhMyGame's: the plugins this person makes (plugin projects, and plugins linked with
 // `omg plugin dev`), and Create with AI, which makes a plugin project. Try it, as OhMyGame's examples: a plugin's `try`
-// requests, one put in a new chat's box in a project the person picks (docs/research/gaps.zh-CN.md §4).
+// requests, one put in a new chat's box in a project the person picks.
 import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";

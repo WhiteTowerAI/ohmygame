@@ -1,4 +1,4 @@
-// The plugin index, in the shape of OhMyGame's (WhiteTowerAI/ohmygame-plugins, docs/research/plugin-ecosystem.zh-CN.md):
+// The plugin index, in the shape of OhMyGame's (WhiteTowerAI/ohmygame-plugins):
 // a pointer at `plugins.url` names index v2 by its digest; the index lists every release of every public repository
 // with the topic `ohmygame-next-plugin`, each one the index job checked, kept on its mirror and signed with the market's
 // key over `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`. Only signed releases are listed, and an archive,

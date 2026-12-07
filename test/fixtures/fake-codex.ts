@@ -1,4 +1,4 @@
-// A stand-in for `codex app-server`, written from what codex-cli 0.172.0 sent in experiments/H9 and from its
+// A stand-in for `codex app-server`, written from what codex-cli 0.172.0 sent and from its
 // generated types (`codex app-server generate-ts`). What a turn does depends on words in the message:
 //   edit   changes notes.txt (a fileChange item)
 //   as a Skill   writes the Skill level-tips in the project's .agents/skills

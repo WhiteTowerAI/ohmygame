@@ -1,6 +1,6 @@
 // Stand-ins for the services the engine talks to, written from their real contracts: Supabase Auth's HTTP API
-// (experiments/H7) and the cloud's publish v1 API (ohmygame-cloud apps/api). Used by the tests and by
-// experiments/web-flows.ts. On 127.0.0.1, random ports; close them when done.
+// and the cloud's publish v1 API (ohmygame-cloud apps/api). Used by the tests and by
+// scripts/web-flows.ts. On 127.0.0.1, random ports; close them when done.
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

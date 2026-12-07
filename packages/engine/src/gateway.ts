@@ -1,4 +1,4 @@
-// The gateway to OhMyGame's model relay (docs/research/subscription.zh-CN.md): agents on this computer send their
+// The gateway to OhMyGame's model relay: agents on this computer send their
 // model requests to <engine>/gateway/v1/..., in any of the relay's formats (OpenAI's Chat Completions and Responses,
 // Anthropic's Messages), and the engine sends them on to the relay with the account's relay key, streaming the answer
 // back as it comes. The relay key is traded for the account's sign-in at the cloud (`POST /api/credential`), kept as a

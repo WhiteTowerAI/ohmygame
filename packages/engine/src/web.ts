@@ -1,6 +1,6 @@
 // The web UI: the engine serves the built app (apps/web/dist) on its own
 // address, and a browser signs in with a one-time code from `omg open`, traded
-// for a cookie. See docs/design.zh-CN.md.
+// for a cookie.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";

@@ -1,4 +1,4 @@
-// The canvas (M6, M8; docs/canvas.zh-CN.md): OhMyGame's canvas files, unchanged, so the app opens them too.
+// The canvas: OhMyGame's canvas files, unchanged, so the app opens them too.
 // `canvas edit` changes a board (edit.ts, store.ts), `canvas read` summarizes the canvas for agents, `canvas board`
 // gives a frontend one board whole, and `canvas.changed` says when the files changed, whoever changed them.
 // Running nodes is `canvas gen`, in the generate module.

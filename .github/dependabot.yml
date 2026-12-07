@@ -21,23 +21,13 @@ updates:
       # Packages released together move together, major updates included.
       react:
         patterns: [react, react-dom, "@types/react", "@types/react-dom"]
-      lexical:
-        patterns: [lexical, "@lexical/*"]
-      gltf-transform:
-        patterns: ["@gltf-transform/*"]
+      # The engine drives Pi over its RPC; typebox is kept at Pi's version.
+      pi:
+        patterns: ["@earendil-works/*", typebox]
       colyseus:
         patterns: ["@colyseus/*"]
       minor-and-patch:
         update-types: [minor, patch]
-    ignore:
-      # Patched in `patches/` by exact version; a new version needs a new patch.
-      - dependency-name: "@earendil-works/pi-ai"
-      - dependency-name: pi-mcp-adapter
-      - dependency-name: prismjs
-      # Brings in the patched app-builder-lib.
-      # Kept at the same version as pi-ai; see docs/desktop-releases.md.
-      - dependency-name: "@earendil-works/pi-coding-agent"
-      - dependency-name: typebox
 
   - package-ecosystem: github-actions
     directories:

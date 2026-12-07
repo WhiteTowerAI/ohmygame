@@ -1,7 +1,7 @@
 // Writing the canvas's files as the OhMyGame app writes them, so both apps keep working on the same project:
 // canvas/index.json, canvas/boards/<id>.json, canvas/documents/<id>.md, canvas/tables/<id>.json, the asset registry .ohmygame/assets.json
 // and a record per generation in .ohmygame/jobs/. Each file is written beside and renamed into place; one change at
-// a time per project, in this engine. Formats: docs/canvas.zh-CN.md.
+// a time per project, in this engine.
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";

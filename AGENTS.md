@@ -1,14 +1,19 @@
 # Repository instructions
 
-OhMyGame, rebuilt engine-first (it began as "OhMyGame Next"): the engine is the product, and the CLI, web
-UI, desktop shell, MCP adapter and third-party clients are equal frontends of
-one public command catalog. Before changing anything, read the progress table
-and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
-(§9 and its last `### M` section); open the rest when a task points there.
+OhMyGame is engine-first: the engine is the product, and the CLI, web UI,
+desktop shell, MCP adapter and third-party clients are equal frontends of one
+public command catalog. Before changing an area, read its document:
+[decisions](docs/decisions.md) (why things are as they are),
+[plugins](docs/plugins.zh-CN.md), [Skills](docs/skills.zh-CN.md),
+[compatibility](docs/compatibility.zh-CN.md) and
+[foundation](docs/foundation.zh-CN.md) (agents, providers, panels). How the
+engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
+[CONTRIBUTING.md](CONTRIBUTING.md); reviews and releases:
+[docs/maintaining.md](docs/maintaining.md).
 
-- Compatibility follows [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md).
-  Until the first release, change formats, commands and the protocol freely;
-  internal code never keeps a wrapper or an old name. Stores go through
+- What stays compatible across versions, where compat code goes and when it
+  is removed: [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md).
+  Internal code never keeps a wrapper or an old name. Stores go through
   `packages/engine/src/stored.ts`.
 - No redundant code: before adding a helper, look for one that does it
   (`git grep`); change every caller instead of adding a variant; delete what
@@ -20,11 +25,10 @@ and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
 - Everything a frontend does goes through the catalog. A private route is a
   bug, except for shell capabilities such as windows and dialogs. Secrets
   never appear in output, logs or `--json`.
-- Each hypothesis keeps its scripts and results in `experiments/<id>/`.
-  Record decisions and their reasons in `docs/decisions.md`.
-- Code, comments and commit messages in English; plans and results in Chinese.
+- Record decisions and their reasons in `docs/decisions.md`.
+- Code, comments and commit messages in English; guides in Chinese.
 - A correction becomes a rule here at once; a rule broken twice becomes a
-  test, check or hook, and its text goes ([docs/evolution.zh-CN.md](docs/evolution.zh-CN.md)).
+  test, check or hook, and its text goes.
 - Build UI from the tokens and components in `apps/web/src/ui/` and the page
   classes in `apps/web/src/ohmygame.css` (taken over from the Electron app;
   change them there); the web UI's own rules go in `apps/web/src/next.css`,
@@ -43,16 +47,16 @@ and the current milestone's tasks in [docs/plan.zh-CN.md](docs/plan.zh-CN.md)
   say the behavior is gone. A passing suite is not proof. Diagnose slow and
   flaky tests instead of deleting them or adding retries.
 - Keep each rule in one document and link to it from the others. Counts and
-  logs of one run go in `experiments/`, not in guides.
+  logs of one run go in the pull request, not in guides.
 
 ## Checks
 
 - `bun run check` before calling work done; `bun run bench` when the CLI,
   engine startup or the protocol changes. When a check decides the next step
   (commit, amend), read its exit status: `cmd | tail` reports `tail`'s.
-- A web UI change: `bun run build:web && node experiments/web-shots.ts <out>
+- A web UI change: `bun run build:web && node scripts/web-shots.ts <out>
   [path ...]` renders it signed in, light and dark, against sample projects;
-  look at both before calling it done. `node experiments/web-flows.ts <out>
+  look at both before calling it done. `node scripts/web-flows.ts <out>
   [--lan]` clicks through it and fails on the first step that breaks.
 - `cargo test` does not rebuild `target/debug/omg`; run `cargo build` before
   trying the binary by hand. A stale binary can start a stray engine.

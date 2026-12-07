@@ -364,7 +364,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
   computer's session, and sign in by emailed code when there is none: a
   phone can't take a callback to the computer's loopback address. The
   session lives in `<home>/account.json` (owner only) until M5 moves it to
-  the system keychain. See [H7](../experiments/H7/RESULT.md).
+  the system keychain. See [H7](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/experiments/H7/RESULT.md).
 
 - **Phones pair per device and reach the engine on the local network only
   while one is paired.** `omg pair` starts a listener on this computer's
@@ -386,7 +386,7 @@ Newest first. Each entry: the decision, why, and what it replaces.
   cookie and drops it from the address. `GET /v1/files?root=&path=` serves
   files of registered projects only, with the preview server's rules, for
   `<img>` tags that can't send headers. Both are protocol, open to every
-  client. Sketches and the rest of the UI's choices: [design](design.zh-CN.md).
+  client. Sketches and the rest of the UI's choices: [design](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/design.zh-CN.md).
   Since M36 a page left open survives the engine: the cookie lasts 30 days,
   and the engine keeps only its SHA-256, with the port it listened on, in
   `<home>/web.json` (owner only), as it does for paired devices, and takes
@@ -605,7 +605,7 @@ M27 任务 9 量的（`node experiments/skill-tokens.ts`：真 Claude Code 2.1.3
 
 ## 2026-12-05 插件生态：自己的索引，GitHub 发布，插件项目，插件能起程序和 MCP 服务器
 
-M28 定的（研究见 [plugin-ecosystem](research/plugin-ecosystem.zh-CN.md)，写法见[插件](plugins.zh-CN.md)）：
+M28 定的（研究见 [plugin-ecosystem](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/plugin-ecosystem.zh-CN.md)，写法见[插件](plugins.zh-CN.md)）：
 
 - **索引照旧版 v2 的形状，但是 Next 自己的**：topic `ohmygame-next-plugin`、单独的公钥，`plugins.url` 默认关着，等维护者在 `ohmygame-plugins` 起 Next 的索引任务。下载照旧版先镜像或先 GitHub，大小和 sha256 对上签名才装。不做多索引、打分、锁文件。
 - **发布到作者自己的 GitHub 仓库**：`v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一个版本再发拒绝；不发 npm。
@@ -618,42 +618,42 @@ M28 定的（研究见 [plugin-ecosystem](research/plugin-ecosystem.zh-CN.md)，
 
 ## 2026-12-06 订阅：引擎上的网关接云端已有的中转
 
-M29 任务 2 定的（[研究](research/subscription.zh-CN.md)）。云端已经有中转（New API，`api.ohmygame.ai`），`POST /api/credential` 用账号令牌换出这个账号的 key。Next 不把这个 key 交给任何 Agent：引擎在自己的本机端口上开 `/gateway/v1/*`，认引擎发的本机 key，转发时换上中转的 key。Pi、Claude Code、Codex 都指向网关（Pi 的 `models.json`、`ANTHROPIC_BASE_URL`、Codex 的 `-c model_providers`），只在用额度时给，不改人自己的配置。引擎端口每次启动不同，所以终端里的 Agent 用 `omg` 的启动器，不写进它们的配置文件。
+M29 任务 2 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/subscription.zh-CN.md)）。云端已经有中转（New API，`api.ohmygame.ai`），`POST /api/credential` 用账号令牌换出这个账号的 key。Next 不把这个 key 交给任何 Agent：引擎在自己的本机端口上开 `/gateway/v1/*`，认引擎发的本机 key，转发时换上中转的 key。Pi、Claude Code、Codex 都指向网关（Pi 的 `models.json`、`ANTHROPIC_BASE_URL`、Codex 的 `-c model_providers`），只在用额度时给，不改人自己的配置。引擎端口每次启动不同，所以终端里的 Agent 用 `omg` 的启动器，不写进它们的配置文件。
 
 M29 做完时补的：网关认的就是引擎的令牌，没另发 `omg-gw-` key（令牌已经只在本机、每次启动换，多一个 key 只多一处要管）。启动器叫 `omg claude` 和 `omg codex`（Pi 在对话里已经用上，不要启动器）。Claude Code 走网关时所有档位的默认模型都设成选的那个：它会自己挑 Opus、Sonnet、Haiku 去做子任务，中转未必有。额度用完的 403 由网关改写成一句「去 account.ohmygame.ai 充值」，三个 Agent 都原样说出来，不用各自认错误码。
 
 ## 2026-12-06 对话和代码：从某轮接着，删除能撤销，Git 只读，MCP 的值只走环境变量
 
-M30 定的（[研究](research/chat-code.zh-CN.md)）。改已发的消息、从某条重来、分支，都让 Agent 在自己的会话里从那一轮接着（每轮记下它自己的位置：Pi 的 entry、Claude Code 的消息 uuid、Codex 的 turn id）；记不到的开新会话，把之前的对话交给它。之后的轮次不删，收成「之前的版本」；文件用每轮的撤销从新到旧撤回。代码面板的删除进项目的 `.ohmygame/trash/`，7 天内能恢复（导出不带）。Git 只读：不暂存、不提交，git 不加可选的锁、不带人的 `GIT_*`；项目在别的仓库里面不算仓库。MCP 连接存在引擎目录，值在机密里，只在这次进程里经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`、`env_http_headers`，Pi 引擎自己的 `pi/mcp.json`），不改人自己的配置；Codex 的 MCP 工具不经它再问（它的问法 Next 还接不住，服务器是人自己加的），Claude Code 和 Pi 照旧在对话里问。
+M30 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/chat-code.zh-CN.md)）。改已发的消息、从某条重来、分支，都让 Agent 在自己的会话里从那一轮接着（每轮记下它自己的位置：Pi 的 entry、Claude Code 的消息 uuid、Codex 的 turn id）；记不到的开新会话，把之前的对话交给它。之后的轮次不删，收成「之前的版本」；文件用每轮的撤销从新到旧撤回。代码面板的删除进项目的 `.ohmygame/trash/`，7 天内能恢复（导出不带）。Git 只读：不暂存、不提交，git 不加可选的锁、不带人的 `GIT_*`；项目在别的仓库里面不算仓库。MCP 连接存在引擎目录，值在机密里，只在这次进程里经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`、`env_http_headers`，Pi 引擎自己的 `pi/mcp.json`），不改人自己的配置；Codex 的 MCP 工具不经它再问（它的问法 Next 还接不住，服务器是人自己加的），Claude Code 和 Pi 照旧在对话里问。
 
 
 ## 2026-12-06 设置和素材：小设置记在浏览器，文件历史一直留，素材来源由插件声明，选来的文件复制进项目
 
-M31 定的（[研究](research/settings-assets.zh-CN.md)）。照旧版，打开时去哪、发送键、通知和提示音、对话字体记在这台浏览器；要引擎做的才进引擎设置（`projects.folder`、`power.keepAwake`、`files.historyDays`、`search.*`、`chat.instructions`）。文件历史就是每轮的快照，不再只留 30 轮，照旧版一直留，人看了大小自己清，或设成自动清；清的时候不删别的轮次还用着的内容。联网搜索照旧版走 Exa、Parallel 的公开 MCP 端点，不带 key 也能用，key 放机密；只交给 Pi（写在它的说明里），Claude Code、Codex 用自己的搜索。素材来源全由插件的 `sources` 声明，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg；剪好的是旁边的新文件，原文件不动。媒体选择器里从别的项目或电脑来的，复制进 `.ohmygame/media/imported/`，重名加序号，本项目的原地用。用量不另存：从对话记录里每轮的用量算，按浏览器的时区分天；用量那一条从此记下当时选的模型。
+M31 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/settings-assets.zh-CN.md)）。照旧版，打开时去哪、发送键、通知和提示音、对话字体记在这台浏览器；要引擎做的才进引擎设置（`projects.folder`、`power.keepAwake`、`files.historyDays`、`search.*`、`chat.instructions`）。文件历史就是每轮的快照，不再只留 30 轮，照旧版一直留，人看了大小自己清，或设成自动清；清的时候不删别的轮次还用着的内容。联网搜索照旧版走 Exa、Parallel 的公开 MCP 端点，不带 key 也能用，key 放机密；只交给 Pi（写在它的说明里），Claude Code、Codex 用自己的搜索。素材来源全由插件的 `sources` 声明，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg；剪好的是旁边的新文件，原文件不动。媒体选择器里从别的项目或电脑来的，复制进 `.ohmygame/media/imported/`，重名加序号，本项目的原地用。用量不另存：从对话记录里每轮的用量算，按浏览器的时区分天；用量那一条从此记下当时选的模型。
 
 ## 2026-12-06 对话的细节：照各 Agent 自己的机制，只在变了时说
 
-M32 任务 4 定的（[研究](research/replacement.zh-CN.md)）。提问卡、计划模式、思考强度、额度都不在引擎里模拟，用每个 Agent 自己的：Claude Code 的 `AskUserQuestion` 和 `ExitPlanMode` 经 `can_use_tool` 回答或拒掉，`set_permission_mode`、`apply_flag_settings`、`get_usage` 是控制请求；Codex 的 `requestUserInput`、`collaborationMode`、`turn/start.effort`、`account/rateLimits/read`；Pi 没有提问和计划，用 RPC 的 `set_thinking_level`。模式和档位记在对话上，驱动只在变了时发给 Agent，回到默认就交还 Agent 自己的设置。附件进对话自己的文件夹 `.ohmygame/chats/<id>/files/`，告诉 Agent 路径，不塞进消息；那里的文件引擎只当图片给网页看，别的类型不在引擎的地址上打开（会执行）。额度引擎一分钟最多问一次，此外用 Agent 自己报的；用 API key 的没有额度，不显示。
+M32 任务 4 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/replacement.zh-CN.md)）。提问卡、计划模式、思考强度、额度都不在引擎里模拟，用每个 Agent 自己的：Claude Code 的 `AskUserQuestion` 和 `ExitPlanMode` 经 `can_use_tool` 回答或拒掉，`set_permission_mode`、`apply_flag_settings`、`get_usage` 是控制请求；Codex 的 `requestUserInput`、`collaborationMode`、`turn/start.effort`、`account/rateLimits/read`；Pi 没有提问和计划，用 RPC 的 `set_thinking_level`。模式和档位记在对话上，驱动只在变了时发给 Agent，回到默认就交还 Agent 自己的设置。附件进对话自己的文件夹 `.ohmygame/chats/<id>/files/`，告诉 Agent 路径，不塞进消息；那里的文件引擎只当图片给网页看，别的类型不在引擎的地址上打开（会执行）。额度引擎一分钟最多问一次，此外用 Agent 自己报的；用 API key 的没有额度，不显示。
 
 ## 2026-12-06 旧版的对话照当前那条枝搬，交给新会话；Windows 等；Claude Code 的费用按每轮多出来的算
 
-M33 定的（[研究](research/chat-import.zh-CN.md)）。`omg import` 把旧版每个项目的对话搬成 Next 的对话，只搬旧版显示的那条枝；思考、文件改动和撤销、别的枝不搬，模型不带（旧版的名字 Next 未必认），OpenCode 的换成 Pi。不接旧版的 Claude Code 会话和 Codex 线程：它们是旧应用的进程、旧版的系统提示建的；照 M30 把之前的对话交给新会话，三个 Agent 一样走。搬过的不再搬，旧版里后来又聊的留在旧版。Windows 等有 Windows 用户要换、有一台能长期用的 Windows 电脑再排（[研究](research/windows.zh-CN.md)：约两个里程碑，大多只能真机验）。Claude Code 的 `total_cost_usd` 是会话的累计（`--resume` 也接着算），一轮的费用是累计长了多少；不知道之前是多少时（引擎重启后接回的会话的第一轮）不写，不乱写。
+M33 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/chat-import.zh-CN.md)）。`omg import` 把旧版每个项目的对话搬成 Next 的对话，只搬旧版显示的那条枝；思考、文件改动和撤销、别的枝不搬，模型不带（旧版的名字 Next 未必认），OpenCode 的换成 Pi。不接旧版的 Claude Code 会话和 Codex 线程：它们是旧应用的进程、旧版的系统提示建的；照 M30 把之前的对话交给新会话，三个 Agent 一样走。搬过的不再搬，旧版里后来又聊的留在旧版。Windows 等有 Windows 用户要换、有一台能长期用的 Windows 电脑再排（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/windows.zh-CN.md)：约两个里程碑，大多只能真机验）。Claude Code 的 `total_cost_usd` 是会话的累计（`--resume` 也接着算），一轮的费用是累计长了多少；不知道之前是多少时（引擎重启后接回的会话的第一轮）不写，不乱写。
 
 ## 2026-12-06 主设计文档用旧版的字段，只在变了时说路径；录屏在预览的桥里；`try` 只放进输入框
 
-M34 定的（[研究](research/gaps.zh-CN.md)）。主设计文档是 `canvas/index.json` 的 `mainDocumentId`，和旧版读写同一个字段；没有或指向没了的文档时第一份算主的。Agent 只在主设计文档新给这个对话、换了或改了（标题和内容的哈希）时，在下一条消息里收到路径和 `omg canvas documents --main`，不带全文；要带全文的是人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 自己看图定，引擎不分析图片。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio 的声音，`MediaRecorder`，先 MP4 后 WebM），canvas 上面的 HTML 不录，要带的用 `omg play --record`。插件清单的 `try` 最多 3 句，「试一试」把一句放进所选项目新对话的输入框，不替人发。新项目沿用最近的布局，但不沿用插件项目的。
+M34 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/gaps.zh-CN.md)）。主设计文档是 `canvas/index.json` 的 `mainDocumentId`，和旧版读写同一个字段；没有或指向没了的文档时第一份算主的。Agent 只在主设计文档新给这个对话、换了或改了（标题和内容的哈希）时，在下一条消息里收到路径和 `omg canvas documents --main`，不带全文；要带全文的是人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 自己看图定，引擎不分析图片。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio 的声音，`MediaRecorder`，先 MP4 后 WebM），canvas 上面的 HTML 不录，要带的用 `omg play --record`。插件清单的 `try` 最多 3 句，「试一试」把一句放进所选项目新对话的输入框，不替人发。新项目沿用最近的布局，但不沿用插件项目的。
 
 ## 2026-12-06 登录问 Agent 自己；出错在一处翻译；打断的回复在关的时候补；对话框不用 autoFocus
 
-M35 定的（[研究](research/first-run.zh-CN.md)）。Claude Code、Codex 登录了没有，照旧版问它们自己（`claude auth status`、`codex login status`），不读凭据文件；答「登录了」记一分钟，「没登录」记 5 秒，一轮里说没登录时马上记下。写不进文件（`EACCES`、`EPERM`、`EROFS`、`ENOSPC`）和设了代理时连不上，在 `errorBody` 一处说成人话，命令行和网页一样；对话的一轮出任何错都结束，不让对话一直算在忙。回复到一半引擎关了，在关的时候（取消 job 之前）给对话补说明并列出没发的消息，而不是下次启动时补：排队只在内存里；被强杀时不补。读没设过的设置是正常的回答，不是 404。对话框里的输入框不用 `autoFocus`，由对话框聚焦第一个，关的时候焦点才回得去。
+M35 定的（[研究](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/first-run.zh-CN.md)）。Claude Code、Codex 登录了没有，照旧版问它们自己（`claude auth status`、`codex login status`），不读凭据文件；答「登录了」记一分钟，「没登录」记 5 秒，一轮里说没登录时马上记下。写不进文件（`EACCES`、`EPERM`、`EROFS`、`ENOSPC`）和设了代理时连不上，在 `errorBody` 一处说成人话，命令行和网页一样；对话的一轮出任何错都结束，不让对话一直算在忙。回复到一半引擎关了，在关的时候（取消 job 之前）给对话补说明并列出没发的消息，而不是下次启动时补：排队只在内存里；被强杀时不补。读没设过的设置是正常的回答，不是 404。对话框里的输入框不用 `autoFocus`，由对话框聚焦第一个，关的时候焦点才回得去。
 
 ## 2026-12-06 桌面先用系统 WebView，游戏在壳的独立视图里；以后切 Tauri 3 的 CEF，不走 Electron
 
-M37 和维护者一起定的（[实验](../experiments/webview-vs-chromium/RESULT.md)）。WebKit 把没交互过的跨源 iframe 压到 30 帧，iframe 又和页面共用主线程（Chromium 的 iframe 也共用），所以桌面版的游戏是壳放在面板上的独立 WebView（`game_view.rs`），和旧版的 WebContentsView 一样；浏览器里照旧是 iframe。和 Electron 比，启动和内存差不多，Electron 多下载约 125 MB，好处是三个系统同一个 Chromium。维护者想把 OhMyGame 做成找游戏、玩游戏的平台，但 Linux 不急，Mac 上 WebKit 的毛病已经补上，Windows 的 WebView2 本来就是 Chromium，所以先不换。等 Tauri 3 的 CEF 运行时出正式版，或者「Chrome 里正常、Next 里不正常」反复出现又补不了，或者要做 Linux，Mac 和 Linux 换成 CEF，留着 Rust 壳和游戏视图的接口（放置、消息、截图）。不 fork 框架，遇到上游的问题用小补丁并报给上游。手机上的 OhMyGame 界面不再投入，手机扫码玩游戏留着；以后的手机端是玩游戏的原生应用，另做。替代 H8 里「壳里的游戏跑在 WebKit 上」的代价说明：现在它有自己的视图，不再在页面的 iframe 里。
+M37 和维护者一起定的（[实验](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/experiments/webview-vs-chromium/RESULT.md)）。WebKit 把没交互过的跨源 iframe 压到 30 帧，iframe 又和页面共用主线程（Chromium 的 iframe 也共用），所以桌面版的游戏是壳放在面板上的独立 WebView（`game_view.rs`），和旧版的 WebContentsView 一样；浏览器里照旧是 iframe。和 Electron 比，启动和内存差不多，Electron 多下载约 125 MB，好处是三个系统同一个 Chromium。维护者想把 OhMyGame 做成找游戏、玩游戏的平台，但 Linux 不急，Mac 上 WebKit 的毛病已经补上，Windows 的 WebView2 本来就是 Chromium，所以先不换。等 Tauri 3 的 CEF 运行时出正式版，或者「Chrome 里正常、Next 里不正常」反复出现又补不了，或者要做 Linux，Mac 和 Linux 换成 CEF，留着 Rust 壳和游戏视图的接口（放置、消息、截图）。不 fork 框架，遇到上游的问题用小补丁并报给上游。手机上的 OhMyGame 界面不再投入，手机扫码玩游戏留着；以后的手机端是玩游戏的原生应用，另做。替代 H8 里「壳里的游戏跑在 WebKit 上」的代价说明：现在它有自己的视图，不再在页面的 iframe 里。
 
 ## 2026-12-06 Agent：主流三个用原生驱动，其他的走 ACP，都由插件清单声明
 
-M38 前和维护者定的（[调研](research/agents.zh-CN.md)）。Claude Code、Codex、Pi 保持原生驱动：官方的 ACP 转接程序底下也是 Agent SDK、App Server，换过去只少东西（订阅额度、按轮分叉、每轮费用）、多一层进程、多带一份 CLI，跟着第三方转接程序和还在 Preview 的 ACP v2 走。Gemini CLI、Antigravity（agy）、OpenCode 和更多的 Agent 走引擎里一个通用的 ACP 驱动：Gemini CLI、agy 的 ACP 就是它们最完整的接口，OpenCode 少的（撤回）不关键；以后哪家用的人多、ACP 缺的东西碰得到、原生接口又稳，再给它加原生驱动。解耦在引擎内部的 Agent 接口上，不在「全部讲 ACP」上：插件清单的 `agents` 声明一个 Agent 用哪种驱动（`claude`、`codex`、`pi` 或带命令的 `acp`），设置、模型菜单、启动引导只看清单；换 Agent、交接这类跨 Agent 的事对接口写一遍。推荐列表按用的人定，不按驱动定：Claude Code、Codex、Gemini CLI、OpenCode、agy 加上自带的 Pi；六个的清单都预装，本机装了 CLI 就能用，没装的在启动引导和「添加 Agent」里给装法，Pi 照旧随包带。对话中能换到别的 Agent：同一个对话里每个 Agent 一个会话，第一次换过去带上交接，换回来接着它自己的会话，补上离开后说的和改了的文件；回到某条消息、分支跨过换 Agent 的地方时，走新会话加交接。替代「Agent 写死在引擎里、一个对话只有一个 Agent」。
+M38 前和维护者定的（[调研](https://github.com/WhiteTowerAI/ohmygame/blob/5aaea739/docs/research/agents.zh-CN.md)）。Claude Code、Codex、Pi 保持原生驱动：官方的 ACP 转接程序底下也是 Agent SDK、App Server，换过去只少东西（订阅额度、按轮分叉、每轮费用）、多一层进程、多带一份 CLI，跟着第三方转接程序和还在 Preview 的 ACP v2 走。Gemini CLI、Antigravity（agy）、OpenCode 和更多的 Agent 走引擎里一个通用的 ACP 驱动：Gemini CLI、agy 的 ACP 就是它们最完整的接口，OpenCode 少的（撤回）不关键；以后哪家用的人多、ACP 缺的东西碰得到、原生接口又稳，再给它加原生驱动。解耦在引擎内部的 Agent 接口上，不在「全部讲 ACP」上：插件清单的 `agents` 声明一个 Agent 用哪种驱动（`claude`、`codex`、`pi` 或带命令的 `acp`），设置、模型菜单、启动引导只看清单；换 Agent、交接这类跨 Agent 的事对接口写一遍。推荐列表按用的人定，不按驱动定：Claude Code、Codex、Gemini CLI、OpenCode、agy 加上自带的 Pi；六个的清单都预装，本机装了 CLI 就能用，没装的在启动引导和「添加 Agent」里给装法，Pi 照旧随包带。对话中能换到别的 Agent：同一个对话里每个 Agent 一个会话，第一次换过去带上交接，换回来接着它自己的会话，补上离开后说的和改了的文件；回到某条消息、分支跨过换 Agent 的地方时，走新会话加交接。替代「Agent 写死在引擎里、一个对话只有一个 Agent」。
 
 
 ## 2026-12-06 换过来：先放 `next` 分支；插件直接换掉旧的；导入到期删；去背景不留；Windows 要做
@@ -667,3 +667,7 @@ M40 定的。Windows 的包和别的系统一样是 `.tar.gz`：Windows 10 起�
 ## 2026-12-07 转正：用 Next 替换旧版；名字、id 和旧版一样；版本接着旧版；数据在 `~/.ohmygame`
 
 维护者定的：OhMyGame 就用 Next 的方案，合进 `WhiteTowerAI/ohmygame` 的 `dev`，两边的提交都留着（合并提交，不压成一个）。应用名 `OhMyGame`、id `ai.ohmygame.desktop` 和旧版一样，系统把它当同一个应用（程序坞、开始菜单、给过的权限）。版本接着旧版的 `0.0.0-beta.5.14` 往上，这一版是 `0.0.0-beta.6`；预发布号照 semver 比（`beta.10` 在 `beta.6` 后面）。数据目录不和旧版共用：旧版在 Electron 的目录里、格式也不一样，Next 只从那里读着搬；Next 自己的从 `~/.ohmygame-next` 改成 `~/.ohmygame`，钥匙串的服务名从「OhMyGame Next」改成「OhMyGame」（旧版不用钥匙串，不会撞）。改名前只有维护者和同事在试，不写迁移：试过的人重新登录、重新搬一次。下载地址换成 `WhiteTowerAI/ohmygame` 的 Release。插件市场的 topic `ohmygame-next-plugin` 这次不动，跟插件换仓库一起定。Linux 不做桌面壳，用 `omg open` 在浏览器里开。
+
+## 2026-12-07 文档：换过来以后删掉实验期的计划、回顾、调研和实验
+
+Next 换成 OhMyGame 以后，实验期的东西不再往下写：计划（里程碑和任务）、回顾、对照表、真机记录、调研（`docs/research/`）、M3 的界面设计和草图、`experiments/` 都删掉，要查的在合并提交 [`5aaea739`](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739) 里。还在用的脚本（量速度、长跑、大项目、网页截图和点一遍）挪进 `scripts/`。留下的是还在管事的：这份决策记录、[插件](plugins.zh-CN.md)、[Skill](skills.zh-CN.md)、[兼容](compatibility.zh-CN.md)、[大块的设计](foundation.zh-CN.md)。这里之前的条目里说的 Next 就是现在的 OhMyGame，「旧版」是 Electron 的那个应用。
