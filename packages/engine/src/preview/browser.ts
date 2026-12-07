@@ -6,7 +6,8 @@ import path from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
 
-export const BROWSER_HELP = "npx playwright install chromium-headless-shell";
+/** What to do without one: most people have one of these, or can install it in a minute. */
+export const BROWSER_HELP = "Install Google Chrome (google.com/chrome) or Microsoft Edge (microsoft.com/edge), then try again.";
 
 function playwrightCache(): string {
   if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -48,7 +49,7 @@ function installed(): string[] {
     const roots = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean) as string[];
     return roots.flatMap((root) => [path.join(root, "Google/Chrome/Application/chrome.exe"), path.join(root, "Microsoft/Edge/Application/msedge.exe")]);
   }
-  return ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"];
+  return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"];
 }
 
 /** The browser to use and where it was found, or undefined when there is none. */
@@ -67,7 +68,7 @@ const GPU_ARGS = process.platform === "darwin" ? ["--use-angle=metal"] : [];
 /** Starts the headless browser playtests use; fails as unavailable with how to get one. */
 export async function launchBrowser(): Promise<Browser> {
   const found = findBrowser();
-  if (!found) throw new EngineError("unavailable", "No Chromium-based browser was found for playtesting.", { next: BROWSER_HELP });
+  if (!found) throw new EngineError("unavailable", `No Chromium-based browser was found for playtesting. ${BROWSER_HELP}`);
   return chromium
     .launch({ executablePath: found.path, headless: true, args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] })
     .catch((cause: unknown) => {

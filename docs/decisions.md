@@ -426,8 +426,9 @@ Newest first. Each entry: the decision, why, and what it replaces.
 - **`omg play` drives the system's Chromium through playwright-core; no
   browser ships yet.** Order: `OMG_BROWSER`, a Playwright headless shell
   already downloaded, then installed Chrome, Chromium, Edge or Brave. Without
-  one, the error's next step is `npx playwright install
-  chromium-headless-shell`; CI installs it. Bundling a browser is an H6
+  one, the error says to install Chrome or Edge (it said `npx playwright
+  install chromium-headless-shell` until 2026-12-07: people don't have npx);
+  CI installs the headless shell. Bundling a browser is an H6
   question. Each call launches its own browser (about 5 s for a short run)
   and closes it; screenshots go to `.ohmygame/playtest/` (last 10 runs).
   Steps are one ordered list (`--step "hold Space+ArrowLeft 1500"`), parsed
