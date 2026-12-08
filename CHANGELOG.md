@@ -4,6 +4,12 @@ User-visible changes are collected here when maintainers prepare a release.
 Older versions are documented in
 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 
+## [0.0.0-beta.5.15] - 2026-12-08
+
+### Added
+
+- OhMyGame is a new program from beta.6. Each time this version opens, it says so and installs the new one with one button, using the new OhMyGame's own installer, brings your projects, keys, custom providers and proxy over, and opens it. Projects kept in this app's folder are copied out to ~/Games (or the new app's projects folder); each canvas comes along. Chats stay here: each has a Copy as text button in the conversation list, to paste into a new chat. This version stays installed, so you can come back to it. On Linux, where the new OhMyGame runs in the browser, the button goes to the website.
+
 ## [0.0.0-beta.5.14] - 2026-12-04
 
 ### Added

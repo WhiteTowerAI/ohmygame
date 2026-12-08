@@ -1,4 +1,4 @@
-import { Archive, Check, ChevronLeft, Pencil, FileText, History, Spinner, RotateCcw, Search, Trash2, X } from "./icons.js";
+import { Archive, Check, ChevronLeft, Copy, Pencil, FileText, History, Spinner, RotateCcw, Search, Trash2, X } from "./icons.js";
 import { useHeldOrder } from "./held-order.js";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { ConversationSummary } from "../shared/contracts.js";
@@ -17,6 +17,8 @@ interface ConversationMenuProps {
   onRename: (conversationId: string, title: string) => Promise<void>;
   onSelect: (conversationId: string) => void;
   onArchive?: (conversationId: string) => Promise<void>;
+  /** Copies the conversation as Markdown, to go on with it in the new OhMyGame. */
+  onCopy?: (conversationId: string) => Promise<void>;
   /** The archived conversations, which can be restored or deleted for good. */
   archive?: {
     list: () => Promise<ConversationSummary[]>;
@@ -48,6 +50,7 @@ export function ConversationMenu({
   onRename,
   onSelect,
   onArchive,
+  onCopy,
   archive,
   onShowInstructions,
 }: ConversationMenuProps) {
@@ -63,6 +66,7 @@ export function ConversationMenu({
   const archived = archivedSource?.map(localizedTitle);
   const [busyId, setBusyId] = useState<string>();
   const [confirmingId, setConfirmingId] = useState<string>();
+  const [copiedId, setCopiedId] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const editInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -243,6 +247,20 @@ export function ConversationMenu({
                 >
                   <Pencil size="sm" />
                 </button>
+                {onCopy ? <button
+                  className="conversation-rename-button"
+                  type="button"
+                  disabled={Boolean(busyId)}
+                  onClick={() => void act(conversation.id, async () => {
+                    await onCopy(conversation.id);
+                    setCopiedId(conversation.id);
+                    setTimeout(() => setCopiedId((id) => (id === conversation.id ? undefined : id)), 1500);
+                  })}
+                  title={copiedId === conversation.id ? t("conversations.copied") : t("conversations.copyText")}
+                  aria-label={t("conversations.copyTextName", { title: conversation.title })}
+                >
+                  {busyId === conversation.id ? <Spinner size="sm" /> : copiedId === conversation.id ? <Check size="sm" /> : <Copy size="sm" />}
+                </button> : null}
                 {onArchive ? <button
                   className="conversation-rename-button"
                   type="button"

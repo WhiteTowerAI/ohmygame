@@ -17,6 +17,7 @@ import { createConversation, createProject, getProject, listPluginThemes, MODELS
 import { syncPluginTheme } from "./appearance.js";
 import type { ComposerDraft } from "./composer.js";
 import { runtimeConnection, useReadyRuntimeGeneration } from "./runtime-connection.js";
+import { MoveOverDialog } from "./move-over-dialog.js";
 import { Onboarding, OnboardingLoadError, OnboardingLoading } from "./onboarding.js";
 import { useOnboarding } from "./use-onboarding.js";
 import { projectCreationType } from "./project-type-choices.js";
@@ -45,6 +46,7 @@ export function App() {
     <AppRoute navigation={navigation} />
     <CommandMenuHost navigate={navigation.navigate} />
     <GameRecordingNotices />
+    <MoveOverDialog />
   </ProjectAttentionProvider>;
 }
 

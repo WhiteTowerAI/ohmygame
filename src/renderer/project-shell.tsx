@@ -139,6 +139,7 @@ import { skillDisplayName } from "./composer-mentions.js";
 import { AgentAccountMenu } from "./agent-account-menu.js";
 import { PluginLogDialog } from "./plugin-log.js";
 import { ConversationMenu, conversationTitle } from "./conversation-menu.js";
+import { conversationMarkdown } from "./conversation-text.js";
 import { ConversationInstructionsDialog } from "./conversation-instructions-dialog.js";
 import { ProjectPluginsSheet } from "./project-plugins-sheet.js";
 import { ProjectSettings, type ProjectSettingsSlot, type ProjectSettingsTab } from "./project-settings.js";
@@ -2072,6 +2073,10 @@ export function ProjectShell({
               onRename={rename}
               onSelect={onOpenConversation}
               onArchive={archive}
+              onCopy={project ? async (conversationId) => {
+                const detail = await getConversation(project.id, conversationId);
+                await navigator.clipboard.writeText(conversationMarkdown(conversationTitle(detail.conversation.title), detail.turns, { you: t("conversations.you"), agent: t("conversations.agent") }));
+              } : undefined}
               archive={project ? {
                 list: () => listArchivedConversations(project.id),
                 restore: unarchive,

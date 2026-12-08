@@ -195,6 +195,13 @@ export class PluginValues {
     });
   }
 
+  /** Every plugin's saved secrets by field, for the new OhMyGame (move-over.ts). Never send this to a plugin or the renderer. */
+  allSecrets(): { plugin: string; name: string; value: string }[] {
+    return Object.entries(this.#values).flatMap(([plugin, fields]) =>
+      Object.entries(fields).flatMap(([name, stored]) => (stored.type === "secret" && typeof stored.value === "string" ? [{ plugin, name, value: stored.value }] : [])),
+    );
+  }
+
   /** A plugin's saved secrets, so what is shown of its log leaves them out. */
   secrets(id: string): string[] {
     return Object.values(this.#values[id] ?? {}).flatMap((stored) => stored.type === "secret" && typeof stored.value === "string" ? [stored.value] : []);

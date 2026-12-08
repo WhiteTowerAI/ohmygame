@@ -93,6 +93,7 @@ import {
 import type { AccountRuntimeId, AccountProfileIds, AgentAccountProfile, AgentAccountProfileStatus, AgentRuntimeId, AgentRuntimeLoginResponse, AgentRuntimeStatus, AnswerApprovalRequest, ApprovalDecision, UpdateAgentAccountProfileRequest, UpdateAgentRuntimeRequest } from "../shared/agent-runtimes.js";
 import type { AudioModelCatalog, AudioVoicePage } from "../shared/audio.js";
 import type { DesktopUpdateState } from "../shared/desktop-update.js";
+import type { MoveOverReport, MoveOverState } from "../shared/move-over.js";
 import type { WorkspaceGitChanges, WorkspaceGitFileView } from "../shared/workspace-git.js";
 import type { ExampleSummary } from "../shared/examples.js";
 import type { PlaytestWatchState } from "../shared/playtest.js";
@@ -126,6 +127,11 @@ export function updateNetworkSettings(settings: NetworkSettings): Promise<Networ
 
 export function detectNetworkProxy(): Promise<NetworkSettingsState> {
   return request("/settings/network/detect", { method: "POST" });
+}
+
+/** beta.5.15: brings the projects and settings to the new OhMyGame, once it is installed. */
+export function moveOverData(): Promise<MoveOverReport> {
+  return request("/move-over", { method: "POST" });
 }
 
 export function testNetworkConnection(settings: NetworkSettings): Promise<NetworkConnectionTest> {
@@ -243,6 +249,13 @@ declare global {
         /** Downloads found releases by itself and installs them on quit. */
         setAutomatic?: (enabled: boolean) => Promise<void>;
         onState: (listener: (state: DesktopUpdateState) => void) => () => void;
+      };
+      /** Present from beta.5.15: installs and opens the new OhMyGame. */
+      moveOver?: {
+        state: () => Promise<MoveOverState>;
+        install: () => Promise<void>;
+        open: () => Promise<void>;
+        onState: (listener: (state: MoveOverState) => void) => () => void;
       };
       auth: {
         callbackUrl: () => Promise<string>;

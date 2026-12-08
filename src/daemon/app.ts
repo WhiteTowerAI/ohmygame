@@ -14,7 +14,7 @@ import { ProjectWriteError, ProjectWrites } from "./project-writes.js";
 import { registerCheckpointRoutes } from "./checkpoint-routes.js";
 import { readWorkspaceNotice, readWorkspaceVersion } from "./workspace-notice.js";
 import { createCanvasWatches } from "./canvas-watch.js";
-import { withCanvasLock } from "./canvas-workspace.js";
+import { readCanvasIndex, withCanvasLock } from "./canvas-workspace.js";
 import { validatePreviewSettings } from "../shared/preview-settings.js";
 import { previewPageUrl } from "../shared/preview-page.js";
 import { PANEL_CAPTURE_SCHEMA, PluginSetupManager, registerPluginSetupRoutes } from "./plugin-setup.js";
@@ -29,7 +29,7 @@ import { workspaceImageThumbnail } from "./workspace-image-thumbnail.js";
 import { registerModelThumbnailRoutes } from "./model-thumbnail-routes.js";
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { OnboardingStore } from "./onboarding.js";
@@ -97,6 +97,8 @@ import { AssetSearch } from "./asset-search.js";
 import { LIBRARY_UPLOAD_MAX_BYTES } from "../shared/media-files.js";
 import { registerProviderSettingsRoutes } from "./provider-settings-routes.js";
 import { CanvasError } from "./canvas-workspace.js";
+import { moveOver, newOmg } from "./move-over.js";
+import { readProjectAssets } from "./project-assets.js";
 import { projectToolMedia } from "./canvas-assets.js";
 import { gameDesignReference } from "./game-design-context.js";
 import { ArtifactBuilder, assertBuildable, PublishError, publishContents, type GameArchive } from "./publish/archive.js";
@@ -3547,6 +3549,29 @@ export function createApp(options: AppOptions = {}) {
   app.post<{ Body: NetworkSettings }>("/settings/network/test", { schema: networkSettingsSchema }, async (request, reply) => {
     try { return await networkSettings.test(request.body); }
     catch (cause) { return reply.code(400).send({ error: cause instanceof Error ? cause.message : String(cause) }); }
+  });
+  // beta.5.15: the projects and settings to the new OhMyGame once it is installed (move-over.ts).
+  app.post("/move-over", async (_request, reply) => {
+    const omg = newOmg();
+    if (!existsSync(omg)) return reply.code(409).send({ error: "The new OhMyGame isn't installed." });
+    const { settings } = networkSettings.get();
+    try {
+      return await moveOver({
+        omg,
+        dataDirectory,
+        piAgentDirectory,
+        projects: projects.list(),
+        // As opening each board does, then the asset records.
+        upgradeCanvas: async (project) => {
+          for (const board of (await readCanvasIndex(project.workspacePath))?.boards ?? []) await canvasStore.board(project.id, board.id);
+          await readProjectAssets(project.workspacePath);
+        },
+        pluginSecrets: () => pluginServices.values.allSecrets(),
+        ...(settings.mode === "manual" && settings.proxyUrl.trim() ? { proxy: settings.proxyUrl.trim() } : {}),
+      });
+    } catch (cause) {
+      return reply.code(500).send({ error: cause instanceof Error ? cause.message : String(cause) });
+    }
   });
 
   app.get("/settings/web-search", async () => webSearchSettings.get());
