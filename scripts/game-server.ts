@@ -69,20 +69,25 @@ function withoutParameterProperties(source: string): string {
 
 const header = (file: string) => `// Copied from ${file} at ${commit} by scripts/game-server.ts; don't edit, copy again.\n`;
 
-rmSync(path.join(target, "server"), { recursive: true, force: true });
-rmSync(path.join(target, "games"), { recursive: true, force: true });
+// Read everything from the selected ref before replacing the copies.
+const files = new Map<string, string>();
 for (const [folder, from, names] of [["server", "sdk/server/src", SERVER], ["games", "sdk/games/src", GAMES]] as const) {
-  mkdirSync(path.join(target, folder), { recursive: true });
   for (const name of names) {
     const file = `${from}/${name}.ts`;
-    writeFileSync(path.join(target, folder, `${name}.ts`), header(file) + rewrite(git("show", `${ref}:${file}`), folder));
+    files.set(path.join(target, folder, `${name}.ts`), header(file) + rewrite(git("show", `${ref}:${file}`), folder));
   }
 }
 // What the built-in rules import from "@ohmygame/server": the copied files' part of its index, without dev.ts's.
-const index = git("show", `${ref}:packages/server/src/index.ts`)
+const indexPath = "sdk/server/src/index.ts";
+const index = git("show", `${ref}:${indexPath}`)
   .split(/\n(?=export )/)
   .filter((statement) => !statement.includes('"./dev.js"'))
   .join("\n");
-writeFileSync(path.join(target, "server", "exports.ts"), header("packages/server/src/index.ts (without dev.ts)") + rewrite(index, "server"));
+files.set(path.join(target, "server", "exports.ts"), header(`${indexPath} (without dev.ts)`) + rewrite(index, "server"));
+for (const folder of ["server", "games"]) {
+  rmSync(path.join(target, folder), { recursive: true, force: true });
+  mkdirSync(path.join(target, folder), { recursive: true });
+}
+for (const [file, source] of files) writeFileSync(file, source);
 writeFileSync(path.join(target, "..", "SOURCE"), `OhMyGame ${commit} (${ref})\n`);
 console.log(`Copied OhMyGame's game service at ${commit} into ${path.relative(process.cwd(), target)}`);
