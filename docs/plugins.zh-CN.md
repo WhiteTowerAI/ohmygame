@@ -189,7 +189,7 @@ const call = (entry, input = {}) =>
 每个插件只放一处（2026-12-07 定的）：
 
 - **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（gemini-cli、opencode、antigravity-cli）。填了密钥、装了程序就能用，离线也行，跟着应用发版。
-- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、blender、aseprite、tiled、taptap-maker）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
+- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
 
 ### 换掉旧版的插件仓库
 
@@ -197,9 +197,10 @@ const call = (entry, input = {}) =>
 
 | | 插件 |
 | --- | --- |
-| 两边都有 | antigravity-cli、aseprite、blender、elevenlabs、fal、gemini-cli、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
+| 两边都有 | antigravity-cli、aseprite、blender、elevenlabs、fal、gemini-cli、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
 | 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode |
-| 要写 | 语音：doubao-voice、fish-audio、gpt-sovits（本机服务）；图：pixellab、comfyui（本机服务）；面板：pixelfx、level-editor；引擎和平台：cocos-creator、wechat-minigame、douyin-minigame、taptap；Agent：codebuddy-code、command-code（先查有没有 ACP，有就像 opencode 那样）。架构评审之后由维护者挑 |
+| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：平台 wechat-minigame、douyin-minigame，再是 bilibili-minigame、xiaohongshu；随包的服务商 fish-audio；Agent codebuddy-code、command-code（有 ACP 才做，像 opencode 那样）。面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
+| 不写 | doubao-voice（豆包语音的凭据和方舟不是一套）、gpt-sovits、comfyui（本机服务）、pixellab、taptap（TapTap 商店由 taptap-maker 的 `taptap-release` Skill 管） |
 | 不要了 | modelscope、siliconflow-cn（自定义服务商就是这个）、computer-use（Agent 自己有）、game-tests（`omg play` 和试玩记录；存下来的测试还没有，有人要再说）、feishu（手机配对代替，有人要再说） |
 
 分两步，旧版的用户一直不受影响：
@@ -222,6 +223,8 @@ const call = (entry, input = {}) =>
 [`plugins/unity/`](../plugins/unity/)：用项目自己的 Unity 版本（读 `ProjectSettings/ProjectVersion.txt`，在 Unity Hub 的 `Hub/Editor/*/` 里找；版本不对的不用，那会升级项目，只给出 Unity Hub 的安装链接 `unityhub://版本/修订`）。`omg unity check` 不开窗口编译，报 C# 错误（`文件:行:列`）；`test` 跑 Test Framework 的测试（`--platform EditMode|PlayMode`、`--filter`），报每个失败和消息；`export` 构建不压缩的 WebGL 到 `.ohmygame/build/web/`，`web` 用它给预览、`omg play`、`omg share publish`；`open`、`status`。构建脚本放在项目里一个嵌入包 `Packages/ai.ohmygame.webbuild/`（只在编辑器里编译，不和项目自己的程序集定义混），缺了 `export` 就写。编辑器开着项目时批量模式用不了，没许可证、没装 WebGL 模块都直说怎么办。引擎扫描项目文件（预览要不要重建、对话的撤销）时跳过 Unity 的 `Library/`、`Temp/` 等。和旧版比：旧版是一份 Skill（教 Agent 用 Unity 的实验命令行）加「在编辑器里开始」的按钮；新版把找版本、编译、测试、构建做进条目。Windows 上找 `C:/Program Files/Unity/Hub/Editor/*/Editor/Unity.exe`（2026-12-07 加）。没搬：Unity Hub 装在别处时的路径、新建 Unity 项目（用 Unity Hub）。真 Unity 还没跑过。
 
 [`plugins/unreal/`](../plugins/unreal/)：用 `.uproject` 的 `EngineAssociation` 那个版本的引擎（Epic Games Launcher 装在 `UE_<版本>/`；别的版本不用，会转换项目；从源码编译的引擎找不到，直说）。`omg unreal build` 用引擎自带的 `Build.sh`（Windows 上 `Build.bat`）编译 `<项目>Editor`，C++ 错误按 `文件:行:列`；`check` 不开窗口跑 `CompileAllBlueprints`（Windows 上用往终端打字的 `UnrealEditor-Cmd.exe`，插件里是另一个程序 `commandlet`），报每个编译不过或加载不了的蓝图（C++ 没编译时说先 `build`）；`open`、`status`；`mcp` 看 Unreal 编辑器（5.8 起）的 MCP 服务在不在 `127.0.0.1`，给出加到 Claude Code、Codex 的命令，Agent 之后直接用它的工具（插件还没有 MCP 形式的条目，所以不经插件转）。没有网页版（Unreal 不出网页），预览和分享用不了。和旧版比：旧版是一份 Skill 加经插件转的编辑器 MCP；新版把找版本、编译做进条目，MCP 交给 Agent CLI 自己接。Windows 上找 `C:/Program Files/Epic Games/UE_*`（2026-12-07 加，测试按这个布置）。没搬：源码编译的引擎、打包（`BuildCookRun`）。真 Unreal 还没跑过。
+
+[`plugins/cocos-creator/`](../plugins/cocos-creator/)：Cocos Creator 3.x。用项目自己的 Creator 版本（读 `package.json` 的 `creator.version`，在 Cocos Dashboard 的 `Creator/*/` 里找，macOS 上 `/Applications/Cocos/Creator/<版本>/`，Windows 上 `C:/ProgramData/cocos/editors/Creator/<版本>/`；版本不对的不用，那会迁移项目）。`omg cocos-creator build` 用 Creator 的命令行构建（`--platform` 是 Creator 的平台名，默认 `web-mobile`，小游戏是 `wechatgame`、`bytedance-mini-game`；`--config` 是从构建面板导出的配置，AppID 和选项跟着它走），日志写到 `.ohmygame/build/cocos-build.log`，失败时只报日志里出错的行；Creator 的退出码 36 是成功，32 是参数不对。`export` 构建 `web-mobile` 的调试版到 `.ohmygame/build/web/`，`web` 用它给预览、`omg play`、`omg share publish`；`open`、`status`。引擎扫描项目文件时跳过 Creator 的 `library/`、`temp/`、`local/`、`build/`。Creator 的命令行不开窗口，但要有桌面会话。和旧版比：旧版是一份 Skill（教 Agent 敲 Creator 的命令行），新版把找版本、构建、读日志做进条目，Skill 里的规矩（`.meta` 跟着素材走、不改 `library/` 和构建产物）写进 `build` 的说明。测试用假的 Creator（`test/fixtures/fake-cocos.ts`）；真 Creator 还要维护者真机验。
 
 [`plugins/taptap-maker/`](../plugins/taptap-maker/)：TapTap Maker 游戏（UrhoX 和 Lua），用 Maker 自己的命令行 `@taptap/maker`（钉在旧版验过的 0.0.39）。`omg taptap-maker prepare` 从 npm 下载它（核对 registry 的 sha512），放进插件自己的文件夹，再用这个人的 Python 3.8+ 在那里建一个虚拟环境装 Maker 的 Lua 检查（`maker-lua-lsp`），都只做一次、所有项目共用；它用 `@node` 跑，下载的 Python 用 `@data/python/bin/python`。`sign-in`（Maker 自己在浏览器里登，登录留在 `~/.taptap-maker`）、`projects`、`create <名字>`（`public`，先问）、`connect <id>`：Maker 的 `init` 把项目文件夹变成那个 Maker 项目的 Git 仓库，写 `.maker-mcp/config.json`；已经是 Git 仓库的文件夹不动；`init` 中途停了，记着的 id 让再跑一次接着做，不会多建一个。连上后把 `ohmygame.json`、`.ohmygame/`、`canvas/` 写进仓库的 `info/exclude`，Maker 构建时不带上。`preview start|refresh|stop|status|logs|install`：游戏在 Maker Runtime 自己的窗口里跑，「游戏」标签说在那里跑，按钮打开插件面板。`tools` 列出 Maker MCP 服务器的工具（生图、音效、配音、3D、视频……）和它们的输入，`tool <名字> --arguments '{…}'` 在这个项目里跑一个（`target_dir` 自动填项目），把游戏拿给别人看的三个（构建、测试二维码、测试白名单）只能走 `publish`（`public`，先问）。Maker 的输出可能带令牌（带令牌的 Git 地址），所以失败时只说哪条命令失败、退出码，不转它的输出。面板（项目里的「TapTap Maker」）：没准备好时是三步（准备、登录、新建或连接），连上后是预览（状态、启动、带上改动重启、停止、日志）和连接。两个 Skill：`taptap-maker`（怎么在 Maker 项目里干活）、`taptap-release`（用 `taptap-cli` 上 TapTap 商店）。和旧版比：旧版 1650 行，靠宿主的项目类型、MCP 服务器、原生命令；新版是一个条目模块加页面，引擎多了 `@node`、`@data/`、`host.mcp`、分开的 stdout 和 stderr、`public` 的插件条目。没搬：新建项目时选「Maker 游戏」（先建通用项目再在面板里连）、发消息前检查连没连上（Skill 让 Agent 先 `status`）、Windows。测试用假的 Maker 命令行（`test/fixtures/fake-maker.mjs`）；真 Maker（账号、下载、Runtime 窗口、构建）还要维护者真机验。
 
