@@ -3,7 +3,9 @@
 import anthropic from "./anthropic.svg";
 import antigravity from "./antigravity-color.svg";
 import claudeCode from "./claudecode-color.svg";
+import codebuddy from "./codebuddy-color.svg";
 import codex from "./codex-color.svg";
+import commandCode from "./commandcode.svg";
 import deepseek from "./deepseek-color.svg";
 import elevenlabs from "./elevenlabs.svg";
 import fal from "./fal-color.svg";
@@ -55,4 +57,6 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   gemini: color(geminiCli),
   antigravity: color(antigravity),
   opencode: monochrome(opencode),
+  codebuddy: color(codebuddy),
+  "command-code": monochrome(commandCode),
 };

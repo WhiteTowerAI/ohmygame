@@ -15,6 +15,7 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wri
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
+import { noPluginAgents } from "../test/fakes.ts";
 import { startFakeGitHub } from "../test/fixtures/fake-github.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
 import { writeAppSettings } from "../test/old-app.ts";
@@ -33,7 +34,7 @@ const bin = path.join(work, "bin");
 mkdirSync(bin);
 writeFileSync(path.join(bin, "godot"), `#!/bin/sh\nFAKE_GODOT_VERSION=4.6.1.stable.custom_build FAKE_GODOT_NO_TEMPLATES=1 exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-godot.ts"))} "$@"\n`, { mode: 0o755 });
 // The agents bundled plugins add: OpenCode is the fake ACP agent, so the model menu lists a second agent's models;
-// this computer's own Gemini CLI and Antigravity stay out (listing their models makes a session in their history).
+// the others stay out (noPluginAgents).
 writeFileSync(path.join(bin, "opencode"), `#!/bin/sh\nFAKE_ACP_STATE=${JSON.stringify(path.join(work, "fake-acp"))} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(root, "test/fixtures/fake-acp.ts"))} "$@"\n`, { mode: 0o755 });
 // The plugins that come with OhMyGame, from a copy, so OMG_SHOTS_UPDATE=1 can ship a newer openai after it's installed.
 const shipped = path.join(work, "shipped");
@@ -49,7 +50,7 @@ if (process.env.OMG_SHOTS_APP === "1") {
   writeAppSettings(app);
 }
 const github = process.env.OMG_SHOTS_GITHUB ? await startFakeGitHub("Octo", [{ error: "authorization_pending" }], 2) : undefined;
-const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, OMG_PLUGINS_URL: process.env.OMG_PLUGINS_URL ?? "off", PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_APP_FOLDER: app, OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1", OMG_GEMINI: path.join(work, "no-gemini"), OMG_ANTIGRAVITY: path.join(work, "no-agy"),
+const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin } : {}), OMG_PLUGINS_DIR: shipped, OMG_PLUGINS_URL: process.env.OMG_PLUGINS_URL ?? "off", PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_HOME: path.join(work, "home"), OMG_APP_FOLDER: app, OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_TEST_ENTRIES: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1", ...noPluginAgents(path.join(work, "no-agent"), ["opencode"]),
   // Neither Claude Code nor Codex on this computer, for the chat's install help.
   ...(process.env.OMG_SHOTS_NO_AGENT === "1" ? { OMG_TEST_ENTRIES: "", OMG_CLAUDE: path.join(work, "no-claude"), OMG_CODEX: path.join(work, "no-codex"), OMG_PI: path.join(work, "no-pi") } : {}) };
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();

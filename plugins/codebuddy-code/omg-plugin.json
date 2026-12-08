@@ -1,0 +1,26 @@
+{
+  "name": "codebuddy-code",
+  "displayName": "CodeBuddy Code",
+  "version": "0.1.0",
+  "description": "Tencent's CodeBuddy Code as a coding agent in chats, with your CodeBuddy account",
+  "icon": "assets/icon.svg",
+  "categories": [
+    "agent"
+  ],
+  "agents": [
+    {
+      "id": "codebuddy",
+      "title": "CodeBuddy Code",
+      "driver": "acp",
+      "command": "codebuddy",
+      "args": [
+        "--acp"
+      ],
+      "install": {
+        "command": "npm install -g @tencent-ai/codebuddy-code",
+        "url": "https://www.codebuddy.ai/docs/cli/installation",
+        "signIn": "codebuddy"
+      }
+    }
+  ]
+}

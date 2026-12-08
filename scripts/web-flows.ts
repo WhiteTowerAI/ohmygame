@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
-import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket } from "../test/fakes.ts";
+import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket, noPluginAgents } from "../test/fakes.ts";
 import { writeClaudeChat, writePiChats } from "../test/old-app.ts";
 
 const [out, ...flags] = process.argv.slice(2);
@@ -64,10 +64,8 @@ const env: Record<string, string | undefined> = {
   FAKE_MAKER_STATE: path.join(work, "maker-state"),
   // Show in Finder runs this open (xdg-open elsewhere), which writes down what it was given instead.
   PATH: `${path.join(work, "bin")}${path.delimiter}${process.env.PATH}`,
-  // The agents bundled plugins add: OpenCode is the fake ACP agent (in bin), the others aren't here, so this
-  // computer's own never start (listing their models makes a session in their history).
-  OMG_GEMINI: path.join(work, "no-gemini"),
-  OMG_ANTIGRAVITY: path.join(work, "no-agy"),
+  // The agents bundled plugins add: OpenCode is the fake ACP agent (in bin), the others aren't here.
+  ...noPluginAgents(path.join(work, "no-agent"), ["opencode"]),
 };
 if (!flags.includes("--lan")) env.OMG_LAN_ADDRESS = "127.0.0.1";
 else delete env.OMG_LAN_ADDRESS;

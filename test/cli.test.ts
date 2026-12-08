@@ -9,17 +9,17 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { packageName, TAR } from "../packages/engine/src/update/module.ts";
-import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, pause, programFile, writeProgram } from "./fakes.ts";
+import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, programFile, writeProgram } from "./fakes.ts";
 import { writeAppSettings, writeClaudeChat } from "./old-app.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, `crates/omg/target/debug/omg${process.platform === "win32" ? ".exe" : ""}`);
 let home: string;
 
-/** The agents bundled plugins add, as not on this computer whatever it has. */
 /** How Claude Code says to install it here. */
 const claudeInstall = process.platform === "win32" ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash";
-const NO_PLUGIN_AGENTS = { OMG_ANTIGRAVITY: "/nonexistent/agy", OMG_GEMINI: "/nonexistent/gemini", OMG_OPENCODE: "/nonexistent/opencode" };
+/** The agents bundled plugins add, as not on this computer whatever it has. */
+const NO_PLUGIN_AGENTS = noPluginAgents("/nonexistent/agent");
 
 function run(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]) {
   const result = spawnSync(binary, args, {
@@ -681,7 +681,7 @@ describe("with the engine", () => {
   test("plugins that come with OhMyGame: omg plugin list --all, omg plugin add <name>; the others are ohmygame/<name> in the index", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "gemini-cli", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "codebuddy-code", "command-code", "elevenlabs", "fal", "fish-audio", "gemini", "gemini-cli", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
     // What each is for groups them on the plugins page; one that says nothing has no categories.
     expect(available.find((plugin) => plugin.name === "gemini-cli")).toMatchObject({ displayName: "Gemini CLI", categories: ["agent"] });
@@ -1439,6 +1439,8 @@ describe("with the engine", () => {
         expect.stringMatching(/^  Gemini CLI: .+$/),
         expect.stringMatching(/^  OpenCode: .+$/),
         expect.stringMatching(/^  Antigravity CLI: .+$/),
+        "  CodeBuddy Code: npm install -g @tencent-ai/codebuddy-code",
+        "  Command Code: npm install -g command-code",
         `✗ Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
         "  Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
         "! Plugin needs-tool: 0.1.0; omg-nothere isn't on this computer, so the entries that start it fail",
@@ -1463,12 +1465,14 @@ describe("with the engine", () => {
       expect(checks.find((check) => check.code === "plugin.missing")?.values).toEqual({ version: "0.1.0", programs: "omg-nothere" });
       // omg chat agents: the same, with how to get each; Pi comes with OhMyGame, so it has no command.
       expect(there("chat", "agents").stdout.split("\n")).toEqual([
-        expect.stringMatching(/^claude {7}Claude Code  not installed: .+install/),
-        expect.stringMatching(/^codex {8}Codex  not installed: .+codex/),
-        "pi           Pi  not installed",
-        expect.stringMatching(/^gemini {7}Gemini CLI  not installed: npm install -g @google\/gemini-cli$/),
-        expect.stringMatching(/^opencode {5}OpenCode  not installed: .+install/),
-        expect.stringMatching(/^antigravity  Antigravity CLI  not installed: .+install/),
+        expect.stringMatching(/^claude {8}Claude Code  not installed: .+install/),
+        expect.stringMatching(/^codex {9}Codex  not installed: .+codex/),
+        "pi            Pi  not installed",
+        expect.stringMatching(/^gemini {8}Gemini CLI  not installed: npm install -g @google\/gemini-cli$/),
+        expect.stringMatching(/^opencode {6}OpenCode  not installed: .+install/),
+        expect.stringMatching(/^antigravity {3}Antigravity CLI  not installed: .+install/),
+        "codebuddy     CodeBuddy Code  not installed: npm install -g @tencent-ai/codebuddy-code",
+        "command-code  Command Code  not installed: npm install -g command-code",
       ]);
       // The bundle: the report, the log and the settings, with the engine's token and anything like a key taken out.
       const token = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")).token as string;
@@ -1502,7 +1506,7 @@ describe("with the engine", () => {
         "  Claude Code: claude auth login",
         "  omg account login",
       ]);
-      expect(signedOut("chat", "agents").stdout.split("\n")[0]).toBe("claude       Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
+      expect(signedOut("chat", "agents").stdout.split("\n")[0]).toBe("claude        Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
     } finally {
       there("stop", "--no-start");
     }
