@@ -153,6 +153,8 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     rmSync(folder, { recursive: true, force: true, maxRetries: 20 });
     mkdirSync(path.join(folder, "bin"), { recursive: true });
     copyFileSync(omg, path.join(folder, "bin", "omg.exe"));
+    // Any program stands in for the desktop app: only its shortcut is checked.
+    copyFileSync(omg, path.join(folder, "bin", "omg-desktop.exe"));
     const archive = path.join(downloads, `${name}.tar.gz`);
     execFileSync(TAR, ["-czf", archive, "-C", path.join(temp, "build"), name]);
     writeFileSync(`${archive}.sha256`, `${damage ? "0".repeat(64) : createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
@@ -162,18 +164,20 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
   const install = (...args: string[]) =>
     spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.resolve(import.meta.dirname, "../install.ps1"), ...args], {
       encoding: "utf8",
-      env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: place(), OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame") },
+      env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: place(), OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame"), OMG_START_MENU: path.join(temp, "Programs") },
     });
 
-  test("installs omg and ohmygame, keeps the install when the download is damaged, and uninstalls", () => {
+  test("installs omg and ohmygame and the desktop app's Start menu shortcut, keeps the install when the download is damaged, and uninstalls", () => {
     pack();
-    expect(install()).toMatchObject({ stderr: "", status: 0, stdout: expect.stringMatching(/Installed omg \S+ \(protocol 1\) in /) });
+    expect(install()).toMatchObject({ stderr: "", status: 0, stdout: expect.stringMatching(/The desktop app is in the Start menu as OhMyGame\.\s+Installed omg \S+ \(protocol 1\) in /) });
+    expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(true);
     expect(spawnSync(`"${path.join(place(), "bin", "ohmygame.cmd")}" --version`, { shell: true, encoding: "utf8" }).stdout).toMatch(/^omg \S+ \(protocol 1\)/);
     pack(true);
     expect(install()).toMatchObject({ status: 1, stderr: expect.stringContaining("The download is damaged") });
     expect(existsSync(path.join(place(), "bin", "omg.exe"))).toBe(true);
     expect(install("-Uninstall")).toMatchObject({ status: 0, stdout: expect.stringContaining("Removed omg.") });
     expect(existsSync(place())).toBe(false);
+    expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(false);
   }, 120_000);
 });
 

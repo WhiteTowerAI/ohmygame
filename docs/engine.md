@@ -45,7 +45,8 @@ chat or generation is running, and the engine starts again with it
 status` says when there is one, and the web UI shows an update button beside
 the account.
 On Windows, `install.ps1` does the same in PowerShell: the package goes to
-`%LOCALAPPDATA%\omg` and its `bin` onto your PATH (`-Uninstall` removes it);
+`%LOCALAPPDATA%\omg`, its `bin` onto your PATH and the desktop app into the
+Start menu as OhMyGame (`-Uninstall` removes them);
 try a local build with `$env:OMG_DOWNLOAD_URL = "dist"; .\install.ps1`.
 
 ## Releasing
