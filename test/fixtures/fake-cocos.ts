@@ -26,7 +26,7 @@ const scripts = (folder: string): string[] =>
   readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? scripts(path.join(folder, entry.name)) : entry.name.endsWith(".ts") ? [path.join(folder, entry.name)] : []));
 const broken = scripts(path.join(project, "assets")).filter((file) => readFileSync(file, "utf8").includes("BUG"));
 if (broken.length) {
-  for (const file of broken) log(`[error] ${path.relative(project, file)}(3,1): error TS1005: ';' expected.`);
+  for (const file of broken) log(`[error] ${path.relative(project, file).split(path.sep).join("/")}(3,1): error TS1005: ';' expected.`);
   log("[error] Build failed: compile scripts");
   process.exit(34);
 }
