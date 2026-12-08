@@ -1,0 +1,21 @@
+{
+  "name": "wechat-minigame",
+  "displayName": "WeChat Mini Games",
+  "version": "2.0.0",
+  "description": "Preview and upload WeChat mini games with WeChat DevTools: on your own WeChat, as a QR code, or as a development version, from the project or an engine's mini-game build",
+  "try": [{ "en": "Send this mini game to my WeChat to try it.", "zh-CN": "把这个小游戏推到我的微信上试玩。" }],
+  "icon": "assets/icon.svg",
+  "categories": ["engine", "publishing"],
+  "programs": {
+    "devtools": {
+      "about": "WeChat DevTools' command line, with its service port on (Settings › Security); download it from developers.weixin.qq.com/minigame/dev/devtools/download.html",
+      "find": [
+        "/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
+        "~/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
+        "C:/Program Files (x86)/Tencent/微信web开发者工具/cli.bat",
+        "C:/Program Files/Tencent/微信web开发者工具/cli.bat"
+      ]
+    }
+  },
+  "entries": "./entries.mjs"
+}
