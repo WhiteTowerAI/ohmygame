@@ -10,6 +10,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
+import { unzip } from "../packages/engine/src/core/zip.ts";
 import { fakePluginIndex, type FakePluginIndex, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR } from "../packages/engine/src/update/module.ts";
@@ -1631,6 +1632,64 @@ describe("the Bilibili mini game plugin", () => {
     const before = calls().length;
     await expect(client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame" }, { yes: true })).rejects.toMatchObject(message("minigame/game.json has no version: Bilibili takes both from there."));
     expect(calls().length).toBe(before);
+  });
+});
+
+describe("the Xiaohongshu plugin", () => {
+  test("packs the game as a mini tool with only the files it takes, and refuses one that breaks its rules", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: path.resolve("plugins/xiaohongshu") }, { yes: true });
+    const project = path.join(home, "Moth");
+    mkdirSync(path.join(project, "assets"), { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    writeFileSync(path.join(project, "index.html"), '<!doctype html><link rel="stylesheet" href="style.css"><canvas id="game"></canvas><script src="game.js"></script>');
+    writeFileSync(path.join(project, "style.css"), "body { background: url(assets/sky.png); }");
+    writeFileSync(path.join(project, "game.js"), "const best = localStorage.getItem('best');");
+    writeFileSync(path.join(project, "game.js.map"), "{}");
+    writeFileSync(path.join(project, "CREDITS.md"), "Sky by someone");
+    writeFileSync(path.join(project, "assets/sky.png"), "PNG");
+    writeFileSync(path.join(project, "assets/wind.ogg"), "OGG");
+
+    const packed = await client(project).run("xiaohongshu_pack", {});
+    expect(packed.text).toMatch(/^Packed 4 files into \.ohmygame\/build\/xiaohongshu\.zip \(\d+ KB\)\.\nCheck these:\n/);
+    expect(packed.text).toContain("- assets/wind.ogg: mini tools don't take .ogg files; convert it to .mp3 if the game plays it.");
+    expect(packed.text).toContain("- game.js: browser storage (localStorage, sessionStorage or IndexedDB)");
+    expect(packed.text).toMatch(/\nUpload it at creator\.xiaohongshu\.com\/new\/red-app/);
+    const out = path.join(home, "unpacked");
+    const unpacked = await unzip(readFileSync(path.join(project, ".ohmygame/build/xiaohongshu.zip")), out, { maxFiles: 100, maxBytes: 1_000_000 });
+    expect(unpacked.sort()).toEqual(["assets/sky.png", "game.js", "index.html", "style.css"]);
+    expect(readFileSync(path.join(out, "game.js"), "utf8")).toBe("const best = localStorage.getItem('best');");
+
+    // What Builder Hub refuses: listed to fix, and no zip to upload by mistake.
+    writeFileSync(
+      path.join(project, "index.html"),
+      [
+        "<!doctype html><!-- <script>old()</script> -->",
+        '<script data-src="game.js">start()</script><button onclick="go()">Go</button>',
+        '<img srcset="sky.png 1x, https://cdn.example.com/sky@2x.png 2x"><audio src="data:audio/wav;base64,AAAA"></audio>',
+        '<style>body { background: url(https://cdn.example.com/bg.png) }</style><script src="game.js"></script>',
+      ].join("\n"),
+    );
+    writeFileSync(path.join(project, "about.html"), "<p>About</p>");
+    writeFileSync(path.join(project, "game.js"), "// no eval() here\nconst x = new XMLHttpRequest(); x.open('GET', '//api.example.com/score');");
+    await expect(client(project).run("xiaohongshu_pack", {})).rejects.toMatchObject({
+      body: {
+        message: [
+          "Not ready for Xiaohongshu: 7 problems to fix in the game's source.",
+          "- about.html: a mini tool has one page, index.html; make it part of that page.",
+          "- game.js: loads //api.example.com/score from the network; mini tools are offline.",
+          "- index.html: an inline <script>; move it into a .js file.",
+          "- index.html: an inline event handler (onclick=\"…\"); bind it with addEventListener in a .js file.",
+          "- index.html: https://cdn.example.com/sky@2x.png is on the network; mini tools are offline, so put it in the game's files.",
+          "- index.html: sound or video from a data: URL; put it in the game's files.",
+          "- index.html: https://cdn.example.com/bg.png is on the network; put it in the game's files.",
+          "Also:",
+          "- assets/wind.ogg: mini tools don't take .ogg files; convert it to .mp3 if the game plays it.",
+          "- game.js: eval() or Function(), which mini tools refuse when it runs; make sure it doesn't.",
+        ].join("\n"),
+      },
+    });
+    expect(existsSync(path.join(project, ".ohmygame/build/xiaohongshu.zip"))).toBe(false);
   });
 });
 

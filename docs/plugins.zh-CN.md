@@ -189,7 +189,7 @@ const call = (entry, input = {}) =>
 每个插件只放一处（2026-12-07 定的）：
 
 - **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（gemini-cli、opencode、antigravity-cli）。填了密钥、装了程序就能用，离线也行，跟着应用发版。
-- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、小游戏平台（wechat-minigame、douyin-minigame、bilibili-minigame）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
+- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、小游戏平台（wechat-minigame、douyin-minigame、bilibili-minigame、xiaohongshu）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
 
 ### 换掉旧版的插件仓库
 
@@ -198,8 +198,8 @@ const call = (entry, input = {}) =>
 | | 插件 |
 | --- | --- |
 | 两边都有 | antigravity-cli、aseprite、blender、elevenlabs、fal、gemini-cli、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator、wechat-minigame、douyin-minigame、bilibili-minigame；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
-| 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode |
-| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：平台 xiaohongshu；随包的服务商 fish-audio；Agent codebuddy-code、command-code（有 ACP 才做，像 opencode 那样）。面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
+| 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode、xiaohongshu |
+| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：随包的服务商 fish-audio；Agent codebuddy-code、command-code（有 ACP 才做，像 opencode 那样）。面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
 | 不写 | doubao-voice（豆包语音的凭据和方舟不是一套）、gpt-sovits、comfyui（本机服务）、pixellab、taptap（TapTap 商店由 taptap-maker 的 `taptap-release` Skill 管） |
 | 不要了 | modelscope、siliconflow-cn（自定义服务商就是这个）、computer-use（Agent 自己有）、game-tests（`omg play` 和试玩记录；存下来的测试还没有，有人要再说）、feishu（手机配对代替，有人要再说） |
 
@@ -231,6 +231,8 @@ const call = (entry, input = {}) =>
 [`plugins/douyin-minigame/`](../plugins/douyin-minigame/)：抖音小游戏，用抖音自己的小游戏命令行 `tmg`（`npm install -g tt-minigame-ide-cli`，这个人自己装）。它的登录要输手机号和验证码，只能在终端里 `tmg login` 做一次，登录留在 `tmg` 自己那里，插件不存密钥。`tmg` 的启动脚本要 PATH 里有 Node，从程序坞打开的应用没有，所以插件在 npm 全局装的地方找 `bin/tmg.js`，用 OhMyGame 自己的 Node 跑（`@node`）。小游戏是有 `project.config.json` 和 `game.json` 的文件夹：项目本身，或 Cocos Creator 的 `build/bytedance-mini-game/`，别的用 `--folder`。`omg douyin-minigame preview` 把二维码写到 `.ohmygame/build/douyin-preview-<编号>.png`（每次一张，同时预览不会拿错）；`upload <版本号>`（`public`，先问）传到抖音开放平台，测试 AppID 传不了；`status`。`tmg` 预览或上传失败也退出 0，所以看有没有图、有没有它自己的「Upload success」。`tmg` 默认收集使用数据，`tmg set-config -r no` 关掉。和旧版比：旧版是一份 Skill；新版做进条目。测试用假的 `tmg`（`test/fixtures/fake-tmg.mjs`）；真 `tmg` 还要维护者真机验。
 
 [`plugins/bilibili-minigame/`](../plugins/bilibili-minigame/)：B 站小游戏，用 B 站自己的小游戏命令行 `bili-sgame-cli`（`npm install -g bili-sgame-cli`，这个人自己装）。登录在终端里 `bili-sgame-cli login` 做一次（uid、小游戏的 appId 和开放平台的 secret-token），留在它自己那里，插件不存密钥。它只认启动时所在的文件夹，小游戏的 `game.json` 里要有 `appId` 和 `version`：项目本身，或 `--folder` 给的项目里的文件夹（引擎用 `host.run` 的 `cwd` 在那里起它）。`omg bilibili-minigame upload <uid>`（`public`，先问）编译、上传成开发版，返回手机上测试的链接；`--playable` 传成试玩小游戏；`status`。它不管成败都退出 0，插件只认它自己的整行 `[cli console]|2|链接|`、`|1|原因|`（它会把备注原样打出来，备注不能冒充）。它的编译在 shell 里跑 `npm install` 和 `node`，从程序坞打开的应用 PATH 里没有，所以插件给它的 PATH 是 npm 全局目录的 `bin`、OhMyGame 自己的 Node 和系统目录（Windows 上应用本来就有完整的 PATH）。它在自己的安装目录里编译、完了清空，所以一台电脑同时只传一个（插件数据里的锁，30 分钟算过期）。测试用假的命令行（`test/fixtures/fake-bili.mjs`）；真 `bili-sgame-cli` 还要维护者真机验。
+
+[`plugins/xiaohongshu/`](../plugins/xiaohongshu/)：小红书小工具（创作者中心 › Builder Hub › 小工具）。小红书没有命令行，要在网页上传，所以插件只打包：`omg xiaohongshu pack` 用 `project_export` 新做一份网页版（和分享传的同一份），只留小红书收的文件类型（不收 `.map`，说明文字也去掉），对着它的规则查一遍，过了才写 `.ohmygame/build/xiaohongshu.zip`。查的是：要有 `index.html`；没有内联脚本和 `onclick=` 这类属性，没有 `javascript:`、iframe/object/embed；脚本、图片、样式、音视频都不从网上或 `data:`/`blob:` 来；JS 里没有指向网上的 `fetch`、`open`、`import`、`.src =`。过不了就列出每一条，不留 zip。`eval`、`Function`、WebAssembly 和浏览器存储只提醒：写在注释或字符串里的也会被扫到。测试打包一个故意违规的游戏。
 
 [`plugins/taptap-maker/`](../plugins/taptap-maker/)：TapTap Maker 游戏（UrhoX 和 Lua），用 Maker 自己的命令行 `@taptap/maker`（钉在旧版验过的 0.0.39）。`omg taptap-maker prepare` 从 npm 下载它（核对 registry 的 sha512），放进插件自己的文件夹，再用这个人的 Python 3.8+ 在那里建一个虚拟环境装 Maker 的 Lua 检查（`maker-lua-lsp`），都只做一次、所有项目共用；它用 `@node` 跑，下载的 Python 用 `@data/python/bin/python`。`sign-in`（Maker 自己在浏览器里登，登录留在 `~/.taptap-maker`）、`projects`、`create <名字>`（`public`，先问）、`connect <id>`：Maker 的 `init` 把项目文件夹变成那个 Maker 项目的 Git 仓库，写 `.maker-mcp/config.json`；已经是 Git 仓库的文件夹不动；`init` 中途停了，记着的 id 让再跑一次接着做，不会多建一个。连上后把 `ohmygame.json`、`.ohmygame/`、`canvas/` 写进仓库的 `info/exclude`，Maker 构建时不带上。`preview start|refresh|stop|status|logs|install`：游戏在 Maker Runtime 自己的窗口里跑，「游戏」标签说在那里跑，按钮打开插件面板。`tools` 列出 Maker MCP 服务器的工具（生图、音效、配音、3D、视频……）和它们的输入，`tool <名字> --arguments '{…}'` 在这个项目里跑一个（`target_dir` 自动填项目），把游戏拿给别人看的三个（构建、测试二维码、测试白名单）只能走 `publish`（`public`，先问）。Maker 的输出可能带令牌（带令牌的 Git 地址），所以失败时只说哪条命令失败、退出码，不转它的输出。面板（项目里的「TapTap Maker」）：没准备好时是三步（准备、登录、新建或连接），连上后是预览（状态、启动、带上改动重启、停止、日志）和连接。两个 Skill：`taptap-maker`（怎么在 Maker 项目里干活）、`taptap-release`（用 `taptap-cli` 上 TapTap 商店）。和旧版比：旧版 1650 行，靠宿主的项目类型、MCP 服务器、原生命令；新版是一个条目模块加页面，引擎多了 `@node`、`@data/`、`host.mcp`、分开的 stdout 和 stderr、`public` 的插件条目。没搬：新建项目时选「Maker 游戏」（先建通用项目再在面板里连）、发消息前检查连没连上（Skill 让 Agent 先 `status`）、Windows。测试用假的 Maker 命令行（`test/fixtures/fake-maker.mjs`）；真 Maker（账号、下载、Runtime 窗口、构建）还要维护者真机验。
 
