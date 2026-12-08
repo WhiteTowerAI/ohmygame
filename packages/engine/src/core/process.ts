@@ -23,8 +23,12 @@ export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv =
   return undefined;
 }
 
-/** `spawn`, for a program that may be a Windows `.cmd`. */
-export const spawnProgram = (command: string, args: readonly string[], options: SpawnOptions): ChildProcess => crossSpawn(command, args, options);
+/**
+ * `spawn`, for a program that may be a Windows `.cmd`. On Windows a console program the engine starts would get a
+ * console window of its own (the engine has none), so it runs hidden; one started `detached` gets no console at all,
+ * and isn't hidden, because hiding would hide the window of a program the person opened (an editor).
+ */
+export const spawnProgram = (command: string, args: readonly string[], options: SpawnOptions): ChildProcess => crossSpawn(command, args, { windowsHide: !options.detached, ...options });
 
 /**
  * Stops `child`. On Windows with everything it started: a `.cmd`'s program runs under cmd.exe, which `kill` alone

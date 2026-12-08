@@ -33,7 +33,7 @@ export async function packPlugin(root: string, name: string, files: readonly str
       await cp(path.join(root, file), path.join(work, name, file));
     }
     const archive = path.join(work, "plugin.tar.gz");
-    const packed = spawnSync("tar", ["-czf", archive, "-C", work, name], { encoding: "utf8" });
+    const packed = spawnSync("tar", ["-czf", archive, "-C", work, name], { encoding: "utf8", windowsHide: true });
     if (packed.status !== 0) throw new EngineError("failed", `Packing the plugin failed: ${packed.stderr.trim()}`);
     return readFileSync(archive);
   } finally {

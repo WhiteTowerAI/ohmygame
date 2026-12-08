@@ -34,7 +34,7 @@ export async function unpack(bytes: Buffer, dir: string, label: string): Promise
   await writeFile(archive, bytes);
   const out = path.join(dir, "extracted");
   await mkdir(out);
-  const result = spawnSync("tar", ["-xzf", archive, "-C", out], { encoding: "utf8" });
+  const result = spawnSync("tar", ["-xzf", archive, "-C", out], { encoding: "utf8", windowsHide: true });
   if (result.status !== 0) throw new EngineError("invalid_input", `The plugin's archive didn't unpack: ${result.stderr.trim()}`);
   if (existsSync(path.join(out, MANIFEST))) return out;
   const top = await readdir(out, { withFileTypes: true });
