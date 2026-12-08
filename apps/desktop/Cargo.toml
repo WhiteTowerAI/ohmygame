@@ -34,10 +34,10 @@ strip = true
 lto = true
 codegen-units = 1
 
-# What `bun run check:desktop` builds and tries: the release build without its slow whole-program optimization, so a
-# change rebuilds in seconds, not a minute. Still without debug assertions, so Windows gets no console, as shipped.
+# What `bun run check:desktop` builds and tries: unoptimized, as quick to build as a dev build (a smoke check needs no
+# speed), but without debug assertions or debug info, so Windows gets no console, as shipped.
 [profile.check-desktop]
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
+inherits = "dev"
+debug = false
+debug-assertions = false
+overflow-checks = false
