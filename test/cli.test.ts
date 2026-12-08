@@ -681,7 +681,7 @@ describe("with the engine", () => {
   test("plugins that come with OhMyGame: omg plugin list --all, omg plugin add <name>; the others are ohmygame/<name> in the index", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "gemini", "gemini-cli", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "gemini-cli", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
     // What each is for groups them on the plugins page; one that says nothing has no categories.
     expect(available.find((plugin) => plugin.name === "gemini-cli")).toMatchObject({ displayName: "Gemini CLI", categories: ["agent"] });

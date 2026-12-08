@@ -1840,7 +1840,7 @@ describe.skipIf(process.platform === "win32")("the Blender plugin", () => {
   });
 });
 
-describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax, Volcengine, OpenRouter", () => {
+describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax, Volcengine, OpenRouter, Fish Audio", () => {
   test("install from the repository's folders and ask for their keys before calling out", async () => {
     await start();
     expect((await client().run("plugin_add", { source: path.resolve("plugins/fal") }, { yes: true })).text).toContain("Installed fal 0.1.1: 4 entries");
@@ -1862,6 +1862,8 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
     expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.1: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/fish-audio") }, { yes: true })).text).toContain("Installed fish-audio 0.1.0: 2 entries");
+    await expect(client().run("fish_audio_voices", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fish-audio apiKey <value>" } });
     expect(await commands()).toEqual(expect.arrayContaining(["meshy 3d", "tripo 3d", "hyper3d 3d", "minimax video", "volcengine image", "volcengine video", "volcengine speak", "volcengine audio", "volcengine voices", "openrouter image", "openrouter video", "openrouter models"]));
   });
 
@@ -1885,6 +1887,24 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     return { requests, saved, result, failed: result instanceof Error ? result.message : undefined };
   }
   const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+
+  test("Fish Audio speaks with the model it's told, never one Fish picks, and lists voices page by page", async () => {
+    let headers: Headers | undefined;
+    const spoken = await sent("fish-audio", "speak", { text: "Welcome!", voice: "7f92f8afb8ec43bf81429cc1c9199cb1", model: "s3-pro-free", speed: 1.2 }, (_url, init) => ((headers = new Headers(init.headers)), new Response("ID3")));
+    expect(spoken.requests).toEqual([{ url: "https://api.fish.audio/v1/tts", method: "POST", body: { text: "Welcome!", reference_id: "7f92f8afb8ec43bf81429cc1c9199cb1", format: "mp3", sample_rate: 44100, prosody: { speed: 1.2 } } }]);
+    expect(headers?.get("model")).toBe("s3-pro-free");
+    expect(headers?.get("authorization")).toBe("Bearer {{secret:apiKey}}");
+    expect(spoken.saved).toEqual([expect.stringMatching(/^speech-\d+\.mp3$/)]);
+    expect((await sent("fish-audio", "speak", { text: "Hi", voice: "v1v1v1v1" }, () => new Response(JSON.stringify({ message: "Insufficient balance" }), { status: 402 }))).failed).toBe("Fish Audio HTTP 402: Insufficient balance");
+
+    const voice = (id: string, title: string, more: Record<string, unknown> = {}) => ({ _id: id, title, type: "tts", state: "trained", languages: ["en"], ...more });
+    const own = await sent("fish-audio", "voices", {}, () => json({ total: 0, items: [], has_more: false }));
+    expect(own.requests[0]!.url).toBe("https://api.fish.audio/model?page_size=50&page_number=1&self=true");
+    expect((own.result as { text: string }).text).toBe("No voices of your own: omg fish-audio voices --public lists Fish's public ones.");
+    const listed = await sent("fish-audio", "voices", { public: true, search: "calm narrator" }, () => json({ total: 120, items: [voice("a1a1a1a1", "Calm narrator"), voice("b2b2b2b2", "Taken down", { dmca_taken_down: true }), voice("c3c3c3c3", "Training", { state: "training" })] }));
+    expect(listed.requests[0]!.url).toBe("https://api.fish.audio/model?page_size=50&page_number=1&self=false&title=calm+narrator");
+    expect((listed.result as { text: string }).text).toBe('a1a1a1a1  Calm narrator  en\nMore: omg fish-audio voices --public --search "calm narrator" --page 2');
+  });
 
   test("fal goes through its queue and downloads the file", async () => {
     const queue = "https://queue.fal.run/fal-ai/flux/requests/1";
