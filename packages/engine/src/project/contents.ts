@@ -51,7 +51,11 @@ const EDITOR_CACHES: { marker: (names: string[], root: string) => boolean | Prom
     marker: async (names, root) =>
       names.includes("assets") &&
       names.includes("settings") &&
-      Boolean(await readFile(path.join(root, "package.json"), "utf8").then((text) => (JSON.parse(text) as { creator?: { version?: unknown } }).creator?.version, () => undefined)),
+      Boolean(
+        await readFile(path.join(root, "package.json"), "utf8")
+          .then((text) => (JSON.parse(text) as { creator?: { version?: unknown } } | null)?.creator?.version)
+          .catch(() => undefined),
+      ),
     folders: ["library", "temp", "local", "build"],
   },
 ];
