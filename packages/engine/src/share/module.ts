@@ -16,7 +16,7 @@ import type { EngineModule } from "../core/module.ts";
 import { chosenCover, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { ensureWebBuild, webBuildOf } from "../project/web.ts";
-import { Cloud, CloudError, type CloudGame, type MyGame } from "./cloud.ts";
+import { Cloud, CloudError, type CloudGame, type CommunityGame, type MyGame } from "./cloud.ts";
 import { COVER_PATH, coverWebp, shareCover } from "./cover.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
@@ -360,38 +360,82 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       defineEntry({
         name: "community",
         command: ["community"],
-        summary: "List the games people have published to OhMyGame's community",
-        description: "The newest listed games in OhMyGame's community, with who made them, their views and likes, and the link to play each. Anyone can look; no sign-in needed.",
+        summary: "List the games people have published to OhMyGame's community, or show one",
+        description: "The newest listed games in OhMyGame's community, with who made them, their views and likes, and the link to play each; with a game's id, that game. Anyone can look; signed in, each says whether you like it.",
         risk: "read",
         scope: "global",
-        input: Type.Object({ limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "How many games, at most 50 (24 when left out)" })) }),
+        positional: ["id"],
+        input: Type.Object({
+          id: Type.Optional(Type.String({ minLength: 1, description: "One game's id, to show only it" })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "How many games, at most 50 (24 when left out)" })),
+        }),
         async run(input, context) {
+          if (input.id) {
+            let game: ReturnType<typeof communityGame>;
+            try {
+              game = communityGame(await cloud.communityGame(input.id, context.signal));
+            } catch (cause) {
+              throw cause instanceof CloudError && cause.status === 404 ? new EngineError("not_found", `The community has no game ${input.id}.`, { next: "omg community" }) : cloudFailure(cause);
+            }
+            const counts = game.views === undefined ? "" : `\n${game.views} views, ${game.likes} likes${game.liked ? " (you like it)" : ""}`;
+            return { text: `${game.title}  by ${game.author}${counts}${game.description ? `\n${game.description}` : ""}\n${game.url}`, data: { game } };
+          }
           let listed: Awaited<ReturnType<Cloud["community"]>>;
           try {
             listed = await cloud.community(input.limit ?? 24, context.signal);
           } catch (cause) {
             throw cloudFailure(cause);
           }
-          const games = (Array.isArray(listed) ? listed : []).map((game) => ({
-            id: game.id,
-            title: game.title,
-            author: game.author?.displayName ?? "",
-            url: game.pageUrl ?? game.playUrl,
-            ...(game.coverUrl ? { coverUrl: game.coverUrl } : {}),
-            ...(game.author?.avatarUrl ? { avatarUrl: game.author.avatarUrl } : {}),
-            ...(game.stats ? { views: game.stats.viewCount, likes: game.stats.likeCount } : {}),
-            publishedAt: game.publishedAt,
-            // The page filters by when a game was first listed and finds it by its description, as OhMyGame's does.
-            ...(game.firstListedAt ? { firstListedAt: game.firstListedAt } : {}),
-            ...(game.description ? { description: game.description } : {}),
-          }));
+          const games = (Array.isArray(listed) ? listed : []).map(communityGame);
           const text = games.length
             ? games.map((game) => `${game.title}  by ${game.author}${game.views === undefined ? "" : `  ${game.views} views, ${game.likes} likes`}  ${game.url}`).join("\n")
             : "No games in the community yet. `omg share publish` in a project puts yours there.";
           return { text, data: { games } };
         },
       }),
+      defineEntry({
+        name: "community_like",
+        command: ["like"],
+        agents: false,
+        summary: "Like a game in OhMyGame's community, or take the like back with --off",
+        description: "Likes count once per account, so it needs you signed in.",
+        risk: "write",
+        scope: "global",
+        positional: ["id"],
+        input: Type.Object({ id: Type.String({ minLength: 1, description: "The game's id" }), off: Type.Boolean({ default: false, description: "Take your like back" }) }),
+        async run(input, context) {
+          if (!account.user()) throw new EngineError("auth_required", "Liking a game needs you signed in to OhMyGame.", { next: "omg account login" });
+          let stats: Awaited<ReturnType<Cloud["like"]>>;
+          try {
+            stats = await cloud.like(input.id, !input.off, context.signal);
+          } catch (cause) {
+            throw cause instanceof CloudError && cause.status === 404 ? new EngineError("not_found", `The community has no game ${input.id}.`, { next: "omg community" }) : cloudFailure(cause);
+          }
+          const liked = stats.liked ?? !input.off;
+          return { text: `${liked ? "You like it" : "Took your like back"}: ${stats.likeCount} like${stats.likeCount === 1 ? "" : "s"}.`, data: { id: input.id, liked, likes: stats.likeCount, views: stats.viewCount } };
+        },
+      }),
     );
     return { stop: async () => {} };
+  };
+}
+
+/** A community game as `omg community` gives it: its page, maker, counts and, signed in, whether it is liked. */
+function communityGame(game: CommunityGame) {
+  return {
+    id: game.id,
+    title: game.title,
+    author: game.author?.displayName ?? "",
+    url: game.pageUrl ?? game.playUrl,
+    /** The bare game, to play it in a page of one's own. */
+    playUrl: game.playUrl,
+    ...(game.coverUrl ? { coverUrl: game.coverUrl } : {}),
+    ...(game.author?.avatarUrl ? { avatarUrl: game.author.avatarUrl } : {}),
+    ...(game.stats ? { views: game.stats.viewCount, likes: game.stats.likeCount } : {}),
+    ...(game.stats?.liked ? { liked: true } : {}),
+    publishedAt: game.publishedAt,
+    // The page filters by when a game was first listed and finds it by its description, as OhMyGame's does.
+    ...(game.firstListedAt ? { firstListedAt: game.firstListedAt } : {}),
+    ...(game.description ? { description: game.description } : {}),
   };
 }

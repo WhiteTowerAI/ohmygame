@@ -53,7 +53,8 @@ export interface CommunityGame {
   /** When it first went on the community; a new version keeps it. */
   firstListedAt?: string;
   author: { id: string; displayName: string; avatarUrl?: string };
-  stats?: { viewCount: number; likeCount: number };
+  /** `liked`: whether the account signed in likes it, when one is. */
+  stats?: { viewCount: number; likeCount: number; liked?: boolean };
 }
 
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -79,6 +80,16 @@ export class Cloud {
   /** The community's games, newest listed first, with their views and likes; anyone may look, signed in or not. */
   community(limit: number, signal?: AbortSignal): Promise<CommunityGame[]> {
     return this.#request(`/v1/community/games?metrics=true&limit=${limit}`, { signal, anonymous: true });
+  }
+
+  /** One listed game, as the community has it. */
+  communityGame(id: string, signal?: AbortSignal): Promise<CommunityGame> {
+    return this.#request(`/v1/community/games/${encodeURIComponent(id)}?metrics=true`, { signal, anonymous: true });
+  }
+
+  /** Likes a listed game, or takes the like back, as the account signed in; its counts after. */
+  like(id: string, liked: boolean, signal?: AbortSignal): Promise<{ viewCount: number; likeCount: number; liked?: boolean }> {
+    return this.#request(`/v1/community/games/${encodeURIComponent(id)}/like`, { method: "PUT", json: { liked }, signal });
   }
 
   /** Throws unless both the cloud and a sign-in are there, before anything is built. */

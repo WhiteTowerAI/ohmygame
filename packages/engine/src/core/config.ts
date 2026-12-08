@@ -89,7 +89,7 @@ export const CONFIG_KEYS = {
     check: (value: string) => (["auto", "mirror", "github"].includes(value) ? undefined : "plugins.download is auto, mirror or github"),
   },
   "projects.folder": {
-    description: "Where new projects go when no folder is given: Home and Projects in the web UI, and `omg import`; when unset, beside the newest project, else ~/Games",
+    description: "Where new projects go when no folder is given: Home and Projects in the web UI; when unset, beside the newest project, else ~/Games",
     path: true,
   },
   "mcp.server": {

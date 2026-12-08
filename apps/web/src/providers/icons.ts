@@ -6,11 +6,11 @@ import claudeCode from "./claudecode-color.svg";
 import codebuddy from "./codebuddy-color.svg";
 import codex from "./codex-color.svg";
 import commandCode from "./commandcode.svg";
+import pi from "./pi-color.svg";
 import deepseek from "./deepseek-color.svg";
 import elevenlabs from "./elevenlabs.svg";
 import fal from "./fal-color.svg";
 import fishAudio from "./fishaudio.svg";
-import geminiCli from "./geminicli-color.svg";
 import google from "./google-color.svg";
 import groq from "./groq.svg";
 import hyper3d from "./hyper3d.png";
@@ -54,7 +54,7 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   // The agents, keyed by their names in `omg chat list`.
   claude: color(claudeCode),
   codex: color(codex),
-  gemini: color(geminiCli),
+  pi: color(pi),
   antigravity: color(antigravity),
   opencode: monochrome(opencode),
   codebuddy: color(codebuddy),

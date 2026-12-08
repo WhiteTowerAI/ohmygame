@@ -4,8 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ago, engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Spinner } from "../icons.ts";
-import { CodeBlock, Switch } from "../ui/index.ts";
+import { Alert, CodeBlock, Loading, Switch } from "../ui/index.ts";
 import { failure, Group, Row, useConfig } from "./settings.tsx";
 
 interface Clients {
@@ -43,12 +42,7 @@ export function McpServer() {
 
   return (
     <>
-      {!data && !error ? (
-        <div className="settings-loading-row">
-          <Spinner size="md" />
-          {t("common.loading")}
-        </div>
-      ) : null}
+      {!data && !error ? <Loading /> : null}
       <Group>
         <Row title={t("mcpServer.title")} description={t("mcpServer.description")}>
           <Switch label={t("mcpServer.title")} checked={enabled} onChange={(on) => void config.change("mcp.server", on ? "" : "off").then(load)} />
@@ -79,11 +73,7 @@ export function McpServer() {
           ))}
         </Group>
       ) : null}
-      {error ? (
-        <p className="settings-error" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <Alert tone="danger" title={error} /> : null}
     </>
   );
 }

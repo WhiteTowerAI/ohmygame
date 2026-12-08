@@ -17,7 +17,7 @@ import { EventLog } from "./core/events.ts";
 import { Jobs } from "./core/jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan/module.ts";
 import type { Check, EngineModule } from "./core/module.ts";
-import { useProxy } from "./core/network.ts";
+import { networkEntries, useProxy } from "./core/network.ts";
 import { EngineError } from "./core/errors.ts";
 import type { AskInChat } from "./core/consent.ts";
 import { createEngineServer, type RouteHandler } from "./core/server.ts";
@@ -112,6 +112,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   catalog.register(...coreEntries({ version: installedVersion(root), startedAt, jobs, stop: () => void close(), update: updates.available, downloaded: updates.downloaded }));
   catalog.register(...updates.entries);
   catalog.register(...configEntries(config));
+  catalog.register(...networkEntries());
   if (options.testEntries) catalog.register(...testEntries(events));
   if (options.entries) catalog.register(...options.entries);
 

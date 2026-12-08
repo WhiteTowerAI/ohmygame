@@ -30,7 +30,7 @@
 - `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
 - `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字，和素材来源的 `title` 一样是一句英文或 `{"en": …, "zh-CN": …}`（没有的语言显示英文）。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
-- `agents`：插件带来的 Agent（M38），最多 5 个，每个 `{ "id", "title", "driver", "command", "args", "install": { "command", "url", "signIn" } }`。`driver` 现在插件只用 `acp`：`command` 是说 ACP 的程序的名字（在 PATH 里找，不带路径，`OMG_<ID>` 能指到别处），`args` 是让它走 ACP 的参数（比如 `["--acp"]`）；`install` 是官方的安装命令、说明安装的 https 页面、装好后怎么登录。对话、`omg chat agents`、设置 › Agent 里和自带的 Agent 一样列出来，没装时给 `install`。`claude`、`codex`、`pi` 是引擎自己的，插件写同样的 id 不算。随包的 `antigravity-cli`、`gemini-cli`、`opencode` 就是这样的插件，不用装插件，装了程序就能用。分类写 `agent`。
+- `agents`：插件带来的 Agent（M38），最多 5 个，每个 `{ "id", "title", "driver", "command", "args", "install": { "command", "url", "signIn" } }`。`driver` 现在插件只用 `acp`：`command` 是说 ACP 的程序的名字（在 PATH 里找，不带路径，`OMG_<ID>` 能指到别处），`args` 是让它走 ACP 的参数（比如 `["--acp"]`）；`install` 是官方的安装命令、说明安装的 https 页面、装好后怎么登录。对话、`omg chat agents`、设置 › Agent 里和自带的 Agent 一样列出来，没装时给 `install`。`claude`、`codex`、`pi` 是引擎自己的，插件写同样的 id 不算。随包的 `antigravity-cli`、`opencode` 就是这样的插件，不用装插件，装了程序就能用。分类写 `agent`。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
 ## 条目模块
@@ -188,7 +188,7 @@ const call = (entry, input = {}) =>
 
 每个插件只放一处（2026-12-07 定的）：
 
-- **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、fish-audio、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（gemini-cli、opencode、antigravity-cli、codebuddy-code、command-code）。填了密钥、装了程序就能用，离线也行，跟着应用发版。
+- **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、fish-audio、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（antigravity-cli、opencode、codebuddy-code、command-code）。填了密钥、装了程序就能用，离线也行，跟着应用发版。
 - **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、小游戏平台（wechat-minigame、douyin-minigame、bilibili-minigame、xiaohongshu）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
 
 ### 换掉旧版的插件仓库
@@ -197,7 +197,7 @@ const call = (entry, input = {}) =>
 
 | | 插件 |
 | --- | --- |
-| 两边都有 | antigravity-cli、aseprite、blender、codebuddy-code、command-code、elevenlabs、fal、fish-audio、gemini-cli、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator、wechat-minigame、douyin-minigame、bilibili-minigame；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
+| 两边都有 | antigravity-cli、aseprite、blender、codebuddy-code、command-code、elevenlabs、fal、fish-audio、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator、wechat-minigame、douyin-minigame、bilibili-minigame；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
 | 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode、xiaohongshu |
 | 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
 | 不写 | doubao-voice（豆包语音的凭据和方舟不是一套）、gpt-sovits、comfyui（本机服务）、pixellab、taptap（TapTap 商店由 taptap-maker 的 `taptap-release` Skill 管） |

@@ -7,7 +7,7 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CirclePlus, SettingsMinimal } from "../icons.ts";
-import { Alert, Button, Dialog, Field, IconButton, Input, Select, Switch, Tabs } from "../ui/index.ts";
+import { Alert, Button, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, Row, SettingsMark, useConfig } from "./settings.tsx";
 import { ProviderMark } from "./model-picker.tsx";
@@ -59,6 +59,7 @@ export function Providers() {
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [failed, setFailed] = useState<string>();
   const [kind, setKind] = useState<"all" | "added" | Kind>("all");
+  const [query, setQuery] = useState("");
   const [open, setOpen] = useState<ModelProvider>();
   const [adding, setAdding] = useState(false);
   const [own, setOwn] = useState<OwnModels>();
@@ -89,11 +90,13 @@ export function Providers() {
   const added = providers?.filter((provider) => provider.set || provider.custom) ?? [];
   // Added goes with the last provider in it.
   const shown = kind === "added" && !added.length ? "all" : kind;
-  const matches = (provider: ModelProvider) => shown === "all" || shown === "added" || provider.kinds.includes(shown);
+  const words = query.trim().toLowerCase();
+  const found = (text: string) => !words || text.toLowerCase().includes(words);
+  const matches = (provider: ModelProvider) => (shown === "all" || shown === "added" || provider.kinds.includes(shown)) && found(`${provider.title} ${provider.id}`);
   const rest = (providers ?? []).filter((provider) => !added.includes(provider) && shown !== "added" && matches(provider));
   // Keys installed plugins need besides their provider's (a second region's key, a plugin from elsewhere).
   const shared = new Set((providers ?? []).flatMap((provider) => (provider.plugin && provider.pluginKey ? [`${provider.plugin}.${provider.pluginKey}`] : [])));
-  const pluginKeys = plugins.flatMap((plugin) => Object.entries(plugin.keys).filter(([key]) => !shared.has(`${plugin.name}.${key}`)).map(([key, set]) => ({ plugin, key, set })));
+  const pluginKeys = shown !== "all" && shown !== "added" ? [] : plugins.flatMap((plugin) => Object.entries(plugin.keys).filter(([key]) => !shared.has(`${plugin.name}.${key}`) && found(`${plugin.displayName ?? plugin.name} ${key}`)).map(([key, set]) => ({ plugin, key, set })));
   const tabs = [
     { value: "all" as const, label: t("settings.providerFilter.all") },
     ...(added.length ? [{ value: "added" as const, label: `${t("settings.providerFilter.added")} ${added.length}` }] : []),
@@ -128,8 +131,8 @@ export function Providers() {
       </Group>
   ) : null;
   // What OhMyGame brings without a key: the account's models, and Codex Image with Codex.
-  const ownRow = own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn));
-  const codexRow = codexImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && codexImage));
+  const ownRow = own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn)) && found("OhMyGame");
+  const codexRow = codexImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && codexImage)) && found("Codex Image");
   const builtIn =
     ownRow || codexRow ? (
       <section className="settings-group" aria-label="OhMyGame">
@@ -171,7 +174,9 @@ export function Providers() {
         />
       ) : null}
       {defaults}
-      {providers ? (
+      {!providers ? (
+        failed ? null : <Loading />
+      ) : (
         <section className="settings-catalogue" aria-label={t("settings.providers")}>
           <header className="settings-catalogue-head">
             <div>
@@ -184,14 +189,13 @@ export function Providers() {
             ) : null}
           </header>
           <div className="settings-catalogue-filters">
+            <SearchInput value={query} onChange={setQuery} placeholder={t("settings.providerSearch")} label={t("settings.providerSearch")} />
             <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={setKind} />
           </div>
           {builtIn}
-          {added.length && (shown === "all" || shown === "added" || added.some(matches)) ? (
-            <ProviderGroup title={t("settings.providerFilter.added")} providers={added.filter(matches)} local={local} onOpen={setOpen} />
-          ) : null}
+          {added.some(matches) ? <ProviderGroup title={t("settings.providerFilter.added")} providers={added.filter(matches)} local={local} onOpen={setOpen} /> : null}
           {rest.length ? <ProviderGroup title={added.length ? t("settings.providersMore") : t("settings.providers")} providers={rest} local={local} onOpen={setOpen} /> : null}
-          {pluginKeys.length && (shown === "all" || shown === "added") ? (
+          {pluginKeys.length ? (
             <Group title={t("settings.pluginKeys")} description={t("settings.pluginKeysHint")}>
               {pluginKeys.map(({ plugin, key, set }) => (
                 <Row key={`${plugin.name}.${key}`} title={`${plugin.displayName ?? plugin.name} · ${key}`} description={plugin.keyNotes[key]}>
@@ -200,8 +204,9 @@ export function Providers() {
               ))}
             </Group>
           ) : null}
+          {!builtIn && !added.some(matches) && !rest.length && !pluginKeys.length ? <Empty title={t("settings.providerNoMatch")} /> : null}
         </section>
-      ) : null}
+      )}
     </>
   );
 }

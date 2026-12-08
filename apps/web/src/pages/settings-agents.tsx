@@ -1,12 +1,11 @@
-// Settings' Agents and This computer sections: each agent's state, the instructions every chat gets, what this computer
-// has, and moving over from the old app.
-import { AppImportDialog, useAppImport } from "./app-import.tsx";
+// Settings' Agents section and About's diagnostics: each agent's state, the instructions every chat gets, and what this
+// computer has.
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CircleCheck, CircleX, ExternalLink, RefreshCw, TriangleAlert } from "../icons.ts";
-import { Alert, Badge, Button, IconButton, Textarea } from "../ui/index.ts";
+import { Alert, Badge, Button, Empty, IconButton, Loading, Textarea } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline } from "./agent-usage.tsx";
 import type { AgentLimit } from "@omg/protocol";
@@ -36,7 +35,7 @@ export function checkWords(check: Check): { detail: string; fix?: string } {
 /** A check's name in the page's language; the engine's own words for one it doesn't know. */
 export function checkTitle(name: string): string {
   if (name.startsWith("Plugin ")) return t("settings.check.plugin", { name: name.slice("Plugin ".length) });
-  const key = { Engine: "engine", Agents: "agents", Playtests: "playtests", Plugins: "plugins", "Local network": "network", Account: "account", "Old app": "app", Updates: "updates" }[name];
+  const key = { Engine: "engine", Agents: "agents", Playtests: "playtests", Plugins: "plugins", "Local network": "network", Account: "account", Updates: "updates" }[name];
   return key ? t(`settings.check.${key}`) : name;
 }
 
@@ -91,9 +90,10 @@ export function Agents() {
       setFailed(failure(cause));
     }
   };
-  if (!agents && !failed) return null;
-  const here = agents?.filter((agent) => agent.installed) ?? [];
-  const more = agents?.filter((agent) => !agent.installed) ?? [];
+  // Asking each agent's program for its version and sign-in takes a moment the first time.
+  if (!agents) return failed ? <Empty fill tone="error" icon={<CircleX size="md" />} title={t("settings.agentsFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} /> : <Loading />;
+  const here = agents.filter((agent) => agent.installed);
+  const more = agents.filter((agent) => !agent.installed);
   // As OhMyGame's: each agent's mark, name and state, the default marked; what it still needs under its name. The
   // ones to add after: how to install each, and where other agents come from.
   return (
@@ -106,7 +106,7 @@ export function Agents() {
         </IconButton>
       }
     >
-      {failed ? <Row title={failed} /> : null}
+      {failed ? <Alert tone="danger" title={failed} /> : null}
       {here.map((agent) => (
         <Row
           key={agent.name}
@@ -220,27 +220,29 @@ function AgentInstructions() {
   );
 }
 
-/** This computer: `omg doctor`'s checks, one row each, and its diagnostics zip. */
-export function Computer() {
+/** What this computer has for OhMyGame (`omg doctor`), checked again on asking, and the bundle for a problem report: in About. */
+export function Diagnostics() {
   const local = isLocal();
   const [checks, setChecks] = useState<Check[]>();
+  const [failed, setFailed] = useState<string>();
   const [checking, setChecking] = useState(false);
   const check = useCallback(async () => {
     setChecking(true);
+    setFailed(undefined);
     try {
       setChecks(((await engine.run("doctor", {})).data as { checks: Check[] }).checks);
-    } catch {
+    } catch (cause) {
       setChecks(undefined);
+      setFailed(failure(cause));
     } finally {
       setChecking(false);
     }
   }, []);
   useEffect(() => void check(), [check]);
   return (
-    <>
-      <Group
+    <Group
+        title={t("settings.diagnosticsTitle")}
         description={t(local ? "settings.computerHintLocal" : "settings.computerHint")}
-        label={t("settings.nav.computer")}
         actions={
           <>
             <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check()}>
@@ -254,7 +256,8 @@ export function Computer() {
           </>
         }
       >
-        {(checks ?? []).map((item) => {
+        {failed ? <Alert tone="danger" title={failed} /> : !checks ? <Loading /> : null}
+        {checks?.map((item) => {
           const Mark = MARKS[item.status];
           const words = checkWords(item);
           return (
@@ -281,24 +284,6 @@ export function Computer() {
             />
           );
         })}
-      </Group>
-      <AppImportGroup />
-    </>
-  );
-}
-
-/** Bringing the OhMyGame app's games and settings over again (app-import.tsx). */
-function AppImportGroup() {
-  const { plan, check } = useAppImport();
-  const [open, setOpen] = useState(false);
-  return (
-    <Group label={t("appImport.row")}>
-      <Row title={t("appImport.row")} description={plan?.count ? t("appImport.rowSome", { count: plan.count }) : t("appImport.rowNone")}>
-        <Button size="sm" disabled={!plan?.count} onClick={() => setOpen(true)}>
-          {t("appImport.rowButton")}
-        </Button>
-      </Row>
-      {plan ? <AppImportDialog plan={plan} open={open} onClose={() => setOpen(false)} onDone={check} /> : null}
     </Group>
   );
 }

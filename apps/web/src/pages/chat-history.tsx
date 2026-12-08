@@ -6,7 +6,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ago } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Archive, Check, ChevronLeft, FileText, History, Pencil, RotateCcw, Search, Spinner, Trash2, X } from "../icons.ts";
-import { Button, CodeBlock, Collapsible, Dialog, IconButton, Popover } from "../ui/index.ts";
+import { Button, CodeBlock, Collapsible, Dialog, Empty, IconButton, Loading, Popover } from "../ui/index.ts";
 import type { ChatInstructions, ChatState } from "./chat.tsx";
 
 /** Below this many chats the list fits at a glance and needs no search. */
@@ -250,17 +250,7 @@ function InstructionsDialog({ load, onClose }: { load: () => Promise<ChatInstruc
       }
     >
       <div className="conversation-instructions">
-        {error ? (
-          <p className="settings-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {!shown && !error ? (
-          <div className="settings-loading-row">
-            <Spinner size="md" />
-            {t("common.loading")}
-          </div>
-        ) : null}
+        {error ? <Empty tone="error" title={error} /> : !shown ? <Loading /> : null}
         {shown ? (
           <>
             {shown.instructions ? <CodeBlock title={t("chat.instructionsNext")} code={shown.instructions} /> : null}

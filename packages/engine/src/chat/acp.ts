@@ -1,5 +1,5 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
-// `agents`, driver "acp"): Gemini CLI, Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
+// `agents`, driver "acp"): Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn).
 import { spawnProgram, type Message } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
@@ -27,7 +27,7 @@ const CHANGES = new Set(["edit", "delete", "move", "execute"]);
 const INSTRUCTIONS =
   "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with `play`). Run the OhMyGame tools that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask.";
 
-/** The variable that says where an agent's program is, as OMG_CLAUDE does for Claude Code: OMG_GEMINI for "gemini". */
+/** The variable that says where an agent's program is, as OMG_CLAUDE does for Claude Code: OMG_OPENCODE for "opencode". */
 export const agentSetting = (id: string) => `OMG_${id.toUpperCase().replaceAll("-", "_")}`;
 
 /** The driver for `spec`, an agent a plugin declares. `program` overrides where its program is (tests). */

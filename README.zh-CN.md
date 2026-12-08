@@ -45,7 +45,7 @@ Intel Mac、Linux，或者只要 `omg` 命令行，在终端里安装（Linux �
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
 ```
 
-Windows 上在 PowerShell 里运行 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`。用过旧版 OhMyGame？第一次打开时会把项目、对话和设置搬过来，旧版的数据原样不动。
+Windows 上在 PowerShell 里运行 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`。用过旧版 OhMyGame？它的最后一次更新会把项目和设置搬过来，旧版的数据原样不动；对话留在旧版，每段都能复制成文字，贴进新的对话。
 
 OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或者选择你已经在用的编程 Agent：见[首次运行](https://ohmygame.ai/docs/first-run/)。
 
@@ -56,7 +56,7 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
 - **发布成一个链接。** 任何人都能在浏览器里玩，游戏也会出现在[社区](https://ohmygame.ai/zh/community/)里。多人游戏的房间，以及玩家的登录、存档和排行榜，也会一起上线。
 - **用插件扩展。** 插件可以教 Agent 新技能、给它新工具，也可以给应用添加面板、Agent 和模型服务商。预装插件已覆盖 Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled 和 TapTap Maker。也可以[自己做插件](https://ohmygame.ai/docs/plugins/make/)。
 - **添加技能。** 技能教 Agent 做一类事，比如某种像素风格、打击感。可以在 **技能** 页的 **发现** 里安装，也可以从 GitHub、文件夹或 ZIP 添加，给所有项目用或只给一个项目用。还可以把一段顺利的对话存成技能，并[发布自己的技能](https://ohmygame.ai/docs/skills/publish/)。
-- **自带 Agent。** 用 Claude Code、Codex、Gemini CLI、OpenCode 或 Antigravity 来驱动 OhMyGame，也可以用内置的 Pi Agent，配上你自己的模型服务商密钥。不按次收费。反过来也行：通过 MCP，在你的 Agent 里使用 OhMyGame 的画布、媒体生成和试玩能力。[模型](https://ohmygame.ai/docs/models/) · [Agent](docs/engine.md#the-protocol)
+- **自带 Agent。** 用内置的 Pi Agent 配上你自己的模型服务商密钥来驱动 OhMyGame，也可以用 Claude Code、Codex、Antigravity 或 OpenCode。不按次收费。反过来也行：通过 MCP，在你的 Agent 里使用 OhMyGame 的画布、媒体生成和试玩能力。[模型](https://ohmygame.ai/docs/models/) · [Agent](docs/engine.md#the-protocol)
 - **随处都能用。** 所有事都由本机的一个引擎来做，桌面应用、浏览器、`omg` 命令行和同一个 Wi-Fi 下的手机都是平等的入口。你能做的，Agent 也能做。
 
 ## 你可以做什么

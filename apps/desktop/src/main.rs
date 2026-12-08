@@ -134,6 +134,11 @@ fn loopback(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https") && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
 }
 
+/// A game in OhMyGame's community, which its page plays in a frame (`/community/<id>`).
+fn community_game(url: &Url) -> bool {
+    url.scheme() == "https" && url.host_str().is_some_and(|host| host.ends_with(".ohmygame.zone"))
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
@@ -213,10 +218,10 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 return false;
             }
             // Every frame's navigations come here, not only the window's: the game's preview is a frame on another of
-            // this computer's ports, and a plugin's panel a srcdoc frame. What is on this computer stays; anything
-            // else (a link to a website) opens in the browser.
+            // this computer's ports, a plugin's panel a srcdoc frame, a community game a frame from the cloud. Those
+            // stay; anything else (a link to a website) opens in the browser.
             match &navigation_engine {
-                Some(engine) if !same_origin(url, engine) && !matches!(url.scheme(), "about" | "blob" | "data") && !loopback(url) => {
+                Some(engine) if !same_origin(url, engine) && !matches!(url.scheme(), "about" | "blob" | "data") && !loopback(url) && !community_game(url) => {
                     open_in_browser(url.as_str());
                     false
                 }

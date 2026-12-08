@@ -7,7 +7,7 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { engine, type Project, projectClient } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Skill as SkillMark, Spinner } from "../icons.ts";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, Input, Loading, type MenuEntry, Select } from "../ui/index.ts";
 import { ModalPanel } from "./plugins.tsx";
 
 export interface MarketSkill {
@@ -66,17 +66,11 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
         description={t("skillDiscover.unavailableHint")}
         details={failed}
         action={
-          <Button onClick={onRetry}>{t("skillDiscover.retry")}</Button>
+          <Button onClick={onRetry}>{t("common.retry")}</Button>
         }
       />
     );
-  if (!market)
-    return (
-      <div className="skills-state">
-        <Spinner size="sm" />
-        {t("skills.loading")}
-      </div>
-    );
+  if (!market) return <Loading />;
   if (market.off) return <Empty fill title={t("skillDiscover.off")} />;
 
   const skills = market.skills ?? [];

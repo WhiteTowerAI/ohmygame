@@ -19,12 +19,11 @@ import {
   MoreHorizontal,
   Search,
   RefreshCw,
-  Spinner,
   type IconComponent,
 } from "../icons.ts";
 import { type FileTarget, useFileActions } from "./code-actions.tsx";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
-import { DropdownMenu, Empty, IconButton, MenuAtPoint } from "../ui/index.ts";
+import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint } from "../ui/index.ts";
 import { ModelView, viewable } from "./model-view.tsx";
 import { Markdown } from "../markdown.tsx";
 import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
@@ -353,7 +352,7 @@ function FileView({ root, file, onOpen }: { root: string; file: ProjectFile; onO
         <ModelView url={url} label={nameOf(file.path)} />
       </div>
     );
-  if (!text) return <Empty fill icon={<Spinner size="md" />} title={t("files.loading")} />;
+  if (!text) return <Loading label={t("files.loading")} />;
   if (text === "failed") return <Empty fill tone="error" title={t("files.failed")} />;
   if (text.binary) return <Empty fill title={t("files.binary")} />;
   const note = text.truncated ? <p className="file-content-note">{t("files.truncated")}</p> : null;
@@ -401,7 +400,7 @@ function GitDiff({ root, path, first, reload, narrow, onBack }: { root: string; 
     };
   }, [root, path, reload]);
   let body: ReactNode;
-  if (!diff) body = <Empty fill icon={<Spinner size="md" />} title={t("files.loading")} />;
+  if (!diff) body = <Loading label={t("files.loading")} />;
   else if ("failed" in diff)
     body = (
       <p className="git-changes-note" role="alert">

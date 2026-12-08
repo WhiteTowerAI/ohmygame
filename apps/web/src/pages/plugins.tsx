@@ -20,7 +20,7 @@ import type { Project } from "../engine.ts";
 import { wordsIn } from "./asset-sources.tsx";
 import { startProject } from "./new-game.tsx";
 import { createPortal } from "react-dom";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 
 interface Entry {
   name: string;
@@ -470,13 +470,23 @@ export function Plugins({ selected }: { selected?: string }) {
             </div>
           }
         />
-        {failed ? <Alert tone="danger" title={t("plugins.loadFailed")}>{failed}</Alert> : null}
+        {failed && plugins ? <Alert tone="danger" title={failed} /> : null}
         {!local ? <p className="plugins-note">{t("plugins.onComputer")}</p> : null}
-        {plugins ? (
-          <div className="plugins-panel" role="tabpanel" aria-label={t(`plugins.${tab}Tab`)}>
-            {tab === "discover" ? discover() : tab === "mine" ? mine() : <div className="installed-plugin-workspace">{installed()}</div>}
-          </div>
-        ) : null}
+        <div className="plugins-panel" role="tabpanel" aria-label={t(`plugins.${tab}Tab`)}>
+          {!plugins ? (
+            failed ? (
+              <Empty fill tone="error" title={t("plugins.loadFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} />
+            ) : (
+              <Loading />
+            )
+          ) : tab === "discover" ? (
+            discover()
+          ) : tab === "mine" ? (
+            mine()
+          ) : (
+            <div className="installed-plugin-workspace">{installed()}</div>
+          )}
+        </div>
       </section>
       {viewing ? (
         <AvailableDialog
@@ -816,7 +826,7 @@ function TryProject({ name, words, onClose }: { name: string; words: string; onC
         <SearchInput value={query} onChange={setQuery} placeholder={t("projects.search")} label={t("projects.search")} />
         {failed ? <Alert tone="danger" title={failed} /> : null}
         <div className="plugin-try-projects">
-          {!projects ? <Spinner size="md" /> : null}
+          {!projects ? <Loading /> : null}
           {shown.map((project) => (
             <button key={project.root} type="button" className="plugin-try-project" onClick={() => navigate(`${projectPath(project)}?${new URLSearchParams({ try: words })}`)}>
               <ProjectCover project={project} className="plugin-try-project-cover" iconSize={14} mark />

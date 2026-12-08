@@ -60,9 +60,9 @@ export const AGENT_DRIVERS = ["acp", "claude", "codex", "pi"] as const;
 
 /** A coding agent a plugin adds. */
 export interface AgentSpec {
-  /** Its id in chats, settings and `omg chat send --agent`, such as "gemini". */
+  /** Its id in chats, settings and `omg chat send --agent`, such as "opencode". */
   id: string;
-  /** The name people read, such as "Gemini CLI". */
+  /** The name people read, such as "OpenCode". */
   title: string;
   driver: (typeof AGENT_DRIVERS)[number];
   /** For "acp": the program (a name looked up on the PATH and where installers put it) and its arguments for ACP over stdio. */
@@ -332,12 +332,12 @@ export function readAgents(value: unknown): AgentSpec[] {
     const at = `${MANIFEST} "agents"[${index}]`;
     const spec = raw as Partial<AgentSpec> | null;
     if (!spec || typeof spec !== "object") throw bad(`${at} must be { "id", "title", "driver", ... }`);
-    if (typeof spec.id !== "string" || !AGENT_ID.test(spec.id) || seen.has(spec.id)) throw bad(`${at} needs an "id" of its own: lowercase words joined by "-", such as "gemini"`);
+    if (typeof spec.id !== "string" || !AGENT_ID.test(spec.id) || seen.has(spec.id)) throw bad(`${at} needs an "id" of its own: lowercase words joined by "-", such as "opencode"`);
     seen.add(spec.id);
-    if (typeof spec.title !== "string" || !spec.title.trim() || spec.title.length > 40) throw bad(`${at} needs a "title" of up to 40 characters, such as "Gemini CLI"`);
+    if (typeof spec.title !== "string" || !spec.title.trim() || spec.title.length > 40) throw bad(`${at} needs a "title" of up to 40 characters, such as "OpenCode"`);
     if (!AGENT_DRIVERS.includes(spec.driver as never)) throw bad(`${at} "driver" must be one of ${AGENT_DRIVERS.join(", ")}`);
     const acp = spec.driver === "acp";
-    if (acp && (typeof spec.command !== "string" || !PROGRAM_NAME.test(spec.command))) throw bad(`${at} needs "command": the program's name, such as "gemini"`);
+    if (acp && (typeof spec.command !== "string" || !PROGRAM_NAME.test(spec.command))) throw bad(`${at} needs "command": the program's name, such as "opencode"`);
     const args = spec.args ?? [];
     if (!Array.isArray(args) || args.length > 10 || !args.every((arg) => typeof arg === "string" && arg.length <= 100)) throw bad(`${at} "args" must list up to 10 arguments`);
     const install = spec.install;

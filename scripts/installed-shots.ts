@@ -34,7 +34,7 @@ try {
       page.on("pageerror", (error) => errors.push(`${scheme}: ${error.message}`));
       // A failed load's console line doesn't say what it was; the response does.
       page.on("console", (message) => message.type() === "error" && !message.text().startsWith("Failed to load resource") && errors.push(`${scheme}: ${message.text()}`));
-      // 428 is an entry's preview asking to be confirmed, as Home asks `app_import` whether there is anything to bring.
+      // 428 is an entry's preview asking to be confirmed: a page may ask before it acts.
       page.on("response", (response) => response.status() >= 400 && response.status() !== 428 && errors.push(`${scheme}: ${response.status()} ${response.request().method()} ${response.url()}`));
       await page.goto((JSON.parse(omg(["open", "--no-browser", "--json"])) as { result: { data: { url: string } } }).result.data.url);
       await page.waitForURL((url) => url.pathname !== "/login");

@@ -1,18 +1,19 @@
 // Home, as OhMyGame's (home.tsx): where games start and continue. A kind's card opens the new project dialog on that
-// kind (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those). Templates and
-// examples are not a way to start here.
+// kind (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those); then the
+// example games (`omg examples`), each copied into a new project to play and change.
+import { useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine } from "../engine.ts";
+import { engine, type Project } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { CircleHelp, Plus } from "../icons.ts";
-import { PageFrame, useProjects } from "../shell.tsx";
-import { Button, IconButton, Tooltip } from "../ui/index.ts";
+import { CircleHelp, Pencil, Plus, Spinner } from "../icons.ts";
+import { PageFrame, projectPath, useProjects } from "../shell.tsx";
+import { Alert, Button, IconButton, Tooltip } from "../ui/index.ts";
 import { shortcut } from "../command-menu.tsx";
-import { Missing, ProjectCard, useChecks } from "./projects.tsx";
+import { Missing, ProjectCard, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { KINDS, kindHint, kindName, openNewGame } from "./new-game.tsx";
-import { AppImportNotice } from "./app-import.tsx";
+import { failure } from "./settings.tsx";
 
 export function Home() {
   const projects = useProjects();
@@ -20,25 +21,15 @@ export function Home() {
   // Plugin projects are listed in Plugins › Mine.
   const live = projects?.filter((project) => !project.missing && !project.plugin) ?? [];
   const homePages = usePluginPages("home") ?? [];
-  const firstRun = projects?.length === 0;
 
   return (
     <PageFrame active="home" bare>
       <main className="home-page scroll-on-hover">
         <div className="home-body">
           <Missing checks={checks} />
-          <AppImportNotice />
-          {firstRun ? (
-            <header className="home-first">
-              <div className="home-first-copy">
-                <h1 id="home-first-heading">{t("home.firstTitle")}</h1>
-                <p>{t("home.firstHint")}</p>
-              </div>
-            </header>
-          ) : null}
-          <section className="home-section home-new" aria-labelledby={firstRun ? "home-first-heading" : "home-new-heading"}>
+          <section className="home-section home-new" aria-labelledby="home-new-heading">
             <header className="home-section-head">
-              {firstRun ? <span className="home-section-spacer" /> : <h2 id="home-new-heading">{t("home.newGame")}</h2>}
+              <h2 id="home-new-heading">{t("home.newGame")}</h2>
               {/* + opens the dialog on a general game (also ⌘N); plugins can add kinds, which the mark only says. */}
               <span className="home-section-actions">
                 <Tooltip content={t("projectTypeChoice.pluginsAddTypes")}>
@@ -91,6 +82,8 @@ export function Home() {
             </section>
           ) : null}
 
+          <Examples projects={projects} />
+
           {/* Plugins' cards, each under its title. */}
           {homePages.map((page) => (
             <section key={`${page.plugin}:${page.id}`} className="home-section home-plugin" aria-label={page.title}>
@@ -105,5 +98,77 @@ export function Home() {
         </div>
       </main>
     </PageFrame>
+  );
+}
+
+interface Example {
+  id: string;
+  name: string;
+  description: string;
+}
+
+/**
+ * 从模板开始, as OhMyGame's: two rows of the example games, each cover from the engine. A card copies its game into a
+ * new project beside the others (downloaded the first time) and opens it, where it plays as it is.
+ */
+function Examples({ projects }: { projects: Project[] | undefined }) {
+  const [examples, setExamples] = useState<Example[]>();
+  const [columns, setColumns] = useState(4);
+  const [starting, setStarting] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+  const grid = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    engine.run("project_examples", {}).then(
+      (result) => setExamples((result.data as { examples: Example[] }).examples),
+      () => setExamples([]),
+    );
+  }, []);
+  // As many as two of the shelf's rows hold: its columns are the container's (--project-shelf-columns).
+  useEffect(() => {
+    const element = grid.current;
+    if (!element) return;
+    const measure = () => setColumns(Number(getComputedStyle(element).getPropertyValue("--project-shelf-columns")) || 4);
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [examples]);
+  if (!examples?.length) return null;
+  const start = async (example: Example) => {
+    if (starting || !projects) return;
+    setStarting(example.id);
+    setFailed(undefined);
+    try {
+      const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder(), example.id), example: example.id, autoName: true })).data as { root: string };
+      navigate(projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) }));
+    } catch (cause) {
+      setFailed(failure(cause));
+      setStarting(undefined);
+    }
+  };
+  return (
+    <section className="home-section home-examples" aria-labelledby="home-examples-heading">
+      <header className="home-section-head">
+        <h2 id="home-examples-heading">{t("home.startFromTemplate")}</h2>
+      </header>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <div className="home-continue-body" ref={grid}>
+        {examples.slice(0, columns * 2).map((example) => (
+          <article key={example.id} className="project-card example-card">
+            <button type="button" className="project-card-open" title={example.description} disabled={!!starting} aria-busy={starting === example.id || undefined} onClick={() => void start(example)}>
+              <span className="project-card-preview">
+                <img className="project-card-cover" src={`/v1/example-cover?${new URLSearchParams({ id: example.id })}`} alt="" draggable={false} />
+                <span className="example-card-remix">
+                  {starting === example.id ? <Spinner size="sm" /> : <Pencil size="sm" />}
+                  {t(starting === example.id ? "home.remixing" : "home.remix")}
+                </span>
+              </span>
+              <span className="project-card-meta">
+                <span className="project-card-name">{example.name}</span>
+              </span>
+            </button>
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }

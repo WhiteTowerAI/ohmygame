@@ -1,16 +1,15 @@
 // M36 task 2: how long things take in a big project. Makes one in a temp folder (thousands of code files, a few
 // hundred MB of pictures and sounds, a canvas board with hundreds of nodes, a long chat with the test entries' fake
 // agent) and times what a person waits for: listing its files and assets, a turn that changes a file (the file
-// history's snapshot) and undoing it, reading the canvas, exporting it and packing it as `omg share publish` would, bringing it
-// over from the old app with `omg import`, and in a browser: opening the project page, the file tree, filtering it,
+// history's snapshot) and undoing it, reading the canvas, exporting it and packing it as `omg share publish` would, and in a browser: opening the project page, the file tree, filtering it,
 // and moving the canvas, with the page's long tasks (main thread busy over 50 ms) counted. Prints a table and fails
 // when a target is missed.
 //
 //   bun run build:web && node scripts/big-project.ts [--files 3000] [--assets-mb 300] [--nodes 300] [--turns 300] [--keep]
 //
-// Nothing outside the temp folder is touched: HOME is in it too, so `omg import` finds no agent's chats of this computer.
+// Nothing outside the temp folder is touched: HOME is in it too.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -202,14 +201,6 @@ try {
   measure(`export (${projectMb} MB project)`, time(() => omg(project, "export", zip))[0], 30_000, `${Math.round(statSync(zip).size / 1024 / 1024)} MB zip`);
   const webZip = path.join(work, "big-web.zip");
   measure("export --web (what share uploads)", time(() => omg(project, "export", "--web", webZip))[0], 30_000, `${Math.round(statSync(webZip).size / 1024 / 1024)} MB zip`);
-
-  // The old app's copy of it, brought over.
-  const app = path.join(work, "app");
-  const id = "11111111-1111-4111-8111-111111111111";
-  const storage = path.join(app, "data", "projects", id);
-  cpSync(project, path.join(storage, "workspace"), { recursive: true, filter: (from) => !from.includes(`${path.sep}.ohmygame`) });
-  writeFileSync(path.join(storage, "project.json"), JSON.stringify({ version: 2, id, type: "web-game", name: "Old big", updatedAt: "2026-12-01T00:00:00Z" }));
-  measure("omg import (the same project from the old app)", time(() => omg(work, "import", "--from", app, "--into", path.join(work, "Games"), "--yes"))[0], 60_000);
 
   // The page.
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

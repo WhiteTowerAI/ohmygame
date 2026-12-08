@@ -256,12 +256,15 @@ export class Chats {
 
   /**
    * The one the chat.agent setting names while it is installed, else the first installed and not signed out, else
-   * the first installed, else the first.
+   * the first installed, else the first; Pi last.
    */
   get defaultAgent(): string | undefined {
     const chosen = this.#context.config.get("chat.agent").value;
     if (chosen && this.agents.includes(chosen) && this.installed(chosen)) return chosen;
-    return this.agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? this.agents.find((agent) => this.installed(agent)) ?? this.agents[0];
+    // Pi, listed first, is always here but answers only with a model's key or OhMyGame's sign-in: an agent the person
+    // installed comes before it.
+    const agents = [...this.agents.filter((agent) => agent !== "pi"), ...this.agents.filter((agent) => agent === "pi")];
+    return agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? agents.find((agent) => this.installed(agent)) ?? agents[0];
   }
 
   /** What to do about an agent that isn't installed: its official install command, then signing in. */

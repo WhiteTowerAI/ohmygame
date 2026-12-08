@@ -162,7 +162,7 @@ export function SourceBrowser({ root, source, onShow }: { root: string; source: 
           ))}
         </div>
       ) : phase === "error" ? (
-        <Empty title={t("assetSources.sourceFailed", { title: wordsIn(source.title) })} description={error} action={<Button size="sm" onClick={load}>{t("assetSources.retry")}</Button>} />
+        <Empty title={t("assetSources.sourceFailed", { title: wordsIn(source.title) })} description={error} action={<Button size="sm" onClick={load}>{t("common.retry")}</Button>} />
       ) : !items.length ? (
         <Empty title={t("assetSources.sourceEmpty")} />
       ) : (

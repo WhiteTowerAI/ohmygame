@@ -1,4 +1,4 @@
-// The routes: /login (from `omg open`), /pair (from `omg device pair`), / (home), /projects, /p/<project>, /community,
+// The routes: /login (from `omg open`), /pair (from `omg device pair`), / (home), /projects, /p/<project>, /community[/<game>],
 // /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (a plugin's section is
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -16,7 +16,7 @@ import { Plugins } from "./pages/plugins.tsx";
 import { Skills } from "./pages/skills.tsx";
 import { Projects } from "./pages/projects.tsx";
 import { isPluginSection, isSettingsSection, rememberOutsideSettings, Settings } from "./pages/settings.tsx";
-import { Community } from "./pages/community.tsx";
+import { Community, CommunityGame } from "./pages/community.tsx";
 import { watchRuns } from "./run-alerts.ts";
 import { SignedOut } from "./pages/signed-out.tsx";
 
@@ -65,6 +65,7 @@ export function App() {
   const project = /^\/p\/([^/]+)\/?$/.exec(path);
   const plugins = /^\/plugins(?:\/([^/]+))?\/?$/.exec(path);
   const settings = /^\/settings(?:\/([^/]+))?\/?$/.exec(path);
+  const communityGame = /^\/community\/([^/]+)\/?$/.exec(path);
   const pluginPage = /^\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
   const shot = /^\/shot\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
   if (shot) {
@@ -87,6 +88,8 @@ export function App() {
         <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} />
       ) : path === "/community" ? (
         <Community />
+      ) : communityGame ? (
+        <CommunityGame key={communityGame[1]} id={decodeURIComponent(communityGame[1]!)} />
       ) : path === "/skills" || path === "/skills/" ? (
         <Skills />
       ) : pluginPage ? (

@@ -230,7 +230,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   const ownModels = agent ? models[agent] : undefined;
   const ownList = Array.isArray(ownModels) ? ownModels : [];
   const shownModel = ownList.find((option) => option.id === model) ?? (model ? undefined : ownList.find((option) => option.default));
-  const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (model && agent ? { agent, id: model, title: model, group: agent, groupName: agentTitle } : undefined);
+  // Until the list is asked for (the menu opens), the chat's model by its id, or its agent on its default, as the
+  // new-game dialog shows it: nothing is loading yet.
+  const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? { agent, id: model ?? "", title: model ?? agentTitle, group: agent, groupName: agentTitle } : undefined);
 
   // Asked when "/" is typed, once for each agent while the page is open: Skills added later need a reload.
   const loadCommands = useCallback(() => {

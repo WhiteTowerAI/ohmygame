@@ -45,7 +45,7 @@ Intel Mac や Linux、または `omg` コマンドだけを使う場合は、タ
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
 ```
 
-Windows では PowerShell で `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex` を実行します。以前の OhMyGame を使っていた場合は、初回起動時にプロジェクト、チャット、設定を移します。以前のアプリのデータはそのまま残ります。
+Windows では PowerShell で `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex` を実行します。以前の OhMyGame を使っていた場合は、その最後のアップデートがプロジェクトと設定を移します。以前のアプリのデータはそのまま残ります。チャットは以前のアプリに残り、それぞれテキストとしてコピーして新しいチャットに貼り付けられます。
 
 OhMyGame にはモデルが同梱されていません。初回起動時に、モデルプロバイダーか、すでに使っているコーディングエージェントを接続してください：[初回起動](https://ohmygame.ai/docs/first-run/)。
 
@@ -56,7 +56,7 @@ OhMyGame にはモデルが同梱されていません。初回起動時に、�
 - **リンクとして公開。** 誰でもブラウザでプレイでき、[コミュニティ](https://ohmygame.ai/community/)にも掲載されます。マルチプレイヤーゲームのルーム、プレイヤーのサインイン、セーブデータ、リーダーボードも一緒に公開されます。
 - **プラグインで拡張。** プラグインは、エージェントに新しいスキルやツールを与え、アプリにパネル、エージェント、モデルプロバイダーを追加できます。プリインストールされたプラグインは Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled、TapTap Maker に対応しています。[自分で作る](https://ohmygame.ai/docs/plugins/make/)こともできます。
 - **Skill を追加。** Skill は、ピクセルアートの画風や打撃感など、エージェントに一種類の仕事を教えます。**Skills** ページの **Discover** から、または GitHub、フォルダー、ZIP から、すべてのプロジェクト用または一つのプロジェクト用にインストールできます。うまくいった会話を Skill として保存し、[自分の Skill を公開](https://ohmygame.ai/docs/skills/publish/)することもできます。
-- **自分のエージェントを使う。** OhMyGame は Claude Code、Codex、Gemini CLI、OpenCode、Antigravity で動かすことも、内蔵の Pi エージェントに自分のモデルプロバイダーのキーを設定して動かすこともできます。実行ごとのクレジットはかかりません。逆方向にも使えます：MCP 経由で、自分のエージェントから OhMyGame のキャンバス、メディア生成、プレイテストを利用できます。[モデル](https://ohmygame.ai/docs/models/) · [エージェント](docs/engine.md#the-protocol)
+- **自分のエージェントを使う。** OhMyGame は内蔵の Pi エージェントに自分のモデルプロバイダーのキーを設定して動かすことも、Claude Code、Codex、Antigravity、OpenCode で動かすこともできます。実行ごとのクレジットはかかりません。逆方向にも使えます：MCP 経由で、自分のエージェントから OhMyGame のキャンバス、メディア生成、プレイテストを利用できます。[モデル](https://ohmygame.ai/docs/models/) · [エージェント](docs/engine.md#the-protocol)
 - **どこからでも使える。** すべてはローカルの 1 つのエンジンが動かし、デスクトップアプリ、ブラウザ、`omg` コマンド、同じ Wi-Fi のスマートフォンが対等な入り口になります。あなたにできることは、エージェントにもできます。
 
 ## 作れるもの

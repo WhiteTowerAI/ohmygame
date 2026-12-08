@@ -1286,7 +1286,7 @@ describe("ACP agent", () => {
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
     const agents = ((await client.run("agents", {})).data as { agents: { name: string; title: string; installed: boolean }[] }).agents;
     // The suggested ones first, in their order; then the rest as their plugins come.
-    expect(agents.map((agent) => agent.name)).toEqual(["fake", "gemini", "opencode", "antigravity", "codebuddy", "command-code", "mine"]);
+    expect(agents.map((agent) => agent.name)).toEqual(["fake", "antigravity", "opencode", "codebuddy", "command-code", "mine"]);
     expect(agents.find((agent) => agent.name === "mine")).toMatchObject({ title: "Mine", installed: true });
   });
 });
