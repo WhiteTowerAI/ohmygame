@@ -1,7 +1,7 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -1492,6 +1492,75 @@ describe("the WeChat mini game plugin", () => {
     writeFileSync(path.join(minigame, "project.config.json"), JSON.stringify({ appid: "wx0123456789abcdef", compileType: "miniprogram" }));
     await expect(client(project).run("wechat_minigame_open", {})).rejects.toMatchObject(message(/is a mini program's, not a mini game's/));
     expect((await client(game).run("wechat_minigame_status", {})).text).toContain("There's no WeChat mini game here");
+  });
+});
+
+describe("the Douyin mini game plugin", () => {
+  let log: string;
+  let project: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  const message = (text: string | RegExp) => ({ body: { message: typeof text === "string" ? text : expect.stringMatching(text) } });
+  beforeEach(() => {
+    // Where npm installs it, run with OhMyGame's Node, as the plugin runs it.
+    const tmg = path.join(home, "npm/lib/node_modules/tt-minigame-ide-cli/bin/tmg.js");
+    mkdirSync(path.dirname(tmg), { recursive: true });
+    cpSync(path.resolve("test/fixtures/fake-tmg.mjs"), tmg);
+    chmodSync(tmg, 0o755);
+    const plugin = path.join(home, "douyin-plugin");
+    cpSync(path.resolve("plugins/douyin-minigame"), plugin, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
+    manifest.programs.tmg.find = [`${home}/npm/lib/node_modules/tt-minigame-ide-cli/bin/tmg.js`];
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
+    // A Cocos project, its mini game where Creator builds it.
+    project = path.join(home, "Flappy");
+    mkdirSync(path.join(project, "build/bytedance-mini-game"), { recursive: true });
+    writeFileSync(path.join(project, "build/bytedance-mini-game/project.config.json"), JSON.stringify({ appid: "tt0123456789abcdef" }));
+    writeFileSync(path.join(project, "build/bytedance-mini-game/game.json"), "{}");
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    log = path.join(home, "tmg.log");
+    process.env.FAKE_TMG_LOG = log;
+  });
+  afterEach(() => {
+    delete process.env.FAKE_TMG_LOG;
+    delete process.env.FAKE_TMG_FAIL;
+  });
+
+  test("finds the mini game, makes a QR code, uploads it, and says what's wrong", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: path.join(home, "douyin-plugin") }, { yes: true });
+    // As the plugin names it, with slashes on Windows too.
+    const minigame = `${project}/build/bytedance-mini-game`;
+    expect((await client(project).run("douyin_minigame_status", {})).text).toContain("Mini game in build/bytedance-mini-game/, AppID tt0123456789abcdef.");
+
+    const previewed = await client(project).run("douyin_minigame_preview", {});
+    const qr = (previewed.data as { qr: string }).qr;
+    expect(previewed.text).toBe(`Scan ${qr} with Douyin to play it.`);
+    expect(qr).toMatch(/^\.ohmygame\/build\/douyin-preview-\w+\.png$/);
+    expect(readFileSync(path.join(project, qr), "utf8")).toBe("PNG");
+    expect(calls().at(-1)).toBe(`preview ${minigame} --output ${project}/${qr}`);
+    // A failed preview exits 0: the missing image tells, and an earlier one isn't taken for it.
+    process.env.FAKE_TMG_FAIL = "preview";
+    await expect(client(project).run("douyin_minigame_preview", {})).rejects.toMatchObject(message("tmg made no QR code:\n✖ Error: 代码包超过 20MB"));
+    process.env.FAKE_TMG_FAIL = "login";
+    await expect(client(project).run("douyin_minigame_preview", {})).rejects.toMatchObject(message("Sign in to Douyin's developer platform once in a terminal: tmg login (it asks for your phone number and a code)."));
+    delete process.env.FAKE_TMG_FAIL;
+
+    // Uploading is public: asked for first.
+    await expect(client(project).run("douyin_minigame_upload", { release: "1.0.4" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client(project).run("douyin_minigame_upload", { release: "1.0.4", description: "Faster pipes" }, { yes: true })).text).toBe("Uploaded 1.0.4 for AppID tt0123456789abcdef. Submit it for review on the developer platform (developer.open-douyin.com).");
+    expect(calls().at(-1)).toBe(`upload ${minigame} --app-version 1.0.4 --app-changelog Faster pipes`);
+    process.env.FAKE_TMG_FAIL = "upload";
+    await expect(client(project).run("douyin_minigame_upload", { release: "1.0.3" }, { yes: true })).rejects.toMatchObject(message("The upload didn't go through:\n✖ Error: 版本号必须大于线上版本 1.0.3"));
+    delete process.env.FAKE_TMG_FAIL;
+
+    // The test AppID previews but can't upload; a mini app isn't a mini game; a web project has none.
+    const before = calls().length;
+    writeFileSync(path.join(minigame, "project.config.json"), JSON.stringify({ appid: "testappid" }));
+    await expect(client(project).run("douyin_minigame_upload", { release: "1.0.5" }, { yes: true })).rejects.toMatchObject(message(/^build\/bytedance-mini-game\/project.config.json has the test AppID, which can't upload/));
+    expect(calls().length).toBe(before);
+    rmSync(path.join(minigame, "game.json"));
+    await expect(client(project).run("douyin_minigame_preview", {})).rejects.toMatchObject(message("build/bytedance-mini-game/ has no game.json: it's a mini app, not a mini game."));
+    expect((await client(game).run("douyin_minigame_status", {})).text).toContain("There's no Douyin mini game here");
   });
 });
 

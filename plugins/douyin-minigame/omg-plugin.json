@@ -1,0 +1,38 @@
+{
+  "name": "douyin-minigame",
+  "displayName": "Douyin Mini Games",
+  "version": "2.0.0",
+  "description": "Preview and upload Douyin mini games with Douyin's own command line (tmg): a QR code to try it, or an upload to the developer platform, from the project or an engine's mini-game build",
+  "try": [
+    {
+      "en": "Make a QR code so I can try this Douyin mini game on my phone.",
+      "zh-CN": "生成一个二维码，让我在手机上试玩这个抖音小游戏。"
+    }
+  ],
+  "icon": "assets/icon.png",
+  "categories": [
+    "engine",
+    "publishing"
+  ],
+  "programs": {
+    "node": {
+      "about": "The Node that runs OhMyGame, which runs tmg: so tmg works when no Node of yours is on the app's PATH",
+      "find": [
+        "@node"
+      ]
+    },
+    "tmg": {
+      "about": "Douyin's mini game command line: npm install -g tt-minigame-ide-cli, then sign in once in a terminal with tmg login",
+      "find": [
+        "/opt/homebrew/lib/node_modules/tt-minigame-ide-cli/bin/tmg.js",
+        "/usr/local/lib/node_modules/tt-minigame-ide-cli/bin/tmg.js",
+        "~/.npm-global/lib/node_modules/tt-minigame-ide-cli/bin/tmg.js",
+        "~/.nvm/versions/node/*/lib/node_modules/tt-minigame-ide-cli/bin/tmg.js",
+        "~/.bun/install/global/node_modules/tt-minigame-ide-cli/bin/tmg.js",
+        "~/AppData/Roaming/npm/node_modules/tt-minigame-ide-cli/bin/tmg.js",
+        "tmg"
+      ]
+    }
+  },
+  "entries": "./entries.mjs"
+}
