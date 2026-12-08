@@ -52,8 +52,9 @@ curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/ins
 
 On Windows, in PowerShell:
 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`.
-Coming from an earlier OhMyGame? It brings your projects, chats, and settings
-over on first launch, and leaves the old app's data as it was.
+Coming from an earlier OhMyGame? Its last update brings your projects and
+settings over and leaves its own data as it was; chats stay there, and each can
+be copied as text into a new chat.
 
 OhMyGame ships without a model. On first launch, connect a provider or a
 coding agent you already use: [first run](https://ohmygame.ai/docs/first-run/).
@@ -77,9 +78,9 @@ coding agent you already use: [first run](https://ohmygame.ai/docs/first-run/).
   GitHub, a folder, or a ZIP, for every project or for one project. Save one
   from a conversation that went well, and
   [publish your own](https://ohmygame.ai/docs/skills/publish/).
-- **Bring your own agent.** Run OhMyGame on Claude Code, Codex, Gemini CLI,
-  OpenCode, or Antigravity, or on the built-in Pi agent with your own model
-  providers' keys. No per-run credits. It works the other way too: use the
+- **Bring your own agent.** Run OhMyGame on the built-in Pi agent with
+  your own model providers' keys, or on Claude Code, Codex, Antigravity or
+  OpenCode. No per-run credits. It works the other way too: use the
   canvas, media generation, and playtesting from your agent over MCP.
   [Models](https://ohmygame.ai/docs/models/) ·
   [Agents](docs/engine.md#the-protocol)

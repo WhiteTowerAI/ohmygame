@@ -5,9 +5,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, projectClient, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Check, Spinner, Upload } from "../icons.ts";
+import { Check, Upload } from "../icons.ts";
 import { useProjects } from "../shell.tsx";
-import { Button, CategoryMark, Dialog, MediaTile, SearchInput, Select, Tabs } from "../ui/index.ts";
+import { Button, CategoryMark, Dialog, Empty, Loading, MediaTile, SearchInput, Select, Tabs } from "../ui/index.ts";
 
 type Kind = "image" | "audio" | "video" | "model";
 const KINDS: readonly Kind[] = ["image", "audio", "video", "model"];
@@ -145,16 +145,11 @@ export function MediaPicker({
           </div>
         </div>
         {listing?.error ? (
-          <p className="settings-error" role="alert">
-            {listing.error}
-          </p>
+          <Empty tone="error" title={listing.error} />
         ) : !listing?.assets ? (
-          <div className="settings-loading-row">
-            <Spinner size="md" />
-            {t("common.loading")}
-          </div>
+          <Loading />
         ) : !visible.length ? (
-          <p className="media-picker-empty">{offered.length ? t("assets.noMatch") : t("mediaPicker.empty")}</p>
+          <Empty title={offered.length ? t("assets.noMatch") : t("mediaPicker.empty")} />
         ) : (
           <div className="media-picker-grid">
             {visible.map((asset) => (

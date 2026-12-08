@@ -8,7 +8,6 @@ export { DEFAULT_WAIT_MS } from "./core/server.ts";
 export { Type, type Static, type TObject } from "typebox";
 export { Config, CONFIG_KEYS, type ConfigKey } from "./core/config.ts";
 export type { EngineModule, ModuleContext } from "./core/module.ts";
-export { importModule } from "./legacy/import.ts";
 export { previewModule, Previews } from "./preview/module.ts";
 export { findBrowser, launchBrowser } from "./preview/browser.ts";
 export { imageModule } from "./image/module.ts";

@@ -1,4 +1,4 @@
-// A stand-in for an agent that speaks ACP over stdio (agentclientprotocol.com, protocol version 1), as Gemini CLI,
+// A stand-in for an agent that speaks ACP over stdio (agentclientprotocol.com, protocol version 1), as
 // Antigravity and OpenCode do. Its sessions offer a model option (fake-fast, fake-smart), a thought level (low, high)
 // and a mode (build, plan; none with FAKE_ACP_NO_MODES), and the commands /init and /review. Each turn answers with
 // its tokens and adds a cent to the session's cost (usage_update). Sessions are kept in <FAKE_ACP_STATE>/<id>.json,

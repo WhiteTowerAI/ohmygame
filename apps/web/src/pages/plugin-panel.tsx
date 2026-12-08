@@ -9,8 +9,7 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { useEffect, useRef, useState } from "react";
 import { onNewEvents } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Spinner } from "../icons.ts";
-import { Empty, useConfirm } from "../ui/index.ts";
+import { Empty, Loading, useConfirm } from "../ui/index.ts";
 
 const TOKENS = [
   "--color-app",
@@ -142,13 +141,8 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
     return () => removeEventListener("message", listen);
   }, [client, page, plugin, confirm]);
 
-  if (failed) return <Empty title={t("plugins.panelFailed")} description={failed} />;
-  if (!page)
-    return (
-      <div className="plugin-panel-loading">
-        <Spinner size="md" />
-      </div>
-    );
+  if (failed) return <Empty fill tone="error" title={t("plugins.panelFailed")} description={failed} />;
+  if (!page) return <Loading />;
   return (
     <>
       <iframe key={appearance} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html)} />

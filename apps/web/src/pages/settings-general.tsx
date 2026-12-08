@@ -2,17 +2,20 @@
 
 import { type ReactNode, useEffect, useState } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
+import { ExternalLink, Globe2, MessageCircle } from "../icons.ts";
 import { engine, isLocal } from "../engine.ts";
 import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice, type Palette, paletteChoice, setAppearance, setChatFont, setPalette } from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
-import { Alert, Button, SegmentedControl, Select, Switch } from "../ui/index.ts";
+import { Alert, Button, Input, SegmentedControl, Select, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, notificationsAvailable } from "../run-alerts.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
 import { useConfig, Group, Row, TextControl, failure } from "./settings.tsx";
-import { downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
+import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
+import { GitHubIcon } from "./account.tsx";
+import { Diagnostics } from "./settings-agents.tsx";
 
 export function General() {
   const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
@@ -300,31 +303,148 @@ function SidebarOrder() {
   );
 }
 
+interface NetworkCheck {
+  host: string;
+  reachable: boolean;
+  ms: number;
+  error?: string;
+  /** This computer's own proxy, when the setting doesn't use it. */
+  system?: string;
+}
+
+/**
+ * Settings › Network, as OhMyGame's: direct or through a proxy, the proxy's address typed in place, and a check that
+ * the internet answers (`omg network check`), which also offers this computer's own proxy.
+ */
 export function Network() {
   const config = useConfig();
   const proxy = config.value("network.proxy");
+  const local = isLocal();
+  const [mode, setMode] = useState<"direct" | "proxy">();
+  const shownMode = mode ?? (proxy ? "proxy" : "direct");
+  // The address as typed; a saved one with a password comes back hidden, so it starts empty.
+  const [typed, setTyped] = useState<string>();
+  const address = typed ?? (proxy?.includes("***") ? "" : (proxy ?? ""));
+  const [check, setCheck] = useState<NetworkCheck | "checking" | { failed: string }>();
+  const test = async () => {
+    setCheck("checking");
+    try {
+      setCheck((await engine.run("network_check", {})).data as NetworkCheck);
+    } catch (cause) {
+      setCheck({ failed: failure(cause) });
+    }
+  };
+  const use = async (next: string) => {
+    await config.change("network.proxy", next);
+    setTyped(undefined);
+    setCheck(undefined);
+  };
+  const choose = (next: "direct" | "proxy") => {
+    setMode(next);
+    if (next === "direct" && proxy) void use("");
+  };
+  const done = check && check !== "checking" && !("failed" in check) ? check : undefined;
   return (
     <>
       {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
-      <Group>
-        <Row title={t("settings.proxy")} description={proxy ?? t("settings.proxyNone")}>
-          {isLocal() ? <TextControl label={t("settings.proxy")} placeholder="http://127.0.0.1:7890" value={proxy} prefill={false} onChange={(next) => config.change("network.proxy", next)} /> : null}
+      <Group title={t("settings.network.proxy")}>
+        <Row title={t("settings.network.mode")} description={t(shownMode === "direct" ? "settings.network.directHint" : "settings.network.proxyHint")}>
+          <SegmentedControl<"direct" | "proxy">
+            size="sm"
+            label={t("settings.network.mode")}
+            value={shownMode}
+            onChange={choose}
+            options={[
+              { value: "direct", label: t("settings.network.direct"), disabled: !local },
+              { value: "proxy", label: t("settings.network.manual"), disabled: !local },
+            ]}
+          />
         </Row>
+        {shownMode === "proxy" ? (
+          <Row title={t("settings.network.address")} description={t("settings.network.addressHint")}>
+            <form
+              className="settings-key"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void use(address.trim());
+              }}
+            >
+              <Input size="sm" aria-label={t("settings.network.address")} value={address} placeholder={proxy?.includes("***") ? proxy : "http://127.0.0.1:7890"} spellCheck={false} disabled={!local} onChange={(event) => setTyped(event.target.value)} />
+              <Button size="sm" type="submit" disabled={!local || !address.trim() || address.trim() === proxy}>
+                {t("common.save")}
+              </Button>
+            </form>
+          </Row>
+        ) : null}
+      </Group>
+      <Group title={t("settings.network.status")}>
+        <Row
+          title={t("settings.network.reach", { host: done?.host ?? "api.openai.com" })}
+          description={
+            check === "checking"
+              ? t("settings.network.checking")
+              : check && "failed" in check
+                ? check.failed
+                : done
+                  ? done.reachable
+                    ? t("settings.network.reached", { ms: done.ms })
+                    : t("settings.network.unreachable", { error: done.error ?? "" })
+                  : undefined
+          }
+        >
+          <Button size="sm" disabled={check === "checking"} onClick={() => void test()}>
+            {t("settings.network.test")}
+          </Button>
+        </Row>
+        {done?.system ? (
+          <Row title={t("settings.network.system")} description={done.system}>
+            {local ? (
+              <Button size="sm" variant={done.reachable ? "secondary" : "primary"} onClick={() => void use(done.system!).then(() => setMode("proxy")).then(test)}>
+                {t("settings.network.useSystem")}
+              </Button>
+            ) : null}
+          </Row>
+        ) : null}
       </Group>
     </>
   );
 }
 
+/** Where OhMyGame lives, as OhMyGame's About links to it. */
+const LINKS = [
+  { href: "https://github.com/WhiteTowerAI/ohmygame", title: () => "GitHub", icon: <GitHubIcon /> },
+  { href: "https://ohmygame.ai", title: () => t("settings.about.website"), icon: <Globe2 size="md" /> },
+  { href: "https://github.com/WhiteTowerAI/ohmygame/issues", title: () => t("settings.about.reportIssue"), icon: <MessageCircle size="md" /> },
+];
+
+/** Artwork the app ships under a licence; Solar's CC BY 4.0 asks for this credit. */
+const CREDITS = [
+  { href: "https://github.com/480-Design/Solar-Icon-Set", title: () => t("settings.about.solarIcons"), licence: "CC BY 4.0" },
+  { href: "https://github.com/Nieobie/game-icon-pack", title: () => t("settings.about.gameIcons"), licence: "CC0 1.0" },
+];
+
+/** About, as OhMyGame's: the version with its links and update, what this computer has (`omg doctor`), and credits. */
 export function About() {
   const [version, setVersion] = useState<string>();
   const update = useUpdate();
+  const local = isLocal();
+  const [checking, setChecking] = useState<"checking" | { failed: string }>();
   useEffect(() => {
     void engine.run("status", {}).then(
       (status) => setVersion((status.data as { engineVersion?: string }).engineVersion),
       () => {},
     );
   }, []);
-  // The engine looks for a newer version once a day; the page only shows what it found.
+  const checkNow = async () => {
+    setChecking("checking");
+    try {
+      await checkUpdate();
+      setChecking(undefined);
+    } catch (cause) {
+      setChecking({ failed: failure(cause) });
+    }
+  };
+  // The engine looks for a newer version once a day; Check asks now.
   const description =
     update.state === "available"
       ? t("settings.updateAvailable", { latest: update.version, version: version ?? "" })
@@ -336,15 +456,21 @@ export function About() {
             ? (update.message ?? t("update.installing"))
             : update.state === "error"
               ? `${t("update.failed")}: ${update.message}`
-              : t("settings.newest");
+              : checking === "checking"
+                ? t("settings.about.checking")
+                : checking
+                  ? checking.failed
+                  : t("settings.newest");
   const action =
     update.state === "available"
       ? { label: t("update.update"), run: downloadUpdate }
       : update.state === "ready"
         ? { label: t("update.restart"), run: installUpdate }
         : update.state === "error"
-          ? { label: t("update.retry"), run: retryUpdate }
-          : undefined;
+          ? { label: t("common.retry"), run: retryUpdate }
+          : update.state === "none"
+            ? { label: t("settings.about.check"), run: () => void checkNow() }
+            : undefined;
   return (
     <>
       <Group label={t("settings.nav.about")}>
@@ -356,19 +482,38 @@ export function About() {
             <strong>OhMyGame</strong>
             {version ? <span className="settings-mono">v{version}</span> : null}
           </div>
+          <nav className="settings-about-links" aria-label={t("settings.about.links")}>
+            {LINKS.map((link) => (
+              <Tooltip key={link.href} content={link.title()} placement="bottom">
+                <a className="ui-icon-button ui-icon-button-md" href={link.href} target="_blank" rel="noreferrer" aria-label={link.title()}>
+                  {link.icon}
+                </a>
+              </Tooltip>
+            ))}
+          </nav>
         </div>
-      </Group>
-      {version ? (
-        <Group>
+        {version ? (
           <Row title={t("settings.updates")} description={description}>
-            {action && isLocal() ? (
-              <Button size="sm" variant={update.state === "error" ? "secondary" : "primary"} onClick={action.run}>
+            {action && local ? (
+              <Button size="sm" variant={update.state === "available" || update.state === "ready" ? "primary" : "secondary"} disabled={checking === "checking"} onClick={action.run}>
                 {action.label}
               </Button>
             ) : null}
           </Row>
-        </Group>
-      ) : null}
+        ) : null}
+      </Group>
+      <Diagnostics />
+      <Group title={t("settings.about.acknowledgements")}>
+        {CREDITS.map((credit) => (
+          <Row key={credit.href} title={credit.title()} description={credit.licence}>
+            <Tooltip content={credit.href.replace("https://", "")} placement="top">
+              <a className="ui-icon-button ui-icon-button-md" href={credit.href} target="_blank" rel="noreferrer" aria-label={t("settings.about.openCredit", { name: credit.title() })}>
+                <ExternalLink size="md" />
+              </a>
+            </Tooltip>
+          </Row>
+        ))}
+      </Group>
     </>
   );
 }

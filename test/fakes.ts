@@ -135,6 +135,8 @@ export interface FakeCloud {
   games: Map<string, FakeGame>;
   /** Other people's listed games, after FAKE_USER's listed ones in the community; `cover` is served at coverUrl. */
   others: { id: string; title: string; author: string; views: number; likes: number; cover?: Buffer }[];
+  /** The others' games FAKE_USER likes (`PUT /v1/community/games/:id/like`), which add one to their likes. */
+  liked: Set<string>;
   /** Set: listing is refused with this message, as the cloud may refuse a game. */
   refuseListing?: string;
   /**
@@ -238,6 +240,20 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
  */
 export async function fakeCloud(): Promise<FakeCloud> {
   let made = 0;
+  // Another person's listed game, as the community gives it; with a sign-in, whether FAKE_USER likes it.
+  const other = (game: FakeCloud["others"][number], index: number, metrics: boolean, signedIn: boolean) => ({
+    id: game.id,
+    title: game.title,
+    description: `${game.title}, a game by ${game.author}`,
+    deploymentId: "deployment-1",
+    playUrl: `${fake.url}/play/${game.id}/`,
+    pageUrl: `https://ohmygame.example/g/${game.id}`,
+    ...(game.cover ? { coverUrl: `${fake.url}/covers/${game.id}.png` } : {}),
+    publishedAt: new Date(Date.UTC(2026, 11, 1) - index * 86_400_000).toISOString(),
+    firstListedAt: new Date(Date.UTC(2026, 10, 1) - index * 86_400_000).toISOString(),
+    author: { id: `author-${index}`, displayName: game.author },
+    ...(metrics ? { stats: { viewCount: game.views, likeCount: game.likes + (fake.liked.has(game.id) ? 1 : 0), ...(signedIn ? { liked: fake.liked.has(game.id) } : {}) } } : {}),
+  });
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
@@ -250,20 +266,28 @@ export async function fakeCloud(): Promise<FakeCloud> {
       const mine = [...fake.games.values()]
         .filter((game) => game.listed && game.deployments.length)
         .map((game) => ({ id: game.id, title: game.title, description: game.description ?? "", deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
-      const others = fake.others.map((game, index) => ({
-        id: game.id,
-        title: game.title,
-        description: `${game.title}, a game by ${game.author}`,
-        deploymentId: "deployment-1",
-        playUrl: `${fake.url}/play/${game.id}/`,
-        pageUrl: `https://ohmygame.example/g/${game.id}`,
-        ...(game.cover ? { coverUrl: `${fake.url}/covers/${game.id}.png` } : {}),
-        publishedAt: new Date(Date.UTC(2026, 11, 1) - index * 86_400_000).toISOString(),
-        firstListedAt: new Date(Date.UTC(2026, 10, 1) - index * 86_400_000).toISOString(),
-        author: { id: `author-${index}`, displayName: game.author },
-        ...(url.searchParams.get("metrics") === "true" ? { stats: { viewCount: game.views, likeCount: game.likes } } : {}),
-      }));
+      const others = fake.others.map((game, index) => other(game, index, url.searchParams.get("metrics") === "true", !!request.headers.authorization));
       return json(200, [...mine, ...others].slice(0, Number(url.searchParams.get("limit") ?? 50)));
+    }
+    const communityGame = /^\/v1\/community\/games\/([\w-]+)(\/like)?$/.exec(url.pathname);
+    if (communityGame) {
+      const index = fake.others.findIndex((game) => game.id === communityGame[1]);
+      if (index < 0) return json(404, { error: { code: "not_found", message: "No such game" } });
+      if (request.method === "GET" && !communityGame[2]) return json(200, other(fake.others[index]!, index, url.searchParams.get("metrics") === "true", !!request.headers.authorization));
+      if (request.method === "PUT" && communityGame[2]) {
+        if (!request.headers.authorization) return json(401, { error: { code: "authentication_required", message: "Sign in to like games." } });
+        if ((JSON.parse(received.toString()) as { liked: boolean }).liked) fake.liked.add(communityGame[1]!);
+        else fake.liked.delete(communityGame[1]!);
+        const { stats } = other(fake.others[index]!, index, true, true);
+        return json(200, stats);
+      }
+    }
+    // Another person's game itself: a page with its title, enough to see it play in OhMyGame.
+    const play = /^\/play\/([\w-]+)\/$/.exec(url.pathname);
+    const playing = play && fake.others.find((game) => game.id === play[1]);
+    if (request.method === "GET" && playing) {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      return response.end(`<!doctype html><title>${playing.title}</title><body style="margin:0;display:grid;place-items:center;height:100vh;background:#1d2b3a;color:#fff;font:600 32px system-ui">${playing.title}</body>`);
     }
     const cover = /^\/covers\/([\w-]+)\.png$/.exec(url.pathname);
     if (request.method === "GET" && cover) {
@@ -417,7 +441,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     json(404, { error: { code: "not_found", message: "No route" } });
   });
-  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, free3d: { remaining: 20, jobs: [] }, usage: { balance: 4.5, logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] }, close: closing(server) };
+  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], liked: new Set(), relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, free3d: { remaining: 20, jobs: [] }, usage: { balance: 4.5, logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] }, close: closing(server) };
   return fake;
 }
 

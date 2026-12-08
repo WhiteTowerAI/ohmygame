@@ -751,12 +751,6 @@ textarea.prompt-editor {
   }
 }
 
-.plugin-panel-loading {
-  display: grid;
-  place-items: center;
-  height: 100%;
-  color: var(--color-text-tertiary);
-}
 
 .plugin-key-row {
   display: flex;
@@ -979,32 +973,26 @@ a.settings-nav-item {
   max-width: 560px;
 }
 
-.projects-missing,
-.app-import-notice {
+.projects-missing {
   margin-bottom: var(--space-4);
 }
 
-/* Pi without a model: signing in and adding a key, side by side; under the words on a phone. So for bringing the
-   OhMyGame app over (pages/app-import.tsx). */
-.projects-missing .ui-alert-action,
-.app-import-notice .ui-alert-action {
+/* Pi without a model: signing in and adding a key, side by side; under the words on a phone. */
+.projects-missing .ui-alert-action {
   display: flex;
   gap: var(--space-2);
 }
 
 @media (max-width: 720px) {
-  .projects-missing .ui-alert,
-  .app-import-notice .ui-alert {
+  .projects-missing .ui-alert {
     flex-wrap: wrap;
   }
 
-  .projects-missing .ui-alert-text,
-  .app-import-notice .ui-alert-text {
+  .projects-missing .ui-alert-text {
     flex: 1 1 calc(100% - 16px - var(--space-2));
   }
 
-  .projects-missing .ui-alert-action,
-  .app-import-notice .ui-alert-action {
+  .projects-missing .ui-alert-action {
     margin-left: calc(var(--space-2) + 16px);
   }
 }
@@ -1746,18 +1734,9 @@ a.project-row-open {
   max-height: 56vh;
   overflow: auto;
 }
-.media-picker-empty { margin: var(--space-6) 0; color: var(--color-text-secondary); text-align: center; }
 .media-picker-count { color: var(--color-text-secondary); font-size: var(--text-sm); }
 
 /* Settings › Account's token usage, as OhMyGame's settings.css draws it. */
-.usage-empty {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-4);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-}
 
 .usage-totals {
   display: grid;
@@ -2332,6 +2311,11 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   -webkit-user-select: none;
   user-select: none;
 }
+/* Links, buttons and pictures don't drag out their address or picture (a long press in the desktop shell dragged the
+   engine's 127.0.0.1 address); what the page drags itself says draggable="true". */
+:is(a, button, img):not([draggable="true"]) {
+  -webkit-user-drag: none;
+}
 /* A field inside a label stays editable: WebKit won't place the caret in one whose parent selects nothing. */
 :is(input, textarea, [contenteditable]:not([contenteditable="false"])) {
   -webkit-user-select: text;
@@ -2370,11 +2354,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 /* Publish and its menu sit in the title bar row as the button alone did. */
 .share-menu {
   display: contents;
-}
-
-/* Bringing the OhMyGame app over (pages/app-import.tsx): longer labels than a plugin's facts. */
-.app-import-facts dt {
-  flex-basis: 128px;
 }
 
 /* A project's models (project-menu.tsx): the settings page's rows, in its type size. */

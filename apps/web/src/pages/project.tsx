@@ -31,7 +31,7 @@ import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, DropdownMenu, Empty, IconButton, Tooltip, useToast } from "../ui/index.ts";
+import { Button, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
@@ -425,7 +425,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
     ),
     canvas: () => (
-      <Suspense fallback={<Spinner size="md" />}>
+      <Suspense fallback={<Loading />}>
         <Canvas
           client={client}
           root={project.root}

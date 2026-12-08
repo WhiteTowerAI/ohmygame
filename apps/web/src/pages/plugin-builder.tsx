@@ -8,7 +8,7 @@ import { copyText } from "../clipboard.ts";
 import { onNewEvents, type projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CircleCheck, ExternalLink, Play, Plug, Spinner, Upload } from "../icons.ts";
-import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Select, Tabs, Textarea, useConfirm } from "../ui/index.ts";
+import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Tabs, Textarea, useConfirm } from "../ui/index.ts";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { AsksList, keyNote, PluginTile } from "./plugins.tsx";
 
@@ -65,7 +65,7 @@ export function PluginBuilder({ client }: { client: Client }) {
   // Saved files load again (a linked plugin), and the agent's turns change the folder: read it again after each.
   useEffect(() => onNewEvents((event) => (event.type === "plugin.changed" || event.type === "catalog.changed" || (event.type === "chat.status" && (event.data as { status?: string }).status === "idle")) && void load()), [load]);
 
-  if (plugin === undefined) return failed ? <Empty title={t("pluginBuilder.noPlugin")} description={failed} /> : <Spinner size="md" />;
+  if (plugin === undefined) return failed ? <Empty fill tone="error" title={t("pluginBuilder.noPlugin")} description={failed} /> : <Loading />;
   if (plugin === null) return <Empty title={t("pluginBuilder.noPlugin")} description={t("pluginBuilder.noPluginHint")} />;
   if (plugin.problem) return <Empty title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
 

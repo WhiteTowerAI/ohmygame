@@ -14,7 +14,6 @@ import { EngineError } from "../core/errors.ts";
 import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
 import { filesUnder, projectFiles } from "../project/contents.ts";
 import { CANVAS_FOLDER } from "../canvas/store.ts";
-import { movedCanvasFile } from "../legacy/old-canvas.ts";
 
 export const CHECKPOINTS_FOLDER = path.join(".ohmygame", "checkpoints");
 /** Larger files aren't kept, so a turn's change to one can't be undone. */
@@ -249,10 +248,6 @@ export async function applyCheckpoint(root: string, id: string, direction: "undo
   const plan: { path: string; target?: string; conflict: boolean }[] = [];
   const kept: string[] = [];
   for (const { path: file } of diff(stored.before, stored.after)) {
-    if (movedCanvasFile(root, file)) {
-      kept.push(file);
-      continue;
-    }
     const now = await currentHash(root, file);
     if (now === to[file]) continue;
     const info = await lstat(path.join(root, file)).catch(() => undefined);

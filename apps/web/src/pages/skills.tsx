@@ -1,15 +1,17 @@
 // Skills (/skills): OhMyGame's page (skills.tsx, skill-detail.tsx) over `omg skill list --everywhere`, `show` and
-// `remove`; Discover and Add are in skill-discover.tsx. Discover shows first once the market has Skills. Installed lists the Skills for every project, then each project's own, then, folded, the ones that come
-// with plugins and with OhMyGame; the open one shows its SKILL.md and files beside the list. Removing is for this
-// computer, as plugins' is. A plugin's Skills go with the plugin, so they're managed on the plugins page.
+// `remove`; Discover and Add are in skill-discover.tsx. The tabs show at once, as the plugins page's, Discover first
+// (Installed when the address names a Skill); each says while it loads. Installed lists the Skills for every project,
+// then each project's own, then, folded, the ones that come with plugins and with OhMyGame; the open one shows its
+// SKILL.md and files beside the list. Removing is for this computer, as plugins' is. A plugin's Skills go with the
+// plugin, so they're managed on the plugins page.
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, FileText, MoreHorizontal, Skill as SkillMark, Spinner, Trash2 } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, FileText, MoreHorizontal, Skill as SkillMark, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
-import { Alert, Button, DropdownMenu, Empty, IconButton, SearchInput, Tabs, useConfirm } from "../ui/index.ts";
+import { Alert, Button, DropdownMenu, Empty, IconButton, Loading, SearchInput, Tabs, useConfirm } from "../ui/index.ts";
 import { AddSkill, type Market, SkillDiscover, type Target } from "./skill-discover.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 
@@ -60,7 +62,7 @@ export function Skills() {
   const [market, setMarket] = useState<Market>();
   const [marketFailed, setMarketFailed] = useState<string>();
   const [projectList, setProjectList] = useState<Project[]>([]);
-  const [shownTab, setTab] = useState<"discover" | "installed" | undefined>(() => (new URLSearchParams(location.search).get("name") ? "installed" : undefined));
+  const [tab, setTab] = useState<"discover" | "installed">(() => (new URLSearchParams(location.search).get("name") ? "installed" : "discover"));
   const [adding, setAdding] = useState(false);
   const local = isLocal();
   const bundledId = useId();
@@ -91,8 +93,6 @@ export function Skills() {
     void loadMarket();
     listProjects().then((all) => setProjectList(all.filter((project) => !project.missing)), () => undefined);
   }, [load, loadMarket]);
-  // The market's Skills first, once there are any; until then, what's installed.
-  const tab = shownTab ?? (market ? (market.skills?.length ? "discover" : "installed") : marketFailed ? "installed" : undefined);
   const installedHere = async (name: string, target: Target) => {
     setAdding(false);
     await Promise.all([load(), loadMarket()]);
@@ -205,18 +205,16 @@ export function Skills() {
         <PageHeader
           title={t("skills.title")}
           lead={
-            tab ? (
-              <Tabs<"discover" | "installed">
-                variant="pills"
-                label={t("skills.title")}
-                value={tab}
-                onChange={setTab}
-                tabs={[
-                  { value: "discover", label: t("skills.discoverTab") },
-                  { value: "installed", label: t("skills.installedTab") },
-                ]}
-              />
-            ) : undefined
+            <Tabs<"discover" | "installed">
+              variant="pills"
+              label={t("skills.title")}
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { value: "discover", label: t("skills.discoverTab") },
+                { value: "installed", label: t("skills.installedTab") },
+              ]}
+            />
           }
           actions={
             <div className="skills-toolbar">
@@ -229,21 +227,21 @@ export function Skills() {
             </div>
           }
         />
-        {failed ? <Alert tone="danger" title={t("skills.loadFailed")}>{failed}</Alert> : null}
         {tab === "discover" ? (
           <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t("skills.discoverTab")}>
             <SkillDiscover market={market} failed={marketFailed} query={query} projects={projectList} onRetry={() => void loadMarket(true)} onInstalled={(name, target) => void installedHere(name, target)} />
           </div>
-        ) : tab && listed ? (
+        ) : (
           <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t("skills.installedTab")}>
-            <div className="installed-plugin-workspace">{installed()}</div>
+            {listed ? (
+              <div className="installed-plugin-workspace">{installed()}</div>
+            ) : failed ? (
+              <Empty fill tone="error" title={t("skills.loadFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} />
+            ) : (
+              <Loading />
+            )}
           </div>
-        ) : !failed ? (
-          <div className="skills-state">
-            <Spinner size="sm" />
-            {t("skills.loading")}
-          </div>
-        ) : null}
+        )}
       </section>
       {adding ? <AddSkill projects={projectList} onClose={() => setAdding(false)} onInstalled={(name, target) => void installedHere(name, target)} /> : null}
     </PageFrame>
@@ -339,12 +337,7 @@ function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill:
               { value: "files", label: t("skills.files"), ...(shown ? { count: shown.files.length } : {}) },
             ]}
           />
-          {!shown && !failed ? (
-            <div className="skills-state">
-              <Spinner size="sm" />
-              {t("skills.loading")}
-            </div>
-          ) : null}
+          {!shown && !failed ? <Loading /> : null}
           {shown && tab === "about" ? (
             <div className="skill-markdown">
               <Markdown text={body(shown.text)} />
@@ -421,7 +414,7 @@ function SkillFiles({ client, skill, files }: { client: typeof engine; skill: Sk
           {view && !view.failed ? <span>{size(view.size)}</span> : null}
         </div>
         {!view ? (
-          <Spinner size="sm" />
+          <Loading />
         ) : view.failed ? (
           <Alert tone="danger" title={view.failed} />
         ) : view.text === undefined ? (

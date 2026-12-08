@@ -1,4 +1,4 @@
-// The canvas: the old app's canvas files, in .ohmygame/canvas (legacy/old-canvas.ts moves them there).
+// The canvas: the old app's canvas files, in .ohmygame/canvas.
 // `canvas edit` changes a board (edit.ts, store.ts), `canvas read` summarizes the canvas for agents, `canvas board`
 // gives a frontend one board whole, and `canvas.changed` says when the files changed, whoever changed them.
 // Running nodes is `canvas gen`, in the generate module.
@@ -12,7 +12,6 @@ import { applyEdits, openSpot, RESIZABLE, sourceIds, type Edit } from "./edit.ts
 import { type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, ensureIndex, mainDocument, MAX_BOARDS, readAssets, readBoard, readDocument, readIndex, readJobs, readTable, registerAsset, setMainDocument, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../core/errors.ts";
-import { boardFromV1, moveOldCanvas } from "../legacy/old-canvas.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { UPLOADS } from "../core/server.ts";
@@ -53,7 +52,6 @@ const MAX_DOCUMENT = 200_000;
 export async function readCanvas(root: string, boardId?: string): Promise<CanvasBoardData> {
   const issues: string[] = [];
   const data: CanvasBoardData = { boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, files: {}, issues };
-  await moveOldCanvas(root);
   const index = await readJson(path.join(root, CANVAS_FOLDER, "index.json"));
   if (index === undefined) {
     if (boardId) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
@@ -72,8 +70,7 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
   }
 
   const file = `.ohmygame/canvas/boards/${chosen.id}.json`;
-  let board = /^[\w-]+$/.test(chosen.id) ? await readJson(path.join(root, file)) : new Error("its id isn't a file name");
-  if (isObject(board) && board.version === 1 && Array.isArray(board.nodes)) board = await boardFromV1(root, chosen.id, board).catch((cause: Error) => cause);
+  const board = /^[\w-]+$/.test(chosen.id) ? await readJson(path.join(root, file)) : new Error("its id isn't a file name");
   if (board === undefined) data.board = { ...chosen, nodes: [], edges: [] };
   else if (board instanceof Error || !isObject(board) || !Array.isArray(board.nodes)) issues.push(`${file} can't be read (${board instanceof Error ? board.message : "not a board"}).`);
   else {

@@ -16,7 +16,7 @@
 
 ### 用 Next 替换旧版：名字、id 和旧版一样，版本接着往上，数据在 `~/.ohmygame`（2026-12-07）
 
-维护者定的。Next 的方案合进 `WhiteTowerAI/ohmygame` 的 `dev`，两边的提交都留着。应用名 `OhMyGame`、id `ai.ohmygame.desktop` 和旧版一样，系统把它当同一个应用（程序坞、开始菜单、给过的权限）。版本接着旧版的 `0.0.0-beta.5.14`，这一版是 `0.0.0-beta.6`，预发布号照 semver 比。数据不和旧版共用：旧版的在 Electron 的目录里、格式不同，只从那里读着搬（`omg import`）。Linux 不做桌面壳，用 `omg open` 在浏览器里开。
+维护者定的。Next 的方案合进 `WhiteTowerAI/ohmygame` 的 `dev`，两边的提交都留着。应用名 `OhMyGame`、id `ai.ohmygame.desktop` 和旧版一样，系统把它当同一个应用（程序坞、开始菜单、给过的权限）。版本接着旧版的 `0.0.0-beta.5.14`，这一版是 `0.0.0-beta.6`，预发布号照 semver 比。数据不和旧版共用：旧版的在 Electron 的目录里、格式不同，由旧版的最后一版搬过来（见「从旧版搬由旧版做」）。Linux 不做桌面壳，用 `omg open` 在浏览器里开。
 
 ### 维护交给 Claude（2026-12-03）
 
@@ -62,7 +62,7 @@ macOS 用 `security`，Linux 用 `secret-tool`，会话从 stdin 传，不当参
 
 ### 网络代理：一个设置，引擎的请求和它起的程序都走（2026-12-05）
 
-`network.proxy`（http/https 代理，可带账号密码，不做 SOCKS）。引擎往外的请求都经 `netFetch`；设置一变就写进引擎的 `HTTP(S)_PROXY`、`NO_PROXY`，之后起的 Agent、插件程序、游戏构建都继承。本机地址不走代理，密码不显示。不读系统代理：要按平台分别做，先看有没有人需要。
+`network.proxy`（http/https 代理，可带账号密码，不做 SOCKS）。引擎往外的请求都经 `netFetch`；设置一变就写进引擎的 `HTTP(S)_PROXY`、`NO_PROXY`，之后起的 Agent、插件程序、游戏构建都继承。本机地址不走代理，密码不显示。不跟随系统代理（跟不了它的变化）；`omg network check` 试连一个地址、说花了多久，顺带读这台电脑设的代理（macOS 的 `scutil --proxy`、Windows 的 Internet 设置），设置页上一个按钮就用它，带密码的不读出来。（2026-12-08 加）
 
 ### 引擎的错误信息用英文，页面按 `code` 自己说（2026-12-06）
 
@@ -84,7 +84,11 @@ macOS 用 `security`，Linux 用 `secret-tool`，会话从 stdin 传，不当参
 
 ### Claude Code、Codex、Pi 用原生驱动，其他 Agent 走 ACP，都由插件清单声明（2026-12-06）
 
-Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 用 `pi --mode rpc`：都能在一个进程里接着说、10 ms 内停下、把审批交给我们。不用 Claude Agent SDK：它绑一个 CLI 版本、自带一份 410 MB 的 Claude Code。官方的 ACP 转接底下也是这些，换过去只少东西（订阅额度、按轮分叉、每轮费用）。Gemini CLI、Antigravity、OpenCode 和更多的走一个通用 ACP 驱动。插件清单的 `agents` 声明用哪种驱动，设置、模型菜单、引导只看清单；推荐的六个清单都预装，本机装了 CLI 就能用。
+Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 用 `pi --mode rpc`：都能在一个进程里接着说、10 ms 内停下、把审批交给我们。不用 Claude Agent SDK：它绑一个 CLI 版本、自带一份 410 MB 的 Claude Code。官方的 ACP 转接底下也是这些，换过去只少东西（订阅额度、按轮分叉、每轮费用）。Antigravity、OpenCode 和更多的走一个通用 ACP 驱动（Gemini CLI 2026-12-08 按维护者的意思去掉了）。插件清单的 `agents` 声明用哪种驱动，设置、模型菜单、引导只看清单；推荐的六个清单都预装，本机装了 CLI 就能用。
+
+### Agent 按 Pi、Claude Code、Codex 排，新对话默认最后才选 Pi（2026-12-08）
+
+维护者定的顺序：Pi 随引擎就有，排第一；Antigravity CLI 是推荐的下一个，Gemini CLI 不再列。没选默认的时候，新对话先用装好并登录了的别的 Agent：Pi 要有模型的密钥或登录了 OhMyGame 才能答，人自己装的 Agent 多半更合适。
 
 ### 每个 Agent 是一个 `AgentDriver`：必有的核心加可选的能力（2026-12-04）
 
@@ -138,9 +142,9 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 原来给 129 个工具、约 2.4 万 token，Codex 每轮都带。现在不给：只有人做的（条目写 `agents: false`）、要填机密的、模型和素材来源（带 `provides`，经 `gen_*`、`assets_*` 用）。剩约 64 个。带 `provides` 的条目也不成命令、不进帮助，`omg call` 照样能调。外面的客户端要全部用 `omg mcp --all`。`omg mcp` 在 Rust 的 CLI 里，慢的调用给任务号等 `job_wait`（每次 45 秒，低于 Codex 的 60 秒）。
 
-### 旧版的对话照当前那条枝搬，交给新会话（2026-12-06）
+### 从旧版搬由旧版做，对话不搬（2026-12-08）
 
-`omg import` 只搬旧版显示的那条枝；思考、文件改动、别的枝、模型不搬，OpenCode 的换成 Pi。不接旧版的 Claude Code 会话和 Codex 线程（旧应用的进程和系统提示建的），照上面的交接给新会话。搬过的不再搬。搬数据的代码按[兼容](compatibility.zh-CN.md)到期删。
+维护者定的。旧版的最后一版（0.0.0-beta.5.15）用这边的公开命令把项目和设置搬过来：`omg init` 登记项目，`omg provider key` 和 `omg provider add` 搬密钥和自定义服务商，`omg config set` 搬代理；搬之前用旧版自己的代码把画布升到现在的格式、移进 `.ohmygame/canvas`。这边就不用一整套只跑一次的读旧数据的代码：`omg import`、`legacy/`、首页的提示和旧画布的转换都删了。对话不搬：旧版的会话有几种 Agent 的格式，搬过来也接不上原来的会话；旧版每段对话能复制成文字，贴进新的对话接着做。
 
 ## 生成和模型
 
@@ -202,7 +206,7 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 ### 画布在 `.ohmygame/canvas/`，不在项目根目录（2026-12-07）
 
-旧版放在项目自己的 `canvas/`：分享静态游戏时画板和设计文档会一起传出去，游戏自己叫 `canvas` 的文件夹也会撞。现在和媒体、对话一样在 `.ohmygame/` 里，分享和文件列表不带，导出带；撤销单独记它，Agent 一轮里改的画布跟着这一轮撤。旧项目第一次读画布时整个搬进去（`legacy/old-canvas.ts`）。文件格式照旧版的画布（画板、文档、表格、素材登记、生成记录）。
+旧版放在项目自己的 `canvas/`：分享静态游戏时画板和设计文档会一起传出去，游戏自己叫 `canvas` 的文件夹也会撞。现在和媒体、对话一样在 `.ohmygame/` 里，分享和文件列表不带，导出带；撤销单独记它，Agent 一轮里改的画布跟着这一轮撤。旧版搬项目时把它移进来。文件格式照旧版的画布（画板、文档、表格、素材登记、生成记录）。
 
 ### 网页画布用 React Flow（2026-12-04）
 
@@ -260,6 +264,14 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 插件的 `sources` 声明来源，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。媒体选择器里别的项目或电脑来的复制进 `.ohmygame/media/imported/`。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg，剪好的是新文件。用量不另存，从对话记录里算。
 
+### 社区的游戏在应用里玩，赞是唯一的数（2026-12-08）
+
+点卡片进游戏自己的页（`/community/<id>`，`omg community <id>`），游戏在页里玩，不跳出去；卡片上的心直接点赞（`omg like`，要登录，没登录就弹登录）。卡片和排序只留赞，浏览数不显示：一个数够比较，两个数挤在卡片上。评论和作者页还在网站上。
+
+### 「这台电脑」并进关于（2026-12-08）
+
+`omg doctor` 的检查和诊断包放在关于里版本下面，和旧版一样：出了问题去关于找，不用多一个设置项。
+
 ### 对话框里的输入框不用 `autoFocus`（2026-12-06）
 
 由对话框聚焦第一个，关的时候焦点才回得去。
@@ -302,7 +314,7 @@ Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个
 
 ### 旧版最后一版（beta.5.15）带人过来，旧版留着（2026-12-08）
 
-旧版每次打开说 OhMyGame 换新了，一个按钮用新版自己的安装脚本装好并打开新版（同 id，macOS 上用 `open -n` 再退出自己）；Linux 上去官网。新版首页提示搬旧版的东西。准备在旧版 `main` 的 `chore/beta-5-15-move-over` 分支上，新版发了之后才发。
+旧版每次打开说 OhMyGame 换新了，一个按钮用新版自己的安装脚本装好，把项目和设置搬过来（见「从旧版搬由旧版做」），再打开新版（同 id，macOS 上用 `open -n` 再退出自己）；Linux 上去官网。准备在旧版 `main` 的 `chore/beta-5-15-move-over` 分支上，新版发了之后才发。
 
 ## 文档和测试
 

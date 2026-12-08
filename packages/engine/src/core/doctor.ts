@@ -17,7 +17,7 @@ export type CheckSource = () => Check[] | Promise<Check[]>;
 const LOG_BYTES = 1024 * 1024;
 const MARK = { ok: "✓", warn: "!", fail: "✗" } as const;
 /** The order lines come in, whichever module added them; "Plugin" covers each plugin's. */
-const ORDER = ["Engine", "Agents", "Playtests", "Plugin", "Local network", "Account", "Old app", "Updates"];
+const ORDER = ["Engine", "Agents", "Playtests", "Plugin", "Local network", "Account", "Updates"];
 const rank = (check: Check) => {
   const index = ORDER.findIndex((name) => check.name === name || check.name.startsWith(`${name} `) || (name === "Plugin" && check.name === "Plugins"));
   return index < 0 ? ORDER.length : index;

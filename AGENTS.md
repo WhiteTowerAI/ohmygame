@@ -19,7 +19,7 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   (`git grep`); change every caller instead of adding a variant; delete what
   a change leaves unused in the same commit.
 - Never touch real data: tests and trials use a test directory (`OMG_HOME`), never
-  `~/.ohmygame/`, nor the old Electron app's data directory except to read it in `omg import`.
+  `~/.ohmygame/`, nor the old Electron app's data directory.
   Never share test games to the real cloud: sharing lists them in the
   community. Use the fake cloud in `test/fakes.ts`.
 - Everything a frontend does goes through the catalog. A private route is a

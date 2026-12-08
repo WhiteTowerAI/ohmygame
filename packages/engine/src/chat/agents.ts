@@ -9,8 +9,8 @@ import { acpDriver } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
 
 const MANIFEST = "omg-plugin.json";
-/** After Claude Code, Codex and Pi (the engine's own). */
-const RECOMMENDED = ["gemini", "opencode", "antigravity"];
+/** After Pi, Claude Code and Codex (the engine's own). */
+const RECOMMENDED = ["antigravity", "opencode"];
 
 /** The agents of the plugin in `folder`, as its manifest lists them; none when it can't be read. */
 function agentsIn(folder: string): AgentSpec[] {

@@ -7,10 +7,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEv
 import type { EngineClient } from "@omg/client";
 import type { CanvasChangedEvent } from "@omg/protocol";
 import { onEvents } from "../engine.ts";
-import { Download, FileText, MessageCircle, MoreHorizontal, Plus, Spinner, Star } from "../icons.ts";
+import { Download, FileText, MessageCircle, MoreHorizontal, Plus, Star } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
-import { Button, DropdownMenu, Empty, IconButton, SegmentedControl, scrollMotion } from "../ui/index.ts";
+import { Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl, scrollMotion } from "../ui/index.ts";
 
 type View = "read" | "edit" | "split";
 interface Listed {
@@ -217,7 +217,7 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
   ) : null;
 
   let content: ReactNode;
-  if (!documents) content = <Spinner size="md" />;
+  if (!documents) content = <Loading />;
   else if (!doc)
     content = (
       <Empty
@@ -282,7 +282,7 @@ function DesignDocument({ view, text, onEdit, onTyping, onQuote }: { view: View;
     setPick({ text: picked, x, y: y + page.current.scrollTop, below });
     event.stopPropagation();
   };
-  if (text === undefined) return <Spinner size="md" />;
+  if (text === undefined) return <Loading />;
   return (
     <div className={`design-doc is-${view}`}>
       {view === "read" && outline.length ? (

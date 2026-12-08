@@ -10,7 +10,6 @@ import { writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { packageName, TAR } from "../packages/engine/src/update/module.ts";
 import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, programFile, writeProgram } from "./fakes.ts";
-import { writeAppSettings, writeClaudeChat } from "./old-app.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, `crates/omg/target/debug/omg${process.platform === "win32" ? ".exe" : ""}`);
@@ -117,6 +116,12 @@ describe("before the engine runs", () => {
       expect(await runAsync({ home: other, env }, ["community", "--limit", "5"])).toMatchObject({ code: 0, stdout: "Slime Hop  by Sam  12 views, 3 likes  https://ohmygame.example/g/game-42" });
       // What the page filters and searches by.
       expect(JSON.parse((await runAsync({ home: other, env }, ["community", "--json"])).stdout).result.data.games[0]).toMatchObject({ firstListedAt: "2026-11-01T00:00:00.000Z", description: "Slime Hop, a game by Sam" });
+      // One game's page, and liking it as the account signed in: once, and taken back.
+      expect(await runAsync({ home: other, env }, ["community", "game-42"])).toMatchObject({ code: 0, stdout: "Slime Hop  by Sam\n12 views, 3 likes\nSlime Hop, a game by Sam\nhttps://ohmygame.example/g/game-42" });
+      expect(await runAsync({ home: other, env }, ["like", "game-42"])).toMatchObject({ code: 0, stdout: "You like it: 4 likes." });
+      expect(JSON.parse((await runAsync({ home: other, env }, ["community", "--json"])).stdout).result.data.games[0]).toMatchObject({ likes: 4, liked: true });
+      expect(await runAsync({ home: other, env }, ["like", "game-42", "--off"])).toMatchObject({ code: 0, stdout: "Took your like back: 3 likes." });
+      expect(await runAsync({ home: other, env }, ["community", "game-0"])).toMatchObject({ stderr: expect.stringContaining("The community has no game game-0.") });
       // omg share publish puts a game in the community, and says its link once.
       const moon = path.join(other, "moon");
       mkdirSync(moon);
@@ -197,7 +202,7 @@ describe("before the engine runs", () => {
       expect(run({ home: other, env }, ["setup", "claude"]).stderr).toContain(`Claude Code isn't on this computer yet; the Skill is ready for when it is. Install it with \`${claudeInstall}\``);
       const game = path.join(other, "game");
       expect(run({ home: other, env }, ["new", game]).code).toBe(0);
-      expect(run({ home: other, cwd: game, env }, ["chat", "list"]).stdout).toContain(`No coding agent is installed. Claude Code: ${claudeInstall}; Codex: npm install -g @openai/codex; Gemini CLI:`);
+      expect(run({ home: other, cwd: game, env }, ["chat", "list"]).stdout).toContain(`No coding agent is installed. Claude Code: ${claudeInstall}; Codex: npm install -g @openai/codex; Antigravity CLI:`);
       expect(run({ home: other, cwd: game, env }, ["chat", "send", "hi"])).toMatchObject({ code: 3, stderr: expect.stringContaining(`Claude Code isn't installed on this computer. Install it with \`${claudeInstall}\``) });
       // The person installs it; the engine that is already running finds it.
       mkdirSync(path.dirname(claude), { recursive: true });
@@ -209,60 +214,6 @@ describe("before the engine runs", () => {
       rmSync(other, { recursive: true, force: true, maxRetries: 20 });
     }
   });
-
-  test("omg import brings the app's chats and settings, and the agent carries a chat on with what was said", () => {
-    const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-import-")));
-    try {
-      const claude = path.join(other, "bin", "claude");
-      mkdirSync(path.dirname(claude), { recursive: true });
-      writeProgram(claude, path.join(root, "test/fixtures/fake-claude.ts"));
-      const env = { HOME: path.join(other, "user"), OMG_CLAUDE: claude, OMG_TEST_ENTRIES: "" };
-      // The app's folder: one project it kept itself, with a Claude Code chat.
-      const id = "11111111-1111-4111-8111-111111111111";
-      const storage = path.join(other, "app", "data", "projects", id);
-      mkdirSync(path.join(storage, "workspace"), { recursive: true });
-      writeFileSync(path.join(storage, "project.json"), JSON.stringify({ version: 2, id, type: "web-game", updatedAt: "2026-12-01T00:00:00Z" }));
-      writeFileSync(path.join(storage, "workspace", "index.html"), "<title>Doors</title>");
-      writeClaudeChat(storage, "claude-door", "fix the door", false);
-      writeAppSettings(path.join(other, "app"));
-      // Next has its own fal key already: that one stays.
-      expect(run({ home: other, env }, ["provider", "key", "fal", "next-fal"]).code).toBe(0);
-      const preview = run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games")]);
-      expect(preview.stdout).toContain("Untitled project → Untitled project (1 chat)");
-      expect(preview.stdout).toContain("Bring over the keys for DeepSeek, Meshy.\nBring over the custom provider Relay.\nSet the proxy to http://user:***@127.0.0.1:7890, as in the app.\nThe app's chats come as chats");
-      const imported = run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games"), "--yes"]).stdout;
-      expect(imported).toContain("Brought over 1 project: Untitled project, and 1 chat.");
-      expect(imported).toContain("Brought over the keys for DeepSeek, Meshy.");
-      expect(imported).toContain("Left behind: the OhMyGame sign-in (sign in again with omg account login), and the OpenAI sign-in, the github plugin's token (sign in or add them again in Settings).");
-      for (const secret of ["sk-", "msy-key", "fal-key", "ghp-", "pass"]) expect(imported + preview.stdout).not.toContain(secret);
-      const providers = run({ home: other, env }, ["provider", "list", "--json"]).stdout;
-      const set = (JSON.parse(providers).result.data.providers as { id: string; set: boolean }[]).filter((provider) => provider.set).map((provider) => provider.id);
-      expect(set.sort()).toEqual(["deepseek", "fal", "meshy", "relay"]);
-      expect(readFileSync(path.join(other, "config.json"), "utf8")).toContain("http://user:pass@127.0.0.1:7890");
-      // Again: everything is there, so nothing more comes.
-      expect(run({ home: other, env }, ["import", "--from", path.join(other, "app"), "--into", path.join(other, "Games")]).stdout).not.toMatch(/Bring over the|custom provider|Set the proxy/);
-      const game = path.join(other, "Games", "Untitled project");
-      const chats = run({ home: other, cwd: game, env }, ["chat", "list"]).stdout;
-      expect(chats).toMatch(/^\w+ {2}claude {2}/m);
-      expect(chats).toContain("fix the door");
-      const chat = chats.split(" ")[0]!;
-      const shown = run({ home: other, cwd: game, env }, ["chat", "show", "--chat", chat]).stdout;
-      expect(shown).toContain("Brought over from the old OhMyGame app.");
-      expect(shown).toContain("fix the door");
-      expect(shown).toContain("Fixed the red door.");
-      // Its first message tells a new Claude Code session what was said in the app.
-      const reply = run({ home: other, cwd: game, env }, ["chat", "send", "and the window", "--chat", chat]);
-      expect(reply).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: and the window") });
-      expect(reply.stdout).toContain("This chat was brought over from the old OhMyGame app");
-      expect(reply.stdout).toContain("Person: fix the door");
-      expect(reply.stdout).toContain("You: Fixed the red door.");
-      // Once only: the next message goes in the session that has it.
-      expect(run({ home: other, cwd: game, env }, ["chat", "send", "thanks", "--chat", chat]).stdout).not.toContain("brought over");
-    } finally {
-      run({ home: other }, ["stop", "--no-start"]);
-      rmSync(other, { recursive: true, force: true, maxRetries: 20 });
-    }
-  }, 60_000);
 
   test("--no-start fails as unavailable, and so does an agent's sandbox in a chat, without starting an engine", () => {
     const result = omg("status", "--no-start");
@@ -464,7 +415,7 @@ describe("with the engine", () => {
     expect(readFileSync(path.join(home, "sketches/CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
     // Without a game page the preview says so, for the Game tab to show an empty state rather than Not found.
     expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false });
-    // A TapTap Maker project (from `omg import`) never has one: the preview says what it is, for the Game tab to say so.
+    // A TapTap Maker project (from the old app) never has one: the preview says what it is, for the Game tab to say so.
     mkdirSync(path.join(home, "sketches/.maker-mcp"));
     writeFileSync(path.join(home, "sketches/.maker-mcp/config.json"), "{}");
     expect(JSON.parse(run({ home, cwd: path.join(home, "sketches") }, ["preview", "--json"]).stdout).result.data).toMatchObject({ page: false, kind: "taptap-maker" });
@@ -671,6 +622,17 @@ describe("with the engine", () => {
       expect(omg("config", "set", "update.url", "https://updates.example.test").code).toBe(0);
       expect((await runAsync({ home }, ["update", "--check"])).code).not.toBe(0);
       expect(proxy.seen).toEqual([`GET http://10.255.255.1/omg/${packageName()}.version`, `GET http://10.255.255.1/omg/${packageName()}.version`, "CONNECT updates.example.test:443"]);
+      // omg network check: any answer through the proxy is reaching it; a proxy that turns the tunnel down is not.
+      const reached = JSON.parse((await runAsync({ home }, ["network", "check", "http://10.255.255.1/models", "--json"])).stdout).result;
+      expect(reached).toMatchObject({ text: expect.stringMatching(new RegExp(`^Reached 10\\.255\\.255\\.1 through http://pat:\\*\\*\\*@${host} in \\d+ ms\\.`)), data: { host: "10.255.255.1", reachable: true, proxy: `http://pat:***@${host}` } });
+      const refused = await runAsync({ home }, ["network", "check"]);
+      expect(refused).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Couldn't reach api\.openai\.com through http:\/\/pat:\*\*\*@/) });
+      expect(reached.text + refused.stdout).not.toContain("hunter2");
+      // An address with an account in it is refused before it is recorded anywhere (the job, the answer).
+      // A backslash is a slash to the URL parser, which also drops tabs and line breaks: neither hides one.
+      const withAccount = await Promise.all(["https://me:secret@example.test/", "https://\\me:secret@example.test/", "https://\t/me:secret@example.test/", "https://x.test\n/me:secret@example.test/"].map((address) => runAsync({ home }, ["network", "check", address])));
+      expect(withAccount.map((answer) => answer.code)).toEqual([2, 2, 2, 2]);
+      expect(withAccount.map((answer) => answer.stderr + answer.stdout).join("") + (await runAsync({ home }, ["jobs", "--json"])).stdout).not.toContain("secret");
     } finally {
       omg("config", "unset", "network.proxy");
       omg("config", "unset", "update.url");
@@ -681,10 +643,10 @@ describe("with the engine", () => {
   test("plugins that come with OhMyGame: omg plugin list --all, omg plugin add <name>; the others are ohmygame/<name> in the index", () => {
     const listed = omg("plugin", "list", "--all", "--json");
     const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "codebuddy-code", "command-code", "elevenlabs", "fal", "fish-audio", "gemini", "gemini-cli", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
+    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "codebuddy-code", "command-code", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
     expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
     // What each is for groups them on the plugins page; one that says nothing has no categories.
-    expect(available.find((plugin) => plugin.name === "gemini-cli")).toMatchObject({ displayName: "Gemini CLI", categories: ["agent"] });
+    expect(available.find((plugin) => plugin.name === "antigravity-cli")).toMatchObject({ displayName: "Antigravity CLI", categories: ["agent"] });
     expect(available.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
     // Each says what to try it with (Try it on the plugins page), in English and Chinese; one that adds an agent is tried in a chat with it.
     for (const plugin of available as { name: string; categories?: string[]; try?: { en: string; "zh-CN": string }[] }[]) if (!plugin.categories?.includes("agent")) expect(plugin.try?.[0], plugin.name).toMatchObject({ en: expect.any(String), "zh-CN": expect.any(String) });
@@ -1139,20 +1101,13 @@ describe("with the engine", () => {
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
     expect(run({ home, cwd: game }, ["chat", "redo", item]).stdout).toBe("Redid 1 file: notes.txt");
     expect(readFileSync(path.join(game, "notes.txt"), "utf8")).toBe("hi");
-    // A turn from before the canvas moved into .ohmygame: undo leaves the old folder's files and starts no stray canvas/.
-    const drew = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "write canvas/index.json {}"]).stdout)![1]!;
-    expect(existsSync(path.join(game, ".ohmygame/canvas"))).toBe(false);
-    renameSync(path.join(game, "canvas"), path.join(game, ".ohmygame/canvas"));
-    expect(run({ home, cwd: game }, ["chat", "undo", drew]).stdout).toBe("Nothing to change: the files are already that way.\nKept as they are: canvas/index.json");
-    expect(existsSync(path.join(game, "canvas"))).toBe(false);
-    // A game's own canvas/ file the turn deleted comes back, canvas or not.
+    // A game's own canvas/ file the turn deleted comes back: the canvas is in .ohmygame.
     const gone = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "write canvas/level.lua x"]).stdout)![1]!;
     const deleted = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "delete canvas/level.lua"]).stdout)![1]!;
     rmSync(path.join(game, "canvas"), { recursive: true });
     expect(run({ home, cwd: game }, ["chat", "undo", deleted]).stdout).toBe("Put back 1 file: canvas/level.lua");
     expect(run({ home, cwd: game }, ["chat", "undo", gone]).stdout).toBe("Put back 1 file: canvas/level.lua");
     rmSync(path.join(game, "canvas"), { recursive: true, force: true });
-    rmSync(path.join(game, ".ohmygame/canvas"), { recursive: true });
     // The canvas is in .ohmygame, and a turn's canvas edits are undone with it.
     const board = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "write .ohmygame/canvas/boards/b.json {}"]).stdout)![1]!;
     expect(run({ home, cwd: game }, ["chat", "undo", board]).stdout).toBe("Put back 1 file: .ohmygame/canvas/boards/b.json");
@@ -1436,9 +1391,8 @@ describe("with the engine", () => {
         "✗ Agents: none is on this computer, so chats can't start",
         expect.stringMatching(/^  Claude Code: .+$/),
         expect.stringMatching(/^  Codex: .+$/),
-        expect.stringMatching(/^  Gemini CLI: .+$/),
-        expect.stringMatching(/^  OpenCode: .+$/),
         expect.stringMatching(/^  Antigravity CLI: .+$/),
+        expect.stringMatching(/^  OpenCode: .+$/),
         "  CodeBuddy Code: npm install -g @tencent-ai/codebuddy-code",
         "  Command Code: npm install -g command-code",
         `✗ Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
@@ -1465,12 +1419,11 @@ describe("with the engine", () => {
       expect(checks.find((check) => check.code === "plugin.missing")?.values).toEqual({ version: "0.1.0", programs: "omg-nothere" });
       // omg chat agents: the same, with how to get each; Pi comes with OhMyGame, so it has no command.
       expect(there("chat", "agents").stdout.split("\n")).toEqual([
+        "pi            Pi  not installed",
         expect.stringMatching(/^claude {8}Claude Code  not installed: .+install/),
         expect.stringMatching(/^codex {9}Codex  not installed: .+codex/),
-        "pi            Pi  not installed",
-        expect.stringMatching(/^gemini {8}Gemini CLI  not installed: npm install -g @google\/gemini-cli$/),
+        expect.stringMatching(/^antigravity {3}Antigravity CLI  not installed: curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash$/),
         expect.stringMatching(/^opencode {6}OpenCode  not installed: .+install/),
-        expect.stringMatching(/^antigravity {3}Antigravity CLI  not installed: .+install/),
         "codebuddy     CodeBuddy Code  not installed: npm install -g @tencent-ai/codebuddy-code",
         "command-code  Command Code  not installed: npm install -g command-code",
       ]);
@@ -1506,7 +1459,7 @@ describe("with the engine", () => {
         "  Claude Code: claude auth login",
         "  omg account login",
       ]);
-      expect(signedOut("chat", "agents").stdout.split("\n")[0]).toBe("claude        Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
+      expect(signedOut("chat", "agents").stdout.split("\n").find((line) => line.startsWith("claude"))).toBe("claude        Claude Code  2.9.0 (Claude Code)  (new chats)  not signed in: claude auth login");
     } finally {
       there("stop", "--no-start");
     }

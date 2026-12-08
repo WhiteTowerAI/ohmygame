@@ -36,7 +36,7 @@ export function GamePanel({ title, preview, empty, reloads, error, onRetry, fram
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
-          <Empty fill title={t("game.notRunning")} description={error} tone="error" action={<Button onClick={onRetry}>{t("game.tryAgain")}</Button>} />
+          <Empty fill title={t("game.notRunning")} description={error} tone="error" action={<Button onClick={onRetry}>{t("common.retry")}</Button>} />
         </div>
       </section>
     );

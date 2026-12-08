@@ -4,8 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { engine } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Spinner } from "../icons.ts";
-import { SegmentedControl, Stat } from "../ui/index.ts";
+import { Empty, Loading, SegmentedControl, Stat } from "../ui/index.ts";
 import { Group } from "./settings.tsx";
 
 interface Totals {
@@ -190,11 +189,9 @@ export function TokenUsage() {
         actions={<SegmentedControl<Range> size="sm" label={t("usage.range")} value={range} onChange={setRange} options={RANGES.map((value) => ({ value, label: t(`usage.${value}`) }))} />}
       >
         {error ? (
-          <div className="usage-empty">{t("usage.failed", { message: error })}</div>
+          <Empty tone="error" title={t("usage.failed", { message: error })} />
         ) : !summary || !weeks || !stats ? (
-          <div className="usage-empty" role="status">
-            <Spinner size="sm" /> {t("usage.loading")}
-          </div>
+          <Loading label={t("usage.loading")} />
         ) : (
           <>
             {used ? (
@@ -205,7 +202,7 @@ export function TokenUsage() {
                 <Stat label={t("usage.time")} value={totals.durationMs ? duration(totals.durationMs) : "—"} note={totals.turns && totals.durationMs ? t("usage.perTurn", { duration: duration(totals.durationMs / totals.turns) }) : undefined} />
               </div>
             ) : (
-              <div className="usage-empty">{stats.rows.length ? t("usage.emptyRange") : t("usage.empty")}</div>
+              <Empty title={stats.rows.length ? t("usage.emptyRange") : t("usage.empty")} />
             )}
             <div className="usage-heatmap-section">
               <div className="usage-heatmap-head">

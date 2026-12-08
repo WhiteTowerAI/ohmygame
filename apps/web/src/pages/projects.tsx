@@ -9,7 +9,7 @@ import { Archive, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
 import { openSignIn } from "./account.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
-import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, SearchInput, SegmentedControl, Select, Tooltip } from "../ui/index.ts";
+import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
@@ -117,7 +117,9 @@ export function Projects({ paid }: { paid: Set<string> }) {
             <Alert tone="danger" title={error} />
           </div>
         ) : null}
-        {!projects ? null : projects.length === 0 ? (
+        {!projects ? (
+          <Loading />
+        ) : projects.length === 0 ? (
           <Empty title={t("projects.empty")} />
         ) : shown!.length === 0 ? (
           <Empty title={t("projects.noMatch", { query: query.trim() })} />
@@ -290,13 +292,13 @@ export function useProjectsFolder(): string | undefined {
   return folder;
 }
 
-/** In the folder Settings names, else beside the newest project, else ~/Games. */
-export function suggestFolder(projects: Project[], folder?: string): string {
+/** In the folder Settings names, else beside the newest project, else ~/Games; named `base`, numbered while taken. */
+export function suggestFolder(projects: Project[], folder?: string, base = "my-game"): string {
   const latest = projects.find((project) => !project.missing);
   const parent = folder ?? (latest ? latest.root.slice(0, latest.root.lastIndexOf("/")) : "~/Games");
   const taken = new Set(projects.map((project) => project.name));
-  let name = "my-game";
-  for (let number = 2; taken.has(name); number++) name = `my-game-${number}`;
+  let name = base;
+  for (let number = 2; taken.has(name); number++) name = `${base}-${number}`;
   return `${parent}/${name}`;
 }
 
@@ -508,7 +510,7 @@ export function Missing({ checks }: { checks: Check[] | undefined }) {
               </Button>
             </>
           ) : (
-            <Button size="sm" onClick={() => navigate("/settings/computer")}>
+            <Button size="sm" onClick={() => navigate("/settings/about")}>
               {t("projects.computerMissingSee")}
             </Button>
           )

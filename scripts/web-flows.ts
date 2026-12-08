@@ -19,7 +19,6 @@ import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket, noPluginAgents } from "../test/fakes.ts";
-import { writeClaudeChat, writePiChats } from "../test/old-app.ts";
 
 const [out, ...flags] = process.argv.slice(2);
 if (!out) {
@@ -43,7 +42,6 @@ pluginIndex.add("ohmygame/godot", "2.0.0", "Godot games: run, export for the web
 const env: Record<string, string | undefined> = {
   ...process.env,
   OMG_HOME: path.join(work, "home"),
-  OMG_APP_FOLDER: path.join(work, "no-app"),
   OMG_NODE: process.execPath,
   OMG_NO_BROWSER: "1",
   OMG_TEST_ENTRIES: "1",
@@ -98,13 +96,15 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
 
-  // No project yet: Home asks what to make, over the three kinds' cards; nothing is missing (the test entries' fake agent).
+  // No project yet: Home as always, the three kinds' cards, then the example games with their covers; nothing is
+  // missing (the test entries' fake agent).
   await page.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
-  await page.waitForSelector(".home-first h1:has-text('What game do you want to make?')");
+  await page.waitForSelector("#home-new-heading");
   if ((await page.locator(".new-game-card").count()) !== 3) throw new Error("Home doesn't show the three kinds");
+  await page.waitForFunction(`document.querySelector(".home-examples .example-card img")?.naturalWidth > 0`);
   if (await page.locator(".projects-missing").count()) throw new Error("Home says this computer lacks something");
   await page.screenshot({ path: path.join(out, "home-first.png") });
-  step("No project yet: Home asks what to make, with the three kinds' cards");
+  step("No project yet: Home shows the three kinds' cards and the example games");
 
   omg(["new", "first"]);
   await page.reload();
@@ -2152,7 +2152,7 @@ try {
       return { where: el.tagName.toLowerCase() + (typeof el.className === "string" && el.className ? "." + el.className.trim().split(/ +/)[0] : ""), shown };
     })()`;
     const problems: string[] = [];
-    const routes = ["/", "/projects", "/p/my-game", "/plugins", "/skills", "/community", ...["general", "appearance", "agents", "providers", "search", "mcp", "network", "account", "computer", "about"].map((section) => `/settings/${section}`)];
+    const routes = ["/", "/projects", "/p/my-game", "/plugins", "/skills", "/community", ...["general", "appearance", "agents", "providers", "search", "mcp", "network", "account", "about"].map((section) => `/settings/${section}`)];
     for (const route of routes) {
       await page.goto(new URL(route, page.url()).href);
       // The project page's rail may be hidden (it was on a phone): there only the page's own controls take Tab.
@@ -2485,7 +2485,7 @@ try {
     // Agents: the ones here, then the rest with how to install each, then where other agents come from.
     await page.click(".settings-nav-item:has-text('Agents')");
     await page.waitForSelector("section[aria-label='On this computer'] .settings-agent-row:has-text('OpenCode')");
-    await page.waitForSelector("section[aria-label='More agents'] .settings-agent-row:has-text('Gemini CLI') .copy-command:has-text('npm install -g @google/gemini-cli')");
+    await page.waitForSelector("section[aria-label='More agents'] .settings-agent-row:has-text('Antigravity CLI') .copy-command:has-text('antigravity.google/cli/install.sh')");
     await page.waitForSelector("section[aria-label='More agents'] .settings-agent-row:has-text('Antigravity CLI') a:has-text('Install guide')");
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
@@ -2500,7 +2500,7 @@ try {
     // The agents that come with Next aren't plugins to add.
     await page.click("section[aria-label='More agents'] button:has-text('Plugins')");
     await page.waitForSelector(".plugin-card");
-    if (await page.isVisible(".plugin-card:has-text('Gemini CLI')")) throw new Error("Discover lists Gemini CLI's plugin");
+    if (await page.isVisible(".plugin-card:has-text('Antigravity CLI')")) throw new Error("Discover lists Antigravity CLI's plugin");
     await page.goBack();
     await page.click(".settings-nav-item:has-text('Providers')");
     await page.waitForSelector(".settings-catalogue");
@@ -3096,14 +3096,14 @@ try {
   step("Settings → Providers: signed in, OhMyGame's models are connected with no key (dark, light)");
 
   {
-    // Community: the listed games from the cloud, each opening its page in a new tab.
+    // Community: the listed games from the cloud, with likes; a card opens the game's page here, where it plays.
     const coverOf = async (name: string, colour: number[]) => {
       const file = path.join(work, `${name}.png`);
       await writePicture(file, { width: 160, height: 90, data: new Uint8Array(160 * 90 * 4).map((_, index) => [...colour, 255][index % 4]!) });
       return readFileSync(file);
     };
     cloud.others.push(
-      { id: "game-41", title: "Slime Hop", author: "Sam Rivera", views: 12_400, likes: 312, cover: await coverOf("slime", [96, 186, 120]) },
+      { id: "game-41", title: "Slime Hop", author: "Sam Rivera", views: 12_400, likes: 1_240, cover: await coverOf("slime", [96, 186, 120]) },
       { id: "game-42", title: "Meteor Run", author: "Ada", views: 980, likes: 41, cover: await coverOf("meteor", [64, 72, 160]) },
       { id: "game-43", title: "Tiny Dungeon", author: "Kim", views: 15, likes: 0 },
     );
@@ -3111,20 +3111,25 @@ try {
     await page.click(".sidebar a:has-text('Community')");
     await page.waitForURL(/\/community$/);
     const slimeCard = page.locator(".community-card:has-text('Slime Hop')");
-    await slimeCard.locator("text=12.4K").waitFor();
-    if ((await slimeCard.locator("a.community-card-open").getAttribute("href")) !== "https://ohmygame.example/g/game-41" || (await slimeCard.locator("a.community-card-open").getAttribute("target")) !== "_blank") throw new Error("A card doesn't open the game's page in a new tab");
+    await slimeCard.locator(".community-like:has-text('1.2K')").waitFor();
+    if (await slimeCard.locator("text=12.4K").count()) throw new Error("A card shows views");
     await page.waitForFunction("[...document.querySelectorAll('.community-card img.community-card-cover')].filter((image) => image.complete && image.naturalWidth > 0).length === 2");
     await page.locator(".community-card:has-text('Tiny Dungeon') .community-card-cover.is-empty").waitFor();
     // OhMyGame's filters: a sort, the time, and a search over games and makers.
-    await page.click(".community-filters button:has-text('Most viewed')");
+    await page.click(".community-filters button:has-text('Most liked')");
     const titles = () => page.locator(".community-card-title").allTextContents();
-    if ((await titles()).slice(0, 3).join() !== "Slime Hop,Meteor Run,Tiny Dungeon") throw new Error(`Most viewed isn't by views: ${await titles()}`);
+    if ((await titles()).slice(0, 2).join() !== "Slime Hop,Meteor Run") throw new Error(`Most liked isn't by likes: ${await titles()}`);
     await page.fill(".community-filters input[type=search]", "kim");
     await page.waitForFunction("document.querySelectorAll('.community-card').length === 1");
     await page.fill(".community-filters input[type=search]", "nothing like it");
     await page.click(".community-state button:has-text('Clear filters')");
     await page.locator(".community-card:has-text('Slime Hop')").waitFor();
     await page.click(".community-filters button:has-text('Latest listed')");
+    // The heart likes the game from its card, and again takes it back.
+    const meteorLike = page.locator(".community-card:has-text('Meteor Run') .community-like");
+    await meteorLike.click();
+    await page.locator(".community-card:has-text('Meteor Run') .community-like.is-liked:has-text('42')").waitFor();
+    if (!cloud.liked.has("game-42")) throw new Error("The heart didn't like the game");
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
@@ -3134,8 +3139,24 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "community-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
+    await meteorLike.click();
+    await page.locator(".community-card:has-text('Meteor Run') .community-like:not(.is-liked):has-text('41')").waitFor();
+    if (cloud.liked.has("game-42")) throw new Error("The heart didn't take the like back");
+    // A card opens the game's page: it plays here, under its title, maker and likes.
+    await slimeCard.locator("a.community-card-open").click();
+    await page.waitForURL(/\/community\/game-41$/);
+    await page.locator(".community-game-title h1:has-text('Slime Hop')").waitFor();
+    await page.frameLocator(".community-player iframe").locator("body:has-text('Slime Hop')").waitFor();
+    await page.locator(".community-game-description:has-text('Slime Hop, a game by Sam Rivera')").waitFor();
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `community-game-${scheme}.png`) });
+    }
+    await page.click(".community-back");
+    await page.waitForURL(/\/community$/);
     await page.goto(new URL("/settings/agents", page.url()).href);
-    step("Community: the community's games with covers, makers, views and likes, sorted and searched as OhMyGame's; a card opens the game's page (dark, light, phone)");
+    step("Community: the community's games with covers, makers and likes, sorted and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays (dark, light, phone)");
   }
 
   {
@@ -3175,46 +3196,6 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["config", "unset", "chat.instructions", "--yes"]);
     step("Settings: Agents shows each agent's version and its subscription's windows; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
-  }
-
-  {
-    // omg import: the app's chats come with its project; the history lists them, and one reads as it did there.
-    const app = path.join(work, "old-app");
-    const id = "11111111-1111-4111-8111-111111111111";
-    const storage = path.join(app, "data", "projects", id);
-    mkdirSync(path.join(storage, "workspace", ".ohmygame"), { recursive: true });
-    writeFileSync(path.join(storage, "project.json"), JSON.stringify({ version: 2, id, type: "web-game", updatedAt: "2026-12-01T00:00:00Z" }));
-    writeFileSync(path.join(storage, "workspace", ".ohmygame", "settings.json"), JSON.stringify({ version: 1, name: "Rocks" }));
-    writeFileSync(path.join(storage, "workspace", "index.html"), "<title>Rocks</title>");
-    writePiChats(storage);
-    writeClaudeChat(storage, "claude-door", "fix the door", false);
-    const said = omg(["import", "--from", app, "--into", path.join(work, "imported"), "--yes"]);
-    if (!said.includes("Brought over 1 project: Rocks, and 3 chats.")) throw new Error(`omg import said:\n${said}`);
-    const back = page.url();
-    await page.goto(new URL("/p/Rocks", page.url()).href);
-    await page.click("button[aria-label='Conversation history']");
-    const history = page.locator("#chat-history-popover");
-    for (const title of ["Rocks and stars", "fix the door", "hello there"]) await history.locator(`.conversation-option:has-text('${title}')`).waitFor();
-    await history.locator(".conversation-option:has-text('Rocks and stars')").click();
-    await page.locator("text=Brought over from the old OhMyGame app.").waitFor();
-    await page.locator(".user-message:has-text('add stars')").waitFor();
-    await page.locator(".assistant-message:has-text('Stars added.')").waitFor();
-    if (await page.locator("text=an old idea").count()) throw new Error("The branch the app had left shows");
-    await page.waitForFunction('[...document.querySelectorAll(".user-input img")].some((image) => image.complete && image.naturalWidth > 0)');
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: path.join(out, "chat-imported.png") });
-    await page.emulateMedia({ colorScheme: "dark" });
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: path.join(out, "chat-imported-dark.png") });
-    await page.emulateMedia({ colorScheme: "light" });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.click('text="Chat" >> visible=true');
-    await page.locator(".assistant-message:has-text('Stars added.') >> visible=true").waitFor();
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, "chat-imported-phone.png") });
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(back);
-    step("omg import: the app's chats come with its project, the branch it showed with pictures, steps and usage; the history lists them (light, dark, phone)");
   }
 
   if (flags.includes("--lan")) {

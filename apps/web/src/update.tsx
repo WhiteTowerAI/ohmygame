@@ -88,6 +88,12 @@ async function run(download: boolean): Promise<void> {
   failed(t("update.noRestart"));
 }
 
+/** Asks now instead of waiting for the daily check; the state then says what it found. */
+export async function checkUpdate(): Promise<void> {
+  await engine.run("update", { check: true });
+  await read();
+}
+
 export const downloadUpdate = () => void run(true);
 export const installUpdate = () => void run(false);
 /** Tries a failed step again: the download, or putting it in place. */

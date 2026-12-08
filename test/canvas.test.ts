@@ -1,6 +1,6 @@
 // The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
 // `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -217,7 +217,7 @@ test("tables: made from columns and rows, changed whole or in part, imported fro
   expect(broken.issues).toContain(`.ohmygame/canvas/tables/${tableId}.json isn't a table this version knows.`);
 });
 
-test("no canvas yet, an unknown board, files from an older OhMyGame and files it can't read", async () => {
+test("no canvas yet, an unknown board, files from a newer OhMyGame and files it can't read", async () => {
   const empty = await board();
   expect(empty.data).toEqual({ boards: [], assets: {}, runs: {}, versions: {}, documents: {}, tables: {}, files: {}, issues: [] });
   expect(empty.text).toContain("This project has no canvas yet.");
@@ -237,53 +237,8 @@ test("no canvas yet, an unknown board, files from an older OhMyGame and files it
     ".ohmygame/assets.json can't be read (not valid JSON); fix or remove it first.",
   ]);
 
-  // As the app wrote them before beta.9 updated them: a version 1 board with its places in .ohmygame/canvas/editor/, asset
-  // records by path, and the canvas's media named in .ohmygame/canvas/assets.json. Read as they are now; the next edit writes that.
-  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 1, viewport: { width: 1280, height: 720 }, nodes: [image("ship", "Player ship", "asset-ship"), image("enemy", "Enemy ship", "asset-enemy")], edges: [] });
-  write(`.ohmygame/canvas/editor/${BOARD}.json`, { version: 1, nodes: { ship: { x: 10, y: 20 } }, viewport: { x: 0, y: 0, zoom: 1 }, view: "canvas" });
-  write(".ohmygame/assets.json", { version: 1, prompts: { "enemy.png": "a red saucer" }, origins: { "enemy.png": "generated" } });
-  write(".ohmygame/canvas/assets.json", { version: 1, assets: { "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png", libraryAssetId: "lib-1" } } });
-  const old = await board();
-  expect(old.data.issues).toEqual([]);
-  expect(old.data.board?.nodes.map((node) => [node.id, node.position])).toEqual([["ship", { x: 10, y: 20 }], ["enemy", { x: 570, y: 96 }]]);
-  expect(old.data.assets).toEqual({ "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png" } });
-  await edit([{ op: "update", id: "enemy", title: "Saucer" }]);
-  expect(file(`.ohmygame/canvas/boards/${BOARD}.json`)).toMatchObject({ version: 2, nodes: [{ id: "ship", position: { x: 10, y: 20 } }, { id: "enemy", title: "Saucer", position: { x: 570, y: 96 } }] });
-  write(`.ohmygame/canvas/boards/${BOARD}.json`, { version: 1, nodes: [image("ship", "Player ship")], edges: [] });
-  write(`.ohmygame/canvas/editor/${BOARD}.json`, "{ not json");
-  expect((await board()).data.issues).toEqual([`.ohmygame/canvas/boards/${BOARD}.json can't be read (.ohmygame/canvas/boards/${BOARD}.json is from an older OhMyGame and .ohmygame/canvas/editor/${BOARD}.json can't be read, so both were left as they are.).`]);
-
   write(".ohmygame/canvas/index.json", "[]");
   expect((await board()).data).toMatchObject({ boards: [], issues: [".ohmygame/canvas/index.json can't be read (not a canvas index)."] });
-
-  // The app kept the canvas in the project's own canvas/: the first read moves it into .ohmygame, whole.
-  rmSync(path.join(project, ".ohmygame/canvas"), { recursive: true });
-  seed();
-  renameSync(path.join(project, ".ohmygame/canvas"), path.join(project, "canvas"));
-  expect((await board()).data.boards.map((each) => each.id)).toEqual([BOARD, "second"]);
-  expect([existsSync(path.join(project, "canvas")), existsSync(path.join(project, `.ohmygame/canvas/boards/${BOARD}.json`))]).toEqual([false, true]);
-  // A game's own canvas/ (no index of the app's), or one beside a canvas already moved, is left alone.
-  write("canvas/index.json", { boards: "not the app's" });
-  await board();
-  write("canvas/index.json", { version: 1, boards: [], documents: [] });
-  await board();
-  expect(existsSync(path.join(project, "canvas/index.json"))).toBe(true);
-  rmSync(path.join(project, ".ohmygame/canvas"), { recursive: true });
-  write("canvas/index.json", { boards: "not the app's" });
-  expect((await board()).data.boards).toEqual([]);
-  write("canvas/index.json", { version: 1, boards: [{ id: "level-1", name: "Level 1" }], documents: [] }); // no boards/ beside it
-  expect((await board()).data.boards).toEqual([]);
-  expect(existsSync(path.join(project, "canvas/index.json"))).toBe(true);
-
-  // Media imported before any read: the app's media list moves first, so its records stay.
-  rmSync(path.join(project, "canvas"), { recursive: true });
-  rmSync(path.join(project, ".ohmygame/assets.json"));
-  write("canvas/index.json", { version: 1, boards: [{ id: BOARD, name: "Untitled" }], documents: [] });
-  write(`canvas/boards/${BOARD}.json`, { version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
-  write("canvas/assets.json", { version: 1, assets: { "legacy-hero": { name: "hero.png", path: "hero.png" } } });
-  writeFileSync(path.join(project, "jump.wav"), "wav");
-  await client.run("canvas_import", { files: ["jump.wav"] });
-  expect(Object.keys(file(".ohmygame/assets.json").assets)).toContain("legacy-hero");
 });
 
 test("canvas.changed follows the files after a read, whoever writes them", async () => {
@@ -390,10 +345,8 @@ test("canvas boards adds, renames, moves and removes boards as the app does", as
   expect((await boards({ board: id, rename: " " })).text).toBe(`Renamed board ${id} "Untitled".`);
   expect(file(".ohmygame/canvas/index.json").boards.map((option: { name: string }) => option.name)).toEqual(["Untitled", "Untitled", "Levels"]);
   // Removing one leaves the rest of the canvas: its jobs, documents and files.
-  write(".ohmygame/canvas/editor/second.json", {});
   expect((await boards({ board: "second", remove: true })).text).toBe('Removed board second "Levels".');
   expect(existsSync(path.join(project, ".ohmygame/canvas/boards/second.json"))).toBe(false);
-  expect(existsSync(path.join(project, ".ohmygame/canvas/editor/second.json"))).toBe(false);
   expect(existsSync(path.join(project, ".ohmygame/jobs/other-board.json"))).toBe(true);
   await boards({ board: id, remove: true });
   await expect(boards({ board: BOARD, remove: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "The canvas keeps at least one board." } });

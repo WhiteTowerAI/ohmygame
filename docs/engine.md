@@ -152,14 +152,14 @@ stopping it. Pi already has OhMyGame's Skill; it needs a key for a model
 provider. `OMG_PI` points at another `pi`.
 
 Other agents come from plugins that declare them and speak ACP (the Agent
-Client Protocol): Gemini CLI (`--agent gemini`), OpenCode (`--agent opencode`),
-Antigravity (`--agent antigravity`), CodeBuddy Code (`--agent codebuddy`) and
-Command Code (`--agent command-code`) come with OhMyGame and run once their
+Client Protocol): Antigravity (`--agent antigravity`), OpenCode (`--agent opencode`),
+CodeBuddy Code (`--agent codebuddy`) and Command Code (`--agent command-code`)
+come with OhMyGame and run once their
 program is installed and signed in; `omg chat agents` says how. Each runs with your
 own settings and sign-in, gets `omg mcp` and your MCP servers for the chat, and
 asks in the chat before steps that change things. Their models, thinking
 levels and `/` commands are what the agent lists; plan mode uses the agent's
-own when it has one. `OMG_<ID>` (such as `OMG_GEMINI`) points at another copy
+own when it has one. `OMG_<ID>` (such as `OMG_OPENCODE`) points at another copy
 of the program.
 
 Providers are the companies whose keys give OhMyGame its models: `omg
@@ -175,8 +175,7 @@ Pi's models, taking the models it lists when none are named; an image one
 `omg provider remove <id>` takes it out again.
 
 The canvas keeps the old app's files in `.ohmygame/canvas/`, apart from the
-game's own; a project made there has its `canvas/` moved in the first time it's
-read. `omg canvas read` summarizes the canvas, `omg canvas
+game's own. `omg canvas read` summarizes the canvas, `omg canvas
 edit` changes boards, `omg canvas boards` adds, renames, moves and removes
 them, `omg canvas gen` runs nodes, `omg canvas documents` and `omg canvas
 document` read and change its documents and the main design document agents
