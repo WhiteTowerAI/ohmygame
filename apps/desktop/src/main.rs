@@ -257,10 +257,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                     .title("OhMyGame")
                     .build()
                 {
-                    Ok(window) => {
-                        frameless(&window);
-                        NewWindowResponse::Create { window }
-                    }
+                    Ok(window) => NewWindowResponse::Create { window },
                     Err(_) => NewWindowResponse::Deny,
                 }
             }
@@ -289,7 +286,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 });
             }
         });
-    title_bar(builder)
+    title_bar(builder, label)
 }
 
 /// On macOS, as OhMyGame's window: no title bar of its own; the page's top row (42px) is it, with the window's controls
@@ -313,11 +310,12 @@ fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWi
     WebviewWindowBuilder::from_config(app, &config).unwrap_or_else(|_| WebviewWindowBuilder::new(app, label, url))
 }
 
-/// On Windows, as OhMyGame's: no title bar of its own; the page's top row is it, with the window's controls drawn by
-/// the page at its right end (WindowControls in shell.tsx) and the menu bar hidden (see `frameless`).
+/// On Windows the main window, as OhMyGame's: no title bar of its own; the page's top row is it, with the window's
+/// controls drawn by the page at its right end (WindowControls in shell.tsx) and the menu bar hidden (see
+/// `frameless`). More windows keep the system's: they may hold a file, not the page, so nothing would draw them.
 #[cfg(not(target_os = "macos"))]
 fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let builder = WebviewWindowBuilder::new(app, label, url).decorations(!cfg!(windows));
+    let builder = WebviewWindowBuilder::new(app, label, url).decorations(!(cfg!(windows) && label == MAIN));
     match webview_data() {
         Some(folder) => builder.data_directory(folder),
         None => builder,
@@ -339,10 +337,10 @@ pub(crate) fn webview_data() -> Option<PathBuf> {
 /// The page knows it is in the shell's window with no title bar before it draws (desktop-macos, desktop-windows), and
 /// marks where it drags the window (data-tauri-drag-region, which capabilities/main.json lets the engine's page ask
 /// for); on Windows it also draws the window's controls.
-fn title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+fn title_bar<'a>(builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, label: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let mark = if cfg!(target_os = "macos") {
         "desktop-macos"
-    } else if cfg!(windows) {
+    } else if cfg!(windows) && label == MAIN {
         "desktop-windows"
     } else {
         return builder;
