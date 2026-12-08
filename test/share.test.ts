@@ -1,12 +1,12 @@
 // Packing a game to share: which files go, building first, the zip itself, and `omg share publish --dry-run`.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
-import { fakeCloud, FAKE_USER, type FakeCloud } from "./fakes.ts";
+import { fakeCloud, FAKE_USER, trySymlink, type FakeCloud } from "./fakes.ts";
 import { buildGame, gameContents, previewModule, projectModule, shareModule, startEngine, writePicture, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { gameService } from "../packages/engine/src/share/sdk.ts";
 
@@ -18,6 +18,26 @@ const write = (file: string, text: string | Buffer) => {
   mkdirSync(path.dirname(path.join(game, file)), { recursive: true });
   writeFileSync(path.join(game, file), text);
 };
+
+/** Reads UTF-8 entry names from a zip's central directory without spawning python3. */
+function zipEntryNames(zip: Buffer): string[] {
+  const names: string[] = [];
+  for (let i = zip.length - 22; i >= Math.max(0, zip.length - 65_557); i--) {
+    if (zip.readUInt32LE(i) !== 0x06054b50) continue;
+    let at = zip.readUInt32LE(i + 16);
+    const count = zip.readUInt16LE(i + 10);
+    for (let n = 0; n < count; n++) {
+      expect(zip.readUInt32LE(at)).toBe(0x02014b50);
+      const nameLen = zip.readUInt16LE(at + 28);
+      const extraLen = zip.readUInt16LE(at + 30);
+      const commentLen = zip.readUInt16LE(at + 32);
+      names.push(zip.subarray(at + 46, at + 46 + nameLen).toString("utf8"));
+      at += 46 + nameLen + extraLen + commentLen;
+    }
+    return names;
+  }
+  throw new Error("Invalid zip: end of central directory not found");
+}
 
 beforeEach(() => {
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-share-")));
@@ -36,7 +56,7 @@ describe("what shares", () => {
     for (const file of ["index.html", "game.js", "assets/ship.png", "levels/AGENTS.md"]) write(file, "x");
     for (const file of ["ohmygame.json", "AGENTS.md", "CLAUDE.md", ".ohmygame/media/generated/boss.png", ".ohmygame/playtests/a/1.png", ".git/HEAD", ".env", "node_modules/lib/index.js", "assets/.DS_Store"]) write(file, "x");
     writeFileSync(path.join(home, "secret.txt"), "secret");
-    symlinkSync(path.join(home, "secret.txt"), path.join(game, "leak.txt"));
+    trySymlink(path.join(home, "secret.txt"), path.join(game, "leak.txt"));
     const contents = await gameContents(game);
     expect(contents.source).toBe("files");
     expect(contents.files.map((file) => file.path)).toEqual(["assets/ship.png", "game.js", "index.html", "levels/AGENTS.md"]);
@@ -94,8 +114,9 @@ describe("the zip", () => {
     const data = readFileSync(zip);
     expect(bytes).toBe(data.length);
     expect(sha256).toBe(createHash("sha256").update(data).digest("hex"));
-    // Python's zipfile reads the UTF-8 name flag; macOS's unzip lists such names garbled.
-    expect(JSON.parse(execFileSync("python3", ["-c", "import json, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(json.dumps(z.namelist()))", zip], { encoding: "utf8" }))).toEqual(["assets/ship.png", "assets/名字.txt", "index.html", "src/game.js"]);
+    // Read the zip's UTF-8 entry names directly (no python3 dependency on Windows, and macOS unzip garbles UTF-8).
+    const entries = zipEntryNames(data);
+    expect(entries).toEqual(["assets/ship.png", "assets/名字.txt", "index.html", "src/game.js"]);
     expect(execFileSync("unzip", ["-p", zip, "src/game.js"], { encoding: "utf8" })).toBe(script);
     expect(execFileSync("unzip", ["-p", zip, "assets/ship.png"]).equals(picture)).toBe(true);
     const listing = execFileSync("unzip", ["-v", zip], { encoding: "utf8" });
@@ -139,11 +160,7 @@ describe("omg share publish", () => {
   });
 
   const client = (cwd = game) => new EngineClient({ url: engine!.url, token: engine!.token, cwd });
-  const zipNames = (zip: Buffer) => {
-    const file = path.join(home, "check.zip");
-    writeFileSync(file, zip);
-    return JSON.parse(execFileSync("python3", ["-c", "import json, sys, zipfile; print(json.dumps(zipfile.ZipFile(sys.argv[1]).namelist()))", file], { encoding: "utf8" })) as string[];
-  };
+  const zipNames = (zip: Buffer) => zipEntryNames(zip);
 
   test("previews what would go, without building or the network; then shares it in the community and remembers the game", async () => {
     await client(home).run("project_new", { folder: "game" });

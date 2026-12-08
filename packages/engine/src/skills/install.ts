@@ -11,6 +11,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { unzip } from "../core/zip.ts";
+import { TAR } from "../update/module.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, withLinks } from "./market.ts";
 import { relativePath } from "../core/relative.ts";
@@ -115,7 +116,7 @@ async function fromGitHub(owner: string, repo: string, ref: string | undefined, 
   writeFileSync(path.join(dir, "source.tar.gz"), bytes);
   const out = path.join(dir, "source");
   mkdirSync(out);
-  const result = spawnSync("tar", ["-xzf", path.join(dir, "source.tar.gz"), "-C", out], { encoding: "utf8", windowsHide: true });
+  const result = spawnSync(TAR, ["-xzf", path.join(dir, "source.tar.gz"), "-C", out], { encoding: "utf8", windowsHide: true });
   if (result.status !== 0) throw new EngineError("invalid_input", `${owner}/${repo} didn't unpack: ${result.stderr.trim()}`);
   const top = readdirSync(out, { withFileTypes: true });
   let root = top.length === 1 && top[0]!.isDirectory() ? path.join(out, top[0]!.name) : out;

@@ -26,7 +26,7 @@ function makePackage(version: string, options: { app?: boolean } = {}) {
   writeFileSync(path.join(folder, "bin/omg"), `#!/bin/sh\necho "${version} $*" >> "${log}"\n[ "$1" = --version ] && echo "omg ${version} (protocol 1)"\nexit 0\n`);
   chmodSync(path.join(folder, "bin/omg"), 0o755);
   const archive = path.join(downloads, `${name}.tar.gz`);
-  spawnSync("tar", ["-czf", archive, "-C", path.join(temp, "build"), name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  spawnSync(TAR, ["-czf", archive, "-C", path.join(temp, "build"), name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
   writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
   writeFileSync(path.join(downloads, `${name}.version`), `${version}\n`);
 }

@@ -3,15 +3,27 @@
 // scripts/web-flows.ts. On 127.0.0.1, random ports; close them when done.
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { writeZip } from "../packages/engine/src/share/pack.ts";
+import { TAR } from "../packages/engine/src/update/module.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 /** Waits `ms` milliseconds, blocking (for the tests that poll synchronously). */
 export const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Creates a symlink when the OS allows it; returns false on unprivileged Windows (EPERM). */
+export function trySymlink(target: string, link: string): boolean {
+  try {
+    symlinkSync(target, link);
+    return true;
+  } catch (cause) {
+    if (process.platform === "win32" && (cause as NodeJS.ErrnoException).code === "EPERM") return false;
+    throw cause;
+  }
+}
 
 /**
  * A program at `file`, as a person's installed one would be found, that runs `script` with Node, `args` and the
@@ -692,7 +704,7 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
     writeFileSync(path.join(folder, "entries.mjs"), `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
     const archive = path.join(work, `${name}-${version}.tar.gz`);
-    execFileSync("tar", ["-czf", archive, "-C", path.dirname(folder), name]);
+    execFileSync(TAR, ["-czf", archive, "-C", path.dirname(folder), name]);
     const bytes = readFileSync(archive);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     files.set(`/plugins/mirror/${id}/${version}.tar.gz`, bytes);
