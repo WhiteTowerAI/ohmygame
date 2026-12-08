@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { MoveOverState } from "../shared/move-over.js";
+import { moveOverData } from "./api.js";
 import { t } from "./i18n.js";
 import { Spinner } from "./icons.js";
 import { Alert, Button, Dialog } from "./ui/index.js";
@@ -8,13 +9,16 @@ import { Alert, Button, Dialog } from "./ui/index.js";
 const WEBSITE = "https://ohmygame.ai";
 
 /**
- * beta.5.15: each time this app opens, it says OhMyGame is a new program now, and installs and opens it with one
- * button. "Later" closes it until the next launch; this app keeps working as it did.
+ * beta.5.15: each time this app opens, it says OhMyGame is a new program now, and with one button installs it,
+ * brings the projects and settings over (move-over.ts in the daemon) and opens it. Chats stay here; each can be
+ * copied as text. "Later" closes it until the next launch; this app keeps working as it did.
  */
 export function MoveOverDialog() {
   const moveOver = window.ohMyGameDesktop?.moveOver;
   const [state, setState] = useState<MoveOverState>();
   const [open, setOpen] = useState(true);
+  // Bringing the data over, then what didn't come; opening waits until it has been read.
+  const [moving, setMoving] = useState<"moving" | { failed: string[] }>();
   useEffect(() => {
     if (!moveOver) return;
     void moveOver.state().then(setState, () => {});
@@ -23,17 +27,37 @@ export function MoveOverDialog() {
   if (!moveOver || !state) return null;
 
   const website = () => void window.ohMyGameDesktop?.openExternal(WEBSITE).catch(() => {});
+  const bringAndOpen = async () => {
+    setMoving("moving");
+    const failed = await moveOverData().then(
+      (report) => report.failed,
+      (cause: Error) => [cause.message],
+    );
+    if (failed.length) setMoving({ failed });
+    else await moveOver.open();
+  };
   const primary =
-    state.status === "installed" ? (
+    moving === "moving" || state.status === "installing" ? (
+      <Button variant="primary" disabled icon={<Spinner size="sm" />}>
+        {t(moving === "moving" ? "moveOver.moving" : "moveOver.installing")}
+      </Button>
+    ) : moving ? (
       <Button variant="primary" onClick={() => void moveOver.open()}>
         {t("moveOver.open")}
       </Button>
-    ) : state.status === "installing" ? (
-      <Button variant="primary" disabled icon={<Spinner size="sm" />}>
-        {t("moveOver.installing")}
+    ) : state.status === "installed" ? (
+      <Button variant="primary" onClick={() => void bringAndOpen()}>
+        {t("moveOver.open")}
       </Button>
     ) : state.status === "ready" || state.status === "failed" ? (
-      <Button variant="primary" onClick={() => void moveOver.install().then(() => moveOver.open())}>
+      <Button
+        variant="primary"
+        onClick={() =>
+          void moveOver.install().then(async () => {
+            if ((await moveOver.state()).status === "installed") await bringAndOpen();
+          })
+        }
+      >
         {t("moveOver.install")}
       </Button>
     ) : (
@@ -63,6 +87,15 @@ export function MoveOverDialog() {
       }
     >
       {state.status === "failed" ? <Alert tone="danger" title={t("moveOver.failed", { message: state.message })} /> : null}
+      {moving && moving !== "moving" ? (
+        <Alert tone="danger" title={t("moveOver.leftBehind")}>
+          <ul className="move-over-left">
+            {moving.failed.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </Alert>
+      ) : null}
     </Dialog>
   );
 }
