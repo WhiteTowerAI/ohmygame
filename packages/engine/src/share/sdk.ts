@@ -13,7 +13,7 @@ import { EngineError } from "../core/errors.ts";
 import { projectRoot } from "../project/paths.ts";
 import { gameContents } from "./pack.ts";
 
-const PRODUCTION_CLOUD = "https://cloud.ohmygame.ai";
+export const PRODUCTION_CLOUD = "https://cloud.ohmygame.ai";
 const PRODUCTION_GAMES = "https://games.ohmygame.ai/";
 /** What setup copies, from the installed package. */
 const SDK_FILES = { "client.js": "@ohmygame/game-sdk/dist/browser/client.js", "AGENT_GUIDE.md": "@ohmygame/game-sdk/AGENT_GUIDE.md" };

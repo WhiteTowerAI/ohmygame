@@ -2,7 +2,8 @@
 // source in a home of its own (OMG_HOME, else omg-dev in the system temp folder, kept between runs, with the file
 // keychain: never ~/.ohmygame), starts the web UI's dev server against it and opens it signed in, in the browser or,
 // with --desktop, in the desktop shell (apps/desktop, a debug build). Ctrl-C stops all of it. Engine changes need a
-// new run; the page reloads by itself.
+// new run; the page reloads by itself. The source has no package defaults (defaults.json): the community comes from
+// OhMyGame's cloud, which anyone may read; signing in and sharing need OMG_AUTH_URL and OMG_AUTH_KEY, from .env.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:net";
@@ -10,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { openBrowser } from "../packages/engine/src/core/web.ts";
+import { PRODUCTION_CLOUD } from "../packages/engine/src/share/sdk.ts";
 
 const { values } = parseArgs({ options: { desktop: { type: "boolean" } } });
 const repo = path.resolve(import.meta.dirname, "..");
@@ -17,7 +19,7 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const omg = path.join(repo, `crates/omg/target/debug/omg${exe}`);
 const home = process.env.OMG_HOME || path.join(os.tmpdir(), "omg-dev");
 mkdirSync(home, { recursive: true });
-const env = { ...process.env, OMG_HOME: home, OMG_KEYCHAIN: process.env.OMG_KEYCHAIN || "file" };
+const env = { ...process.env, OMG_HOME: home, OMG_KEYCHAIN: process.env.OMG_KEYCHAIN || "file", OMG_CLOUD_URL: process.env.OMG_CLOUD_URL || PRODUCTION_CLOUD };
 const say = (message: string) => process.stderr.write(`${message}\n`);
 
 function run(command: string, args: string[], cwd = repo): string {
