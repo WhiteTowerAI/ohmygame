@@ -4668,6 +4668,89 @@ body {
   app-region: drag;
   user-select: none;
 }
+
+/* Windows: the window's controls, drawn by the page over its top right
+   corner (WindowControls in shell.tsx). They take no space, so each page's
+   own top row reaches the window's edge. */
+.desktop-windows {
+  --window-button-width: 46px;
+  --window-controls-width: calc(3 * var(--window-button-width));
+}
+
+.window-controls {
+  position: fixed;
+  z-index: var(--z-window-controls);
+  top: 0;
+  right: 0;
+  display: flex;
+  color: var(--color-text-secondary);
+}
+
+.window-controls button {
+  display: grid;
+  width: var(--window-button-width);
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  place-items: center;
+  cursor: default;
+}
+
+.window-controls button:hover,
+.window-controls button:focus-visible {
+  background: var(--color-hover);
+  outline: 0;
+}
+
+.window-controls .window-close:hover,
+.window-controls .window-close:focus-visible {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.window-glyph {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+/* As tall as the project's title bar, so its actions and the window's
+   controls share a row. */
+.desktop-windows:has(.project-frame) .window-controls button {
+  height: var(--titlebar-height, 42px);
+}
+
+/* The page sheet's own top inset holds the controls, so the page and its
+   scrollbar begin below them instead of under them. */
+.desktop-windows .page-sheet {
+  padding-top: 32px;
+}
+
+/* Each page's top edge drags the window, stopping short of the controls. */
+.desktop-windows .window-drag-region {
+  position: fixed;
+  z-index: 2;
+  top: 0;
+  right: var(--window-controls-width);
+  left: var(--sidebar-width, 232px);
+  height: 32px;
+  user-select: none;
+}
+
+/* The project's actions end the title bar, short of the window's controls. */
+.desktop-windows .project-title-end {
+  padding-right: calc(var(--window-controls-width) + 4px);
+}
+
+/* A sheet shares the window's top corner: its header starts below them. */
+.desktop-windows .ui-sheet {
+  padding-top: 32px;
+}
 .sidebar-page {
   min-width: 0;
   min-height: 0;

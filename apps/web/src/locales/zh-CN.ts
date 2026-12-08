@@ -32,6 +32,12 @@ const zhCN: typeof en = {
     searchPlaceholder: "搜索…",
     selectPlaceholder: "选择…",
   },
+  windowControls: {
+    minimize: "最小化",
+    maximize: "最大化",
+    restore: "还原",
+    close: "关闭",
+  },
   sidebar: {
     search: "搜索",
     mainNavigation: "主导航",

@@ -270,9 +270,9 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 和维护者一起定的。WebKit 把没交互过的跨源 iframe 压到 30 帧，所以桌面上的游戏是壳放在面板上的独立 WebView（`game_view.rs`），浏览器里照旧是 iframe。和 Electron 比启动、内存差不多，Electron 多下载约 125 MB。等 Tauri 3 的 CEF 出正式版、「Chrome 里正常这里不正常」反复补不了、或者要做 Linux 时，Mac 和 Linux 换成 CEF，保留壳和游戏视图的接口。上游的问题用小补丁并报上去，不 fork。
 
-### Windows：包也是 `.tar.gz`，路径用 `/`，系统的标题栏，开始菜单里叫 OhMyGame（2026-12-08）
+### Windows：包也是 `.tar.gz`，路径用 `/`，没有系统标题栏，开始菜单里叫 OhMyGame（2026-12-08）
 
-Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的会把 `C:` 当远程主机）。项目里的相对路径在哪个系统都用 `/`。壳用系统标题栏，窗口里只有「文件」「显示」的菜单。`install.ps1` 在开始菜单建 `OhMyGame` 快捷方式，接管旧版的同名快捷方式（同名同 id，系统当同一个应用）。测试在 GitHub Actions 的 Windows 机器上跑。
+Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的会把 `C:` 当远程主机）。项目里的相对路径在哪个系统都用 `/`。窗口和旧版一样没有系统标题栏：页面顶行就是标题栏，可以拖动，右上角是页面自己画的最小化、最大化、关闭；菜单栏藏起来，快捷键照常（同事试用时要求和旧版一样）。引擎在 Windows 上启动的命令行程序一律不弹控制台窗口（`windowsHide`），只有 `detached` 启动的不藏，因为它可能是人要看的窗口。`install.ps1` 在开始菜单建 `OhMyGame` 快捷方式，接管旧版的同名快捷方式（同名同 id，系统当同一个应用）。测试在 GitHub Actions 的 Windows 机器上跑。
 
 ### 手机只在同一个网络里配对；手机上的界面不再投入（2026-12-08）
 

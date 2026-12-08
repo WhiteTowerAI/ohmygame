@@ -31,6 +31,12 @@ export default {
     searchPlaceholder: "Search…",
     selectPlaceholder: "Select…",
   },
+  windowControls: {
+    minimize: "Minimize",
+    maximize: "Maximize",
+    restore: "Restore",
+    close: "Close",
+  },
   sidebar: {
     search: "Search",
     mainNavigation: "Main navigation",

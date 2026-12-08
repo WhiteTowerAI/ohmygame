@@ -1,7 +1,7 @@
 // The frame of every page outside a project, as OhMyGame's (app-sidebar.tsx, page-frame.tsx, sidebar-page.tsx):
 // the sidebar with the brand, the sections, the projects and the account, then one sheet holding the page.
 // Narrow windows (a phone) always get the collapsed column, as there.
-import { macWindow } from "./appearance.ts";
+import { framelessWindow, macWindow, shellInvoke, windowsWindow } from "./appearance.ts";
 import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
@@ -201,7 +201,8 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
             )}
           </div>
         ) : null}
-        <div className="sidebar-head">
+        {/* On Windows the brand row is the sidebar's part of the title bar. */}
+        <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
           <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} onClick={(event) => follow(event, "/")}>
             {/* Collapsed, the logo stands alone above the project icons, at their size. */}
             <BrandLogo size={collapsed ? 32 : 22} />
@@ -260,8 +261,8 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
       </nav>
       {collapsed ? null : <SidebarResizer width={width} />}
       <div className="page-sheet">
-        {/* On macOS, the page's top edge drags the window. */}
-        {mac ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
+        {/* In the desktop shell, the page's top edge drags the window. */}
+        {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
         {bare ? (
           children
         ) : (
@@ -410,5 +411,50 @@ export function ProjectCover({ project, className, iconSize, mark = false }: { p
         <SymbolTile symbol={projectSymbol(project.name, project.symbol)} iconSize={iconSize} />
       )}
     </span>
+  );
+}
+
+/**
+ * The window's controls on Windows, as OhMyGame's: over the page's top right corner, taking no space, so each page's
+ * top row reaches the window's edge (the shell's window has no title bar there). Closing the main window hides it.
+ */
+export function WindowControls() {
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    if (!windowsWindow()) return;
+    // Maximizing or restoring resizes the page, by the buttons, the title bar or Windows' own keys.
+    const read = () => void shellInvoke("plugin:window|is_maximized", {}, true).then((value) => setMaximized(value === true), () => undefined);
+    read();
+    addEventListener("resize", read);
+    return () => removeEventListener("resize", read);
+  }, []);
+  if (!windowsWindow()) return null;
+  const run = (command: string) => () => void shellInvoke(`plugin:window|${command}`, {}, true).catch(() => undefined);
+  const resize = maximized ? t("windowControls.restore") : t("windowControls.maximize");
+  return (
+    <div className="window-controls">
+      <button type="button" aria-label={t("windowControls.minimize")} title={t("windowControls.minimize")} onClick={run("minimize")}>
+        <svg className="window-glyph" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M.5 5.5h9" />
+        </svg>
+      </button>
+      <button type="button" aria-label={resize} title={resize} onClick={run("toggle_maximize")}>
+        {maximized ? (
+          <svg className="window-glyph" viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M2.5 2.5v-2h7v7h-2" />
+            <rect x=".5" y="2.5" width="7" height="7" />
+          </svg>
+        ) : (
+          <svg className="window-glyph" viewBox="0 0 10 10" aria-hidden="true">
+            <rect x=".5" y=".5" width="9" height="9" />
+          </svg>
+        )}
+      </button>
+      <button type="button" className="window-close" aria-label={t("windowControls.close")} title={t("windowControls.close")} onClick={run("close")}>
+        <svg className="window-glyph" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="m1 1 8 8m0-8-8 8" />
+        </svg>
+      </button>
+    </div>
   );
 }
