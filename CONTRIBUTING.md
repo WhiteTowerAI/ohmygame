@@ -66,7 +66,9 @@ in `omg-dev` in the system temp folder, kept between runs, never in your own
 `~/.ohmygame`; set `OMG_HOME` for another folder. Engine changes need a new
 run. To call the same engine from another terminal, set `OMG_HOME` to that
 folder and run `bun run omg <command>` (`bun run omg --help` lists every
-command).
+command). The community comes from OhMyGame's cloud; to sign in and share,
+copy [`.env.example`](.env.example) to `.env` and fill in the two public
+values it names. Shared games then go to the real community.
 
 No account, cloud access, or model keys are needed to work on the interface
 or run the checks: tests use fake agents, a fake cloud (`test/fakes.ts`), and

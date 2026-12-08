@@ -11,7 +11,7 @@
   },
   "scripts": {
     "omg": "cargo run -q --manifest-path crates/omg/Cargo.toml --",
-    "dev": "node scripts/dev.ts",
+    "dev": "node --env-file-if-exists=.env scripts/dev.ts",
     "build:cli": "cargo build --release --manifest-path crates/omg/Cargo.toml",
     "test": "vitest run",
     "test:cli": "cargo test --manifest-path crates/omg/Cargo.toml",
