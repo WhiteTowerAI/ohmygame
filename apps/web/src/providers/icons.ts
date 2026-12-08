@@ -7,6 +7,7 @@ import codex from "./codex-color.svg";
 import deepseek from "./deepseek-color.svg";
 import elevenlabs from "./elevenlabs.svg";
 import fal from "./fal-color.svg";
+import fishAudio from "./fishaudio.svg";
 import geminiCli from "./geminicli-color.svg";
 import google from "./google-color.svg";
 import groq from "./groq.svg";
@@ -40,6 +41,7 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   volcengine: color(volcengine),
   minimax: color(minimax),
   elevenlabs: monochrome(elevenlabs),
+  "fish-audio": monochrome(fishAudio),
   meshy: color(meshy),
   tripo: color(tripo),
   hyper3d: monochrome(hyper3d),
