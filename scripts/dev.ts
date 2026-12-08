@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 import { openBrowser } from "../packages/engine/src/core/web.ts";
 
 const { values } = parseArgs({ options: { desktop: { type: "boolean" } } });
@@ -57,7 +57,7 @@ await new Promise<void>((resolve, reject) => {
   vite.once("exit", (code) => reject(new Error(`The web UI's dev server stopped (${code})`)));
   vite.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
     process.stdout.write(chunk);
-    if (chunk.includes(page)) resolve();
+    if (stripVTControlCharacters(chunk).includes(page)) resolve();
   });
 });
 
