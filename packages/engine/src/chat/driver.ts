@@ -392,8 +392,9 @@ export class AgentProcess {
     this.#closing = true;
     this.child.stdin!.end();
     const timer = setTimeout(() => void killProgram(this.child, "SIGKILL"), STOP_GRACE_MS);
-    if (kill) void killProgram(this.child);
+    const killing = kill ? killProgram(this.child) : undefined;
     await this.exited;
+    await killing;
     clearTimeout(timer);
   }
 
