@@ -4,14 +4,15 @@
 #   & ([scriptblock]::Create((irm <where this file is>/install.ps1))) -Uninstall
 #
 # As install.sh does on macOS and Linux: the package (from `bun run package`) goes to %LOCALAPPDATA%\omg, and its
-# bin folder, with `omg` and `ohmygame`, onto your PATH. Uninstalling removes those and leaves your games and
-# ~\.ohmygame alone.
+# bin folder, with `omg` and `ohmygame`, onto your PATH; its desktop app (if built with --desktop) goes in the Start
+# menu as OhMyGame. Uninstalling removes those and leaves your games and ~\.ohmygame alone.
 #
 # OMG_DOWNLOAD_URL  where omg-win32-<arch>.tar.gz and its .sha256 are: a URL, or a folder on this computer; without
 #                   it, this file's own folder when the package is there, else OhMyGame's mirror, else the latest
 #                   GitHub release
 # OMG_INSTALL_DIR   instead of %LOCALAPPDATA%\omg
 # OMG_KEEP_PATH     set to leave your PATH as it is (the tests do)
+# OMG_START_MENU    instead of your Start menu's Programs folder, for the desktop app's shortcut
 param([switch]$Uninstall)
 $ErrorActionPreference = "Stop"
 
@@ -20,6 +21,9 @@ $Mirror = "https://updates.ohmygame.ai/desktop/omg/latest"
 $Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { $Mirror }
 $Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
 $Bin = Join-Path $Data "bin"
+# The old Electron app's shortcut had this name too: the new app has its name and id, so it takes the shortcut over.
+$StartMenu = if ($env:OMG_START_MENU) { $env:OMG_START_MENU } else { [Environment]::GetFolderPath("Programs") }
+$Shortcut = Join-Path $StartMenu "OhMyGame.lnk"
 
 function Fail($message) {
   Write-Error "omg install: $message" -ErrorAction Continue
@@ -55,11 +59,14 @@ function Get-UserPath { [Environment]::GetEnvironmentVariable("Path", "User") }
 function Set-UserPath($value) { [Environment]::SetEnvironmentVariable("Path", $value, "User") }
 function Test-OnPath($path) { (Get-UserPath) -split ";" -contains $path }
 $KeepPath = [bool]$env:OMG_KEEP_PATH
+function Get-ShortcutTarget { if (Test-Path $Shortcut) { (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut).TargetPath } }
 
 if ($Uninstall) {
   if (-not (Test-Path $Data)) { Write-Output "omg is not installed in $Data."; exit 0 }
   Stop-Engine
   if (-not $KeepPath -and (Test-OnPath $Bin)) { Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_ -ne $Bin }) -join ";") }
+  # Only ours: one the old app put back points at the old app.
+  if ((Get-ShortcutTarget) -eq (Join-Path $Bin "omg-desktop.exe")) { Remove-Item -Force $Shortcut }
   Remove-Item -Recurse -Force $Data
   Write-Output "Removed omg. Your games, and its settings and sign-in in ~\.ohmygame, are still there."
   exit 0
@@ -95,6 +102,15 @@ try {
     $current = Get-UserPath
     Set-UserPath ((@($current -split ";" | Where-Object { $_ }) + $Bin) -join ";")
     Write-Output "Added $Bin to your PATH; open a new terminal to use it."
+  }
+  $desktop = Join-Path $Bin "omg-desktop.exe"
+  if (Test-Path $desktop) {
+    New-Item -ItemType Directory -Force $StartMenu | Out-Null
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
+    $link.TargetPath = $desktop
+    $link.WorkingDirectory = $env:USERPROFILE
+    $link.Save()
+    Write-Output "The desktop app is in the Start menu as OhMyGame."
   }
   Write-Output "Installed $(& (Join-Path $Bin 'omg.exe') --version) in $Data."
   Write-Output "Next: omg open"

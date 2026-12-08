@@ -933,9 +933,9 @@ describe("Pi", () => {
   test("stopping aborts the turn; a refusal from the model is told in the chat", async () => {
     const response = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
     expect("job" in response).toBe(true);
-    // Stopped once the reply has begun, however busy the machine is.
+    // Stopped once the reply has begun, however busy the machine is (before the job has made the chat, there is none).
     for (let tries = 0; tries < 1000; tries++) {
-      const { items } = (await client.run("chat_show")).data as { items: ChatItem[] };
+      const { items } = ((await client.run("chat_show").catch(() => undefined))?.data ?? { items: [] }) as { items: ChatItem[] };
       if (items.some((item) => item.kind === "agent" && item.text)) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
