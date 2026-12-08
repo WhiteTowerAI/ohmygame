@@ -7,9 +7,12 @@
 const WEB_FOLDER = ".ohmygame/build/web";
 const LOG_FILE = ".ohmygame/build/cocos-build.log";
 const VERSION = /\b(\d+\.\d+\.\d+)\b/;
-/** Creator's exit codes for --build: 36 built, 32 bad parameters, 34 the build failed (its log says why). */
-const BUILT = 36;
-const BAD_PARAMETERS = 32;
+/**
+ * Creator's exit codes for --build: 36 built, 32 bad parameters, 34 the build failed (its log says why). 3.0–3.2 add
+ * 300, which an exit status cut to a byte makes 80 and 76.
+ */
+const BUILT = [36, 336, 80];
+const BAD_PARAMETERS = [32, 332, 76];
 
 const text = (bytes) => new TextDecoder().decode(bytes);
 
@@ -64,11 +67,11 @@ async function build(host, editor, options) {
   await host.write(LOG_FILE, "");
   host.progress(`Building ${options.platform} with Cocos Creator ${editor.version}`);
   const { exitCode, output } = await host.run("cocos", ["--project", host.project, "--build", parameters.join(";")], { at: editor.at, timeoutMs: 1_800_000 });
-  if (exitCode === BUILT) return;
+  if (BUILT.includes(exitCode)) return;
   const log = await host.read(LOG_FILE).then(text, () => "");
   const both = [log.trim(), output.trim()].filter(Boolean).join("\n");
   const said = errors(both);
-  const why = exitCode === BAD_PARAMETERS ? "Creator didn't accept the build's parameters" : `the build failed (exit ${exitCode})`;
+  const why = BAD_PARAMETERS.includes(exitCode) ? "Creator didn't accept the build's parameters" : `the build failed (exit ${exitCode})`;
   throw new Error(`Cocos Creator ${editor.version}: ${why}.\n${said.length ? said.join("\n") : tail(both, 30)}`);
 }
 

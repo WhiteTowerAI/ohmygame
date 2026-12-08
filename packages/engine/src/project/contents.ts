@@ -1,6 +1,6 @@
 // What is in a project: its files (`omg project files`) and its media
 // (`omg project assets`), for people and agents finding their way around.
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 /** Not the game's own files: tools, history, the engine's work and caches (`.godot` is Godot's import cache). */
@@ -43,10 +43,17 @@ async function walk(root: string, folder: string, limit: number, skip: (name: st
  * Temp (tens of thousands of files), Unreal's Intermediate and DerivedDataCache, Cocos Creator's library, temp and
  * builds. Only in their projects, so a web game's own `Library` folder still counts.
  */
-const EDITOR_CACHES: { marker: (names: string[]) => boolean; folders: string[] }[] = [
+const EDITOR_CACHES: { marker: (names: string[], root: string) => boolean | Promise<boolean>; folders: string[] }[] = [
   { marker: (names) => names.includes("ProjectSettings") && names.includes("Assets"), folders: ["Library", "Temp", "Logs", "obj", "UserSettings", "MemoryCaptures"] },
   { marker: (names) => names.some((name) => name.endsWith(".uproject")), folders: ["Binaries", "Intermediate", "Saved", "DerivedDataCache"] },
-  { marker: (names) => names.includes("settings") && names.includes("assets") && (names.includes("library") || names.includes("temp")), folders: ["library", "temp", "local", "build"] },
+  // Lowercase names are common, so only a project whose package.json names its Creator version.
+  {
+    marker: async (names, root) =>
+      names.includes("assets") &&
+      names.includes("settings") &&
+      Boolean(await readFile(path.join(root, "package.json"), "utf8").then((text) => (JSON.parse(text) as { creator?: { version?: unknown } }).creator?.version, () => undefined)),
+    folders: ["library", "temp", "local", "build"],
+  },
 ];
 
 /** The files under one of the project's folders that `projectFiles` leaves out, such as .ohmygame/canvas. */
@@ -57,7 +64,8 @@ export async function filesUnder(root: string, folder: string): Promise<ProjectF
 /** The project's files, and its folders (empty ones too) for a tree. */
 export async function projectFiles(root: string, limit = MAX_FILES): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
   const top = await readdir(root).catch(() => [] as string[]);
-  const caches = new Set(EDITOR_CACHES.filter((editor) => editor.marker(top)).flatMap((editor) => editor.folders));
+  const found = await Promise.all(EDITOR_CACHES.map((editor) => editor.marker(top, root)));
+  const caches = new Set(EDITOR_CACHES.filter((_, index) => found[index]).flatMap((editor) => editor.folders));
   return walk(root, "", limit, (name, folder) => SKIP.has(name) || (folder === "" && caches.has(name)));
 }
 

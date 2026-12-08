@@ -1260,7 +1260,7 @@ describe("the Cocos Creator plugin", () => {
     // Two Creators side by side, as Cocos Dashboard installs them, and the plugin looking there instead of /Applications.
     for (const version of ["3.8.4", "3.8.6"]) {
       mkdirSync(path.dirname(creator(version)), { recursive: true });
-      writeProgram(creator(version), path.resolve("test/fixtures/fake-cocos.ts"));
+      writeProgram(creator(version), path.resolve("test/fixtures/fake-cocos.ts"), [version]);
     }
     const plugin = path.join(home, "cocos-plugin");
     cpSync(path.resolve("plugins/cocos-creator"), plugin, { recursive: true });
@@ -1291,7 +1291,7 @@ describe("the Cocos Creator plugin", () => {
 
     writeFileSync(path.join(project, "wechat.json"), "{}");
     expect((await client(project).run("cocos_creator_build", { platform: "wechatgame", config: "wechat.json" })).text).toBe("Built wechatgame with Cocos Creator 3.8.6 (wechat.json).");
-    expect(calls()[0]).toBe(`--project ${project} --build platform=wechatgame;debug=false;logDest=${project}/.ohmygame/build/cocos-build.log;configPath=${project}/wechat.json`);
+    expect(calls()[0]).toBe(`3.8.6 --project ${project} --build platform=wechatgame;debug=false;logDest=${project}/.ohmygame/build/cocos-build.log;configPath=${project}/wechat.json`);
     expect(readFileSync(path.join(project, "build/wechatgame/index.html"), "utf8")).toContain("wechatgame wechat.json");
     await expect(client(project).run("cocos_creator_build", { config: "missing.json" })).rejects.toMatchObject({ body: { message: "There's no missing.json in the project. Export the build settings from Creator's Build panel first." } });
     await expect(client(project).run("cocos_creator_build", { platform: "ps5" })).rejects.toMatchObject({ body: { message: "Cocos Creator 3.8.6: Creator didn't accept the build's parameters.\n[info] Start build\nInvalid platform ps5" } });
@@ -1306,7 +1306,11 @@ describe("the Cocos Creator plugin", () => {
     for (let tries = 0; tries < 50 && !existsSync(path.join(project, "editor-opened")); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
     expect(existsSync(path.join(project, "editor-opened"))).toBe(true);
 
-    // A version this computer hasn't got: never another one (it would migrate the project).
+    // The project's version even when it isn't the newest here, and never another one (it would migrate the project).
+    writeFileSync(path.join(project, "assets/scripts/Bird.ts"), "export class Bird {}\n");
+    writeFileSync(path.join(project, "package.json"), JSON.stringify({ creator: { version: "3.8.4" } }));
+    expect((await client(project).run("cocos_creator_build", {})).text).toBe("Built web-mobile with Cocos Creator 3.8.4.");
+    expect(calls().at(-1)).toMatch(/^3\.8\.4 --project /);
     writeFileSync(path.join(project, "package.json"), JSON.stringify({ creator: { version: "3.7.2" } }));
     await expect(client(project).run("cocos_creator_build", {})).rejects.toMatchObject({
       body: { message: "This project needs Cocos Creator 3.7.2; this computer has 3.8.6, 3.8.4. Install it with Cocos Dashboard (cocos.com/creator-download).\nOpening the project in another version migrates it; do that in Cocos Dashboard if you mean to." },
@@ -1319,7 +1323,7 @@ describe("the Cocos Creator plugin", () => {
     const builds = () => calls().filter((call) => call.includes("--build")).length;
     const served = (await client(project).run("preview", {})).data as { url: string };
     expect(await (await fetch(served.url)).text()).toContain("<title>Cocos game</title>");
-    expect(calls()[0]).toBe(`--project ${project} --build platform=web-mobile;debug=true;logDest=${project}/.ohmygame/build/cocos-build.log;buildPath=${project}/.ohmygame/build;outputName=web`);
+    expect(calls()[0]).toBe(`3.8.6 --project ${project} --build platform=web-mobile;debug=true;logDest=${project}/.ohmygame/build/cocos-build.log;buildPath=${project}/.ohmygame/build;outputName=web`);
 
     // Creator's library and temp change whenever it opens the project; that isn't the project changing, a script is.
     const later = new Date(Date.now() + 5000);
