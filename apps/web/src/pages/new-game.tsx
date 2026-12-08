@@ -10,6 +10,7 @@ import { engine, projectClient, type Project } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb, Plus, Spinner, X } from "../icons.ts";
 import { sendsMessage } from "../preferences.ts";
+import { pathName } from "../paths.ts";
 import { projectPath, useProjects } from "../shell.tsx";
 import { Button, Dialog } from "../ui/index.ts";
 import { ModelPicker, pickerModels, type PickerModel } from "./model-picker.tsx";
@@ -118,7 +119,7 @@ function useNewChatModel() {
 /** Makes a project of `kind` named for now beside the others; its path for opening. */
 async function makeProject(kind: Kind, projects: Project[]): Promise<{ root: string; path: string }> {
   const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder()), kind, autoName: true })).data as { root: string };
-  return { root: made.root, path: `${projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) })}?kind=${kind}` };
+  return { root: made.root, path: `${projectPath({ name: pathName(made.root) })}?kind=${kind}` };
 }
 
 /** Makes a project of `kind` with no message and opens it: Start blank, and Plugins › Mine's Create with AI. */

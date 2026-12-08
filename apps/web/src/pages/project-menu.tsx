@@ -7,6 +7,7 @@ import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, onNewEvents, type Project, projectClient } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
+import { pathName, pathParent } from "../paths.ts";
 import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Sparkles, Trash2 } from "../icons.ts";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
@@ -20,8 +21,6 @@ const failure = (cause: unknown) => (cause as { body?: { message?: string } }).b
 const refresh = () => listProjects().then(publishProjects, () => {});
 /** The pictures `omg project icon` takes. */
 const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
-const parentOf = (root: string) => root.slice(0, root.lastIndexOf("/"));
-const nameOf = (root: string) => root.slice(root.lastIndexOf("/") + 1);
 
 /** `open` is a card's: its menu opens the project too. */
 export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode } {
@@ -37,11 +36,11 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
   const duplicate = async () => {
     // "<name> copy", then "<name> copy 2", …: the engine refuses a folder that has files.
     for (let number = 1; number < 50; number++) {
-      const folder = `${parentOf(project.root)}/${project.name} copy${number > 1 ? ` ${number}` : ""}`;
+      const folder = `${pathParent(project.root)}/${project.name} copy${number > 1 ? ` ${number}` : ""}`;
       try {
         const made = (await engine.run("project_new", { folder, from: project.root })).data as { root: string };
         await refresh();
-        navigate(projectPath({ name: nameOf(made.root) }));
+        navigate(projectPath({ name: pathName(made.root) }));
         return;
       } catch (cause) {
         if ((cause as { body?: { code?: string } }).body?.code !== "conflict") return toast({ title: t("projectMenu.duplicateFailed"), description: failure(cause), tone: "danger" });
@@ -101,7 +100,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
             setRenaming(false);
             const follow = here();
             await refresh();
-            if (follow) navigate(projectPath({ name: nameOf(root) }));
+            if (follow) navigate(projectPath({ name: pathName(root) }));
           }}
         />
       ) : null}

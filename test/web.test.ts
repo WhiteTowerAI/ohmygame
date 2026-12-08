@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { within } from "../apps/web/src/paths.ts";
+import { pathName, pathParent, within } from "../apps/web/src/paths.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -142,6 +142,11 @@ describe("web UI", () => {
     expect(within("D:\\games\\ship", "D:\\games\\ship\\.ohmygame\\playtest\\1\\1.png")).toBe(".ohmygame/playtest/1/1.png");
     expect(within("D:\\games\\ship", "D:\\games\\ship/assets/a.png")).toBe("assets/a.png");
     expect(within("D:\\games\\ship", "D:\\games\\ship2\\a.png")).toBeUndefined();
+    expect(pathName("D:\\games\\名字 QA\\ship")).toBe("ship");
+    expect(pathParent("D:\\games\\名字 QA\\ship")).toBe("D:\\games\\名字 QA");
+    expect(pathName("\\\\server\\games\\ship")).toBe("ship");
+    expect(pathParent("D:\\games\\名字 QA/ship")).toBe("D:\\games\\名字 QA");
+    expect(pathName("/games/name\\with-backslash")).toBe("name\\with-backslash");
   });
 
   test("GET /v1/files serves known projects' files only", async () => {
