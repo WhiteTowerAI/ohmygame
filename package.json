@@ -11,7 +11,7 @@
   },
   "scripts": {
     "omg": "cargo run -q --manifest-path crates/omg/Cargo.toml --",
-    "engine": "node packages/engine/src/main.ts serve",
+    "dev": "node scripts/dev.ts",
     "build:cli": "cargo build --release --manifest-path crates/omg/Cargo.toml",
     "test": "vitest run",
     "test:cli": "cargo test --manifest-path crates/omg/Cargo.toml",

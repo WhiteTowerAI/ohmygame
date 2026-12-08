@@ -18,10 +18,10 @@ git remote add upstream https://github.com/WhiteTowerAI/ohmygame.git
 git fetch upstream
 git switch --no-track -c fix/short-description upstream/dev
 bun install --frozen-lockfile
-bun run omg open       # 编译命令行、启动引擎、在浏览器里打开
+bun run dev            # 引擎加热更新的网页，登录好打开；--desktop 在桌面壳里打开
 ```
 
-需要 Git、Bun 1.4.5+、Node.js 22.18+ 和 Rust。引擎的数据默认在 `~/.ohmygame`；试的时候用 `OMG_HOME="$(mktemp -d)" OMG_KEYCHAIN=file` 换一个临时目录，用完 `bun run omg stop` 再删掉，别动自己的真实数据。
+需要 Git、Bun 1.4.5+、Node.js 22.18+ 和 Rust。`bun run dev` 编译命令行、用源码起引擎和网页的开发服务器，改网页自动刷新，Ctrl-C 一起停掉；改了引擎要重新跑。数据在系统临时目录的 `omg-dev` 里，跨次保留，不碰自己的 `~/.ohmygame`；要换目录就设 `OMG_HOME`。在另一个终端里调同一个引擎：设同样的 `OMG_HOME`，跑 `bun run omg <命令>`。
 
 做界面和跑检查不需要账号、云端权限或模型密钥：测试用假的 Agent 和假的云端（`test/fakes.ts`）。要试真的 Agent 对话，装好并登录 Claude Code、Codex 等，或者在「设置 → 服务商」里给内置的 Pi 填一个密钥。不要把测试游戏分享到真的社区。
 

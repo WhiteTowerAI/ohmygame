@@ -92,7 +92,7 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
 git clone https://github.com/WhiteTowerAI/ohmygame.git
 cd ohmygame
 bun install --frozen-lockfile
-bun run omg open       # 编译命令行、启动引擎、在浏览器里打开应用
+bun run dev            # 编译命令行、启动引擎、打开热更新的应用
 bun run check          # 类型检查、lint 和测试
 ```
 

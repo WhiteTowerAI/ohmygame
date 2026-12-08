@@ -55,19 +55,18 @@ Install Git, [Bun](https://bun.sh) 1.4.5 or newer, Node.js 22.18 or newer, and
 
 ```bash
 bun install --frozen-lockfile
-bun run omg open       # builds the CLI, starts the engine, opens the app in the browser
-bun run omg --help     # every command the engine has
+bun run dev            # the engine and the web UI with hot reload, opened signed in
+bun run dev --desktop  # the same in the desktop shell
 ```
 
-`bun run omg` builds and runs the `omg` CLI from `crates/omg`; the first build
-takes a minute. The engine it starts keeps its state in `~/.ohmygame`. To keep
-your own projects and sign-in out of the way, give every trial its own home:
-
-```bash
-export OMG_HOME="$(mktemp -d)" OMG_KEYCHAIN=file
-bun run omg open
-bun run omg stop       # when done, then delete the folder
-```
+`bun run dev` builds the `omg` CLI (the first build takes a minute), starts the
+engine on the source and the web UI's dev server against it, and opens the page
+signed in; the page reloads as you edit it, and Ctrl-C stops both. Its data is
+in `omg-dev` in the system temp folder, kept between runs, never in your own
+`~/.ohmygame`; set `OMG_HOME` for another folder. Engine changes need a new
+run. To call the same engine from another terminal, set `OMG_HOME` to that
+folder and run `bun run omg <command>` (`bun run omg --help` lists every
+command).
 
 No account, cloud access, or model keys are needed to work on the interface
 or run the checks: tests use fake agents, a fake cloud (`test/fakes.ts`), and
@@ -75,10 +74,7 @@ test-only entries. To try real agents, have Claude Code, Codex, or another
 agent installed and signed in, or set a provider's key in Settings →
 Providers for the built-in Pi.
 
-To work on the web UI with hot reload, run its dev server against a running
-engine (`OMG_ENGINE_URL=<engine> bun run --cwd apps/web dev`) and open the
-`/login#…` path that `omg open --no-browser` prints. The desktop shell
-(`apps/desktop`, Tauri) builds with `bun run package --desktop`; see
+To try a package as people install it, see
 [packaging and installing](docs/engine.md#packaging-and-installing).
 
 The packages games and plugin pages import (`@ohmygame/game-sdk`,
@@ -135,7 +131,7 @@ removing one, and keep each rule in one document.
 
 ### Trying things safely
 
-Never point a trial at your real data: use `OMG_HOME` as above, and never
+Never point a trial at your real data: `bun run dev` keeps its own, and anything else gets an `OMG_HOME` of its own; never
 share test games to the real cloud, since sharing lists them in the
 community. Try real agents in a folder under the system temp directory, not
 inside a git repository, and delete it afterwards: it may hold copied

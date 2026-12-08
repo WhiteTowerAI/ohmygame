@@ -11,11 +11,13 @@ plugins start, a local network address) and says how to fix what it lacks;
 `omg doctor --bundle report.zip` adds the engine's log and settings, tokens and
 keys taken out, to send with a problem report.
 
-To work on the page with hot reload, run the web UI's dev server
-(`OMG_ENGINE_URL=<engine> bun run --cwd apps/web dev`); in a browser, open the
-`/login#…` path `omg open --no-browser` prints on its address. In the desktop
-window, start the shell with `OMG_DESKTOP_DEV_URL=http://127.0.0.1:5173` and it
-opens the dev server instead of the engine's page.
+From a checkout, `bun run dev` starts the engine on the source in a home of
+its own (`omg-dev` in the system temp folder, or `OMG_HOME`) and the web UI's
+dev server against it (`OMG_ENGINE_URL`), and opens the page signed in, with
+hot reload; `--desktop` opens it in the desktop shell, which shows the dev
+server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Without the dev
+server, the engine serves `apps/web/dist`: run `bun run build:web` after
+changing the page.
 
 ## Packaging and installing
 
@@ -37,8 +39,9 @@ first build takes minutes).
 `~/.local/share/omg`, links `omg` and `ohmygame` in `~/.local/bin` (and the
 app in `~/Applications`), and
 checks the download's SHA-256; `--uninstall` removes it and keeps
-`~/.ohmygame`. To try a local build:
-`OMG_DOWNLOAD_URL=dist sh install.sh`. `omg update` later fetches a newer package from
+`~/.ohmygame`. To try a local build without replacing your own install, give it
+folders of its own: `OMG_DOWNLOAD_URL=dist OMG_INSTALL_DIR=<temp>/omg
+OMG_BIN_DIR=<temp>/bin OMG_APPS_DIR=<temp>/Applications sh install.sh`. `omg update` later fetches a newer package from
 the same place (the `update.url` setting), checks it and swaps it in once no
 chat or generation is running, and the engine starts again with it
 (`--download` only fetches it). An installed engine looks once a day; `omg
@@ -47,7 +50,8 @@ the account.
 On Windows, `install.ps1` does the same in PowerShell: the package goes to
 `%LOCALAPPDATA%\omg`, its `bin` onto your PATH and the desktop app into the
 Start menu as OhMyGame (`-Uninstall` removes them);
-try a local build with `$env:OMG_DOWNLOAD_URL = "dist"; .\install.ps1`.
+try a local build with `OMG_DOWNLOAD_URL` set to `dist`, and `OMG_INSTALL_DIR`,
+`OMG_START_MENU` and `OMG_KEEP_PATH=1` to keep it apart from your own install.
 
 ## Releasing
 

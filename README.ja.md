@@ -92,7 +92,7 @@ OhMyGame の使い方ガイドは **[ohmygame.ai/docs](https://ohmygame.ai/docs/
 git clone https://github.com/WhiteTowerAI/ohmygame.git
 cd ohmygame
 bun install --frozen-lockfile
-bun run omg open       # CLI をビルドし、エンジンを起動して、ブラウザでアプリを開く
+bun run dev            # CLI をビルドし、エンジンを起動して、ホットリロード付きでアプリを開く
 bun run check          # 型チェック、lint、テスト
 ```
 
