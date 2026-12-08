@@ -1,0 +1,11 @@
+{
+  "name": "xiaohongshu",
+  "displayName": "Xiaohongshu Mini Tools",
+  "version": "2.0.0",
+  "description": "Pack the game as a Xiaohongshu mini tool (小工具): the web build as an offline zip that keeps to Xiaohongshu's rules, checked, ready to upload in Builder Hub",
+  "try": [{ "en": "Pack this game as a Xiaohongshu mini tool and tell me what to fix.", "zh-CN": "把这个游戏打包成小红书小工具，告诉我哪里要改。" }],
+  "icon": "assets/icon.svg",
+  "categories": ["publishing"],
+  "uses": ["project_export"],
+  "entries": "./entries.mjs"
+}
