@@ -1427,6 +1427,74 @@ describe("the Unreal plugin", () => {
   });
 });
 
+describe("the WeChat mini game plugin", () => {
+  let log: string;
+  let project: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  const message = (text: string | RegExp) => ({ body: { message: typeof text === "string" ? text : expect.stringMatching(text) } });
+  beforeEach(() => {
+    writeProgram(path.join(home, "wechatwebdevtools", "cli"), path.resolve("test/fixtures/fake-wechat.ts"));
+    const plugin = path.join(home, "wechat-plugin");
+    cpSync(path.resolve("plugins/wechat-minigame"), plugin, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
+    manifest.programs.devtools.find = [`${home}/wechatwebdevtools/cli`];
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
+    // A Cocos project, its mini game where Creator builds it.
+    project = path.join(home, "Flappy");
+    mkdirSync(path.join(project, "build/wechatgame"), { recursive: true });
+    writeFileSync(path.join(project, "build/wechatgame/project.config.json"), JSON.stringify({ appid: "wx0123456789abcdef", projectname: "Flappy", compileType: "game" }));
+    writeFileSync(path.join(project, "build/wechatgame/game.json"), "{}");
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    log = path.join(home, "wechat.log");
+    process.env.FAKE_WECHAT_LOG = log;
+  });
+  afterEach(() => {
+    delete process.env.FAKE_WECHAT_LOG;
+    delete process.env.FAKE_WECHAT_FAIL;
+  });
+
+  test("finds the mini game, opens it, previews it on WeChat or as a QR code, uploads it, and says what's wrong", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: path.join(home, "wechat-plugin") }, { yes: true });
+    // As the plugin names it, with slashes on Windows too.
+    const minigame = `${project}/build/wechatgame`;
+    const cli = programFile(path.join(home, "wechatwebdevtools", "cli"));
+    expect((await client(project).run("wechat_minigame_status", {})).text).toBe(`WeChat DevTools: ${cli}\nMini game Flappy in build/wechatgame/, AppID wx0123456789abcdef.`);
+
+    await client(project).run("wechat_minigame_open", {});
+    expect(calls().at(-1)).toBe(`open --project ${minigame} --lang en`);
+    expect((await client(project).run("wechat_minigame_preview", {})).text).toBe("Sent to your phone's WeChat (package 200 KB): it opens there.");
+    expect(calls().at(-1)).toBe(`auto-preview --project ${minigame} --auto-preview-type mobile --info-output ${project}/.ohmygame/build/wechat-info.json --lang en`);
+    const qr = await client(project).run("wechat_minigame_preview", { on: "qr" });
+    expect(qr.text).toBe("Scan .ohmygame/build/wechat-preview.png with WeChat to play it (package 200 KB).");
+    expect(readFileSync(path.join(project, ".ohmygame/build/wechat-preview.png"), "utf8")).toBe("PNG");
+
+    // Uploading is public: asked for first; then it says where the version went.
+    await expect(client(project).run("wechat_minigame_upload", { release: "1.0.3" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client(project).run("wechat_minigame_upload", { release: "1.0.3", description: "Faster pipes" }, { yes: true })).text).toBe(
+      "Uploaded 1.0.3 for AppID wx0123456789abcdef (package 200 KB). It's a development version: make it the trial version, or submit it for review, at mp.weixin.qq.com › Management › Version management.",
+    );
+    expect(calls().at(-1)).toBe(`upload --project ${minigame} --version 1.0.3 --desc Faster pipes --info-output ${project}/.ohmygame/build/wechat-info.json --lang en`);
+
+    process.env.FAKE_WECHAT_FAIL = "port";
+    await expect(client(project).run("wechat_minigame_preview", {})).rejects.toMatchObject(message("Turn on WeChat DevTools' service port first: Settings › Security › Service port. Then try again."));
+    process.env.FAKE_WECHAT_FAIL = "login";
+    await expect(client(project).run("wechat_minigame_preview", {})).rejects.toMatchObject(message("Sign in to WeChat DevTools first: omg wechat-minigame open, then scan the code it shows with WeChat."));
+    process.env.FAKE_WECHAT_FAIL = "other";
+    await expect(client(project).run("wechat_minigame_preview", {})).rejects.toMatchObject(message(/^WeChat DevTools failed \(exit 255\):\n.*\n\[error\] Error: 代码包大小超过限制/));
+    delete process.env.FAKE_WECHAT_FAIL;
+
+    // The test AppID previews but can't upload; a mini program isn't a mini game; a web project has none.
+    const before = calls().length;
+    writeFileSync(path.join(minigame, "project.config.json"), JSON.stringify({ appid: "touristappid", compileType: "game" }));
+    await expect(client(project).run("wechat_minigame_upload", { release: "1.0.4" }, { yes: true })).rejects.toMatchObject(message(/^build\/wechatgame\/project.config.json has the test AppID, which can't upload/));
+    expect(calls().length).toBe(before);
+    writeFileSync(path.join(minigame, "project.config.json"), JSON.stringify({ appid: "wx0123456789abcdef", compileType: "miniprogram" }));
+    await expect(client(project).run("wechat_minigame_open", {})).rejects.toMatchObject(message(/is a mini program's, not a mini game's/));
+    expect((await client(game).run("wechat_minigame_status", {})).text).toContain("There's no WeChat mini game here");
+  });
+});
+
 describe("the Aseprite plugin", () => {
   const PATH = process.env.PATH;
   let log: string;
