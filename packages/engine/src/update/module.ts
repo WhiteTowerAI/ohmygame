@@ -138,7 +138,7 @@ function sha256(file: string): Promise<string> {
 
 function untar(archive: string, folder: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(TAR, ["-xzf", archive, "-C", folder], { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(TAR, ["-xzf", archive, "-C", folder], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     let errors = "";
     child.stderr.on("data", (chunk: Buffer) => (errors += String(chunk)));
     child.once("error", reject);

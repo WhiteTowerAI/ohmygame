@@ -55,7 +55,7 @@ class FileStore implements Store {
 const itemLabel = (account: string) => `${SERVICE} ${account.includes("#") ? account.slice(account.lastIndexOf("#") + 1) : "sign-in"}`;
 
 const run = (command: string, args: string[], input?: string) => {
-  const result = spawnSync(command, args, { input, encoding: "utf8", timeout: TIMEOUT_MS });
+  const result = spawnSync(command, args, { input, encoding: "utf8", timeout: TIMEOUT_MS, windowsHide: true });
   if (result.error) throw new Unusable(`${command}: ${result.error.message}`);
   return result;
 };

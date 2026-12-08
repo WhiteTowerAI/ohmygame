@@ -209,6 +209,7 @@ export class PluginProcess {
       env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       serialization: "advanced",
+      windowsHide: true,
     });
     this.#child = child;
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (this.#stderr = (this.#stderr + chunk).slice(-2000)));
