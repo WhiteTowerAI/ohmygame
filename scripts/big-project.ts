@@ -17,6 +17,7 @@ import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser } from "../packages/engine/src/index.ts";
+import { noPluginAgents } from "../test/fakes.ts";
 
 const args = process.argv.slice(2);
 const option = (name: string, fallback: number) => {
@@ -47,9 +48,7 @@ const env: Record<string, string | undefined> = {
   OMG_CLAUDE: missing,
   OMG_CODEX: missing,
   OMG_PI: missing,
-  OMG_GEMINI: missing,
-  OMG_OPENCODE: missing,
-  OMG_ANTIGRAVITY: missing,
+  ...noPluginAgents(missing),
   OMG_CLOUD_URL: "http://cloud.invalid",
   OMG_AUTH_URL: "http://auth.invalid",
   OMG_PLUGINS_URL: "http://plugins.invalid",

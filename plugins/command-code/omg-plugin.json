@@ -1,0 +1,26 @@
+{
+  "name": "command-code",
+  "displayName": "Command Code",
+  "version": "0.1.0",
+  "description": "Command Code as a coding agent in chats, with your Command Code account",
+  "icon": "assets/icon.svg",
+  "categories": [
+    "agent"
+  ],
+  "agents": [
+    {
+      "id": "command-code",
+      "title": "Command Code",
+      "driver": "acp",
+      "command": "command-code",
+      "args": [
+        "acp"
+      ],
+      "install": {
+        "command": "npm install -g command-code",
+        "url": "https://commandcode.ai/docs/quickstart",
+        "signIn": "command-code login"
+      }
+    }
+  ]
+}

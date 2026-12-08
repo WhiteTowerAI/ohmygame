@@ -3,12 +3,25 @@
 // scripts/web-flows.ts. On 127.0.0.1, random ports; close them when done.
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { agentSetting } from "../packages/engine/src/chat/acp.ts";
 import { writeZip } from "../packages/engine/src/share/pack.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+
+/**
+ * Points every agent the bundled plugins add (but those in `keep`) at `missing`, so this computer's own never start:
+ * listing their models makes a session in their history.
+ */
+export function noPluginAgents(missing: string, keep: string[] = []): Record<string, string> {
+  const plugins = path.join(import.meta.dirname, "../plugins");
+  const ids = readdirSync(plugins)
+    .filter((name) => existsSync(path.join(plugins, name, "omg-plugin.json")))
+    .flatMap((name) => ((JSON.parse(readFileSync(path.join(plugins, name, "omg-plugin.json"), "utf8")) as { agents?: { id: string }[] }).agents ?? []).map((agent) => agent.id));
+  return Object.fromEntries(ids.filter((id) => !keep.includes(id)).map((id) => [agentSetting(id), missing]));
+}
 
 /** Waits `ms` milliseconds, blocking (for the tests that poll synchronously). */
 export const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
