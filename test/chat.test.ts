@@ -313,9 +313,12 @@ describe("chats", () => {
 
     // Cancelling a queued message's job takes it out too.
     const again = await sendLater("slow again");
-    await eventsUntil((event) => event.type === "chat.delta");
+    // The stream replays from the start: the second slow reply's first line is this turn's.
+    let slowStarts = 0;
+    await eventsUntil((event) => event.type === "chat.delta" && (event.data as { text: string }).text.startsWith("1\n") && ++slowStarts > 1);
     const dropped = await sendLater("never mind");
-    for (let tries = 0; tries < 100 && (await queued())?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let tries = 0; tries < 500 && (await queued())?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await queued()).toEqual([expect.stringMatching(/ never mind$/)]);
     await client.cancel(dropped.id);
     expect((await finished(dropped)).status).toBe("cancelled");
     expect(await queued()).toBeUndefined();
