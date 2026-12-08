@@ -13,7 +13,7 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine } from "../engine.ts";
-import { macWindow } from "../appearance.ts";
+import { framelessWindow } from "../appearance.ts";
 import { t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
 import { ArrowLeft, ChevronLeft, Cpu, InfoCircle, Key, Monitor, Palette as PaletteIcon, Plug, Routing, Search, Server, SettingsMinimal, User, type IconComponent } from "../icons.ts";
@@ -144,8 +144,8 @@ export function Settings({ section }: { section?: SettingsSection | PluginSectio
         </aside>
         {shown ? (
           <main className="settings-scroll">
-            {/* On macOS, the page's top edge drags the window, as OhMyGame's. */}
-            {macWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
+            {/* In the desktop shell, the page's top edge drags the window, as OhMyGame's. */}
+            {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
             <div className="settings-body">
               <header className="settings-head">
                 {narrow ? (

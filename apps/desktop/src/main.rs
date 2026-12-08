@@ -173,6 +173,7 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
         .inner_size(1280.0, 820.0)
         .min_inner_size(720.0, 480.0)
         .build()?;
+    frameless(&window);
     // Closing hides it: the menu bar icon and the engine stay.
     let hidden = window.clone();
     window.on_window_event(move |event| {
@@ -256,7 +257,10 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                     .title("OhMyGame")
                     .build()
                 {
-                    Ok(window) => NewWindowResponse::Create { window },
+                    Ok(window) => {
+                        frameless(&window);
+                        NewWindowResponse::Create { window }
+                    }
                     Err(_) => NewWindowResponse::Deny,
                 }
             }
@@ -309,9 +313,11 @@ fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWi
     WebviewWindowBuilder::from_config(app, &config).unwrap_or_else(|_| WebviewWindowBuilder::new(app, label, url))
 }
 
+/// On Windows, as OhMyGame's: no title bar of its own; the page's top row is it, with the window's controls drawn by
+/// the page at its right end (WindowControls in shell.tsx) and the menu bar hidden (see `frameless`).
 #[cfg(not(target_os = "macos"))]
 fn new_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    let builder = WebviewWindowBuilder::new(app, label, url);
+    let builder = WebviewWindowBuilder::new(app, label, url).decorations(!cfg!(windows));
     match webview_data() {
         Some(folder) => builder.data_directory(folder),
         None => builder,
@@ -330,18 +336,28 @@ pub(crate) fn webview_data() -> Option<PathBuf> {
     }
 }
 
-/// The page knows it is in the macOS shell before it draws (desktop-macos), and marks where it drags the window
-/// (data-tauri-drag-region, which capabilities/main.json lets the engine's page ask for).
-#[cfg(target_os = "macos")]
+/// The page knows it is in the shell's window with no title bar before it draws (desktop-macos, desktop-windows), and
+/// marks where it drags the window (data-tauri-drag-region, which capabilities/main.json lets the engine's page ask
+/// for); on Windows it also draws the window's controls.
 fn title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
-    builder.initialization_script(
-        "(function mark() { if (document.documentElement) document.documentElement.classList.add('desktop-macos'); else document.addEventListener('readystatechange', mark, { once: true }); })();",
-    )
+    let mark = if cfg!(target_os = "macos") {
+        "desktop-macos"
+    } else if cfg!(windows) {
+        "desktop-windows"
+    } else {
+        return builder;
+    };
+    builder.initialization_script(format!(
+        "(function mark() {{ if (document.documentElement) document.documentElement.classList.add('{mark}'); else document.addEventListener('readystatechange', mark, {{ once: true }}); }})();"
+    ))
 }
 
-#[cfg(not(target_os = "macos"))]
-fn title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
-    builder
+/// On Windows the menu bar goes: the window has no title bar for it to hang from. Its shortcuts (Ctrl+R, the zoom)
+/// still work, through the app's menu.
+fn frameless(window: &tauri::WebviewWindow) {
+    if cfg!(windows) {
+        let _ = window.hide_menu();
+    }
 }
 
 fn tray(app: &AppHandle) -> tauri::Result<()> {

@@ -4,16 +4,10 @@
 // above the page, so it is clipped to what scrolls the panel and hidden under menus and dialogs, with a still of the
 // game standing in. In a browser the panel keeps its frame; the bridge's messages go either way (`gameLink`).
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-interface Internals {
-  invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
-}
-const internals = (): Internals | undefined => (window as { __TAURI_INTERNALS__?: Internals }).__TAURI_INTERNALS__;
+import { inShell, macWindow, shellInvoke as invoke } from "./appearance.ts";
 
 /** In the desktop shell on macOS the game is a view of its own. */
-export const nativeGame = (): boolean => Boolean(internals()) && document.documentElement.classList.contains("desktop-macos");
-
-const invoke = (command: string, args?: Record<string, unknown>) => internals()?.invoke(command, args) ?? Promise.reject(new Error("No desktop shell."));
+export const nativeGame = (): boolean => inShell() && macWindow();
 
 /** How long a still taken as a menu was pressed can stand in for the game. */
 const STILL_REUSE_MS = 1500;

@@ -6,6 +6,7 @@ import { followAppearance } from "./appearance.ts";
 import { language, onLanguage } from "./i18n.ts";
 import { startPath } from "./preferences.ts";
 import { ToastProvider, TooltipLayer } from "./ui/index.ts";
+import { WindowControls } from "./shell.tsx";
 import "./ohmygame.css";
 import "./app.css";
 
@@ -26,7 +27,12 @@ const onResynced = (changed: () => void) =>
 function Localized() {
   const current = useSyncExternalStore(onLanguage, language);
   const epoch = useSyncExternalStore(onResynced, () => resynced);
-  return <App key={`${current}:${epoch}`} />;
+  return (
+    <>
+      <App key={`${current}:${epoch}`} />
+      <WindowControls key={current} />
+    </>
+  );
 }
 
 createRoot(document.getElementById("root")!).render(

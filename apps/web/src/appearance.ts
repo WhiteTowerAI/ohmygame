@@ -56,6 +56,28 @@ function apply(): void {
  * (apps/desktop marks the page desktop-macos before it draws; the rules are OhMyGame's, copied). */
 export const macWindow = (): boolean => document.documentElement.classList.contains("desktop-macos");
 
+/** On Windows neither, as OhMyGame's: the page draws the window's controls at its top right (WindowControls). */
+export const windowsWindow = (): boolean => document.documentElement.classList.contains("desktop-windows");
+
+/** The page's top row is the window's title bar: it drags the window (data-tauri-drag-region). */
+export const framelessWindow = (): boolean => macWindow() || windowsWindow();
+
+interface ShellInternals {
+  invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
+  metadata?: { currentWindow?: { label?: string } };
+}
+const shellInternals = (): ShellInternals | undefined => (window as { __TAURI_INTERNALS__?: ShellInternals }).__TAURI_INTERNALS__;
+
+/** In the desktop shell, which the page can ask for what it allows (apps/desktop/capabilities/main.json). */
+export const inShell = (): boolean => Boolean(shellInternals());
+
+/** One of the shell's commands; `window: true` adds this window's label, which Tauri's own window commands take. */
+export function shellInvoke(command: string, args: Record<string, unknown> = {}, window = false): Promise<unknown> {
+  const internals = shellInternals();
+  if (!internals) return Promise.reject(new Error("No desktop shell."));
+  return internals.invoke(command, window ? { label: internals.metadata?.currentWindow?.label, ...args } : args);
+}
+
 /** The desktop shell marks the page (data-shell) and hears the choice as a navigation it cancels. */
 function tellShell(choice: AppearanceChoice): void {
   if (document.documentElement.dataset.shell !== "desktop") return;
