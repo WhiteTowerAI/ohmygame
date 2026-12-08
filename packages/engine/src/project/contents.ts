@@ -40,12 +40,13 @@ async function walk(root: string, folder: string, limit: number, skip: (name: st
 
 /**
  * What an editor keeps at the top of its projects for itself, made again from the project: Unity's Library and
- * Temp (tens of thousands of files), Unreal's Intermediate and DerivedDataCache. Only in their projects, so a web
- * game's own `Library` folder still counts.
+ * Temp (tens of thousands of files), Unreal's Intermediate and DerivedDataCache, Cocos Creator's library, temp and
+ * builds. Only in their projects, so a web game's own `Library` folder still counts.
  */
 const EDITOR_CACHES: { marker: (names: string[]) => boolean; folders: string[] }[] = [
   { marker: (names) => names.includes("ProjectSettings") && names.includes("Assets"), folders: ["Library", "Temp", "Logs", "obj", "UserSettings", "MemoryCaptures"] },
   { marker: (names) => names.some((name) => name.endsWith(".uproject")), folders: ["Binaries", "Intermediate", "Saved", "DerivedDataCache"] },
+  { marker: (names) => names.includes("settings") && names.includes("assets") && (names.includes("library") || names.includes("temp")), folders: ["library", "temp", "local", "build"] },
 ];
 
 /** The files under one of the project's folders that `projectFiles` leaves out, such as .ohmygame/canvas. */

@@ -1,0 +1,17 @@
+{
+  "name": "cocos-creator",
+  "displayName": "Cocos Creator",
+  "version": "2.0.0",
+  "description": "Work on Cocos Creator 3.x projects: the Creator version a project needs, builds for the web and mini-game platforms, the editor, and the web build the preview plays",
+  "try": [{"en": "Build this Cocos project for the web and tell me what failed.", "zh-CN": "把这个 Cocos 项目构建成网页版，告诉我哪里出错了。"}],
+  "icon": "assets/icon.svg",
+  "categories": ["engine"],
+  "programs": {
+    "cocos": {
+      "about": "Cocos Creator 3.x of the project's version, installed with Cocos Dashboard (cocos.com/creator-download)",
+      "find": ["/Applications/Cocos/Creator/*/CocosCreator.app/Contents/MacOS/CocosCreator", "/Applications/CocosCreator/Creator/*/CocosCreator.app/Contents/MacOS/CocosCreator", "~/Applications/Cocos/Creator/*/CocosCreator.app/Contents/MacOS/CocosCreator", "C:/ProgramData/cocos/editors/Creator/*/CocosCreator.exe"]
+    }
+  },
+  "web": { "when": "settings/v2/packages/project.json", "build": "export", "folder": ".ohmygame/build/web" },
+  "entries": "./entries.mjs"
+}

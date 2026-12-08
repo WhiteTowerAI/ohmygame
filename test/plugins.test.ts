@@ -1251,6 +1251,88 @@ describe("the Unity plugin", () => {
   });
 });
 
+describe("the Cocos Creator plugin", () => {
+  let log: string;
+  let project: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  const creator = (version: string) => path.join(home, "Creator", version, "CocosCreator");
+  beforeEach(() => {
+    // Two Creators side by side, as Cocos Dashboard installs them, and the plugin looking there instead of /Applications.
+    for (const version of ["3.8.4", "3.8.6"]) {
+      mkdirSync(path.dirname(creator(version)), { recursive: true });
+      writeProgram(creator(version), path.resolve("test/fixtures/fake-cocos.ts"));
+    }
+    const plugin = path.join(home, "cocos-plugin");
+    cpSync(path.resolve("plugins/cocos-creator"), plugin, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
+    manifest.programs.cocos.find = [`${home}/Creator/*/CocosCreator`];
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
+    project = path.join(home, "Flappy");
+    for (const folder of ["assets/scripts", "settings/v2/packages", "library", "temp"]) mkdirSync(path.join(project, folder), { recursive: true });
+    writeFileSync(path.join(project, "package.json"), JSON.stringify({ name: "flappy", creator: { version: "3.8.6" } }));
+    writeFileSync(path.join(project, "settings/v2/packages/project.json"), "{}");
+    writeFileSync(path.join(project, "assets/scripts/Bird.ts"), "import { _decorator, Component } from 'cc';\nexport class Bird extends Component {}\n");
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    log = path.join(home, "cocos.log");
+    process.env.FAKE_COCOS_LOG = log;
+  });
+  afterEach(() => {
+    delete process.env.FAKE_COCOS_LOG;
+  });
+  const install = async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), previewModule()] });
+    await client().run("plugin_add", { source: path.join(home, "cocos-plugin") }, { yes: true });
+  };
+
+  test("uses the Creator of the project's version: builds for a platform, says what failed, opens it", async () => {
+    await install();
+    const at = (version: string) => programFile(creator(version));
+    expect((await client(project).run("cocos_creator_status", {})).text).toBe(`The project needs Cocos Creator 3.8.6: found.\nCocos Creator 3.8.6: ${at("3.8.6")}\nCocos Creator 3.8.4: ${at("3.8.4")}`);
+
+    writeFileSync(path.join(project, "wechat.json"), "{}");
+    expect((await client(project).run("cocos_creator_build", { platform: "wechatgame", config: "wechat.json" })).text).toBe("Built wechatgame with Cocos Creator 3.8.6 (wechat.json).");
+    expect(calls()[0]).toBe(`--project ${project} --build platform=wechatgame;debug=false;logDest=${project}/.ohmygame/build/cocos-build.log;configPath=${project}/wechat.json`);
+    expect(readFileSync(path.join(project, "build/wechatgame/index.html"), "utf8")).toContain("wechatgame wechat.json");
+    await expect(client(project).run("cocos_creator_build", { config: "missing.json" })).rejects.toMatchObject({ body: { message: "There's no missing.json in the project. Export the build settings from Creator's Build panel first." } });
+    await expect(client(project).run("cocos_creator_build", { platform: "ps5" })).rejects.toMatchObject({ body: { message: "Cocos Creator 3.8.6: Creator didn't accept the build's parameters.\n[info] Start build\nInvalid platform ps5" } });
+
+    // The log's error lines, not its whole tail; an old log isn't read as this build's.
+    writeFileSync(path.join(project, "assets/scripts/Bird.ts"), "export class Bird {}\n\nBUG\n");
+    await expect(client(project).run("cocos_creator_build", {})).rejects.toMatchObject({
+      body: { message: "Cocos Creator 3.8.6: the build failed (exit 34).\n[error] assets/scripts/Bird.ts(3,1): error TS1005: ';' expected.\n[error] Build failed: compile scripts" },
+    });
+
+    await client(project).run("cocos_creator_open", {});
+    for (let tries = 0; tries < 50 && !existsSync(path.join(project, "editor-opened")); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(existsSync(path.join(project, "editor-opened"))).toBe(true);
+
+    // A version this computer hasn't got: never another one (it would migrate the project).
+    writeFileSync(path.join(project, "package.json"), JSON.stringify({ creator: { version: "3.7.2" } }));
+    await expect(client(project).run("cocos_creator_build", {})).rejects.toMatchObject({
+      body: { message: "This project needs Cocos Creator 3.7.2; this computer has 3.8.6, 3.8.4. Install it with Cocos Dashboard (cocos.com/creator-download).\nOpening the project in another version migrates it; do that in Cocos Dashboard if you mean to." },
+    });
+    await expect(client(game).run("cocos_creator_build", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("This isn't a Cocos Creator project: its package.json names no creator.version") } });
+  });
+
+  test("the preview plays the web build, made again only when the project's own files changed", async () => {
+    await install();
+    const builds = () => calls().filter((call) => call.includes("--build")).length;
+    const served = (await client(project).run("preview", {})).data as { url: string };
+    expect(await (await fetch(served.url)).text()).toContain("<title>Cocos game</title>");
+    expect(calls()[0]).toBe(`--project ${project} --build platform=web-mobile;debug=true;logDest=${project}/.ohmygame/build/cocos-build.log;buildPath=${project}/.ohmygame/build;outputName=web`);
+
+    // Creator's library and temp change whenever it opens the project; that isn't the project changing, a script is.
+    const later = new Date(Date.now() + 5000);
+    writeFileSync(path.join(project, "library/cache"), "x");
+    utimesSync(path.join(project, "library/cache"), later, later);
+    await client(project).run("preview", {});
+    expect(builds()).toBe(1);
+    utimesSync(path.join(project, "assets/scripts/Bird.ts"), later, later);
+    await client(project).run("preview", {});
+    expect(builds()).toBe(2);
+  });
+});
+
 describe("the Unreal plugin", () => {
   let log: string;
   let project: string;
