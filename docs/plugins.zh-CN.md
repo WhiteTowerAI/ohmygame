@@ -67,7 +67,7 @@ export default [
 - `host.progress(message, fraction?)`：任务进度，各个界面实时看到。
 - `host.signal`：任务取消时中止。
 - `host.project`：项目的路径，不在项目里时没有。它下面能直接用 `node:fs`（和要文件路径的库）读写，见下面「运行」；这样写的文件不自动列进结果的 `files`，要列就在返回值里写上，或用 `host.write`。
-- `host.run(program, args, { timeoutMs?, background?, env?, progress? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output, stdout, stderr }`（各取最后 4 万字；`output` 是两路按到达顺序合在一起）；输出的最后一行自动当进度，`progress: false` 不当（程序会打出令牌时用）。在项目文件夹里跑（不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。`at` 见下一条。
+- `host.run(program, args, { timeoutMs?, background?, env?, progress? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output, stdout, stderr }`（各取最后 4 万字；`output` 是两路按到达顺序合在一起）；输出的最后一行自动当进度，`progress: false` 不当（程序会打出令牌时用）。在项目文件夹里跑（`cwd` 给项目里的一个文件夹就在那里跑，给只认当前文件夹的工具用；不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。`at` 见下一条。
 - `host.which(program, { all? })`：程序在哪，没有是 `null`；`all: true` 给出找到的每一个（按 `find` 的顺序，`*` 那段新的在前），插件按项目要的版本挑。
 - `host.call(entry, input)`：调 `uses` 里的条目或本插件自己的，返回 `{ text, data?, files? }`，它的 `files` 也算进这次结果。只读的直接跑；写的只能是 `scope: "project"` 的，在这次调用的项目里跑，改项目以外东西的（装插件、改设置）拒绝。比插件自己的条目说的更多的（`read` 或 `write` 的条目去调花钱的，任何公开发布的，要先确认的比如装东西）要人点头：调用来自对话时，在那个对话里弹确认卡（和 Agent 自己调时一样）；不在对话里就拒绝，说让人自己跑。`risk: "paid"` 的条目调花钱的不再问，人已经同意过它花钱。没在 `uses` 里的拒绝。
 - `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
@@ -189,7 +189,7 @@ const call = (entry, input = {}) =>
 每个插件只放一处（2026-12-07 定的）：
 
 - **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（gemini-cli、opencode、antigravity-cli）。填了密钥、装了程序就能用，离线也行，跟着应用发版。
-- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、小游戏平台（wechat-minigame、douyin-minigame）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
+- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、小游戏平台（wechat-minigame、douyin-minigame、bilibili-minigame）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
 
 ### 换掉旧版的插件仓库
 
@@ -197,9 +197,9 @@ const call = (entry, input = {}) =>
 
 | | 插件 |
 | --- | --- |
-| 两边都有 | antigravity-cli、aseprite、blender、elevenlabs、fal、gemini-cli、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator、wechat-minigame、douyin-minigame；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
+| 两边都有 | antigravity-cli、aseprite、blender、elevenlabs、fal、gemini-cli、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator、wechat-minigame、douyin-minigame、bilibili-minigame；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
 | 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode |
-| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：平台 bilibili-minigame、xiaohongshu；随包的服务商 fish-audio；Agent codebuddy-code、command-code（有 ACP 才做，像 opencode 那样）。面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
+| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：平台 xiaohongshu；随包的服务商 fish-audio；Agent codebuddy-code、command-code（有 ACP 才做，像 opencode 那样）。面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
 | 不写 | doubao-voice（豆包语音的凭据和方舟不是一套）、gpt-sovits、comfyui（本机服务）、pixellab、taptap（TapTap 商店由 taptap-maker 的 `taptap-release` Skill 管） |
 | 不要了 | modelscope、siliconflow-cn（自定义服务商就是这个）、computer-use（Agent 自己有）、game-tests（`omg play` 和试玩记录；存下来的测试还没有，有人要再说）、feishu（手机配对代替，有人要再说） |
 
@@ -229,6 +229,8 @@ const call = (entry, input = {}) =>
 [`plugins/wechat-minigame/`](../plugins/wechat-minigame/)：微信小游戏，用微信开发者工具自己的命令行（macOS 上 `wechatwebdevtools.app/Contents/MacOS/cli`，Windows 上 `微信web开发者工具/cli.bat`），在开发者工具里用这个人自己的微信登录，所以不存上传密钥（没用 `miniprogram-ci`：它要密钥和 IP 白名单）。要先在开发者工具的「设置 › 安全设置」里打开服务端口，没开时直说。小游戏是一个有 `project.config.json`（`compileType` 是 `game`）和 `game.json` 的文件夹：项目本身，或引擎为微信构建出来的（Cocos Creator 的 `build/wechatgame/`），别的用 `--folder`；网页版不是小游戏。`omg wechat-minigame preview` 默认推到登录的那个微信（`--on phone|pc`），`--on qr` 把二维码写到 `.ohmygame/build/wechat-preview.png`；`upload <版本号>`（`public`，先问）传成开发版，测试 AppID 传不了，提审和发布在微信公众平台上做；`open`、`status`。和旧版比：旧版是一份 Skill，教 Agent 找开发者工具、拼命令；新版做进条目。测试用假的命令行（`test/fixtures/fake-wechat.ts`）；真开发者工具还要维护者真机验。
 
 [`plugins/douyin-minigame/`](../plugins/douyin-minigame/)：抖音小游戏，用抖音自己的小游戏命令行 `tmg`（`npm install -g tt-minigame-ide-cli`，这个人自己装）。它的登录要输手机号和验证码，只能在终端里 `tmg login` 做一次，登录留在 `tmg` 自己那里，插件不存密钥。`tmg` 的启动脚本要 PATH 里有 Node，从程序坞打开的应用没有，所以插件在 npm 全局装的地方找 `bin/tmg.js`，用 OhMyGame 自己的 Node 跑（`@node`）。小游戏是有 `project.config.json` 和 `game.json` 的文件夹：项目本身，或 Cocos Creator 的 `build/bytedance-mini-game/`，别的用 `--folder`。`omg douyin-minigame preview` 把二维码写到 `.ohmygame/build/douyin-preview-<编号>.png`（每次一张，同时预览不会拿错）；`upload <版本号>`（`public`，先问）传到抖音开放平台，测试 AppID 传不了；`status`。`tmg` 预览或上传失败也退出 0，所以看有没有图、有没有它自己的「Upload success」。`tmg` 默认收集使用数据，`tmg set-config -r no` 关掉。和旧版比：旧版是一份 Skill；新版做进条目。测试用假的 `tmg`（`test/fixtures/fake-tmg.mjs`）；真 `tmg` 还要维护者真机验。
+
+[`plugins/bilibili-minigame/`](../plugins/bilibili-minigame/)：B 站小游戏，用 B 站自己的小游戏命令行 `bili-sgame-cli`（`npm install -g bili-sgame-cli`，这个人自己装）。登录在终端里 `bili-sgame-cli login` 做一次（uid、小游戏的 appId 和开放平台的 secret-token），留在它自己那里，插件不存密钥。它只认启动时所在的文件夹，小游戏的 `game.json` 里要有 `appId` 和 `version`：项目本身，或 `--folder` 给的项目里的文件夹（引擎用 `host.run` 的 `cwd` 在那里起它）。`omg bilibili-minigame upload <uid>`（`public`，先问）编译、上传成开发版，返回手机上测试的链接；`--playable` 传成试玩小游戏；`status`。它不管成败都退出 0，插件只认它自己的整行 `[cli console]|2|链接|`、`|1|原因|`（它会把备注原样打出来，备注不能冒充）。它的编译在 shell 里跑 `npm install` 和 `node`，从程序坞打开的应用 PATH 里没有，所以插件给它的 PATH 是 npm 全局目录的 `bin`、OhMyGame 自己的 Node 和系统目录（Windows 上应用本来就有完整的 PATH）。它在自己的安装目录里编译、完了清空，所以一台电脑同时只传一个（插件数据里的锁，30 分钟算过期）。测试用假的命令行（`test/fixtures/fake-bili.mjs`）；真 `bili-sgame-cli` 还要维护者真机验。
 
 [`plugins/taptap-maker/`](../plugins/taptap-maker/)：TapTap Maker 游戏（UrhoX 和 Lua），用 Maker 自己的命令行 `@taptap/maker`（钉在旧版验过的 0.0.39）。`omg taptap-maker prepare` 从 npm 下载它（核对 registry 的 sha512），放进插件自己的文件夹，再用这个人的 Python 3.8+ 在那里建一个虚拟环境装 Maker 的 Lua 检查（`maker-lua-lsp`），都只做一次、所有项目共用；它用 `@node` 跑，下载的 Python 用 `@data/python/bin/python`。`sign-in`（Maker 自己在浏览器里登，登录留在 `~/.taptap-maker`）、`projects`、`create <名字>`（`public`，先问）、`connect <id>`：Maker 的 `init` 把项目文件夹变成那个 Maker 项目的 Git 仓库，写 `.maker-mcp/config.json`；已经是 Git 仓库的文件夹不动；`init` 中途停了，记着的 id 让再跑一次接着做，不会多建一个。连上后把 `ohmygame.json`、`.ohmygame/`、`canvas/` 写进仓库的 `info/exclude`，Maker 构建时不带上。`preview start|refresh|stop|status|logs|install`：游戏在 Maker Runtime 自己的窗口里跑，「游戏」标签说在那里跑，按钮打开插件面板。`tools` 列出 Maker MCP 服务器的工具（生图、音效、配音、3D、视频……）和它们的输入，`tool <名字> --arguments '{…}'` 在这个项目里跑一个（`target_dir` 自动填项目），把游戏拿给别人看的三个（构建、测试二维码、测试白名单）只能走 `publish`（`public`，先问）。Maker 的输出可能带令牌（带令牌的 Git 地址），所以失败时只说哪条命令失败、退出码，不转它的输出。面板（项目里的「TapTap Maker」）：没准备好时是三步（准备、登录、新建或连接），连上后是预览（状态、启动、带上改动重启、停止、日志）和连接。两个 Skill：`taptap-maker`（怎么在 Maker 项目里干活）、`taptap-release`（用 `taptap-cli` 上 TapTap 商店）。和旧版比：旧版 1650 行，靠宿主的项目类型、MCP 服务器、原生命令；新版是一个条目模块加页面，引擎多了 `@node`、`@data/`、`host.mcp`、分开的 stdout 和 stderr、`public` 的插件条目。没搬：新建项目时选「Maker 游戏」（先建通用项目再在面板里连）、发消息前检查连没连上（Skill 让 Agent 先 `status`）、Windows。测试用假的 Maker 命令行（`test/fixtures/fake-maker.mjs`）；真 Maker（账号、下载、Runtime 窗口、构建）还要维护者真机验。
 

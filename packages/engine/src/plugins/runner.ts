@@ -120,8 +120,11 @@ export interface FetchAnswer {
 export interface ExecRequest {
   program: string;
   args: string[];
-  /** `progress: false` keeps its output from showing as the run's progress (a program that prints tokens). */
-  options: { timeoutMs?: number; background?: boolean; env?: Record<string, string>; at?: string; progress?: boolean };
+  /**
+   * `progress: false` keeps its output from showing as the run's progress (a program that prints tokens); `cwd` is a
+   * folder in the project to run in (a tool that works on the folder it's started in), else the project's own.
+   */
+  options: { timeoutMs?: number; background?: boolean; env?: Record<string, string>; at?: string; progress?: boolean; cwd?: string };
 }
 
 /**
