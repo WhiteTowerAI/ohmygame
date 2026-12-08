@@ -867,7 +867,7 @@ describe("with the engine", () => {
       mkdirSync(path.join(work, "package/bin"), { recursive: true });
       writeFileSync(path.join(work, "package/package.json"), '{"version":"0.0.39"}');
       writeFileSync(path.join(work, "package/bin/taptap-maker"), "// the CLI");
-      execFileSync(TAR, ["-czf", path.join(work, "maker.tgz"), "-C", work, "package"]);
+      execFileSync(TAR, ["-czf", path.join(work, "maker.tgz"), "-C", work, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
       const tgz = readFileSync(path.join(work, "maker.tgz"));
       const integrity = `sha512-${(await import("node:crypto")).createHash("sha512").update(tgz).digest("base64")}`;
       await unpack(tgz, integrity, path.join(work, "out"));
