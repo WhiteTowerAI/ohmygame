@@ -15,14 +15,16 @@ const { values } = parseArgs({ options: { "no-build": { type: "boolean" }, shot:
 const exe = process.platform === "win32" ? ".exe" : "";
 const repo = path.resolve(import.meta.dirname, "..");
 const crate = path.join(repo, "apps/desktop");
-const shell = path.join(crate, `target/release/ohmygame-desktop${exe}`);
+// The release build without whole-program optimization (apps/desktop/Cargo.toml): what ships, rebuilt in seconds.
+const PROFILE = "check-desktop";
+const shell = path.join(crate, `target/${PROFILE}/ohmygame-desktop${exe}`);
 const omgBinary = path.join(repo, `crates/omg/target/debug/omg${exe}`);
 const step = (message: string) => process.stderr.write(`${message}\n`);
 
 if (!values["no-build"]) {
   step("Linting and building the desktop shell");
-  execFileSync("cargo", ["clippy", "-q", "--release", "--", "-D", "warnings"], { cwd: crate, stdio: "inherit" });
-  execFileSync("cargo", ["build", "-q", "--release"], { cwd: crate, stdio: "inherit" });
+  execFileSync("cargo", ["clippy", "-q", "--profile", PROFILE, "--", "-D", "warnings"], { cwd: crate, stdio: "inherit" });
+  execFileSync("cargo", ["build", "-q", "--profile", PROFILE], { cwd: crate, stdio: "inherit" });
   execFileSync("cargo", ["build", "-q", "--manifest-path", path.join(repo, "crates/omg/Cargo.toml")], { stdio: "inherit" });
 }
 
