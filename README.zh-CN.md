@@ -39,7 +39,7 @@
 
 历史版本和更新说明见 [Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。Windows 版暂未做代码签名，首次安装时可能会弹出 SmartScreen 警告。
 
-Intel Mac、Linux，或者只要 `omg` 命令行，在终端里安装（Linux 上用 `omg open` 在浏览器里打开 OhMyGame）：
+Intel Mac、Linux，或者只要 `omg` 命令行，在终端里安装（Mac 上会同时把应用放进 `~/Applications`；Linux 上用 `omg open` 在浏览器里打开 OhMyGame）：
 
 ```bash
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
@@ -54,10 +54,18 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
 - **让 Agent 来做游戏。** Agent 起草设计文档、编写代码、在实时预览里运行游戏，然后亲自上手玩，发现问题就尝试修复。
 - **所有素材在一块画布上。** 用 AI 生成图片、视频、3D 模型、动画、配音、音效和音乐，在同一块画布上整理，直接用进游戏。
 - **发布成一个链接。** 任何人都能在浏览器里玩，游戏也会出现在[社区](https://ohmygame.ai/zh/community/)里。多人游戏的房间，以及玩家的登录、存档和排行榜，也会一起上线。
-- **用插件扩展。** 插件可以教 Agent 新技能、给它新工具，也可以给应用添加面板、Agent 和模型服务商。预装插件已覆盖 Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled 和 TapTap Maker。也可以[自己做插件](https://ohmygame.ai/docs/plugins/make/)。
+- **用插件扩展。** 插件可以教 Agent 新技能、给它新工具，也可以给应用添加面板、Agent 和模型服务商。官方插件覆盖 Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled 和 TapTap Maker，在 **插件** 页的 **发现** 里添加，或者 `omg plugin add godot`。也可以[自己做插件](https://ohmygame.ai/docs/plugins/make/)。
 - **添加技能。** 技能教 Agent 做一类事，比如某种像素风格、打击感。可以在 **技能** 页的 **发现** 里安装，也可以从 GitHub、文件夹或 ZIP 添加，给所有项目用或只给一个项目用。还可以把一段顺利的对话存成技能，并[发布自己的技能](https://ohmygame.ai/docs/skills/publish/)。
-- **自带 Agent。** 用内置的 Pi Agent 配上你自己的模型服务商密钥来驱动 OhMyGame，也可以用 Claude Code、Codex、Antigravity 或 OpenCode。不按次收费。反过来也行：通过 MCP，在你的 Agent 里使用 OhMyGame 的画布、媒体生成和试玩能力。[模型](https://ohmygame.ai/docs/models/) · [Agent](docs/engine.md#the-protocol)
+- **自带 Agent。** 用内置的 Pi Agent 配上你自己的模型服务商密钥来驱动 OhMyGame，也可以用 Claude Code、Codex、Antigravity 或 OpenCode。不按次收费。反过来也行：在你自己的 Agent 里使用 OhMyGame 的画布、媒体生成和试玩能力，Claude Code 和 Codex 用 `omg setup`，其他 Agent 接 `omg mcp`。[模型](https://ohmygame.ai/docs/models/) · [Agent](docs/engine.md#chats-and-agents)
 - **随处都能用。** 所有事都由本机的一个引擎来做，桌面应用、浏览器、`omg` 命令行和同一个 Wi-Fi 下的手机都是平等的入口。你能做的，Agent 也能做。
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/engine-dark.zh-CN.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/engine-light.zh-CN.svg" />
+    <img alt="OhMyGame 的结构：本机一个引擎，桌面应用、浏览器、omg 命令行、手机和你自己的 Agent 都连到它，由它运行编程 Agent、插件、技能和游戏 SDK" src="docs/assets/engine-light.zh-CN.svg" width="100%" />
+  </picture>
+</p>
 
 ## 你可以做什么
 
@@ -82,7 +90,7 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
 
 使用指南在 **[ohmygame.ai/docs](https://ohmygame.ai/docs/)**：[安装](https://ohmygame.ai/docs/install/)、[首次运行](https://ohmygame.ai/docs/first-run/)、[模型](https://ohmygame.ai/docs/models/)、[技能](https://ohmygame.ai/docs/skills/)和[插件](https://ohmygame.ai/docs/plugins/)。
 
-技术文档在本仓库的 [`docs/`](docs/) 下，比如[引擎](docs/engine.md)（运行、打包、Agent、协议，英文）、[决策记录](docs/decisions.md)和[插件规范](docs/plugins.zh-CN.md)。
+技术文档在本仓库的 [`docs/`](docs/) 下，比如[引擎](docs/engine.md)（运行、打包、Agent、协议，英文）、[决策记录](docs/decisions.md)、[游戏 SDK](sdk/README.md)（英文）、[插件规范](docs/plugins.zh-CN.md)和[技能](docs/skills.zh-CN.md)。
 
 ## 从源码构建
 
@@ -96,7 +104,7 @@ bun run dev            # 编译命令行、启动引擎、打开热更新的应�
 bun run check          # 类型检查、lint 和测试
 ```
 
-打包、桌面应用和发版见[引擎](docs/engine.md)；在这个仓库里怎么做事见 [AGENTS.md](AGENTS.md)。
+打包、桌面应用和发版见[引擎](docs/engine.md)；在这个仓库里怎么做事见[贡献指引](docs/contributing.zh-CN.md)。
 
 ## 隐私
 
@@ -104,7 +112,7 @@ bun run check          # 类型检查、lint 和测试
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR。从 `dev` 拉分支，PR 也提到 `dev`；`main` 只用于发版。先读 [AGENTS.md](AGENTS.md)，可以从 [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) 的 Issue 入手。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+欢迎提 Issue 和 PR。从 `dev` 拉分支，PR 也提到 `dev`；`main` 只用于发版。先读[贡献指引](docs/contributing.zh-CN.md)，可以从 [`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue) 或 [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) 的 Issue 入手。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 社区
 

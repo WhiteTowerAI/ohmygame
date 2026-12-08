@@ -112,6 +112,8 @@ Service through `secret-tool` on Linux), one item per engine home, else in
 `OMG_KEYCHAIN=file` keeps it in
 the file; `OMG_KEYCHAIN=<path>` uses that macOS keychain file.
 
+## Chats and agents
+
 Chats with coding agents: `omg chat send "<message>"` talks
 to the project's latest chat; `omg chat list`, `omg chat show`, `stop` and
 `answer` do the rest. The engine runs the agent and puts what it says and
@@ -170,6 +172,8 @@ levels and `/` commands are what the agent lists; plan mode uses the agent's
 own when it has one. `OMG_<ID>` (such as `OMG_OPENCODE`) points at another copy
 of the program.
 
+## Providers
+
 Providers are the companies whose keys give OhMyGame its models: `omg
 providers` lists them, `omg provider key <provider> <key>` sets one (Settings →
 Providers does the same). A language model's key goes to Pi through its
@@ -182,6 +186,8 @@ Pi's models, taking the models it lists when none are named; an image one
 (`openai-images`) becomes `omg <id> image` and a model `omg gen image` can use.
 `omg provider remove <id>` takes it out again.
 
+## Canvas
+
 The canvas keeps the old app's files in `.ohmygame/canvas/`, apart from the
 game's own. `omg canvas read` summarizes the canvas, `omg canvas
 edit` changes boards, `omg canvas boards` adds, renames, moves and removes
@@ -191,6 +197,8 @@ follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gi
 (nodes, lines, the files they made, each node's latest run), and from then on
 `canvas.changed` says when the project's canvas files change, whoever changed
 them.
+
+## Exit codes
 
 `omg` exits 0 ok, 1 failed, 2 usage, 3 unavailable, 4 sign-in needed,
 5 still running (prints the job), 6 outcome unknown, 7 needs `--yes`.

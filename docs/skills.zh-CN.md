@@ -26,7 +26,7 @@ Agent 每一步都带着所有 Skill 的名字和说明，正文用到才读（�
 - **Claude Code**：做成这个对话自己的插件 `ohmygame`，`/` 菜单里是 `/ohmygame:<名>`。
 - **Codex**：复制到一个文件夹，用 `skills/extraRoots/set` 告诉它；项目的 `.agents/skills` 它自己读。
 - **Pi**：每个 `--skill <文件夹>`。
-- **ACP Agent**（Gemini CLI、OpenCode、Antigravity 等）：复制到一个文件夹，Agent 接受多个目录时用会话的 `additionalDirectories` 告诉它；第一条消息里也列出这些 Skill。
+- **ACP Agent**（Antigravity、OpenCode 等）：复制到一个文件夹，Agent 接受多个目录时用会话的 `additionalDirectories` 告诉它；第一条消息里也列出这些 Skill。
 
 ## 命令
 
