@@ -15,7 +15,7 @@ const { values } = parseArgs({ options: { "no-build": { type: "boolean" }, shot:
 const exe = process.platform === "win32" ? ".exe" : "";
 const repo = path.resolve(import.meta.dirname, "..");
 const crate = path.join(repo, "apps/desktop");
-// The release build without whole-program optimization (apps/desktop/Cargo.toml): what ships, rebuilt in seconds.
+// An unoptimized build without debug assertions (apps/desktop/Cargo.toml): as quick as a dev build, no console as shipped.
 const PROFILE = "check-desktop";
 const shell = path.join(crate, `target/${PROFILE}/ohmygame-desktop${exe}`);
 const omgBinary = path.join(repo, `crates/omg/target/debug/omg${exe}`);
