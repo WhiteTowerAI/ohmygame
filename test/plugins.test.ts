@@ -1579,7 +1579,7 @@ describe("the Bilibili mini game plugin", () => {
     const plugin = path.join(home, "bili-plugin");
     cpSync(path.resolve("plugins/bilibili-minigame"), plugin, { recursive: true });
     const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
-    manifest.programs.bili.find = [bili];
+    manifest.programs.bili.find = [`${home}/npm/lib/node_modules/bili-sgame-cli/index.js`];
     writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
     project = path.join(home, "Flappy");
     mkdirSync(path.join(project, "minigame"), { recursive: true });
