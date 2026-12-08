@@ -77,6 +77,15 @@ Providers for the built-in Pi.
 To try a package as people install it, see
 [packaging and installing](docs/engine.md#packaging-and-installing).
 
+Rust's build output stays in each checkout: the desktop shell's is about 1 GB,
+and the first build of it in a new worktree takes about half a minute (`bun
+run dev --desktop`), later ones a second or two. Remove a worktree with `git
+worktree remove`, which takes its build output with it, and run `cargo clean`
+in a checkout you keep but no longer build. To reuse compiled crates across
+worktrees, you can set `RUSTC_WRAPPER=sccache` yourself; it saves time, not
+disk. Leave `CARGO_TARGET_DIR` and `build.build-dir` unset: a shared one makes
+worktrees wait for each other, and one outside the checkout outlives it.
+
 The packages games and plugin pages import (`@ohmygame/game-sdk`,
 `@ohmygame/plugin-ui`) and the multiplayer room service are in
 [`sdk/`](sdk/README.md), a workspace of their own.

@@ -302,6 +302,10 @@ Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个
 
 ## 文档和测试
 
+### Rust 编译：依赖不带调试信息，发出去的桌面壳求小，检查用快的那份；不换 cargo（2026-12-08）
+
+开发编译只给自己的代码留行号，约 400 个依赖不带调试信息：桌面壳一份从 1.4 GB 降到 0.95 GB。发出去的桌面壳按 Tauri 的建议用 `opt-level = "s"` 和 `panic = "abort"`：11.3 MB 降到 8.8 MB。`check:desktop` 用 `check-desktop` 配置，就是 release 去掉整体优化（LTO）：改一行重编从 53 秒降到 2 秒，仍然没有 debug 断言，Windows 上和发出去的一样不弹控制台。编译产物留在各自的目录里，删 worktree 时一起删；不设共享的 `CARGO_TARGET_DIR` 或 `build.build-dir`：共享的会让多个 worktree 互相等锁，放在仓库外面的删 worktree 时不会跟着删。替换整台机器 cargo 的 fork（比如 huacnlee/cargo）效果最好，但它会自己从个人站点更新、在稳定版上开夜间功能，只作个人选择，不进项目。
+
 ### 文档只留现在管事的（2026-12-07）
 
 换过来以后，实验期的计划、回顾、调研、实验都删了，在 [`5aaea739`](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739) 里查。还在用的脚本挪进 `scripts/`。一条规则只写在一份文档里，别处链过去；一次运行的数字写进 PR，不写进指南。

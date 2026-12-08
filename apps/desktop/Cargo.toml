@@ -18,7 +18,26 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebViewConfiguration", "WKPreferences"] }
 
+# Working on it: line numbers for our code, no debug info for the ~400 crates under it (a third less disk a
+# checkout, quicker links; a backtrace still names our lines).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# What a package ships (scripts/package.ts): small, as Tauri recommends; the shell does little work of its own.
 [profile.release]
+opt-level = "s"
+panic = "abort"
 strip = true
 lto = true
 codegen-units = 1
+
+# What `bun run check:desktop` builds and tries: the release build without its slow whole-program optimization, so a
+# change rebuilds in seconds, not a minute. Still without debug assertions, so Windows gets no console, as shipped.
+[profile.check-desktop]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
