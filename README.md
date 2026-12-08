@@ -133,7 +133,7 @@ Requires [Bun](https://bun.sh) 1.4.5+, Node.js 22.18+, and Rust.
 git clone https://github.com/WhiteTowerAI/ohmygame.git
 cd ohmygame
 bun install --frozen-lockfile
-bun run omg open       # builds the CLI, starts the engine, opens the app in the browser
+bun run dev            # builds the CLI, starts the engine, opens the app with hot reload
 bun run check          # typecheck, lint, and tests
 ```
 
