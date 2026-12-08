@@ -1339,11 +1339,11 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
-  test("a plugin finds every installed version of an editor and runs the one it picks: omg <plugin> <entry>", () => {
+  test("a plugin finds every installed version of an editor and runs the one it picks, in a folder of the project it names: omg <plugin> <entry>", () => {
     const toolsHome = path.join(home, "tools-home");
     for (const version of ["5.3", "5.4"]) {
       mkdirSync(path.join(toolsHome, "Epic", `UE_${version}`), { recursive: true });
-      writeProgram(path.join(toolsHome, "Epic", `UE_${version}`, "editor"), `console.log("UE ${version}: " + process.argv.slice(2).join(" "));`);
+      writeProgram(path.join(toolsHome, "Epic", `UE_${version}`, "editor"), `console.log("UE ${version}: " + process.argv.slice(2).join(" ") + (process.argv[2] === "where" ? " in " + process.cwd() : ""));`);
     }
     const plugin = path.join(toolsHome, "editors");
     mkdirSync(plugin);
@@ -1356,13 +1356,27 @@ describe("with the engine", () => {
           const at = found.find((place) => place.split(/[\\\\/]/).includes("UE_" + input.release));
           if (!at) throw new Error("No " + input.release + "; found " + found.join(", "));
           return (await host.run("editor", ["check"], { at })).output.trim();
-        } }];\n`,
+        } },
+        { name: "where", summary: "Run it in a folder of the project", risk: "read", scope: "project", positional: ["folder"], input: { type: "object", properties: { folder: { type: "string" } }, required: ["folder"] },
+          async run(input, host) {
+            return (await host.run("editor", ["where"], { cwd: input.folder })).output.trim();
+          } }];\n`,
     );
     const there = (...args: string[]) => run({ home: toolsHome }, args);
     try {
-      expect(there("plugin", "add", plugin, "--yes").stdout).toContain("Installed editors 0.1.0: 1 entry");
+      expect(there("plugin", "add", plugin, "--yes").stdout).toContain("Installed editors 0.1.0: 2 entries");
       expect(there("editors", "run", "5.3")).toMatchObject({ code: 0, stdout: "UE 5.3: check" });
       expect(there("editors", "run", "5.5").stderr).toContain(`No 5.5; found ${["5.4", "5.3"].map((version) => programFile(path.join(toolsHome, "Epic", `UE_${version}`, "editor"))).join(", ")}`);
+      // A tool that works on the folder it starts in (a mini game an engine built): a folder in the project, no other.
+      const project = path.join(toolsHome, "game");
+      mkdirSync(path.join(project, "build", "minigame"), { recursive: true });
+      writeFileSync(path.join(project, "ohmygame.json"), "{}");
+      symlinkSync(toolsHome, path.join(project, "out"), "junction");
+      const inProject = (...args: string[]) => run({ home: toolsHome, cwd: project }, args);
+      expect(inProject("editors", "where", "build/minigame")).toMatchObject({ code: 0, stdout: `UE 5.4: where in ${realpathSync(path.join(project, "build", "minigame"))}` });
+      expect(inProject("editors", "where", "..").stderr).toContain("host.run: .. must be a path inside the project");
+      expect(inProject("editors", "where", "out").stderr).toContain("host.run: out is outside the project");
+      expect(inProject("editors", "where", "missing").stderr).toContain("host.run: there's no folder missing in the project");
     } finally {
       there("stop", "--no-start");
     }

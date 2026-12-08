@@ -157,7 +157,7 @@ that work on the project. \`examples\` are what \`omg plugin check\` tries. Retu
 - \`host.save(file, bytes)\` (into the project's media), \`host.write(file, bytes)\` (a file in the project),
   \`host.read(file)\`, \`host.list(folder)\`; \`host.project\` is the project's folder, readable and writable with \`node:fs\`.
 - \`host.data\`: the plugin's own folder for downloads and caches. \`host.progress(text, fraction?)\`, \`host.signal\`.
-- \`host.run(program, args, { timeoutMs?, background? })\`, \`host.which(program)\`: programs the manifest lists.
+- \`host.run(program, args, { timeoutMs?, background?, cwd? })\`, \`host.which(program)\`: programs the manifest lists.
 - \`host.call(entry, input)\`: its own entries and those in \`uses\`; spending or publishing asks the person first.
 
 Plugin code runs in its own Node process: it reads only its folder and \`host.data\`, and the project it runs in; it

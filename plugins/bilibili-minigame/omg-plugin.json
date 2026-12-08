@@ -1,0 +1,38 @@
+{
+  "name": "bilibili-minigame",
+  "displayName": "Bilibili Mini Games",
+  "version": "2.0.0",
+  "description": "Upload Bilibili mini games with Bilibili's own command line (bili-sgame-cli): a development version with a link to test it, playable ads too, from the project or an engine's mini-game build",
+  "try": [
+    {
+      "en": "Upload this mini game to Bilibili and give me the test link.",
+      "zh-CN": "把这个小游戏传到 B 站，给我测试链接。"
+    }
+  ],
+  "icon": "assets/icon.svg",
+  "categories": [
+    "engine",
+    "publishing"
+  ],
+  "programs": {
+    "node": {
+      "about": "The Node that runs OhMyGame, which runs bili-sgame-cli: so it works when no Node of yours is on the app's PATH",
+      "find": [
+        "@node"
+      ]
+    },
+    "bili": {
+      "about": "Bilibili's mini game command line: npm install -g bili-sgame-cli, then sign in once in a terminal with bili-sgame-cli login",
+      "find": [
+        "/opt/homebrew/lib/node_modules/bili-sgame-cli/index.js",
+        "/usr/local/lib/node_modules/bili-sgame-cli/index.js",
+        "~/.npm-global/lib/node_modules/bili-sgame-cli/index.js",
+        "~/.nvm/versions/node/*/lib/node_modules/bili-sgame-cli/index.js",
+        "~/.bun/install/global/node_modules/bili-sgame-cli/index.js",
+        "~/AppData/Roaming/npm/node_modules/bili-sgame-cli/index.js",
+        "bili-sgame-cli"
+      ]
+    }
+  },
+  "entries": "./entries.mjs"
+}

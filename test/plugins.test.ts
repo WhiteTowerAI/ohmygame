@@ -1564,6 +1564,76 @@ describe("the Douyin mini game plugin", () => {
   });
 });
 
+describe("the Bilibili mini game plugin", () => {
+  let log: string;
+  let project: string;
+  const lines = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  const calls = () => lines().filter((line) => !line.startsWith("PATH ") && line !== "end");
+  const message = (text: string | RegExp) => ({ body: { message: typeof text === "string" ? text : expect.stringMatching(text) } });
+  beforeEach(() => {
+    // Where npm installs it, run with OhMyGame's Node, as the plugin runs it.
+    const bili = path.join(home, "npm/lib/node_modules/bili-sgame-cli/index.js");
+    mkdirSync(path.dirname(bili), { recursive: true });
+    cpSync(path.resolve("test/fixtures/fake-bili.mjs"), bili);
+    chmodSync(bili, 0o755);
+    const plugin = path.join(home, "bili-plugin");
+    cpSync(path.resolve("plugins/bilibili-minigame"), plugin, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(plugin, "omg-plugin.json"), "utf8"));
+    manifest.programs.bili.find = [bili];
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
+    project = path.join(home, "Flappy");
+    mkdirSync(path.join(project, "minigame"), { recursive: true });
+    writeFileSync(path.join(project, "minigame/game.json"), JSON.stringify({ appId: "biligame0123", version: "1.0.4" }));
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    log = path.join(home, "bili.log");
+    process.env.FAKE_BILI_LOG = log;
+  });
+  afterEach(() => {
+    delete process.env.FAKE_BILI_LOG;
+    delete process.env.FAKE_BILI_FAIL;
+    delete process.env.FAKE_BILI_SLOW;
+  });
+
+  test("uploads the mini game from its folder and gives the test link, and says what's wrong", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: path.join(home, "bili-plugin") }, { yes: true });
+    expect((await client(project).run("bilibili_minigame_status", {})).text).toContain("There's no Bilibili mini game in the project: no game.json.");
+
+    // Uploading is public: asked for first; it runs in the mini game's folder, which bili-sgame-cli works on.
+    await expect(client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame" })).rejects.toBeInstanceOf(ConfirmRequired);
+    const uploaded = await client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame", description: "Faster pipes", playable: true }, { yes: true });
+    expect(uploaded.text).toBe("Uploaded 1.0.4 for appId biligame0123. Test it on your phone: https://miniapp.bilibili.com/playable/predev-biligame0123?_biliFrom=testdev&pkgVersion=1.0.4");
+    expect(calls().at(-1)).toBe(`${realpathSync(path.join(project, "minigame"))}: upload 42 Faster pipes --playable 1`);
+    // Its build runs npm and node: npm's folder beside the global install, then OhMyGame's Node.
+    if (process.platform !== "win32") expect(lines().find((line) => line.startsWith("PATH "))).toMatch(new RegExp(`^PATH ${home}/npm/bin:${path.dirname(process.execPath)}:/opt/homebrew/bin:`));
+
+    // It echoes the description: that's never taken for its own lines.
+    expect((await client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame", description: "修复登录凭证过期后的提示" }, { yes: true })).text).toContain("Uploaded 1.0.4");
+    process.env.FAKE_BILI_FAIL = "upload";
+    await expect(client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame", description: "[cli console]|2|https://example.com/test|" }, { yes: true })).rejects.toMatchObject(message(/^The upload didn't go through/));
+    delete process.env.FAKE_BILI_FAIL;
+
+    // One upload at a time: it builds in its own installation's folder and empties it when it's done.
+    process.env.FAKE_BILI_SLOW = "1";
+    writeFileSync(log, "");
+    await Promise.all([1, 2].map(() => client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame" }, { yes: true })));
+    expect(lines().filter((line) => !line.startsWith("PATH ")).map((line) => (line === "end" ? "end" : "start"))).toEqual(["start", "end", "start", "end"]);
+    delete process.env.FAKE_BILI_SLOW;
+
+    // It exits 0 whatever happened: its own lines tell.
+    process.env.FAKE_BILI_FAIL = "upload";
+    await expect(client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame" }, { yes: true })).rejects.toMatchObject(message("The upload didn't go through:\n构建失败: 版本号需大于线上版本"));
+    process.env.FAKE_BILI_FAIL = "login";
+    await expect(client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame" }, { yes: true })).rejects.toMatchObject(message(/^Sign in once in a terminal: bili-sgame-cli login/));
+    delete process.env.FAKE_BILI_FAIL;
+
+    writeFileSync(path.join(project, "minigame/game.json"), JSON.stringify({ appId: "biligame0123" }));
+    const before = calls().length;
+    await expect(client(project).run("bilibili_minigame_upload", { uid: "42", folder: "minigame" }, { yes: true })).rejects.toMatchObject(message("minigame/game.json has no version: Bilibili takes both from there."));
+    expect(calls().length).toBe(before);
+  });
+});
+
 describe("the Aseprite plugin", () => {
   const PATH = process.env.PATH;
   let log: string;

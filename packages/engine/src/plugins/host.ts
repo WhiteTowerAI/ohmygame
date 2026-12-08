@@ -2,7 +2,7 @@
 // plugin's own process (runner.ts), and what that process asks of `host` is done here: `fetch` with the plugin's keys
 // filled in for their hosts only, `save`, `write`, `read` and `list` inside the project, `run` and `mcp` for the
 // programs its manifest lists, and `call` for the entries it "uses".
-import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -176,8 +176,9 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
                 const at = request.options.at;
                 if (at !== undefined && !found.includes(at)) throw new Error(`host.run: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
                 const executable = at ?? found[0]!;
-                // In the project, or (outside one: `godot --version`) the temp folder.
-                return runProgram(executable, request, project ?? os.tmpdir(), signal, (line) => context.progress(line));
+                // In the project, a folder in it, or (outside one: `godot --version`) the temp folder.
+                const cwd = request.options.cwd === undefined ? (project ?? os.tmpdir()) : await folderInside(inProject(project, "host.run", request.options.cwd), request.options.cwd);
+                return runProgram(executable, request, cwd, signal, (line) => context.progress(line));
               },
               mcp: async (request, signal) => runner.servers.ask(name, programPlaces("host.mcp", request.program)[0]!, request, project ?? os.tmpdir(), environment(request.env), signal),
               call: async (wanted, given) => {
@@ -245,6 +246,15 @@ export function withDefaults(schema: Record<string, unknown>, value: unknown): u
     if (next !== undefined) filled[key] = next;
   }
   return filled;
+}
+
+/** The folder `relative` under `root`, refusing one that isn't there or that a link leads out of. */
+async function folderInside(root: string, relative: string): Promise<string> {
+  const real = await realpath(path.join(root, relative)).catch(() => undefined);
+  const rootReal = await realpath(root);
+  if (!real || !(await stat(real)).isDirectory()) throw new Error(`host.run: there's no folder ${relative} in the project`);
+  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`host.run: ${relative} is outside the project`);
+  return real;
 }
 
 /** Writes `relative` under `root`, refusing a path that a link leads out of it. */
