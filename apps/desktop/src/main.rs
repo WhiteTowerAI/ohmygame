@@ -9,6 +9,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod game_view;
+mod webkit;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -660,6 +661,7 @@ fn main() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)));
     }
     let app = builder
+        .plugin(webkit::plugin())
         .menu(app_menu)
         .on_menu_event(on_app_menu)
         .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, community_window, open_terminal])

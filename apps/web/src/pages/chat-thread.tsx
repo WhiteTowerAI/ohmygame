@@ -841,13 +841,15 @@ function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; 
   );
 }
 
-export function Question({ item, agentTitle, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; onAnswer: (question: string, answer: ChatAnswer) => void }) {
+/** `more`: how many other questions wait after this one. */
+export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; more?: number; onAnswer: (question: string, answer: ChatAnswer) => void }) {
   const asking = approvalOf(item, agentTitle);
   return (
     <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
       <header>
         <Terminal size="sm" aria-hidden="true" />
         <strong>{asking.title}</strong>
+        {more ? <small>{t("chat.approvalMore", { count: more })}</small> : null}
       </header>
       {asking.path ? (
         <p className="approval-card-path">

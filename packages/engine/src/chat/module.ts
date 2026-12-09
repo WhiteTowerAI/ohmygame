@@ -5,7 +5,7 @@ import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/
 import { UPLOADS } from "../core/server.ts";
 import os from "node:os";
 import path from "node:path";
-import type { ChatCommand, ChatLaterEvent, ChatModel } from "@omg/protocol";
+import type { ChatCommand, ChatLaterEvent, ChatModel, EntryDescriptor } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
@@ -22,6 +22,8 @@ import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
+import { pluginFolders } from "./agents.ts";
+import { listSkills } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
 import { DAY_MS, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
@@ -119,6 +121,26 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
 }
 
 /**
+ * What the agent is told about the plugins and Skills the message names with `@name`: each plugin's commands, and
+ * each Skill to use. A word that names neither is left as written, and so is one in a quote or in code.
+ */
+export function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[]): string {
+  const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
+  const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
+  if (!named.size) return "";
+  const plugins = pluginFolders(home);
+  const skills = new Set(listSkills(home, project).filter((skill) => skill.on).map((skill) => skill.name));
+  const lines = [...named].flatMap((name) => {
+    const commands = plugins.has(name) ? entries.filter((entry) => entry.command[0] === name) : [];
+    return [
+      ...(commands.length ? [`- @${name} is the plugin ${name}; its commands: ${commands.map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`).join("; ")}`] : []),
+      ...(skills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : []),
+    ];
+  });
+  return lines.length ? `\n\n(The person names these with @:\n${lines.join("\n")})` : "";
+}
+
+/**
  * Keeps the pictures sent with a message in the chat's folder, `.ohmygame/chats/<id>/files/`: a `data:` URL (from
  * a browser) or a file (from `omg chat send --images`, relative to `cwd`). Returns where they are now.
  */
@@ -211,6 +233,7 @@ const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", descriptio
 
 export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
+    const { catalog } = context;
     const chats = new Chats(options, context);
     context.onRelease((root) => chats.release(root));
     const later = new Later(
@@ -528,7 +551,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         experimental: true,
         positional: ["text"],
         input: Type.Object({
-          text: Type.String({ minLength: 1, description: "The message" }),
+          text: Type.String({ minLength: 1, description: "The message; @<plugin> or @<Skill> in it tells the agent about that plugin's commands or to use that Skill" }),
           images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_IMAGES, description: "Pictures to send with it: files, or data: URLs (PNG, JPEG, WebP, GIF; up to 5 MB each)" })),
           files: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: MAX_FILES, description: "Other files to send with it (documents, ZIPs, sounds…, up to 500 MB each and 1 GB in all): copied into the chat's folder, and the agent told where; a small picture among them is sent as a picture" })),
           names: Type.Optional(Type.Array(Type.String({ maxLength: 255 }), { maxItems: MAX_FILES, description: "The files' own names, in the same order, for ones a page uploaded (PUT /v1/uploads)" })),
@@ -566,7 +589,8 @@ export function chatModule(options: ChatOptions): EngineModule {
             const picked = input.elements?.length ? elementContext(input.elements) : undefined;
             if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
             const sent = input.document ? await documentContext(root, input.document) : undefined;
-            const context = (await designContext(chat)) + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
+            const mentioned = mentionContext(input.text, call.home, root, catalog.document().entries);
+            const context = (await designContext(chat)) + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
             const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;
           };

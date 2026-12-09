@@ -229,7 +229,7 @@ function seedChat(game: string): void {
   mkdirSync(path.join(game, ".ohmygame/chats"), { recursive: true });
   writeFileSync(path.join(game, ".ohmygame/chats/c0ffee01.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
   // Waits for an answer until the engine stops.
-  spawn(omgBinary, ["chat", "send", "--chat", "c0ffee01", "--wait", "0", "Now give it a sprite; ask me before writing files"], { cwd: game, env, stdio: "ignore" }).unref();
+  spawn(omgBinary, ["chat", "send", "--chat", "c0ffee01", "--wait", "0", "Now give it a sprite; keep a to-do; ask me before writing files"], { cwd: game, env, stdio: "ignore" }).unref();
 }
 
 /** A 48×48 diamond on a transparent background. */

@@ -9,7 +9,7 @@ import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execProgram, killProgram, type Message, programIn, readRecords, recordLine } from "../core/process.ts";
-import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatUsage } from "@omg/protocol";
+import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { relativePath } from "../core/relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
@@ -30,6 +30,8 @@ export interface DriverSink {
   tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
   /** Optional: the plan a turn in plan mode proposes (Markdown), as an item of its own (`item` as for `text`). */
   plan?(item: string, text: string): void;
+  /** Optional: the agent's to-do list, whole, each time it changes; one `item` a turn. */
+  todos?(item: string, todos: ChatTodo[]): void;
   /** Needs a person's yes; resolves with the answer, or "no" if the turn is stopped first. */
   /**
    * `key` says exactly what is asked, from the agent's own request (the whole command, the tool and its file), never
@@ -411,4 +413,12 @@ export class AgentProcess {
     for (const { reject } of this.#pending.values()) reject(new Error(reason));
     this.#pending.clear();
   }
+}
+
+/** An agent's to-do list as OhMyGame keeps it: each entry's text under `key`, its status as Claude Code, Codex and ACP say it. */
+export function todoList(entries: unknown, key: string): ChatTodo[] {
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry: Message): ChatTodo[] =>
+    typeof entry?.[key] === "string" && entry[key].trim() ? [{ text: entry[key].trim(), status: entry.status === "completed" ? "done" : entry.status === "in_progress" || entry.status === "inProgress" ? "running" : "pending" }] : [],
+  );
 }

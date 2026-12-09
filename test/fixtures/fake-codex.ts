@@ -10,9 +10,10 @@
 //          answers it got; "choose a secret" asks for one, as a sign-in would
 //   spend  runs `<ohmygame MCP command> test slow 10` with that server's env, as its MCP tool call would reach
 //          the engine, and says what came back
-//   slow   streams a line every 20 ms until turn/interrupt
+//   slow   streams a line every 20 ms until turn/interrupt, or until turn/steer, then says what it was told
 //   die    quits with an error
 //   which model  says the thread's model (thread/start's, then a turn's)
+//   to-do  sends a two-step plan with turn/plan/updated, then again with the first step done
 //   what effort  says the thread's reasoning effort: "high" (as from the person's config.toml) until a turn's effort
 //   recall  says the messages its thread has (first lines), kept in <FAKE_CODEX_ARGS>.history.json: thread/fork makes
 //           a thread with the old one's turns through lastTurnId
@@ -86,6 +87,9 @@ const waiting = new Map<number, (result: Message) => void>();
 let requests = 1000;
 let items = 0;
 let interrupted = false;
+/** The turn running, which turn/steer must name, and what was steered into it. */
+let active: string | undefined;
+let steered: string | undefined;
 let cwd = process.cwd();
 let model = "gpt-6.2-sol";
 /** Whether initialize asked for the experimental API, which collaborationMode needs, as Codex's own checks. */
@@ -129,8 +133,11 @@ function picture(text: string): string {
 
 async function turn(threadId: string, turnId: string, text: string, pictures: string[]): Promise<void> {
   interrupted = false;
+  active = turnId;
+  steered = undefined;
   // Each turn is one request of 1,000 tokens in (800 of them cached) and 50 out.
   const done = (status = "completed", error?: string) => {
+    active = undefined;
     const before = totals.get(threadId) ?? { input: 0, cached: 0, output: 0 };
     const total = { input: before.input + 1000, cached: before.cached + 800, output: before.output + 50 };
     totals.set(threadId, total);
@@ -220,11 +227,18 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
   if (text.includes("slow")) {
     const itemId = `msg_${++items}`;
     notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: itemId, text: "" } });
-    for (let line = 1; line <= 500 && !interrupted; line++) {
+    for (let line = 1; line <= 500 && !interrupted && !steered; line++) {
       notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: `${line}\n` });
       await pause(20);
     }
+    if (steered) say(threadId, turnId, `You also said: ${steered}`);
     return done(interrupted ? "interrupted" : "completed");
+  }
+  if (text.includes("to-do")) {
+    notify("turn/plan/updated", { threadId, turnId, explanation: null, plan: [{ step: "Draw the map", status: "inProgress" }, { step: "Add the enemies", status: "pending" }] });
+    notify("turn/plan/updated", { threadId, turnId, explanation: null, plan: [{ step: "Draw the map", status: "completed" }, { step: "Add the enemies", status: "inProgress" }] });
+    say(threadId, turnId, "Working on it.");
+    return done();
   }
   if (text.includes("which model")) {
     say(threadId, turnId, `Model: ${model}`);
@@ -358,6 +372,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           ],
         })),
       });
+    case "turn/steer":
+      if (params.expectedTurnId !== active) return out({ id: message.id, error: { code: -32600, message: "no active turn to steer" } });
+      steered = (params.input ?? []).filter((part: Message) => part.type === "text").map((part: Message) => part.text).join("\n");
+      return reply({ turnId: active });
     case "turn/interrupt":
       interrupted = true;
       // An interrupt also cancels a question still open.

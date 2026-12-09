@@ -1261,6 +1261,74 @@ button.project-name > svg {
   opacity: 0.4;
 }
 
+/* The agent's to-do list above the box: a queue-like row that opens the list. */
+.todo-progress {
+  margin: 0 0 var(--space-1);
+  font-family: var(--font-sans);
+}
+
+.todo-progress-head {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.todo-progress-count {
+  flex: none;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.todo-progress-head > svg:last-child {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.todo-progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  margin: 0;
+  padding: 2px var(--space-2) var(--space-1) calc(var(--space-2) + 20px);
+  overflow-y: auto;
+  list-style: none;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.todo-progress-list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  line-height: 20px;
+}
+
+.todo-progress-list svg {
+  flex: none;
+  align-self: center;
+  color: var(--color-text-tertiary);
+}
+
+.todo-progress-list .is-running {
+  color: var(--color-text);
+}
+
+.todo-progress-list .is-done span {
+  color: var(--color-text-tertiary);
+  text-decoration: line-through;
+}
+
+.message-queue-actions.is-shown {
+  width: auto;
+  overflow: visible;
+  opacity: 1;
+}
+
 /* A phone has no hover: the queue's actions stay shown. */
 @media (hover: none) {
   .message-queue-actions {
@@ -2234,7 +2302,7 @@ a.project-row-open {
   resize: none;
 }
 .design-doc.is-split .design-doc-source { box-shadow: inset -1px 0 0 var(--color-border); }
-.design-doc-pick {
+.text-pick {
   position: absolute;
   z-index: 2;
   display: inline-flex;
@@ -2252,7 +2320,7 @@ a.project-row-open {
   transform: translate(-50%, calc(-100% - 8px));
   cursor: pointer;
 }
-.design-doc-pick.is-below { transform: translate(-50%, 8px); }
+.text-pick.is-below { transform: translate(-50%, 8px); }
 .design-doc-text {
   max-width: 720px;
   margin: 0 auto;
@@ -2609,4 +2677,11 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .agent-usage-row .agent-usage-meter {
   width: 120px;
   height: 4px;
+}
+
+/* A plugin's own icon in the @ menu. */
+.composer-context-menu-icon img {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
 }

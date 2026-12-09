@@ -16,6 +16,7 @@ import { keep, kept } from "../kept.ts";
 import { follow, PageFrame } from "../shell.tsx";
 import { Badge, Button, Empty, FilterChips, IconButton, SearchInput, Select, Skeleton, Textarea } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
+import { GameLoader } from "./community-loader.tsx";
 
 interface Game {
   id: string;
@@ -466,6 +467,8 @@ export function CommunityGame({ id }: { id: string }) {
   const player = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(() => !!game && poppedOut.has(game.playUrl));
   const [windowFailed, setWindowFailed] = useState<string>();
+  // The loading screen covers the player until its game's page has loaded.
+  const [loaded, setLoaded] = useState<string>();
   useEffect(() => {
     setAway(!!game && poppedOut.has(game.playUrl));
     const heard = (event: Event) => {
@@ -529,11 +532,13 @@ export function CommunityGame({ id }: { id: string }) {
                   <iframe
                     src={game.playUrl}
                     title={game.title}
+                    onLoad={() => setLoaded(game.playUrl)}
                     // A published game may open the OhMyGame sign-in popup, and save and copy what players make.
                     sandbox="allow-downloads allow-forms allow-modals allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"
                     allow="autoplay; fullscreen; gamepad; clipboard-write"
                   />
                 ) : null}
+                <GameLoader loading={!away && loaded !== game?.playUrl} />
               </div>
             </div>
             {game ? (

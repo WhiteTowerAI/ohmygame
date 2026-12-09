@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { navigate } from "../app.tsx";
 import { onEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
-import { t } from "../i18n.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
 import { DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
 import { CopyCommand } from "./parts.tsx";
 import { openSignIn } from "./account.tsx";
@@ -17,6 +17,7 @@ import { place } from "./panels.tsx";
 import { ChatHistory } from "./chat-history.tsx";
 import { lastModel, pickerModels, useAgentModels, type PickerModel } from "./model-picker.tsx";
 import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
+import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
 
 interface Agent {
@@ -46,6 +47,15 @@ export interface ChatInstructions {
   own?: string;
   skills: string[];
   mcp: string[];
+}
+
+/** A plugin with commands, or a Skill, that `@name` in a message tells the agent about (the engine's `chat_send`). */
+export interface Mention {
+  kind: "plugin" | "skill";
+  name: string;
+  title?: string;
+  description?: string;
+  icon?: string;
 }
 
 /** An element picked in the game preview, as the preview's bridge describes it; chat_send takes up to six. */
@@ -79,6 +89,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   /** Each agent's subscription windows, asked when the model menu opens (the engine asks its program once a minute). */
   const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
   const [items, setItems] = useState<ChatItem[]>([]);
+  /** Text picked in the chat, quoted into the box; a new `at` quotes again. */
+  const [quote, setQuote] = useState<{ text: string; at: number }>();
   const [status, setStatus] = useState<ChatStatus>("off");
   /** Messages waiting for the agent's turn to end. */
   const [queued, setQueued] = useState<ChatQueued[]>([]);
@@ -237,6 +249,22 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   const pickerValue = picker.models?.find((option) => option.agent === agent && option.id === shownModel?.id) ?? (agent ? { agent, id: model ?? "", title: model ?? agentTitle, group: agent, groupName: agentTitle } : undefined);
 
   // Asked when "/" is typed, once for each agent while the page is open: Skills added later need a reload.
+  /** The installed plugins with commands, and the Skills on here, for the @ menu: read when it first opens. */
+  const [mentions, setMentions] = useState<Mention[] | "loading" | "failed">();
+  const loadMentions = useCallback(() => {
+    if (mentions) return;
+    setMentions("loading");
+    Promise.all([client.run("plugin_list", {}), client.run("skill_list", {})]).then(
+      ([plugins, skills]) =>
+        setMentions([
+          ...(plugins.data as { plugins: { name: string; displayName?: Words; description?: Words; icon?: string; entries: string[] }[] }).plugins
+            .filter((plugin) => plugin.entries.length)
+            .map((plugin): Mention => ({ kind: "plugin", name: plugin.name, ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}), ...(plugin.description ? { description: wordsIn(plugin.description) } : {}), ...(plugin.icon ? { icon: plugin.icon } : {}) })),
+          ...(skills.data as { skills: { name: string; description: string; on: boolean }[] }).skills.filter((skill) => skill.on).map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description })),
+        ]),
+      () => setMentions("failed"),
+    );
+  }, [client, mentions]);
   const loadCommands = useCallback(() => {
     if (!agent || commands[agent]) return;
     setCommands((known) => ({ ...known, [agent]: "loading" }));
@@ -325,6 +353,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     /** The `/` commands the agent runs here, once asked for. */
     commands: agent ? commands[agent] : undefined,
     loadCommands,
+    mentions,
+    loadMentions,
     chooseModel: (id: string) => setPicked({ chat: current, model: id }),
     /** A model from the picker, of this agent or (in a new chat) another, at the level it was last used at. */
     pick: (option: PickerModel, level?: string) => {
@@ -336,6 +366,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     effort,
     chooseEffort: (level: string) => setPicked({ chat: current, ...(mine?.agent ? { agent: mine.agent } : {}), ...(mine?.model ? { model: mine.model } : {}), effort: level }),
     items,
+    quote,
+    quoteText: (text: string) => setQuote({ text, at: Date.now() }),
     status,
     failed,
     send,
@@ -429,9 +461,31 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
   const { chats, agents, items, failed } = state;
   const body = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const timeline = useRef<HTMLDivElement>(null);
+  const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
   useLayoutEffect(() => {
     if (following.current && body.current) body.current.scrollTop = body.current.scrollHeight;
   });
+  // The input under the chat grows (the queue, the to-do list opened): a chat at its end stays there, its question
+  // card not left under the composer.
+  useEffect(() => {
+    const element = body.current;
+    if (!element) return;
+    const sizes = new ResizeObserver(() => {
+      if (following.current) element.scrollTop = element.scrollHeight;
+    });
+    const watch = () => {
+      sizes.disconnect();
+      for (const child of input.children) sizes.observe(child);
+    };
+    const children = new MutationObserver(watch);
+    children.observe(input, { childList: true });
+    watch();
+    return () => {
+      sizes.disconnect();
+      children.disconnect();
+    };
+  }, [input, Boolean(chats)]);
 
   if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
@@ -445,7 +499,8 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
           following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
         }}
       >
-        <div className="timeline" aria-live="polite">
+        <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
+          {pick.button}
           {!items.length ? (
             <div className="chat-start">
               <Empty fill title={t("chat.startTitle")} />
@@ -470,14 +525,15 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
 export function ChatInput({ state, placeholder, focus, picks, asks }: { state: ChatState; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   const { items, status, agentTitle } = state;
   const busy = status === "working" || status === "waiting";
-  const waiting = items.find((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
+  const open = items.filter((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer);
+  const waiting = open[0];
   const asking = items.find((item): item is ChatItem & { kind: "questions" } => item.kind === "questions" && !item.answers && !item.skipped);
   // OhMyGame's models run without the agent's own sign-in.
   const agent = state.agents.find((candidate) => candidate.name === state.agent);
   const needs = agent?.needs === "key" || (agent?.needs === "signIn" && !state.model?.startsWith("ohmygame/")) ? agent.needs : undefined;
   return (
     <>
-      {waiting ? <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} /> : asking ? <Questions key={asking.id} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
+      {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={asking.id} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
       {agent && needs ? <AgentSetup agent={agent} needs={needs} /> : null}
       <Composer state={state} busy={busy} blocked={Boolean(needs)} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
     </>

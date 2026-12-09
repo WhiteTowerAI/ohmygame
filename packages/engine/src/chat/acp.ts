@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, todoList, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** The ACP version this driver speaks. */
@@ -110,6 +110,8 @@ class AcpSession {
   #costBefore = 0;
   /** Text items are split by tool calls, as the agent's reply goes on after each. */
   #segment = 0;
+  /** Messages sent, for the to-do list's item: one a turn. */
+  #sends = 0;
   #tools = new Map<string, { title: string; step: ChatStep }>();
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
@@ -222,6 +224,7 @@ class AcpSession {
   send(message: UserMessage): void {
     this.#busy = true;
     this.#stopped = false;
+    this.#sends++;
     void (async () => {
       try {
         await this.ready;
@@ -388,6 +391,8 @@ class AcpSession {
         if (this.#planning) this.#planned += update.content.text;
         else this.#sink.text(`${this.#prefix}-${this.#segment}`, update.content.text);
         return;
+      case "plan":
+        return this.#sink.todos?.(`${this.#prefix}-todos-${this.#sends}`, todoList(update.entries, "content"));
       case "tool_call":
       case "tool_call_update": {
         if (typeof update.toolCallId !== "string") return;

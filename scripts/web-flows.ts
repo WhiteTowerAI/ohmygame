@@ -1764,7 +1764,7 @@ try {
       getSelection().addRange(range);
       paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     })()`);
-    await page.click(".design-doc-pick");
+    await page.click(".text-pick");
     const box = page.locator(".dock-area-left textarea[aria-label=Message]");
     await waitUntil(async () => (await box.inputValue()).startsWith("> Dodge the rocks.\n\n"), "The picked text wasn't quoted in the box");
     await page.click("button[aria-label='Document options'] >> visible=true");
@@ -1777,6 +1777,24 @@ try {
     await page.locator(".assistant-message:has-text('The person sent the canvas document \"Meteor Run\"')").waitFor();
     await page.locator(".assistant-message:has-text('main design document is \"Meteor Run\"')").waitFor();
     if (await page.locator(".composer-context:has-text('Meteor Run')").count()) throw new Error("The document stayed for the next message");
+    // Text picked in the chat is quoted into the box too.
+    await page.evaluate(`(() => {
+      const reply = [...document.querySelectorAll(".dock-area-left .assistant-message p")].find((each) => each.textContent.startsWith("You said: "));
+      const range = document.createRange();
+      range.selectNodeContents(reply);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      reply.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    })()`);
+    await page.click(".timeline .text-pick");
+    await waitUntil(async () => (await box.inputValue()).startsWith("> You said: "), "Text picked in the chat wasn't quoted in the box");
+    // @ lists the project's plugins and Skills; Enter writes the one chosen.
+    await box.fill("");
+    await box.pressSequentially("@");
+    await page.locator("#chat-commands .composer-context-menu-section:has-text('Skills')").waitFor();
+    await box.press("Enter");
+    await waitUntil(async () => /^@[\w-]+ $/.test(await box.inputValue()), "Picking from the @ menu didn't write the name");
+    await box.fill("");
     // Edited as Markdown, beside the page; saved to the canvas's file once typing pauses.
     await page.click("[role=radio]:has-text('Split') >> visible=true");
     await page.fill(".design-doc-source", "# Meteor Run\n\n## Goal\n\nDodge the rocks. Grab the stars.");
@@ -3367,8 +3385,13 @@ try {
     // A card opens the game's page: it plays here, under its title, maker and likes.
     await slimeCard.locator("a.community-card-open").click();
     await page.waitForURL(/\/community\/game-41$/);
+    // As OhMyGame's: the controller's dots cover the player while the game loads, then scatter to show it.
+    await page.locator(".community-loader:not([hidden]) canvas").waitFor();
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: path.join(out, "community-loading.png") });
     await page.locator(".community-game-title h1:has-text('Slime Hop')").waitFor();
     await page.frameLocator(".community-player iframe").locator("body:has-text('Slime Hop')").waitFor();
+    await page.locator(".community-loader").waitFor({ state: "hidden" });
     await page.locator(".community-game-description:has-text('Slime Hop, a game by Sam Rivera')").waitFor();
     await page.locator(".community-game-actions .community-views:has-text('12.4K')").waitFor();
     for (const scheme of ["dark", "light"] as const) {
@@ -3394,6 +3417,7 @@ try {
     await page.locator(".community-player-away:has-text('Playing in its own window')").waitFor();
     await page.click(".community-player-away button:has-text('Play here')");
     await page.frameLocator(".community-player iframe").locator("body:has-text('Slime Hop')").waitFor();
+    await page.locator(".community-loader").waitFor({ state: "hidden" });
     // The maker's name opens their page.
     await page.click(".community-game-byline a.community-creator");
     await page.waitForURL(/\/community\/creators\/author-0$/);

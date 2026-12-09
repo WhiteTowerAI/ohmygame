@@ -11,6 +11,7 @@
 //   slow   streams a line every 20 ms until interrupted
 //   die    quits with an error
 //   which model  says the model it is on (from --model, then set_model)
+//   to-do  writes a two-step to-do list with TodoWrite, then again with the first step done
 //   what effort  says its effort level (from --effort, then apply_flag_settings' effortLevel; null takes it back off)
 //   recall  says the messages its session has (first lines), kept in <FAKE_CLAUDE_ARGS>.history.json: --resume with
 //           --fork-session makes a new session with the old one's, through the reply --resume-session-at names
@@ -104,7 +105,8 @@ function say(text: string, stream = true): void {
     for (const part of text.match(/.{1,6}/gs) ?? []) out({ type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: part } } });
   }
   lastReply = randomUUID();
-  out({ type: "assistant", uuid: lastReply, session_id: session, message: { id, role: "assistant", content: [{ type: "text", text }] } });
+  // Each request's usage: its prompt (cached or not) and reply, how full the context is.
+  out({ type: "assistant", uuid: lastReply, session_id: session, message: { id, model, role: "assistant", content: [{ type: "text", text }], usage: { input_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 9_980, output_tokens: 0 } } });
 }
 
 function tool(name: string, input: Message, result: string, isError = false): void {
@@ -120,7 +122,7 @@ const done = (subtype = "success"): void => {
   const turns = all[session] ?? (all[session] = []);
   if (turns.length) turns.at(-1)!.reply = lastReply;
   keep(all);
-  out({ type: "result", subtype, is_error: subtype !== "success", session_id: session, total_cost_usd: Math.max(1, turns.length) * 0.0123, usage: { input_tokens: 120, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 55 } });
+  out({ type: "result", subtype, is_error: subtype !== "success", session_id: session, total_cost_usd: Math.max(1, turns.length) * 0.0123, usage: { input_tokens: 120, cache_creation_input_tokens: 300, cache_read_input_tokens: 4000, output_tokens: 55 }, modelUsage: { [model]: { contextWindow: 200_000 } } });
 };
 
 function ask(request: Message): Promise<Message> {
@@ -209,6 +211,12 @@ async function turn(text: string, pictures: string[]): Promise<void> {
       await pause(20);
     }
     return done(interrupted ? "error_during_execution" : "success");
+  }
+  if (text.includes("to-do")) {
+    tool("TodoWrite", { todos: [{ content: "Draw the map", status: "in_progress", activeForm: "Drawing the map" }, { content: "Add the enemies", status: "pending", activeForm: "Adding the enemies" }] }, "Todos have been modified successfully.");
+    tool("TodoWrite", { todos: [{ content: "Draw the map", status: "completed", activeForm: "Drawing the map" }, { content: "Add the enemies", status: "in_progress", activeForm: "Adding the enemies" }] }, "Todos have been modified successfully.");
+    say("Working on it.");
+    return done();
   }
   if (text.includes("which model")) {
     say(`Model: ${model}`);
