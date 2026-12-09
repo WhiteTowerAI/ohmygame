@@ -10,6 +10,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { githubModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { TAR } from "../packages/engine/src/core/process.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
 let temp: string;
@@ -228,7 +229,7 @@ describe("installing", () => {
     const repo = path.join(temp, "repo/acme-skills-abc123");
     skill(path.join(repo, "skills"), "dash", "name: dash\ndescription: Dashes");
     skill(path.join(repo, "skills"), "jump", "name: jump\ndescription: Jumps");
-    execFileSync("tar", ["-czf", path.join(temp, "repo.tar.gz"), "-C", path.join(temp, "repo"), "acme-skills-abc123"]);
+    execFileSync(TAR, ["-czf", path.join(temp, "repo.tar.gz"), "-C", path.join(temp, "repo"), "acme-skills-abc123"]);
     const tarball = readFileSync(path.join(temp, "repo.tar.gz"));
     const routes: Record<string, { body: Buffer | string }> = { "/repos/acme/skills/tarball/main": { body: tarball }, "/repos/acme/skills/tarball/v2": { body: tarball } };
     const origin = await serve(routes);

@@ -13,7 +13,7 @@ import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { fakePluginIndex, type FakePluginIndex, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
-import { TAR } from "../packages/engine/src/update/module.ts";
+import { TAR } from "../packages/engine/src/core/process.ts";
 import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;

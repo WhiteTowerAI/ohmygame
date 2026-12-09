@@ -9,6 +9,7 @@ import { cp, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { TAR } from "../core/process.ts";
 import type { GitHubApi } from "../github/account.ts";
 import { alreadyExists, commitFiles, type RepositoryFile } from "../github/commit.ts";
 import { type Manifest, MANIFEST } from "./manifest.ts";
@@ -33,7 +34,7 @@ export async function packPlugin(root: string, name: string, files: readonly str
       await cp(path.join(root, file), path.join(work, name, file));
     }
     const archive = path.join(work, "plugin.tar.gz");
-    const packed = spawnSync("tar", ["-czf", archive, "-C", work, name], { encoding: "utf8", windowsHide: true });
+    const packed = spawnSync(TAR, ["-czf", archive, "-C", work, name], { encoding: "utf8", windowsHide: true });
     if (packed.status !== 0) throw new EngineError("failed", `Packing the plugin failed: ${packed.stderr.trim()}`);
     return readFileSync(archive);
   } finally {
