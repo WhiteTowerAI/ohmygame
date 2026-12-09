@@ -1,10 +1,6 @@
 // Controls: buttons, command buttons, and collapsible content.
-import { connect } from "../../plugin-ui.js";
 import { OmgElement, css, define, text } from "./base.js";
-
-// Listens for the app's port from the start: the app sends it once, when the
-// page loads, and a page may use these components without connecting itself.
-const connection = connect();
+import { host } from "./bridge.js";
 
 const BUTTON = css(`
   :host { display: inline-flex; vertical-align: middle; max-width: 100%; }
@@ -276,11 +272,9 @@ class OmgCommandButton extends OmgButton {
     this.removeAttribute("error");
     changed();
     try {
-      const host = await connection;
-      this.#stopProgress = host.on("progress", (value) => {
-        if (value.command === command) text(this.part("progress"), value.message);
-      });
-      const result = await host.request("command.run", input === undefined ? { command } : { command, input });
+      // Its own run's progress: listened for just before it runs.
+      this.#stopProgress = host.on("progress", (value) => text(this.part("progress"), value.message ?? ""));
+      const result = await host.run(command, input);
       this.dispatchEvent(new CustomEvent("omg-command-result", { bubbles: true, composed: true, detail: { command, result } }));
       return result;
     } catch (error) {

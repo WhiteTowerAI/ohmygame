@@ -3,7 +3,6 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -733,7 +732,7 @@ describe("working on a plugin", () => {
     expect(skill).toContain("name: ohmygame-plugin");
     expect(skill).toContain('"name": "palette"');
     // Every component it names is one OhMyGame's page components have.
-    const elements = JSON.parse(readFileSync(createRequire(path.join(import.meta.dirname, "../apps/web/package.json")).resolve("@ohmygame/plugin-ui/ui/1/custom-elements.json"), "utf8"));
+    const elements = JSON.parse(readFileSync(path.join(import.meta.dirname, "../sdk/plugin-ui/ui/1/custom-elements.json"), "utf8"));
     const tags = new Set(elements.modules.flatMap((module: { declarations?: { tagName?: string }[] }) => (module.declarations ?? []).map((each) => each.tagName)));
     expect([...new Set(skill.match(/\bomg-[a-z-]+/g))].filter((tag) => !tags.has(tag) && !["omg-plugin", "omg-command-result", "omg-command-error", "omg-command-start", "omg-plugin-check"].includes(tag))).toEqual([]);
     expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain("omg plugin check plugin");

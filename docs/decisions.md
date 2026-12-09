@@ -246,7 +246,7 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 ### 插件发布到作者自己的 GitHub 仓库，不发 npm（2026-12-05）
 
-`omg plugin publish` 建仓库、加 topic、发 `v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一版本不重发。作者工具是条目（`omg plugin new|check|dev|publish`）；插件项目打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。页面组件用 npm 上的 `@ohmygame/plugin-ui`。
+`omg plugin publish` 建仓库、加 topic、发 `v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一版本不重发。作者工具是条目（`omg plugin new|check|dev|publish`）；插件项目打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。页面组件的源码是 `sdk/plugin-ui`，应用直接打包它（发出去的就是测过的）；npm 上的 `@ohmygame/plugin-ui` 只给作者的编辑器用（组件和页面消息的类型），版本从 0.1.0 起、和应用的版本无关，2.x 留给旧版，换过来后标为弃用（2026-12-09）。
 
 ### Skill 的说明每一步都算 token，正文用到才算（2026-12-05）
 
