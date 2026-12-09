@@ -164,6 +164,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
         if (event.type === "chat.changed") {
           const { summary } = data as ChatChangedEvent;
           // Renamed or brought back: in the list as it is now; archived or deleted: out of it, and no longer shown.
+          // A plugin page's own chat isn't the project's.
+          if (summary?.panel) return;
           if (summary && !summary.archivedAt) setChats((list) => (list?.some((chat) => chat.id === summary.id) ? list.map((chat) => (chat.id === summary.id ? { ...chat, title: summary.title, auto: summary.auto } : chat)) : [summary, ...(list ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
           else {
             setChats((list) => list?.filter((chat) => chat.id !== data.chat));

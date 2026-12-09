@@ -6,6 +6,7 @@ import { accessSync, constants, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { pluginProgram } from "../chat/agents.ts";
 import type { Program } from "./manifest.ts";
 import type { ExecAnswer, ExecRequest } from "./runner.ts";
 
@@ -82,6 +83,13 @@ export function findPrograms(program: Program, data?: string, env: NodeJS.Proces
     if (path.isAbsolute(file)) found.push(...(file.includes("*") ? expand(file) : [file]).map(named).filter(runnable));
   }
   return [...new Set(found)];
+}
+
+/** A plugin's program as its manifest says, with the place the person pointed to (`plugin_program`) looked at first. */
+export function programOf(home: string, plugin: string, name: string, program: Program): Program {
+  const pointed = pluginProgram(home, plugin, name);
+  // As a path, on Windows too, where a place without "/" is a name on the PATH.
+  return pointed ? { ...program, find: [pointed.split(path.sep).join("/"), ...program.find] } : program;
 }
 
 /** The first of the program's places that is there. */

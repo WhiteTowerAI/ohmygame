@@ -296,16 +296,33 @@ export class Chats {
     );
   }
 
-  /** The project's chats, newest first: the ones in use, or with `archived` the archived ones. */
-  list(project: string, archived = false): ChatSummary[] {
+  /**
+   * One answer to `prompt` from an agent's model (the one new chats use, unless `agent` says), with no tools, no
+   * project and nothing kept: naming a project, a plugin's `ai_answer`.
+   */
+  async answerOnce(prompt: string, options: { agent?: string; signal: AbortSignal }): Promise<{ agent: string; text: string }> {
+    const agent = options.agent ?? this.defaultAgent;
+    const driver = agent ? this.#drivers[agent] : undefined;
+    if (!agent || !driver) throw new EngineError("not_found", `No agent ${options.agent ?? ""}`.trim(), { next: "omg chat agents" });
+    if (!driver.answer) {
+      const can = this.agents.filter((each) => this.#drivers[each]?.answer && this.installed(each)).map((each) => this.#drivers[each]!.title);
+      throw new EngineError("invalid_input", `${driver.title} can't give a single answer${can.length ? `; ${can.join(", ")} can` : ""}.`, { next: "omg chat agents" });
+    }
+    if (!this.installed(agent)) throw this.#notInstalled(agent);
+    const text = await driver.answer({ prompt, cwd: path.join(this.#context.home, "answering"), env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: options.signal });
+    return { agent, text: text.trim() };
+  }
+
+  /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
+  list(project: string, archived = false, panel?: string): ChatSummary[] {
     const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
-    return stored.filter((chat) => !!chat.archivedAt === archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return stored.filter((chat) => !!chat.archivedAt === archived && chat.panel === panel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */
   find(project: string, id?: string): Chat | undefined {
     if (id === undefined) {
-      const latest = listChats(project).find((chat) => !chat.meta.archived);
+      const latest = listChats(project).find((chat) => !chat.meta.archived && !chat.meta.panel);
       return latest && this.find(project, latest.meta.id);
     }
     const known = this.#chats.get(key(project, id));
@@ -447,11 +464,11 @@ export class Chats {
   }
 
   /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
-  start(project: string, agent = this.defaultAgent, title = "", model?: string): Chat {
+  start(project: string, agent = this.defaultAgent, title = "", model?: string, panel?: string): Chat {
     this.#driver(agent);
     const id = randomBytes(4).toString("hex");
     const auto = this.#context.config.get("chat.auto").value === "on";
-    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}) });
+    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}), ...(panel ? { panel } : {}) });
     const chat = new Chat(project, meta, [], meta.createdAt);
     this.#chats.set(key(project, id), chat);
     this.#ensureAgent(chat);
@@ -576,7 +593,7 @@ export class Chats {
       chat.meta.handoff = null;
       appendMeta(chat.project, chat.meta.id, { handoff: null });
     }
-    if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
+    if (!chat.meta.panel && existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
@@ -606,10 +623,9 @@ export class Chats {
   async #nameProject(chat: Chat, text: string): Promise<void> {
     const project = chat.project;
     rmSync(path.join(project, UNNAMED_FILE), { force: true });
-    const driver = this.#drivers[chat.meta.agent];
-    if (!driver) return;
+    if (!this.#drivers[chat.meta.agent]?.answer) return;
     try {
-      const name = await suggestName(driver, text, { home: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+      const name = await suggestName((prompt, signal) => this.answerOnce(prompt, { agent: chat.meta.agent, signal }).then((answer) => answer.text), text);
       if (!name) return this.#context.log(`${path.basename(project)}: the first message gave no name`);
       this.#names.set(project, name);
     } catch (cause) {
@@ -882,6 +898,7 @@ export class Chats {
       ...(chat.meta.model ? { model: chat.meta.model } : {}),
       ...(chat.meta.effort ? { effort: chat.meta.effort } : {}),
       ...(chat.meta.auto ? { auto: true } : {}),
+      ...(chat.meta.panel ? { panel: chat.meta.panel } : {}),
       ...(chat.allowed.size ? { allowed: [...chat.allowed] } : {}),
       ...from,
     });
@@ -1398,8 +1415,8 @@ function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, effort, title, createdAt, archived, auto } = meta;
-  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}) };
+  const { id, agent, model, effort, title, createdAt, archived, auto, panel } = meta;
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}) };
 }
 
 /**

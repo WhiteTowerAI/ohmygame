@@ -29,6 +29,8 @@ interface EntrySpecBase<S extends TObject> {
   provides?: Provides;
   /** Only a person does it: left out of agents' MCP tools (see EntryDescriptor). Keys to set are left out anyway. */
   agents?: false;
+  /** It has the person's agent answer or work: plugins need their yes first (see EntryDescriptor). */
+  ai?: true;
   run(input: Static<S>, context: CallContext): Promise<CallResult>;
 }
 
@@ -71,6 +73,7 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
     ...(spec.experimental ? { experimental: true } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
     ...(spec.agents === false ? { agents: false as const } : {}),
+    ...(spec.ai ? { ai: true as const } : {}),
   };
   return {
     descriptor,

@@ -30,6 +30,8 @@ export interface ChatMeta {
   auto?: boolean | null;
   /** What the person answered "always" for in this chat, by the key its question had (`Chats.ask`). */
   allowed?: string[];
+  /** A plugin page's own chat (`<plugin>/<page>`): only that page lists it (`chat_list --panel`), and it names no project. */
+  panel?: string;
   /** When the person archived it; null once brought back. */
   archived?: string | null;
   /**

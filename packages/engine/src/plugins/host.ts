@@ -16,13 +16,13 @@ import type { ModuleContext } from "../core/module.ts";
 import { netFetch } from "../core/network.ts";
 import { findProject, projectRoot } from "../project/paths.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, wordsIn } from "./manifest.ts";
-import { environment, findProgram, findPrograms, runProgram } from "./programs.ts";
+import { environment, findProgram, findPrograms, programOf, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, type PluginProcesses, toResult } from "./runner.ts";
 
 const MAX_RESPONSE = 100 * 1024 * 1024;
 const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
 
-export function pluginHost({ home, catalog, ask, readKeys }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>> }) {
+export function pluginHost({ home, catalog, ask, readKeys, allowsAi }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean }) {
   /**
    * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
    * only ever wrote placeholders, which are filled in here.
@@ -91,21 +91,26 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
    * `host.call` from a plugin's entry: its own entries and those its manifest "uses" lists, nothing else. What only
    * reads runs; what writes only in the project the plugin's entry runs in. Anything that does more than the
    * plugin's own entry said it would (spends from an entry that said it reads or writes, publishes, or asks first
-   * as installing does) waits for the person in the chat the call came from, and outside a chat is refused.
+   * as installing does) waits for the person in the chat the call came from, and outside a chat is refused. One that
+   * has their agent answer or work (`ai`) runs once the person let the plugin use their AI, else asks or is refused
+   * the same way.
    */
   const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined): Promise<CallResult> => {
     const own = wanted.startsWith(`${entryPrefix(name)}_`);
     if (!own && !manifest.uses?.includes(wanted)) throw new Error(`host.call: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
     const entry = catalog.get(wanted);
     if (!entry) throw new Error(`host.call: there is no entry ${wanted}${own ? "" : " in this engine"}`);
-    const { risk, scope, command } = entry.descriptor;
+    const { risk, scope, command, ai } = entry.descriptor;
     if (risk === "write" && scope !== "project") throw new Error(`host.call: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
     if (scope === "project" && !project) throw new Error(`host.call: ${wanted} works on a project, and this call isn't in one`);
     const input = Default(entry.schema, given ?? {});
     catalog.validate(entry, input);
     const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress };
     const beyond = risk === "public" || (risk === "paid" && caller !== "paid");
-    if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: beyond, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
+    if (ai && !allowsAi(name) && !context.chat)
+      throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which has your agent answer or work; let ${name} use your AI first (omg plugin ai ${name} --allow, or on its page in Plugins).`, { next: `omg plugin ai ${name} --allow` });
+    const asked = beyond || (ai === true && !allowsAi(name));
+    if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: asked, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
     else if (beyond || (entry.preview && (await entry.preview(input, inner))))
       throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
     return entry.run(input, inner);
@@ -148,8 +153,9 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
             const data = dataOf(name);
             /** Where one of its programs is, for `how` (host.run, host.mcp). */
             const programPlaces = (how: string, wanted: string) => {
-              const program = manifest.programs[wanted];
-              if (!program) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
+              const declared = manifest.programs[wanted];
+              if (!declared) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
+              const program = programOf(home, name, wanted, declared);
               const found = findPrograms(program, data);
               if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${wordsIn(program.about)}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
               return found;
@@ -189,7 +195,7 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
               which: async (program, all) => {
                 const known = manifest.programs[program];
                 if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                return all ? findPrograms(known, data) : (findProgram(known, data) ?? null);
+                return all ? findPrograms(programOf(home, name, program, known), data) : (findProgram(programOf(home, name, program, known), data) ?? null);
               },
               read: async (file) => {
                 const root = inProject(project, "host.read", file);
