@@ -664,9 +664,11 @@ fn main() {
         .plugin(webkit::plugin())
         .menu(app_menu)
         .on_menu_event(on_app_menu)
-        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, community_window, open_terminal])
+        .on_window_event(game_view::window_event)
+        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, game_view::game_fullscreen, community_window, open_terminal])
         .setup(|app| {
             game_view::keep_pointer();
+            game_view::watch_escape(app.handle().clone());
             tray(app.handle())?;
             show(app.handle());
             Ok(())

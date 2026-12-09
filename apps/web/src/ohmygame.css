@@ -4372,6 +4372,23 @@
   border: 0;
   border-radius: 0;
 }
+/* Where the shell's view of the game goes, in the desktop shell on macOS (native-game.tsx). */
+.community-player-native {
+  position: absolute;
+  inset: 0;
+}
+/* Full screen in the shell's view: the window goes full screen and the player fills it. */
+.community-player.is-filling {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  border: 0;
+  border-radius: 0;
+}
+.community-player.is-filling .community-player-stage {
+  height: 100%;
+  aspect-ratio: auto;
+}
 /* Covers the player while its game loads (community-loader.tsx). */
 .community-loader {
   position: absolute;
