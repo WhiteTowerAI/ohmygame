@@ -198,9 +198,9 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 /// Shows the main window, making it (and starting the engine) when there is none.
 fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
-        game_view::window_shown(&window.as_ref().window(), true);
         let _ = window.show();
         let _ = window.unminimize();
+        game_view::sync_window_views(&window.as_ref().window());
         let _ = window.set_focus();
         return;
     }
@@ -238,7 +238,7 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let _ = hidden.hide();
-            game_view::window_shown(&hidden.as_ref().window(), false);
+            game_view::sync_window_views(&hidden.as_ref().window());
         }
     });
     Ok(())
@@ -340,7 +340,20 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
             if smoke() && matches!(payload.event(), PageLoadEvent::Finished) {
                 println!("loaded {}", payload.url());
                 let app = window.app_handle().clone();
+                #[cfg(windows)]
+                let tray = (std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some()
+                    && window.label() == MAIN
+                    && payload.url().path() == "/login"
+                    && loopback(payload.url())).then(|| (window.clone(), payload.url().clone()));
                 std::thread::spawn(move || {
+                    #[cfg(windows)]
+                    if let Some((page, address)) = tray {
+                        if let Err(cause) = game_view::smoke_tray(page, address) {
+                            eprintln!("Desktop tray smoke check failed: {cause}");
+                            app.exit(1);
+                            return;
+                        }
+                    }
                     // OMG_DESKTOP_SMOKE_HOLD: milliseconds more on screen, for a screenshot.
                     let hold = std::env::var("OMG_DESKTOP_SMOKE_HOLD").ok().and_then(|ms| ms.parse().ok()).unwrap_or(500);
                     std::thread::sleep(Duration::from_millis(hold));

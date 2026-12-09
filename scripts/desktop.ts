@@ -49,6 +49,7 @@ const env = {
 /** The first page the shell loaded, and the appearance the page told it (Settings → Appearance), if it did. */
 function firstPage(extra: Record<string, string>): { page: string; appearance?: string } {
   const result = spawnSync(shell, [], { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
+  if (result.status !== 0) throw new Error(`The shell failed (${result.status ?? result.signal}):\n${result.stderr}`);
   const lines = result.stdout.split("\n");
   const line = lines.find((text) => text.startsWith("loaded "));
   if (!line) throw new Error(`The shell loaded nothing (${result.status ?? result.signal}):\n${result.stdout}${result.stderr}`);
@@ -57,7 +58,10 @@ function firstPage(extra: Record<string, string>): { page: string; appearance?: 
 }
 
 try {
-  const { page, appearance } = firstPage({ OMG_BIN: omgBinary });
+  const { page, appearance } = firstPage({
+    OMG_BIN: omgBinary,
+    ...(process.platform === "win32" && !values["no-build"] ? { OMG_DESKTOP_SMOKE_TRAY: "1" } : {}),
+  });
   if (!/^http:\/\/127\.0\.0\.1:\d+\/login$/.test(page.replace(/#.*/, ""))) throw new Error(`Expected the engine's sign-in page, got ${page}`);
   if (spawnSync(omgBinary, ["status", "--no-start"], { env }).status !== 0) throw new Error("The engine the shell started isn't running.");
   step(`  started the engine and loaded ${page.replace(/#.*/, "#…")}`);
