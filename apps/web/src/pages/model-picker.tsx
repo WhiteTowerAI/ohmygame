@@ -12,6 +12,7 @@ import { t } from "../i18n.ts";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
 import { PROVIDER_ICONS } from "../providers/icons.ts";
 import { Button, SegmentedControl } from "../ui/index.ts";
+import { keepChoice } from "../choices.ts";
 
 /** A model as the picker lists it: which agent runs it, and the group it is listed under. */
 export interface PickerModel {
@@ -100,7 +101,7 @@ function loadRecents(): Recent[] {
 function remember(entries: Recent[]): void {
   try {
     const kept = [...entries, ...loadRecents()].filter((entry, index, all) => all.findIndex((other) => other.agent === entry.agent && other.id === entry.id) === index);
-    localStorage.setItem(RECENTS_KEY, JSON.stringify(kept.slice(0, 8)));
+    keepChoice(RECENTS_KEY, JSON.stringify(kept.slice(0, 8)));
   } catch {
     // Only the card's shortcuts are lost.
   }

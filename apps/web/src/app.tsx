@@ -4,7 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { NewGameHost } from "./pages/new-game.tsx";
-import { engine, projectClient } from "./engine.ts";
+import { engine, isLocal, onNewEvents, projectClient } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
 import { Login } from "./pages/login.tsx";
 import { Home } from "./pages/home.tsx";
@@ -19,6 +19,7 @@ import { isPluginSection, isSettingsSection, rememberOutsideSettings, Settings }
 import { Community, CommunityCreator, CommunityGame } from "./pages/community.tsx";
 import { watchRuns } from "./run-alerts.ts";
 import { SignedOut } from "./pages/signed-out.tsx";
+import { followChoices } from "./choices.ts";
 
 function usePath(): string {
   return useSyncExternalStore(
@@ -56,6 +57,8 @@ export function App() {
 
   // A run's end alerts wherever the page is, once signed in (the event stream needs it).
   useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);
+  // This computer's choices, kept by the engine for all its pages; a phone keeps its own.
+  useEffect(() => (signedIn && isLocal() ? followChoices(onNewEvents) : undefined), [signedIn]);
 
   // ?then=/p/<project> goes on to a page of this site once signed in (the desktop shell's OMG_DESKTOP_DEV_URL).
   if (path === "/login") return <Login onDone={() => navigate(afterLogin())} />;

@@ -99,6 +99,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
 | `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
+| `GET /v1/ui`, `PUT /v1/ui` | The pages' choices (language, appearance, sidebar, layouts), kept in `<home>/ui.json`; a PUT sets `{ values }` (null removes one) and sends `ui.changed`. Not on the network listener |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
 | `POST /v1/pair` | Trades `omg device pair`'s code for a paired device's cookie (network listener only) |
 | `GET /auth/callback/<id>` | Where the browser comes back after `omg account login github` (this computer only) |

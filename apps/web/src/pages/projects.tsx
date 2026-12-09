@@ -18,6 +18,7 @@ import { Generating } from "./parts.tsx";
 
 import { type Check, checkTitle } from "./settings-agents.tsx";
 import { GameIcon } from "../game-icon.tsx";
+import { keepChoice } from "../choices.ts";
 
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
@@ -79,7 +80,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
                 value={sort}
                 onChange={(next) => {
                   chooseSort(next);
-                  localStorage.setItem(SORT_KEY, next);
+                  keepChoice(SORT_KEY, next);
                 }}
                 options={[
                   { value: "updated", label: t("projects.recentlyUpdated") },
@@ -91,7 +92,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
                 value={layout}
                 onChange={(next) => {
                   chooseLayout(next);
-                  localStorage.setItem(LAYOUT_KEY, next);
+                  keepChoice(LAYOUT_KEY, next);
                 }}
                 options={[
                   { value: "grid", label: <LayoutIcon label={t("projects.grid")}><LayoutGrid size="sm" /></LayoutIcon> },

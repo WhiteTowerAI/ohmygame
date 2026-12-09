@@ -47,6 +47,7 @@ import {
 import { AccountMenu } from "./pages/account.tsx";
 import { UpdatePill } from "./update.tsx";
 import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
+import { keepChoice } from "./choices.ts";
 
 const NARROW = "(max-width: 720px)";
 const COLLAPSED_KEY = "ohmygame:sidebar-collapsed";
@@ -68,9 +69,12 @@ function subscribeLayout(changed: () => void): () => void {
   const query = matchMedia(NARROW);
   query.addEventListener("change", changed);
   preferenceListeners.add(changed);
+  // Changed in another window or tab, or by the engine (choices.ts).
+  addEventListener("storage", changed);
   return () => {
     query.removeEventListener("change", changed);
     preferenceListeners.delete(changed);
+    removeEventListener("storage", changed);
   };
 }
 
@@ -93,13 +97,13 @@ function useQuickAccess(): { folded: boolean; count: number } {
 }
 
 function keepQuickAccess(key: string, value: string): void {
-  localStorage.setItem(key, value);
+  keepChoice(key, value);
   for (const listener of preferenceListeners) listener();
 }
 
 function setWidth(width: number, keep = true): void {
   dragged = keep ? undefined : clampWidth(width);
-  if (keep) localStorage.setItem(WIDTH_KEY, String(clampWidth(width)));
+  if (keep) keepChoice(WIDTH_KEY, String(clampWidth(width)));
   for (const listener of preferenceListeners) listener();
 }
 
@@ -145,8 +149,7 @@ function SidebarResizer({ width }: { width: number }) {
 }
 
 function setCollapsed(collapsed: boolean): void {
-  if (collapsed) localStorage.setItem(COLLAPSED_KEY, "1");
-  else localStorage.removeItem(COLLAPSED_KEY);
+  keepChoice(COLLAPSED_KEY, collapsed ? "1" : null);
   for (const listener of preferenceListeners) listener();
 }
 

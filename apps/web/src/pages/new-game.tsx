@@ -18,6 +18,7 @@ import { NewProject, readProjectsFolder, suggestFolder, useProjectsFolder } from
 import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
 import assetCanvas from "../project-types/asset-canvas.webp";
+import { keepChoice } from "../choices.ts";
 
 /** What a project starts as. The kind does its work when the project is made (`omg new --kind`): the project doesn't remember it. */
 export type Kind = "web" | "general" | "assets" | "plugin";
@@ -155,7 +156,7 @@ export function NewGameHost() {
           projects={projects}
           onKind={(kind) => {
             try {
-              localStorage.setItem(KIND_KEY, kind);
+              keepChoice(KIND_KEY, kind);
             } catch {
               // The choice still applies to this dialog.
             }

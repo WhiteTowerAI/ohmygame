@@ -12,6 +12,7 @@ import { t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl, scrollMotion } from "../ui/index.ts";
 import { GameIcon } from "../game-icon.tsx";
+import { keepChoice } from "../choices.ts";
 
 type View = "read" | "edit" | "split";
 interface Listed {
@@ -113,11 +114,7 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
     void flush();
     setChosen(id);
     setDraft(undefined);
-    try {
-      localStorage.setItem(storageKey, id);
-    } catch {
-      /* The picker still works without storage. */
-    }
+    keepChoice(storageKey, id);
   };
 
   // Edits: kept as a draft while typing, saved when typing pauses and when the editor is left.

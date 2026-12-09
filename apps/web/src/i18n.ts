@@ -1,8 +1,9 @@
 // `t` as OhMyGame's components call it, so src/ui/ stays a copy of OhMyGame's src/renderer/ui/. The language follows
-// the browser's unless the account menu sets one; the choice is kept in this browser. Text from the engine and for
+// the browser's unless the account menu sets one; the choice is kept for this computer's pages (choices.ts). Text from the engine and for
 // agents stays English.
 import en from "./locales/en.ts";
 import zhCN from "./locales/zh-CN.ts";
+import { keepChoice } from "./choices.ts";
 
 type Tree = { [key: string]: string | Tree };
 export type Language = "en" | "zh-CN";
@@ -51,8 +52,7 @@ export type Words = string | Record<string, string>;
 /** Words in the page's language, else in English. */
 export const wordsIn = (value: Words) => (typeof value === "string" ? value : (value[current] ?? value.en ?? ""));
 export function setLanguage(choice: LanguageChoice): void {
-  if (choice === "system") localStorage.removeItem(KEY);
-  else localStorage.setItem(KEY, choice);
+  keepChoice(KEY, choice === "system" ? null : choice);
   apply();
 }
 export function onLanguage(listener: () => void): () => void {

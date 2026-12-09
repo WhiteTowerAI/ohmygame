@@ -11,6 +11,7 @@ import type { EntryCatalog } from "./catalog.ts";
 import { askFirst, asksInChat, type AskInChat } from "./consent.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
+import type { UiChoices } from "./ui.ts";
 import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
@@ -52,6 +53,8 @@ export interface ServerOptions {
   routes?: Map<string, RouteHandler>;
   /** Set for the local network listener: paired devices, and the Host they must use. */
   lan?: Lan;
+  /** The pages' choices (GET and PUT /v1/ui), on this computer's listener only. */
+  ui?: UiChoices;
   /** Asks the person in the chat a paid or public call came from; true when they said yes. */
   askInChat?: AskInChat;
   /** Takes the browser back from signing in, at /auth/callback/<id>; this computer's listener only. */
@@ -134,6 +137,18 @@ export function createEngineServer(options: ServerOptions): Server {
       return sendJob(response, options.jobs.cancel(parts[2]!));
     if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
     if (route === "PUT uploads" && parts.length === 2) return upload(request, response, url);
+    if (route === "GET ui" && parts.length === 2 && options.ui) return send(response, 200, { ok: true, values: options.ui.all(), event: options.events.latest });
+    if (route === "PUT ui" && parts.length === 2 && options.ui) {
+      let values: unknown;
+      try {
+        values = (JSON.parse(await readBody(request)) as { values?: unknown }).values;
+      } catch {
+        throw new EngineError("invalid_input", "The request body is not valid JSON");
+      }
+      const changed = options.ui.change(values);
+      if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
+      return send(response, 200, { ok: true, changed });
+    }
     const handler = request.method === "GET" && parts.length === 2 ? options.routes?.get(parts[1]!) : undefined;
     if (handler) return handler(url, response);
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));

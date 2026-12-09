@@ -1,6 +1,7 @@
-// Settings › General's choices that belong to this browser, as OhMyGame's (general-preferences.ts): where the app opens,
-// which key sends a message, and whether a run's end notifies and sounds. A phone and a computer may want them
-// differently, so each keeps its own.
+// Settings › General's choices, as OhMyGame's (general-preferences.ts): where the app opens,
+// which key sends a message, and whether a run's end notifies and sounds. This computer's pages share them; a phone
+// may want them differently and keeps its own (choices.ts).
+import { keepChoice } from "./choices.ts";
 
 export type OpenTo = "home" | "last";
 export type SendKey = "enter" | "mod-enter";
@@ -19,14 +20,7 @@ function read(key: string): string | null {
   }
 }
 
-function write(key: string, value: string | undefined): void {
-  try {
-    if (value === undefined) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch {
-    // A private window may refuse storage; the choice holds until the page reloads.
-  }
-}
+const write = (key: string, value: string | undefined) => keepChoice(key, value ?? null);
 
 export const openTo = (): OpenTo => (read(OPEN_TO) === "last" ? "last" : "home");
 export const setOpenTo = (value: OpenTo) => write(OPEN_TO, value === "home" ? undefined : value);

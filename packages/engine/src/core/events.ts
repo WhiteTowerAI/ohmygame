@@ -21,6 +21,11 @@ export class EventLog {
     return event;
   }
 
+  /** The id of the latest event, 0 before the first. */
+  get latest(): number {
+    return this.#next - 1;
+  }
+
   /** The id of the oldest event still kept (the next one's when none is): one asking `since` an earlier id missed some. */
   get oldest(): number {
     return this.#recent[0]?.id ?? this.#next;
