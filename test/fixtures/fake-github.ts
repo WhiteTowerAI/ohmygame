@@ -70,7 +70,9 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     if (!repo || repo.private) return json(404, { message: "Not Found" });
     const part = rest.join("/");
     if (route === `GET /repos/${owner}/${name}`) return json(200, view(repo));
-    if (part === `git/ref/heads/${repo.default_branch}`) return repo.head ? json(200, { object: { sha: repo.head } }) : json(409, { message: "Git Repository is empty." });
+    // Like GitHub, an empty repository answers any ref lookup with 409.
+    if (method === "GET" && part.startsWith("git/ref/") && !repo.head) return json(409, { message: "Git Repository is empty." });
+    if (part === `git/ref/heads/${repo.default_branch}`) return json(200, { object: { sha: repo.head } });
     if (method === "GET" && part.startsWith("git/ref/tags/")) {
       const tagged = repo.releases.find((release) => release.tag === part.slice("git/ref/tags/".length));
       return tagged ? json(200, { object: { sha: tagged.commit ?? "tagged" } }) : json(404, { message: "Not Found" });
