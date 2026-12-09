@@ -6,7 +6,7 @@ import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode } from "@omg/protocol";
 import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
+import { fileOfUrl, fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
 import { download } from "../download.ts";
@@ -582,7 +582,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     const running: MenuEntry[] = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
     const chain = one && batch.length <= 1 ? following(one.id) : [];
     if (chain.length > 1 || (chain.length === 1 && chain[0] !== one)) running.push({ label: t("canvas.runFromHere"), icon: <Play size="sm" />, disabled: chain.some((node) => node.data.run?.status === "running"), onSelect: () => void runBatch(chain) });
-    const path = one?.data.file && new URL(one.data.file, location.href).searchParams.get("path");
+    const path = one?.data.file && fileOfUrl(one.data.file);
     const kind = one && GEN_MEDIA[one.data.node.type];
     const usable = path && kind ? tools.filter((tool) => tool.media.includes(kind as MediaTool["media"][number])) : [];
     const pictures = onSaveStyle && chosen.every((node) => node.data.node.type === "image" && node.data.file);
@@ -598,7 +598,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       // A group taken away leaves what it held where it was.
       ...(one?.data.node.type === "group" ? [{ label: t("canvas.ungroup"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "remove", id: one.id }]) }] : []),
       ...usable.map((tool) => ({ label: tool.title, icon: <WandSparkles size="sm" />, onSelect: () => void applyTool(one!.id, tool.name, path!) })),
-      ...(files.length ? [{ label: t("canvas.download"), icon: <Download size="sm" />, onSelect: () => files.forEach((file) => download(file, pathName(new URL(file, location.href).searchParams.get("path") ?? "file"))) }] : []),
+      ...(files.length ? [{ label: t("canvas.download"), icon: <Download size="sm" />, onSelect: () => files.forEach((file) => download(file, pathName(fileOfUrl(file) ?? "file"))) }] : []),
       ...(pictures ? [{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle() }] : []),
       "separator",
       { label: t("canvas.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void flow.deleteElements({ nodes: chosen.map((node) => ({ id: node.id })) }) },

@@ -303,7 +303,7 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
   return {
     content: (
       <section className="design-doc-panel" aria-label={t("designDoc.label")}>
-        {doc && conflict?.id === doc.id ? (
+        {conflict ? (
           <div className="design-doc-notice">
             <Alert
               tone="danger"

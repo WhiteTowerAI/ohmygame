@@ -1,6 +1,7 @@
 // The little Markdown agents write in chat replies: paragraphs, lists, headings, code blocks, `code`, **bold**
-// and links: http(s) ones open in a tab (right-click: in the project's Browser panel, or copy it), a project file's (`[ship](assets/ship.png)`) opens the file, as OhMyGame's
-// replies open workspace files, and a project picture (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
+// and links: http(s) ones open in a tab (right-click: in the project's Browser panel, or copy it), a project file's
+// (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
+// (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
 import { createContext, Fragment, type ReactNode, useContext } from "react";
 import { copyText } from "./clipboard.ts";

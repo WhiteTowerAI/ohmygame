@@ -2,7 +2,7 @@
 import type { CanvasBoardData, CanvasNode, CanvasTable } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
 import { createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
-import { isLocal, projectClient, useNow } from "../engine.ts";
+import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, Type } from "../icons.ts";
 import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
@@ -224,7 +224,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, run, vers
   const { readOnly, change, root, placeBeside, tools } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
-  const filePath = file ? (new URL(file, location.href).searchParams.get("path") ?? undefined) : undefined;
+  const filePath = file ? fileOfUrl(file) : undefined;
   const shown = versions?.findIndex((version) => version.assetId === node.data.assetId) ?? -1;
   const show = (index: number) => {
     const to = versions?.[index];

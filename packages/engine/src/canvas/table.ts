@@ -3,12 +3,10 @@
 // column id); .ohmygame/canvas/index.json lists each table's id and title. A table node's data names its table (`tableId`).
 // Agents give a table as column titles and rows of cells; ids are made here, and kept for what stays.
 import { randomUUID } from "node:crypto";
-import { type CanvasCell, type CanvasTable, parseDelimited } from "@omg/protocol";
+import { type CanvasCell, type CanvasTable, parseDelimited, TABLE_LIMITS } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 
-export const MAX_ROWS = 1000;
-export const MAX_COLUMNS = 100;
-const MAX_CELL = 10_000;
+const { rows: MAX_ROWS, columns: MAX_COLUMNS, cell: MAX_CELL } = TABLE_LIMITS;
 const MAX_TITLE = 200;
 const ID = /^[a-zA-Z0-9_-]{1,100}$/;
 const TYPES = new Set(["text", "number", "boolean"]);
@@ -143,7 +141,7 @@ export function changeTable(previous: CanvasTable, edit: { title?: unknown; colu
 export function tableFromDelimited(text: string, delimiter: "," | "\t"): { columns: string[]; rows: string[][] } {
   let parsed: string[][];
   try {
-    parsed = parseDelimited(text, delimiter, { rows: MAX_ROWS + 1, columns: MAX_COLUMNS, cell: MAX_CELL });
+    parsed = parseDelimited(text, delimiter);
   } catch (cause) {
     throw fail(cause instanceof Error ? cause.message : String(cause));
   }

@@ -229,7 +229,7 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
  */
 async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
   const root = await projectRoot(context.cwd ?? process.cwd());
-  const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(media === "video" && value.seconds ? { duration: value.seconds } : {}) };
+  const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
   let run: NodeRun | undefined;
   let note = "";

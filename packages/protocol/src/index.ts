@@ -620,11 +620,16 @@ export function projectSymbol(name: string, chosen?: { icon?: string; tone?: num
   };
 }
 
+/** How big a canvas table can be. */
+export const TABLE_LIMITS = { rows: 1000, columns: 100, cell: 10_000 } as const;
+
 /**
- * A CSV or a spreadsheet's TSV: rows of fields, with quoted commas, newlines and doubled quotes. Throws past `most`
- * (a table's limits) and on a quote left open. The engine imports tables with it, the page pastes cells.
+ * A CSV or a spreadsheet's TSV: rows of fields, with quoted commas, newlines and doubled quotes. Throws past a table's
+ * limits (a header row besides its rows) and on a quote left open. The engine imports tables with it, the page pastes
+ * cells.
  */
-export function parseDelimited(text: string, delimiter: "," | "\t", most: { rows: number; columns: number; cell: number }): string[][] {
+export function parseDelimited(text: string, delimiter: "," | "\t"): string[][] {
+  const { rows: most, columns, cell } = TABLE_LIMITS;
   text = text.replace(/^﻿/, "");
   const rows: string[][] = [];
   let row: string[] = [];
@@ -635,7 +640,7 @@ export function parseDelimited(text: string, delimiter: "," | "\t", most: { rows
     row.push(field);
     field = "";
     closed = false;
-    if (row.length > most.columns) throw new Error(`Tables have at most ${most.columns} columns`);
+    if (row.length > columns) throw new Error(`Tables have at most ${columns} columns`);
   };
   for (let at = 0; at < text.length; at++) {
     const char = text[at]!;
@@ -654,19 +659,19 @@ export function parseDelimited(text: string, delimiter: "," | "\t", most: { rows
       rows.push(row);
       row = [];
       if (char === "\r" && text[at + 1] === "\n") at++;
-      if (rows.length > most.rows) throw new Error(`Tables have at most ${(most.rows - 1).toLocaleString("en-US")} rows`);
+      if (rows.length > most + 1) throw new Error(`Tables have at most ${most.toLocaleString("en-US")} rows`);
     } else if (char === '"' && !field && !closed) quoted = true;
     else {
       if (closed) throw new Error("Unexpected text after a quoted cell");
       field += char;
     }
-    if (field.length > most.cell) throw new Error(`Cells have at most ${most.cell.toLocaleString("en-US")} characters`);
+    if (field.length > cell) throw new Error(`Cells have at most ${cell.toLocaleString("en-US")} characters`);
   }
   if (quoted) throw new Error("A quoted cell is missing its closing quote");
   if (field || row.length || closed || !rows.length) {
     finish();
     rows.push(row);
   }
-  if (rows.length > most.rows) throw new Error(`Tables have at most ${(most.rows - 1).toLocaleString("en-US")} rows`);
+  if (rows.length > most + 1) throw new Error(`Tables have at most ${most.toLocaleString("en-US")} rows`);
   return rows;
 }

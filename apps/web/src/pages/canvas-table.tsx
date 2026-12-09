@@ -1,6 +1,6 @@
 // The canvas's table node: a sheet the person edits cell by cell, kept in `.ohmygame/canvas/tables/`. Cells pasted from a
 // spreadsheet fill from the chosen one; a CSV comes in in its place (the engine reads it) and goes out as one.
-import { type CanvasCell, type CanvasTable, parseDelimited } from "@omg/protocol";
+import { type CanvasCell, type CanvasTable, parseDelimited, TABLE_LIMITS } from "@omg/protocol";
 import type { NodeProps } from "@xyflow/react";
 import { memo, useContext, useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
@@ -107,7 +107,7 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
     if (!local || !spot || spot.row === "head") return false;
     let grid: string[][];
     try {
-      grid = parseDelimited(text.replace(/\r?\n$/, ""), "\t", { rows: 1000, columns: 100, cell: 10_000 });
+      grid = parseDelimited(text.replace(/\r?\n$/, ""), "\t");
     } catch {
       return false;
     }
@@ -116,9 +116,9 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
     const startRow = local.rows.findIndex((row) => row.id === spot.row);
     const columns = [...local.columns];
     const width = Math.max(...grid.map((line) => line.length));
-    while (columns.length < Math.min(100, startColumn + width)) columns.push({ id: freshId(), title: t("canvas.newColumn", { index: columns.length + 1 }), type: "text" });
+    while (columns.length < Math.min(TABLE_LIMITS.columns, startColumn + width)) columns.push({ id: freshId(), title: t("canvas.newColumn", { index: columns.length + 1 }), type: "text" });
     const rows = [...local.rows];
-    while (rows.length < Math.min(1000, startRow + grid.length)) rows.push({ id: freshId(), cells: {} });
+    while (rows.length < Math.min(TABLE_LIMITS.rows, startRow + grid.length)) rows.push({ id: freshId(), cells: {} });
     grid.forEach((line, down) => {
       const row = rows[startRow + down];
       if (!row) return;
