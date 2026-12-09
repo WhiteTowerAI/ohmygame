@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The engine's page drags the window by its top row (data-tauri-drag-region), works the window's controls it draws on Windows (minimize, maximize, close), and places the game's own view over its game panel (src/game_view.rs, which checks which view asks); nothing else.",
+  "description": "The engine's page drags the window by its top row (data-tauri-drag-region), works the window's controls it draws on Windows (minimize, maximize, close), places the game's own view over its game panel (src/game_view.rs, which checks which view asks) and opens a community game in a window of its own (community_window, only for the community's game host); nothing else.",
   "windows": ["main", "page-*"],
   "remote": { "urls": ["http://127.0.0.1:*"] },
   "permissions": [
@@ -15,6 +15,7 @@
     "allow-game-remove",
     "allow-game-post",
     "allow-game-tell",
-    "allow-game-capture"
+    "allow-game-capture",
+    "allow-community-window"
   ]
 }

@@ -2322,8 +2322,31 @@ try {
   await page.goto(new URL("/", page.url()).href);
   await page.locator(".sidebar [data-sidebar-entry='plugin:notes:board']").waitFor();
   if ((await sidebarIds()) !== "home,projects,community,skills,plugins,plugin:notes:board") throw new Error(`Reset left ${await sidebarIds()}`);
+  // Quick access, as OhMyGame's: its menu picks how many projects it lists, its heading folds it; both stay.
+  const quick = page.locator(".sidebar-recent");
+  const listed = () => quick.locator(".sidebar-project-list > *").count();
+  const quickCount = await listed();
+  await quick.hover();
+  await quick.locator("button[aria-label='Quick access options']").click();
+  await page.screenshot({ path: path.join(out, "quick-access-menu.png") });
+  await page.click(".ui-popover-menu >> text=5 projects");
+  if (quickCount > 5) await page.waitForFunction("document.querySelectorAll('.sidebar-recent .sidebar-project-list > *').length === 5");
+  await quick.locator("button.sidebar-label-fold").click();
+  await quick.locator(".sidebar-project-list").waitFor({ state: "detached" });
+  await page.reload();
+  await page.locator(".sidebar-recent.is-folded button.sidebar-label-fold[aria-expanded=false]").waitFor();
+  // Home's templates, read anew after the reload, fill their two rows once their shapes have shown.
+  await page.waitForFunction("document.querySelectorAll('.home-examples .example-card:not(.example-card-skeleton)').length === 8", undefined, { timeout: 5000 }).catch(async () => {
+    throw new Error(`Home shows ${await page.locator(".home-examples .example-card:not(.example-card-skeleton)").count()} templates after a reload`);
+  });
+  await page.screenshot({ path: path.join(out, "quick-access-folded.png") });
+  await page.click(".sidebar-recent button.sidebar-label-fold");
+  await quick.hover();
+  await quick.locator("button[aria-label='Quick access options']").click();
+  await page.click(`.ui-popover-menu >> text=/^All/`);
+  await page.waitForFunction(`document.querySelectorAll('.sidebar-recent .sidebar-project-list > *').length === ${quickCount}`);
   await page.goto(back);
-  step("Sidebar: an entry hides from its menu; Settings shows it again and orders them by dragging or Alt+arrows; kept after a reload, and Reset puts them back (dark, light, phone)");
+  step("Sidebar: an entry hides from its menu; Settings shows it again and orders them by dragging or Alt+arrows; kept after a reload, and Reset puts them back; Quick access folds and lists as many projects as picked (dark, light, phone)");
 
   // Skills, from the fake market: Discover lists dash and the collection Arcade kit; dash goes in for every project,
   // the collection into this project; Installed shows a Skill's SKILL.md and files. A chat saves a Skill, which its
@@ -2482,11 +2505,10 @@ try {
   step("Settings → Providers: filtered by kind; a key connects one, which moves to Added, and is removed again (dark, light, phone)");
 
   {
-    // Agents: the ones here, then the rest with how to install each, then where other agents come from.
+    // Agents: only the ones here, then where more come from; one not installed isn't listed.
     await page.click(".settings-nav-item:has-text('Agents')");
     await page.waitForSelector("section[aria-label='On this computer'] .settings-agent-row:has-text('OpenCode')");
-    await page.waitForSelector("section[aria-label='More agents'] .settings-agent-row:has-text('Antigravity CLI') .copy-command:has-text('antigravity.google/cli/install.sh')");
-    await page.waitForSelector("section[aria-label='More agents'] .settings-agent-row:has-text('Antigravity CLI') a:has-text('Install guide')");
+    if (await page.isVisible(".settings-agent-row:has-text('Antigravity CLI')")) throw new Error("Settings lists Antigravity CLI, which isn't installed");
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
@@ -2498,14 +2520,14 @@ try {
     await page.screenshot({ path: path.join(out, "agents-phone.png"), fullPage: true });
     await page.setViewportSize(size);
     // The agents that come with Next aren't plugins to add.
-    await page.click("section[aria-label='More agents'] button:has-text('Plugins')");
+    await page.click("section[aria-label='On this computer'] .settings-row:has-text('More agents') button:has-text('Plugins')");
     await page.waitForSelector(".plugin-card");
     if (await page.isVisible(".plugin-card:has-text('Antigravity CLI')")) throw new Error("Discover lists Antigravity CLI's plugin");
     await page.goBack();
     await page.click(".settings-nav-item:has-text('Providers')");
     await page.waitForSelector(".settings-catalogue");
   }
-  step("Settings → Agents: the agents here, then more with an install guide and command each, and Plugins for other agents, where the bundled ones aren't listed (dark, light, phone)");
+  step("Settings → Agents: only the agents here, then Plugins for more, where the bundled ones aren't listed (dark, light, phone)");
   // A custom provider: a model on this computer, which needs no key, named with its models.
   await page.click(".settings-catalogue-head button:has-text('Custom')");
   await page.fill(".ui-dialog input >> nth=0", "Local Llama");
@@ -3119,6 +3141,9 @@ try {
     await page.click(".community-filters button:has-text('Most liked')");
     const titles = () => page.locator(".community-card-title").allTextContents();
     if ((await titles()).slice(0, 2).join() !== "Slime Hop,Meteor Run") throw new Error(`Most liked isn't by likes: ${await titles()}`);
+    // Most viewed sorts by the views the cards don't show.
+    await page.click(".community-filters button:has-text('Most viewed')");
+    await page.waitForFunction(`[...document.querySelectorAll(".community-card-title")].map((title) => title.textContent).slice(0, 3).join() === "Slime Hop,Meteor Run,Tiny Dungeon"`);
     await page.fill(".community-filters input[type=search]", "kim");
     await page.waitForFunction("document.querySelectorAll('.community-card').length === 1");
     await page.fill(".community-filters input[type=search]", "nothing like it");
@@ -3148,21 +3173,52 @@ try {
     await page.locator(".community-game-title h1:has-text('Slime Hop')").waitFor();
     await page.frameLocator(".community-player iframe").locator("body:has-text('Slime Hop')").waitFor();
     await page.locator(".community-game-description:has-text('Slime Hop, a game by Sam Rivera')").waitFor();
+    await page.locator(".community-game-actions .community-views:has-text('12.4K')").waitFor();
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(out, `community-game-${scheme}.png`) });
     }
+    // A comment, written as the account and deleted again.
+    await page.locator(".community-comments-note:has-text('No comments yet')").waitFor();
+    await page.fill(".community-comment-form textarea", "Great jumps");
+    await page.click(".community-comment-form button:has-text('Post')");
+    await page.locator(".community-comment:has-text('Great jumps')").waitFor();
+    await page.locator(".community-comments-count:has-text('1')").waitFor();
+    if (cloud.comments.get("game-41")?.[0]?.body !== "Great jumps") throw new Error("The comment didn't reach the cloud");
+    await page.screenshot({ path: path.join(out, "community-comments.png") });
+    await page.locator(".community-comment:has-text('Great jumps')").hover();
+    await page.click(".community-comment-delete");
+    await page.locator(".community-comments-note:has-text('No comments yet')").waitFor();
+    if (cloud.comments.get("game-41")?.length) throw new Error("The comment wasn't deleted");
+    // In a new window (a tab, in a browser): the page stops its copy until it plays here again.
+    const [tab] = await Promise.all([page.waitForEvent("popup"), page.click("button[aria-label='Play in a new window']")]);
+    await tab.close();
+    await page.locator(".community-player-away:has-text('Playing in its own window')").waitFor();
+    await page.click(".community-player-away button:has-text('Play here')");
+    await page.frameLocator(".community-player iframe").locator("body:has-text('Slime Hop')").waitFor();
+    // The maker's name opens their page.
+    await page.click(".community-game-byline a.community-creator");
+    await page.waitForURL(/\/community\/creators\/author-0$/);
+    await page.locator(".community-profile h1:has-text('Sam Rivera')").waitFor();
+    await page.locator(".community-card:has-text('Slime Hop')").waitFor();
+    await page.screenshot({ path: path.join(out, "community-creator.png") });
+    await page.click(".community-back");
+    await page.waitForURL(/\/community$/);
+    // My games: the account's own page, with a way to manage them.
+    await page.click(".community-filters button:has-text('My games')");
+    await page.waitForURL(/\/community\/creators\/user-1$/);
+    await page.locator(".community-profile button:has-text('Manage')").waitFor();
     await page.click(".community-back");
     await page.waitForURL(/\/community$/);
     await page.goto(new URL("/settings/agents", page.url()).href);
-    step("Community: the community's games with covers, makers and likes, sorted and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays (dark, light, phone)");
+    step("Community: the community's games with covers, makers and likes, sorted (views too) and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays, here or in a new window, with its views and comments; a maker's name opens their page, My games the account's (dark, light, phone)");
   }
 
   {
     // Agents: the fake Codex is here with its version; Make default sets chat.agent for new chats.
     const codexRow = page.locator(".settings-body .settings-row:has-text('Codex')");
-    await codexRow.locator("text=Installed · v0.130.0").waitFor();
+    await codexRow.locator("text=v0.130.0").waitFor();
     // With its subscription's windows, read from it (account/rateLimits/read).
     await codexRow.locator(".agent-usage-inline small:has-text('31%')").waitFor();
     await page.screenshot({ path: path.join(out, "settings-agents-usage.png") });

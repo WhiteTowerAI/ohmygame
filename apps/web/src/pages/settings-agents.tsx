@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { CircleCheck, CircleX, ExternalLink, RefreshCw, TriangleAlert } from "../icons.ts";
+import { CircleCheck, CircleX, RefreshCw, TriangleAlert } from "../icons.ts";
 import { Alert, Badge, Button, Empty, IconButton, Loading, Textarea } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline } from "./agent-usage.tsx";
@@ -92,10 +92,10 @@ export function Agents() {
   };
   // Asking each agent's program for its version and sign-in takes a moment the first time.
   if (!agents) return failed ? <Empty fill tone="error" icon={<CircleX size="md" />} title={t("settings.agentsFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} /> : <Loading />;
+  // Only the agents on this computer, as OhMyGame's: each one's mark, name and state, the default marked; what it still
+  // needs under its name. One not installed is a plugin's or a program to install, which the chat says how to when no
+  // agent is here; the last row says where they come from.
   const here = agents.filter((agent) => agent.installed);
-  const more = agents.filter((agent) => !agent.installed);
-  // As OhMyGame's: each agent's mark, name and state, the default marked; what it still needs under its name. The
-  // ones to add after: how to install each, and where other agents come from.
   return (
     <>
     <Group
@@ -120,7 +120,7 @@ export function Agents() {
           }
           description={
             <>
-              {[t("settings.agentInstalled"), shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ")}
+              {[shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ")}
               {agent.needs === "signIn" && agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
             </>
           }
@@ -133,37 +133,12 @@ export function Agents() {
           ) : null}
         </Row>
       ))}
+      <Row title={t("settings.agentsOther")} description={t("settings.agentsOtherHint")}>
+        <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
+          {t("settings.agentsOtherOpen")}
+        </Button>
+      </Row>
     </Group>
-    {agents ? (
-      <Group title={t("settings.agentsMore")} description={t("settings.agentsMoreHint")}>
-        {more.map((agent) => (
-          <Row
-            key={agent.name}
-            className="settings-agent-row"
-            icon={<SettingsMark id={agent.name} name={agent.title} />}
-            title={agent.title}
-            description={
-              <>
-                {agent.install ? (
-                  <a className="settings-agent-guide" href={agent.install.url} target="_blank" rel="noreferrer">
-                    {t("chat.installGuide")}
-                    <ExternalLink size="sm" />
-                  </a>
-                ) : (
-                  t("settings.agentMissing")
-                )}
-                {agent.install ? <CopyCommand command={agent.install.command} /> : null}
-              </>
-            }
-          />
-        ))}
-        <Row title={t("settings.agentsOther")} description={t("settings.agentsOtherHint")}>
-          <Button size="sm" onClick={() => navigate("/plugins")}>
-            {t("settings.agentsOtherOpen")}
-          </Button>
-        </Row>
-      </Group>
-    ) : null}
     <AgentInstructions />
     </>
   );

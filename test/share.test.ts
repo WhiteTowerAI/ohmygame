@@ -372,7 +372,7 @@ describe("omg share publish", () => {
     cloud.others.push({ id: "game-42", title: "Slime Hop", author: "Sam", views: 1200, likes: 31, cover: Buffer.from("png") });
     const listed = await client().run("community", {});
     expect(listed.text).toBe("Moon Hop  by Pat Example  0 views, 0 likes  https://ohmygame.example/g/game-1\nSlime Hop  by Sam  1200 views, 31 likes  https://ohmygame.example/g/game-42");
-    expect((listed.data as { games: unknown[] }).games[1]).toEqual({ id: "game-42", title: "Slime Hop", author: "Sam", url: "https://ohmygame.example/g/game-42", playUrl: `${cloud.url}/play/game-42/`, coverUrl: `${cloud.url}/covers/game-42.png`, views: 1200, likes: 31, publishedAt: expect.any(String), firstListedAt: expect.any(String), description: "Slime Hop, a game by Sam" });
+    expect((listed.data as { games: unknown[] }).games[1]).toEqual({ id: "game-42", title: "Slime Hop", author: "Sam", authorId: "author-0", url: "https://ohmygame.example/g/game-42", playUrl: `${cloud.url}/play/game-42/`, coverUrl: `${cloud.url}/covers/game-42.png`, views: 1200, likes: 31, comments: 0, publishedAt: expect.any(String), firstListedAt: expect.any(String), description: "Slime Hop, a game by Sam" });
     expect(cloud.seen.at(-1)).toEqual({ method: "GET", path: "/v1/community/games", signedIn: true });
     expect(((await client().run("community", { limit: 1 })).data as { games: unknown[] }).games).toHaveLength(1);
     // Signed out, it still lists them, asking without a sign-in.

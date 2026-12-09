@@ -9,6 +9,7 @@
 // `omg plugin dev`), and Create with AI, which makes a plugin project. Try it, as OhMyGame's examples: a plugin's `try`
 // requests, one put in a new chat's box in a project the person picks.
 import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
+import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
@@ -20,7 +21,7 @@ import type { Project } from "../engine.ts";
 import { wordsIn } from "./asset-sources.tsx";
 import { startProject } from "./new-game.tsx";
 import { createPortal } from "react-dom";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Skeleton, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 
 interface Entry {
   name: string;
@@ -197,9 +198,10 @@ const categoryLabel = (category: string) => t(`plugins.categories.${category}`);
 type Tab = "discover" | "installed" | "mine";
 
 export function Plugins({ selected }: { selected?: string }) {
-  const [plugins, setPlugins] = useState<Installed[]>();
-  const [available, setAvailable] = useState<Available[]>([]);
-  const [entries, setEntries] = useState<Map<string, Entry>>(new Map());
+  // What was read last shows at once (kept.ts) while it is read again.
+  const [plugins, setPlugins] = useState(() => kept<Installed[]>("plugins"));
+  const [available, setAvailable] = useState(() => kept<Available[]>("plugins:available") ?? []);
+  const [entries, setEntries] = useState(() => kept<Map<string, Entry>>("plugins:entries") ?? new Map<string, Entry>());
   const [failed, setFailed] = useState<string>();
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>(selected ? "installed" : "discover");
@@ -215,13 +217,13 @@ export function Plugins({ selected }: { selected?: string }) {
     try {
       // The plugin index can be off or out of reach: Discover still lists what comes with OhMyGame.
       const [listed, catalog, market] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog(), engine.run("plugin_market", {}).catch(() => undefined)]);
-      setEntries(new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry])));
+      setEntries(keep("plugins:entries", new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry]))));
       const data = listed.data as { plugins: Installed[]; available?: Available[] };
       const names = new Set(data.plugins.map((plugin) => plugin.name));
       const indexed = ((market?.data as { plugins?: Indexed[] } | undefined)?.plugins ?? []).filter((plugin) => !names.has(plugin.name)).map(fromIndex);
-      setPlugins(data.plugins);
+      setPlugins(keep("plugins", data.plugins));
       // The agents that come with OhMyGame work without adding their plugins: Settings › Agents has them.
-      setAvailable([...(data.available ?? []).filter((plugin) => !plugin.categories?.includes("agent")), ...indexed]);
+      setAvailable(keep("plugins:available", [...(data.available ?? []).filter((plugin) => !plugin.categories?.includes("agent")), ...indexed]));
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
@@ -477,7 +479,18 @@ export function Plugins({ selected }: { selected?: string }) {
             failed ? (
               <Empty fill tone="error" title={t("plugins.loadFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} />
             ) : (
-              <Loading />
+              // The cards' shapes, the first time.
+              <div className="plugins-grid" aria-busy="true" aria-label={t("common.loading")}>
+                {Array.from({ length: 6 }, (_, index) => (
+                  <div key={index} className="plugin-card plugin-card-skeleton">
+                    <Skeleton width={44} height={44} radius={10} />
+                    <span className="plugin-card-text">
+                      <Skeleton width="45%" height={14} />
+                      <Skeleton width="80%" />
+                    </span>
+                  </div>
+                ))}
+              </div>
             )
           ) : tab === "discover" ? (
             discover()

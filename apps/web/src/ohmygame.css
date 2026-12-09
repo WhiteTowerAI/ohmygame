@@ -84,6 +84,55 @@
   align-items: center;
   justify-content: space-between;
 }
+
+/* a heading that folds its list: the caret shows on hover, and while folded */
+.sidebar-label-fold {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  height: 22px;
+  margin-bottom: 2px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.sidebar-label-fold:hover {
+  color: var(--color-text-secondary);
+}
+.sidebar-label-fold:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+.sidebar-label-caret {
+  opacity: 0;
+  transform: rotate(90deg);
+}
+.sidebar-label-fold:hover .sidebar-label-caret,
+.sidebar-label-fold:focus-visible .sidebar-label-caret,
+.is-folded .sidebar-label-caret {
+  opacity: 1;
+}
+.is-folded .sidebar-label-caret {
+  transform: none;
+}
+.sidebar-recent-fold,
+.sidebar-project-menu {
+  color: var(--color-text-tertiary);
+}
+/* the heading's row: the list's menu shows on hover, and while it is open */
+.sidebar-label-row .sidebar-project-menu {
+  opacity: 0;
+}
+.sidebar-label-row:hover .sidebar-project-menu,
+.sidebar-label-row .sidebar-project-menu:focus-visible,
+.sidebar-label-row .sidebar-project-menu[aria-expanded="true"] {
+  opacity: 1;
+}
 .sidebar-recent:has(> .sidebar-project-list) {
   min-height: 0;
 }
@@ -4069,6 +4118,45 @@
     min-height: 32px;
   }
 }
+/* A page under the list (a game, a maker) starts where the list's filters do, with the way back. */
+.community-page-head {
+  display: flex;
+  align-items: center;
+  padding-top: var(--space-6);
+}
+/* A maker's page: who they are, then their games. */
+.community-profile {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.community-profile-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.community-profile h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+}
+.community-profile p {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+.community-avatar.is-large {
+  width: 56px;
+  height: 56px;
+  font-size: 22px;
+}
+/* The maker's link sits above the card's. */
+.community-card .community-creator {
+  z-index: 1;
+}
 /* A game's page is as wide as fits a 16:9 player, its bar and the title in the window. */
 .community-game-page {
   gap: var(--space-3);
@@ -4093,6 +4181,141 @@
 .community-player-stage {
   aspect-ratio: 16 / 9;
   background: #000;
+}
+/* Where the game was, while it plays in a window of its own. */
+.community-player-stage {
+  position: relative;
+}
+.community-player-away {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+.community-player-away > strong {
+  font-weight: var(--weight-medium);
+}
+.community-player-away-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+.community-views {
+  color: var(--color-text-tertiary);
+}
+.community-game-actions > .community-views {
+  margin-right: var(--space-2);
+}
+/* Comments under a game: a form for the signed-in account, then the newest first. */
+.community-comments {
+  max-width: 720px;
+  padding-top: var(--space-4);
+}
+.community-comments > h2 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.community-comments-count {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-weight: normal;
+}
+.community-comment-form,
+.community-comment {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.community-comment-form > .community-avatar,
+.community-comment > .community-avatar {
+  width: 28px;
+  height: 28px;
+  font-size: var(--text-xs);
+}
+.community-comment-compose {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.community-comment-compose textarea {
+  min-height: 56px;
+  resize: vertical;
+}
+.community-comment-compose-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+.community-comment-length {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.community-comments-note,
+.community-comments-error {
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+.community-comment-length.is-over,
+.community-comments-error {
+  color: var(--color-danger);
+}
+.community-comment-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.community-comment {
+  padding: var(--space-3) 0;
+}
+.community-comment + .community-comment {
+  border-top: 1px solid var(--color-border);
+}
+.community-comment-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.community-comment-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 24px;
+}
+.community-comment-head strong {
+  overflow: hidden;
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.community-comment-head time {
+  flex: none;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+.community-comment-delete {
+  margin-left: auto;
+  opacity: 0;
+}
+.community-comment:hover .community-comment-delete,
+.community-comment-delete:focus-visible,
+.community-comment-delete:disabled {
+  opacity: 1;
+}
+.community-comment-body {
+  margin: 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .community-player iframe {
   display: block;

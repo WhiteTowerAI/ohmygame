@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-community-window"
+description = "Enables the community_window command without any pre-configured scope."
+commands.allow = ["community_window"]
+
+[[permission]]
+identifier = "deny-community-window"
+description = "Denies the community_window command without any pre-configured scope."
+commands.deny = ["community_window"]

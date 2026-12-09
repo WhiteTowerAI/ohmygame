@@ -7,7 +7,8 @@ import { engine, type Project } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CircleHelp, Pencil, Plus, Spinner } from "../icons.ts";
 import { PageFrame, projectPath, useProjects } from "../shell.tsx";
-import { Alert, Button, IconButton, Tooltip } from "../ui/index.ts";
+import { Alert, Button, IconButton, Skeleton, Tooltip } from "../ui/index.ts";
+import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Missing, ProjectCard, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
@@ -112,15 +113,16 @@ interface Example {
  * new project beside the others (downloaded the first time) and opens it, where it plays as it is.
  */
 function Examples({ projects }: { projects: Project[] | undefined }) {
-  const [examples, setExamples] = useState<Example[]>();
+  // The list read last shows at once; the first time, the cards' shapes do.
+  const [examples, setExamples] = useState(() => kept<Example[]>("examples"));
   const [columns, setColumns] = useState(4);
   const [starting, setStarting] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const grid = useRef<HTMLDivElement>(null);
   useEffect(() => {
     engine.run("project_examples", {}).then(
-      (result) => setExamples((result.data as { examples: Example[] }).examples),
-      () => setExamples([]),
+      (result) => setExamples(keep("examples", (result.data as { examples: Example[] }).examples)),
+      () => setExamples((shown) => shown ?? []),
     );
   }, []);
   // As many as two of the shelf's rows hold: its columns are the container's (--project-shelf-columns).
@@ -131,8 +133,8 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [examples]);
-  if (!examples?.length) return null;
+  }, []);
+  if (examples?.length === 0) return null;
   const start = async (example: Example) => {
     if (starting || !projects) return;
     setStarting(example.id);
@@ -151,12 +153,20 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
         <h2 id="home-examples-heading">{t("home.startFromTemplate")}</h2>
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
-      <div className="home-continue-body" ref={grid}>
-        {examples.slice(0, columns * 2).map((example) => (
+      <div className="home-continue-body" ref={grid} aria-busy={!examples || undefined} aria-label={examples ? undefined : t("common.loading")}>
+        {!examples
+          ? Array.from({ length: columns * 2 }, (_, index) => (
+              <div key={index} className="project-card example-card example-card-skeleton">
+                <Skeleton height="auto" radius={12} />
+                <Skeleton width="55%" />
+              </div>
+            ))
+          : null}
+        {(examples ?? []).slice(0, columns * 2).map((example) => (
           <article key={example.id} className="project-card example-card">
             <button type="button" className="project-card-open" title={example.description} disabled={!!starting} aria-busy={starting === example.id || undefined} onClick={() => void start(example)}>
               <span className="project-card-preview">
-                <img className="project-card-cover" src={`/v1/example-cover?${new URLSearchParams({ id: example.id })}`} alt="" draggable={false} />
+                <img className="project-card-cover" src={`/v1/example-cover?${new URLSearchParams({ id: example.id })}`} alt="" draggable={false} decoding="async" />
                 <span className="example-card-remix">
                   {starting === example.id ? <Spinner size="sm" /> : <Pencil size="sm" />}
                   {t(starting === example.id ? "home.remixing" : "home.remix")}

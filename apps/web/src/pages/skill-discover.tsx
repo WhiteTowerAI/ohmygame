@@ -7,7 +7,7 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { engine, type Project, projectClient } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Skill as SkillMark, Spinner } from "../icons.ts";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, Input, Loading, type MenuEntry, Select } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
 import { ModalPanel } from "./plugins.tsx";
 
 export interface MarketSkill {
@@ -70,7 +70,21 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
         }
       />
     );
-  if (!market) return <Loading />;
+  // The cards' shapes, the first time the market is read.
+  if (!market)
+    return (
+      <div className="skills-discover">
+        <ul className="skills-cards" aria-busy="true" aria-label={t("common.loading")}>
+          {Array.from({ length: 8 }, (_, index) => (
+            <li key={index} className="skills-card skills-card-skeleton">
+              <Skeleton height="auto" radius={12} />
+              <Skeleton width="55%" height={14} />
+              <Skeleton width="85%" />
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
   if (market.off) return <Empty fill title={t("skillDiscover.off")} />;
 
   const skills = market.skills ?? [];

@@ -139,6 +139,58 @@ fn community_game(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(|host| host.ends_with(".ohmygame.zone"))
 }
 
+/// A community game in a window of its own, from its page's button (`/community/<id>`): one window a game, which comes
+/// forward when asked again; `close` closes it. When it closes, the page that opened it hears so (`omg-community-window`
+/// with the game's address) and plays the game itself again. The window stays on the game's own host; links elsewhere
+/// open in the browser. Async: on Windows a window made from a synchronous command deadlocks (Tauri's docs).
+#[tauri::command]
+async fn community_window(webview: tauri::Webview, url: String, title: String, close: bool) -> Result<(), String> {
+    let address = Url::parse(&url).map_err(|cause| cause.to_string())?;
+    if !community_game(&address) {
+        return Err("Only a game in OhMyGame's community opens in a window of its own.".to_owned());
+    }
+    let host = address.host_str().unwrap_or_default();
+    let label = format!("play-{}", host.split('.').next().unwrap_or_default().chars().filter(|each| each.is_ascii_alphanumeric() || *each == '-').collect::<String>());
+    let app = webview.app_handle().clone();
+    if let Some(window) = app.get_webview_window(&label) {
+        return if close {
+            window.close().map_err(|cause| cause.to_string())
+        } else {
+            let _ = window.unminimize();
+            window.set_focus().map_err(|cause| cause.to_string())
+        };
+    }
+    if close {
+        return Ok(());
+    }
+    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(address.clone()))
+        .title(title)
+        .inner_size(1280.0, 760.0)
+        .disable_drag_drop_handler()
+        .on_navigation(|url| {
+            let stays = community_game(url) || matches!(url.scheme(), "about" | "blob" | "data");
+            if !stays {
+                open_in_browser(url.as_str());
+            }
+            stays
+        })
+        .on_new_window(|url, _| {
+            open_in_browser(url.as_str());
+            NewWindowResponse::Deny
+        })
+        .build()
+        .map_err(|cause| cause.to_string())?;
+    let page = webview.label().to_owned();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            if let Some(page) = app.get_webview(&page) {
+                let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-community-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
+            }
+        }
+    });
+    Ok(())
+}
+
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
@@ -196,7 +248,10 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let navigation_engine = engine.clone();
     let retry = app.clone();
     let opener = app.clone();
+    // The page's own drags (the sidebar's order, panels, files from Finder) are WebKit's and WebView2's: Tauri's
+    // handler takes every drag for its file-drop event, which nothing here listens to, and the page sees none.
     let builder = new_window(app, label, url)
+        .disable_drag_drop_handler()
         .on_navigation(move |url| {
             // The page's appearance (Settings), so the title bar matches it: omg-appearance:system|light|dark.
             if url.scheme() == "omg-appearance" {
@@ -545,7 +600,7 @@ fn main() {
     let app = tauri::Builder::default()
         .menu(app_menu)
         .on_menu_event(on_app_menu)
-        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture])
+        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, community_window])
         .setup(|app| {
             game_view::keep_pointer();
             tray(app.handle())?;
