@@ -154,7 +154,7 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     mkdirSync(path.join(folder, "bin"), { recursive: true });
     copyFileSync(omg, path.join(folder, "bin", "omg.exe"));
     // A program that keeps running stands in for the desktop app left in the tray.
-    copyFileSync(path.join(process.env.SystemRoot ?? "C:\Windows", "System32", "PING.EXE"), path.join(folder, "bin", "omg-desktop.exe"));
+    copyFileSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "PING.EXE"), path.join(folder, "bin", "omg-desktop.exe"));
     const archive = path.join(downloads, `${name}.tar.gz`);
     execFileSync(TAR, ["-czf", archive, "-C", path.join(temp, "build"), name]);
     writeFileSync(`${archive}.sha256`, `${damage ? "0".repeat(64) : createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
