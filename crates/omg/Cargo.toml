@@ -9,6 +9,10 @@ publish = false
 name = "omg"
 path = "src/main.rs"
 
+# Links the Visual C++ runtime in, as the desktop app's (Tauri's) does: a fresh Windows has no vcruntime140.dll.
+[build-dependencies]
+static_vcruntime = "3"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
