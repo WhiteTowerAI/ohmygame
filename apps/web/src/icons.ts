@@ -25,6 +25,7 @@ import {
   BoxMinimalisticIcon,
   CameraIcon,
   CatIcon,
+  ChartIcon,
   ChatRoundLineIcon,
   ChatSquareIcon,
   CheckCircleIcon,
@@ -270,6 +271,7 @@ export const Box = icon(BoxIcon);
 export const Camera = icon(CameraIcon);
 export const Captions = icon(SubtitlesIcon);
 export const Cat = icon(CatIcon);
+export const Chart = icon(ChartIcon);
 export const ChatSquare = icon(ChatSquareIcon);
 export const ChevronDown = icon(AltArrowDownIcon);
 export const ChevronLeft = icon(AltArrowLeftIcon);

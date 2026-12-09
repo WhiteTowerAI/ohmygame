@@ -3269,11 +3269,8 @@ try {
   }
   step("Project menu → Change icon: a default icon and background replace the picture in the sidebar; Reset goes back (dark, light, phone)");
 
-  // Settings list what was shared, from here and elsewhere, and take one down.
-  cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+  // Settings › Account: who is signed in and their credits; what they shared is on their community page.
   await page.goto(new URL("/settings/account", page.url()).href);
-  await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
-  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('second'):has-text('In the community · Just now')");
   // The credits: what's left, the last 30 days, the latest requests; adding more opens the account dashboard.
   await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Balance'):has-text('$4.50')");
   await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Spent in the last 30 days'):has-text('2 requests'):has-text('$0.04')");
@@ -3285,16 +3282,12 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `settings-account-${scheme}.png`) });
   }
+  if (await page.locator("section[aria-label='Shared games']").count()) throw new Error("Settings › Account still lists shared games");
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator("section[aria-label='Shared games']").scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "settings-account-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.click("section[aria-label='Shared games'] .settings-row:has-text('Elsewhere') button:has-text('Unpublish')");
-  await page.click(".ui-dialog button:has-text('Unpublish')");
-  await page.waitForSelector(".settings-share-link:text-is('Elsewhere')", { state: "detached" });
-  if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
-  step("Settings: the account, its credits and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
+  step("Settings: the account and its credits (dark, light, phone)");
 
   {
     // Token usage: a turn now, and an older chat's turns over the year, added up in the browser's time zone.
@@ -3308,7 +3301,8 @@ try {
       usageLines.push({ item: { id: `t${index}`, at: daysAgo(days, 6), kind: "usage", usage: { input: 2000 * (index + 1), output: 900, cacheRead: 40_000, cacheWrite: 1000 } } });
     }
     writeFileSync(path.join(usageChat, "usagedemo.jsonl"), usageLines.map((line) => JSON.stringify(line)).join("\n") + "\n");
-    await page.reload();
+    await page.click(".settings-nav-item:has-text('Usage')");
+    await page.waitForURL(/\/settings\/usage$/);
     const usage = page.locator("section[aria-label='Token usage']");
     // Five of the fake agent's, and the turn a chat had with OpenCode (the fake ACP agent reports every turn), twice:
     // in that chat and in its branch.
@@ -3334,7 +3328,7 @@ try {
     if (!(await page.evaluate('(() => { const map = document.querySelector(".usage-heatmap"); return map.scrollWidth > map.clientWidth && map.scrollLeft + map.clientWidth >= map.scrollWidth - 1; })()'))) throw new Error("On a phone the heatmap doesn't start at today");
     await page.screenshot({ path: path.join(out, "settings-usage-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
-    step("Settings → Account: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
+    step("Settings → Usage: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
   }
   // Signed in, OhMyGame's models are there for Pi with no key: the relay's chat ones, through the engine's gateway.
   await page.click(".settings-nav-item:has-text('Providers')");
@@ -3441,14 +3435,51 @@ try {
     await page.screenshot({ path: path.join(out, "community-creator.png") });
     await page.click(".community-back");
     await page.waitForURL(/\/community$/);
-    // My games: the account's own page, with a way to manage them.
+    // My games: the account's own page, shared from here and elsewhere, each with its menu: edit, open project, unpublish.
+    cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
     await page.click(".community-filters button:has-text('My games')");
     await page.waitForURL(/\/community\/creators\/user-1$/);
-    await page.locator(".community-profile button:has-text('Manage')").waitFor();
+    const card = (title: string) => page.locator(".community-card").filter({ has: page.locator(".community-card-title", { hasText: new RegExp(`^${title}$`) }) });
+    await card("Elsewhere").waitFor();
+    await card("second").locator("button[aria-label='More game actions']").click();
+    await page.locator("[role=menuitem]:has-text('Open project')").waitFor();
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `community-my-games-${scheme}.png`) });
+    }
+    await page.keyboard.press("Escape");
+    await card("Elsewhere").locator("button[aria-label='More game actions']").click();
+    if (await page.locator("[role=menuitem]:has-text('Open project')").count()) throw new Error("A game shared elsewhere offers Open project");
+    await page.click("[role=menuitem]:has-text('Edit game')");
+    const editor = page.locator(".ui-dialog:has-text('Edit game')");
+    await editor.getByLabel("Name").fill("Elsewhere Too");
+    await editor.getByLabel("Description").fill("Shared from another computer.");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "community-edit-game.png") });
+    await editor.locator("button:has-text('Save')").click();
+    await editor.waitFor({ state: "detached" });
+    await card("Elsewhere Too").waitFor();
+    if (cloud.games.get("game-9")?.title !== "Elsewhere Too" || cloud.games.get("game-9")?.description !== "Shared from another computer.") throw new Error("Edit game didn't reach the cloud");
+    // One's own game's page: the link to share, and the same menu; Unpublish goes back to My games without it.
+    await card("Elsewhere Too").locator(".community-card-open").click();
+    await page.waitForURL(/\/community\/game-9$/);
+    await page.click("button[aria-label='Copy the link']");
+    await page.locator(".ui-toast:has-text('Link copied')").waitFor();
+    await page.click(".community-game-actions button[aria-label='More game actions']");
+    await page.locator("[role=menuitem]:has-text('Edit game')").waitFor();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "community-game-mine.png") });
+    await page.click("[role=menuitem]:has-text('Unpublish')");
+    await page.click(".ui-dialog button:has-text('Unpublish')");
+    await page.waitForURL(/\/community\/creators\/user-1$/);
+    await card("second").waitFor();
+    if (await card("Elsewhere Too").count()) throw new Error("The unpublished game is still on My games");
+    if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
     await page.click(".community-back");
     await page.waitForURL(/\/community$/);
     await page.goto(new URL("/settings/agents", page.url()).href);
-    step("Community: the community's games with covers, makers and likes, sorted (views too) and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays, here or in a new window, with its views and comments; a maker's name opens their page, My games the account's (dark, light, phone)");
+    step("Community: the community's games with covers, makers and likes, sorted (views too) and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays, here or in a new window, with its views and comments; a maker's name opens their page, My games the account's, where each game's menu edits, opens its project or unpublishes it; a game's page copies its link (dark, light, phone)");
   }
 
   {

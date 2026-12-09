@@ -152,6 +152,12 @@ describe("before the engine runs", () => {
       // Its page name changes after a look at whether it's free.
       expect(await runAsync({ home: other, cwd: moon, env }, ["share", "rename", "moon-base"])).toMatchObject({ code: 7, stdout: expect.stringMatching(/^Moves "Moon" to https:\/\/ohmygame\.example\/g\/moon-base;/) });
       expect(await runAsync({ home: other, cwd: moon, env }, ["share", "rename", "moon-base", "--yes"])).toMatchObject({ code: 0, stdout: '"Moon" is now at https://ohmygame.example/g/moon-base' });
+      // Its title and description change without sharing it again; the project keeps them for the next share.
+      expect(await runAsync({ home: other, cwd: moon, env }, ["share", "edit"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Nothing to change") });
+      expect(await runAsync({ home: other, cwd: moon, env }, ["share", "edit", "--title", "Moon Base"])).toMatchObject({ code: 7, stdout: 'Shows "Moon" in the community as "Moon Base", with no description.' });
+      expect(await runAsync({ home: other, cwd: moon, env }, ["share", "edit", "--title", "Moon Base", "--description", " Hop between craters. ", "--yes"])).toMatchObject({ code: 0, stdout: '"Moon Base" is updated in the community: https://ohmygame.example/g/moon-base' });
+      expect([...cloud.games.values()].map((game) => [game.title, game.description, game.deployments.length])).toEqual([["Moon Base", "Hop between craters.", 1]]);
+      expect(JSON.parse(readFileSync(path.join(moon, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ title: "Moon Base", description: "Hop between craters." });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();

@@ -1,25 +1,12 @@
-// Settings › Account: who is signed in, their credits and what they shared.
+// Settings › Account: who is signed in and their credits.
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ago, engine } from "../engine.ts";
-import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
-import { Copy, User } from "../icons.ts";
-import { pathName } from "../paths.ts";
-import { Avatar, Button, IconButton, useConfirm, useToast } from "../ui/index.ts";
+import { User } from "../icons.ts";
+import { Avatar, Button } from "../ui/index.ts";
 import { openSignIn, signOut, useUser } from "./account.tsx";
-import { TokenUsage } from "./usage.tsx";
 import { failure, Group, Row } from "./settings.tsx";
-
-interface Share {
-  id: string;
-  title: string;
-  url: string;
-  listed: boolean;
-  updatedAt: string;
-  /** The project here it came from. */
-  project?: string;
-}
 
 /** `omg account usage`: the cloud's `/api/usage`, in dollars. */
 export interface Usage {
@@ -76,45 +63,10 @@ function Credits() {
   );
 }
 
-/** Who is signed in, their credits, and the games they've shared, as OhMyGame's account page lists them. */
+/** Who is signed in and their credits, as OhMyGame's account page; what they shared is on their community page. */
 export function Account() {
   const user = useUser();
-  const [shares, setShares] = useState<Share[]>();
-  const [failed, setFailed] = useState<string>();
-  const [confirm, confirmDialog] = useConfirm();
-  const toast = useToast();
-  const load = useCallback(async () => {
-    try {
-      setShares(((await engine.run("shares", {})).data as { shares: Share[] }).shares);
-      setFailed(undefined);
-    } catch (cause) {
-      setFailed(failure(cause));
-    }
-  }, []);
-  useEffect(() => {
-    if (user) void load();
-    else setShares(undefined);
-  }, [user, load]);
   if (user === undefined) return null;
-  const takeDown = async (share: Share) => {
-    if (!(await confirm({ title: t("settings.takeDownTitle", { title: share.title }), description: t("settings.takeDownDescription"), confirmLabel: t("settings.takeDown"), danger: true }))) return;
-    try {
-      await engine.run("unshare", { game: share.id }, { yes: true });
-      await load();
-    } catch (cause) {
-      toast({ title: t("settings.takeDownFailed"), description: failure(cause), tone: "danger" });
-    }
-  };
-  const copy = async (share: Share) => {
-    if (await copyText(share.url)) toast({ title: t("settings.linkCopied") });
-    else toast({ title: t("common.copyFailed"), description: share.url, tone: "danger" });
-  };
-  // The project it came from, unless that's just the title again.
-  const where = (share: Share) => {
-    if (!share.project) return [t("settings.notHere")];
-    const folder = pathName(share.project);
-    return folder === share.title ? [] : [folder];
-  };
   const name = user ? (user.name ?? user.email ?? t("account.you")) : undefined;
   return (
     <>
@@ -148,32 +100,6 @@ export function Account() {
         )}
       </section>
       {user ? <Credits /> : null}
-      {user ? (
-        <Group title={t("settings.shared")} description={t("settings.sharedHint")}>
-          {failed ? <Row title={t("settings.sharesFailed")} description={failed} /> : null}
-          {shares && !shares.length && !failed ? <Row title={t("settings.noShares")} description={t("settings.noSharesHint")} /> : null}
-          {shares?.map((share) => (
-            <Row
-              key={share.id}
-              title={
-                <a className="settings-share-link" href={share.url} target="_blank" rel="noreferrer">
-                  {share.title}
-                </a>
-              }
-              description={[share.listed ? t("settings.listed") : t("settings.unlisted"), ...where(share), ago(share.updatedAt)].join(" · ")}
-            >
-              <IconButton size="sm" label={t("settings.copyLink", { title: share.title })} onClick={() => void copy(share)}>
-                <Copy size="sm" />
-              </IconButton>
-              <Button size="sm" variant="ghost" onClick={() => void takeDown(share)}>
-                {t("settings.takeDown")}
-              </Button>
-            </Row>
-          ))}
-        </Group>
-      ) : null}
-      <TokenUsage />
-      {confirmDialog}
     </>
   );
 }

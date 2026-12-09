@@ -6,7 +6,7 @@ import mark from "../brand/mark.svg";
 import { engine, isLocal } from "../engine.ts";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
-import { InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "../icons.ts";
+import { Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "../icons.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator, useModal } from "../ui/index.ts";
 
@@ -99,12 +99,18 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
       </span>
     </>
   );
-  // As OhMyGame's account menu: signed out it leads with signing in; signing out is on the Account page. Its "My
-  // games" opened the community profile; here games are on the Account page, so the Account entry stands for both.
+  // As OhMyGame's account menu: signed out it leads with signing in; signing out is on the Account page. My games is
+  // the account's community page, where its games are edited and unpublished.
   const settings: MenuEntry = { label: t("account.settings"), icon: <Settings size="md" />, shortcut: shortcut(","), onSelect: () => navigate("/settings") };
   const about: MenuEntry = { label: t("sidebar.about"), icon: <InfoCircle size="md" />, onSelect: () => navigate("/settings/about") };
   const items: MenuEntry[] = user
-    ? [settings, { label: t("sidebar.account"), icon: <UserRound size="md" />, onSelect: () => navigate("/settings/account") }, "separator", about]
+    ? [
+        settings,
+        { label: t("sidebar.account"), icon: <UserRound size="md" />, onSelect: () => navigate("/settings/account") },
+        { label: t("community.myGames"), icon: <Gamepad2 size="md" />, onSelect: () => navigate(`/community/creators/${encodeURIComponent(user.id)}`) },
+        "separator",
+        about,
+      ]
     : [{ label: t("sidebar.signIn"), icon: <LogIn size="md" />, onSelect: openSignIn }, settings, "separator", about];
   return (
     <DropdownMenu
