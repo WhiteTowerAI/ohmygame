@@ -45,6 +45,7 @@ const AGENTS = [
     // Effort: every model's levels as Claude Code lists them; with none set it thinks at its own (no --effort).
     efforts: ["low", "medium", "high", "xhigh", "max"],
     ownEffort: "its own",
+    listedEffort: undefined,
     // get_usage: the 5-hour and weekly windows, a percentage each.
     limits: [["claude/five_hour", 12, 300], ["claude/seven_day", 40, 10080]],
     // AskUserQuestion: ids are the questions' places; every one takes the person's own words; answers by the question.
@@ -109,6 +110,9 @@ const AGENTS = [
     // Effort: model/list's levels; the thread's own is what thread/start said (the person's config), set back when cleared.
     efforts: ["low", "medium", "high", "xhigh"],
     ownEffort: "high",
+    // The level each model is listed at: config.toml's model_reasoning_effort over the models' own (medium, low), as
+    // a thread starts there; the picker shows it, and a lower one chosen is said.
+    listedEffort: "high",
     // account/rateLimits/read: the codex bucket's primary (5-hour) and secondary (weekly) windows.
     limits: [["codex/primary", 7, 300], ["codex/secondary", 31, 10080]],
     // requestUserInput: its ids; its own words where isOther says, or there are no options; answers by id.
@@ -551,9 +555,17 @@ describe.each(AGENTS)("$title", (agent) => {
     }
   });
 
+  test.runIf(agent.name === "codex")("a request it tries again by itself shows as one note, changed for each try", async () => {
+    const turn = await send("busy");
+    const notes = turn.items.filter((item) => item.kind === "note");
+    expect(notes).toEqual([expect.objectContaining({ about: "retrying", text: "Reconnecting... 2/5: Selected model is at capacity. Please try a different model" })]);
+    expect(texts(turn.items).at(-1)).toBe("agent:You said: busy");
+  });
+
   test("an effort level is kept for later messages; another model starts at its own, and default goes back to it", async () => {
     const { models } = (await client.run("chat_models", { agent: agent.name })).data as { models: ChatModel[] };
     expect(models.map((model) => model.efforts)).toEqual(agent.models.map(() => agent.efforts));
+    expect(models.map((model) => model.defaultEffort)).toEqual(agent.models.map(() => agent.listedEffort));
     expect(texts((await send("what effort")).items).at(-1)).toBe(`agent:Effort: ${agent.ownEffort}`);
     const set = (await client.run("chat_send", { text: "what effort", effort: "low" })).data as Turn;
     expect([texts(set.items).at(-1), set.chat.effort]).toEqual(["agent:Effort: low", "low"]);
@@ -817,7 +829,7 @@ describe("Pi", () => {
     // Fake Two thinks, at the levels Pi offers a model that names no others.
     const models = [{ id: "fake-1", name: "Fake One" }, { id: "fake-2", name: "Fake Two", reasoning: true }].map((each) => ({ ...each, input: ["text", "image"] }));
     writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: model.url, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models } } }));
-    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1" }));
+    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1", retry: { enabled: true, maxRetries: 2, baseDelayMs: 20 } }));
     model.requests.length = 0;
     await start();
   });
@@ -831,7 +843,7 @@ describe("Pi", () => {
     const { models } = (await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] };
     expect(models).toEqual([
       { id: "fake/fake-1", title: "Fake One", description: "fake", default: true },
-      { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"] },
+      { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
     ]);
     // The page offers to send a message into a turn only for agents that take one.
     expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "Pi", installed: true, default: true, steers: true }]);
@@ -849,6 +861,10 @@ describe("Pi", () => {
     await send("and again");
     await client.run("chat_send", { text: "as before", effort: "default" });
     expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-2", "medium"]]);
+
+    const retried = await send("retry once");
+    expect(retried.items.filter((item) => item.kind === "note")).toEqual([expect.objectContaining({ about: "retrying", text: expect.stringContaining("Retrying 1/2") })]);
+    expect(texts(retried.items).at(-1)).toBe("agent:You said: retry once");
 
     const file = path.join(temp, "shot.png");
     writeFileSync(file, Buffer.from(PNG_1PX, "base64"));
@@ -1153,8 +1169,8 @@ describe("ACP agent", () => {
   test("lists its models, levels and / commands from a session it then deletes; switches model and level mid-chat", async () => {
     const { models } = (await client.run("chat_models", { agent: "fake" })).data as { models: ChatModel[] };
     expect(models).toEqual([
-      { id: "fake-fast", title: "Fake Fast", description: "Quick", default: true, efforts: ["low", "high"] },
-      { id: "fake-smart", title: "Fake Smart", efforts: ["low", "high"] },
+      { id: "fake-fast", title: "Fake Fast", description: "Quick", default: true, efforts: ["low", "high"], defaultEffort: "low" },
+      { id: "fake-smart", title: "Fake Smart", efforts: ["low", "high"], defaultEffort: "low" },
     ]);
     expect(((await client.run("chat_commands", { agent: "fake" })).data as { commands: unknown[] }).commands).toEqual(
       expect.arrayContaining([{ name: "init", description: "Make AGENTS.md" }, { name: "review", description: "Review the changes", argument: "what to review" }]),

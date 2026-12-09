@@ -625,6 +625,7 @@ export const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42m
 
 export async function fakeModel(): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
+  let retried = 0;
   const server = createServer(async (request, response) => {
     // As an OpenAI-compatible service: the models it lists, and an Images API that draws a pixel.
     if (request.method === "GET" && request.url?.endsWith("/models")) {
@@ -649,6 +650,10 @@ export async function fakeModel(): Promise<FakeModel> {
     if (text.includes("fail please")) {
       response.writeHead(400, { "content-type": "application/json" });
       return response.end(JSON.stringify({ error: { message: "The fake model refused.", type: "invalid_request_error" } }));
+    }
+    if (text.includes("retry once") && retried++ === 0) {
+      response.writeHead(429, { "content-type": "application/json" });
+      return response.end(JSON.stringify({ error: { message: "Selected model is at capacity", type: "rate_limit_error" } }));
     }
     response.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (value: object) => response.write(`data: ${JSON.stringify({ id: "fake", object: "chat.completion.chunk", model: sent.model, ...value })}\n\n`);

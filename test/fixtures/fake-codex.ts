@@ -14,7 +14,10 @@
 //   die    quits with an error
 //   which model  says the thread's model (thread/start's, then a turn's)
 //   to-do  sends a two-step plan with turn/plan/updated, then again with the first step done
-//   what effort  says the thread's reasoning effort: "high" (as from the person's config.toml) until a turn's effort
+//   what effort  says the thread's reasoning effort: "high" (as from the person's config.toml, which config/read
+//                says too) until a turn's effort
+//   busy   fails twice at capacity and says it will try again (an `error` notification with willRetry, as Codex
+//          sends while it waits minutes between tries), then answers as for anything else
 //   recall  says the messages its thread has (first lines), kept in <FAKE_CODEX_ARGS>.history.json: thread/fork makes
 //           a thread with the old one's turns through lastTurnId
 // A thread started with the image instructions (Codex Image) draws one picture instead: "refuse" makes none,
@@ -168,6 +171,9 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     say(threadId, turnId, `Effort: ${efforts.get(threadId) ?? "high"}`);
     return done();
   }
+  if (text.includes("busy")) {
+    for (const attempt of [1, 2]) notify("error", { threadId, turnId, willRetry: true, error: { message: `Reconnecting... ${attempt}/5`, additionalDetails: "Selected model is at capacity. Please try a different model" } });
+  }
   if (text.includes("what mode")) {
     say(threadId, turnId, `Mode: ${modes.get(threadId)?.mode ?? "default"}`);
     return done();
@@ -294,7 +300,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return reply({ rateLimits: codex, rateLimitsByLimitId: { codex } });
     }
     case "config/read":
-      return reply({ config: { model, mcp_servers: { mine: { command: "mine" } } } });
+      return reply({ config: { model, model_reasoning_effort: "high", mcp_servers: { mine: { command: "mine" } } } });
     case "thread/resume":
       // A new process knows threads by id, as Codex reads them from disk; "gone-" ones aren't there.
       if (String(params.threadId).startsWith("gone-")) return out({ id: message.id, error: { code: -32600, message: "no rollout found" } });

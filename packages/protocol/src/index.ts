@@ -367,10 +367,11 @@ export type ChatItem = { id: string; at: string } & (
   | { kind: "skill"; name: string; description: string; updated: boolean }
   /**
    * Said by the engine: stopped, the agent quit, an error. `about` says which, for a page to word and offer what fits:
-   * `stopped` (the person stopped the turn), `error`, `limit` (at a usage limit; `resets`: when it can go on) or
-   * `signedOut`. Absent in chats from before it was said.
+   * `stopped` (the person stopped the turn), `error`, `limit` (at a usage limit; `resets`: when it can go on),
+   * `signedOut` or `retrying` (the agent's request to its model failed and it tries again by itself; `text` is its
+   * words, changed in place for each try). Absent in chats from before it was said.
    */
-  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut"; resets?: string }
+  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut" | "retrying"; resets?: string }
   /**
    * The project files a turn changed, after it (at most 200 listed; `count` is all). `chat_undo` with this item's id
    * puts them back and sets `undone`; `chat_redo` puts the turn's versions again. `kept`: files edited since that the

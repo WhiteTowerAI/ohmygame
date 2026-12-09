@@ -208,8 +208,16 @@ class AcpSession {
   /** The models in the session's model option; each takes the levels of its thought-level option. */
   models(): ChatModel[] {
     const model = this.#option("model");
-    const levels = this.#option("thought_level")?.options.map((option) => option.value) ?? [];
-    return (model?.options ?? []).map((option) => ({ id: option.value, title: option.name, ...(option.description ? { description: option.description } : {}), ...(option.value === model?.currentValue ? { default: true } : {}), ...(levels.length > 1 ? { efforts: levels } : {}) }));
+    const thought = this.#option("thought_level");
+    const levels = thought?.options.map((option) => option.value) ?? [];
+    const own = thought?.currentValue && levels.includes(thought.currentValue) ? thought.currentValue : undefined;
+    return (model?.options ?? []).map((option) => ({
+      id: option.value,
+      title: option.name,
+      ...(option.description ? { description: option.description } : {}),
+      ...(option.value === model?.currentValue ? { default: true } : {}),
+      ...(levels.length > 1 ? { efforts: levels, ...(own ? { defaultEffort: own } : {}) } : {}),
+    }));
   }
 
   /** Sets a session option to `value` unless it already is: the agent answers with every option as it now is. */

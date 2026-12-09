@@ -239,11 +239,24 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       return asking(command(), start, async (request) => {
         const [listed, state] = await Promise.all([request({ type: "get_available_models" }), request({ type: "get_state" })]);
         const current = modelId(state.model);
+        // A reasoning model starts at Pi's configured thinking level (settings.json's defaultThinkingLevel, else medium);
+        // `state.thinkingLevel` is clamped to "off" when the current model doesn't reason, so read the setting directly.
+        const own = ownThinking(piFolder(start.env.OMG_HOME ?? process.env.OMG_HOME ?? ""));
         const models: Message[] = Array.isArray(listed.models) ? listed.models : [];
         return models.flatMap((model): ChatModel[] => {
           const id = modelId(model);
           if (!id) return [];
-          return [{ id, title: typeof model.name === "string" && model.name ? model.name : model.id, description: String(model.provider), ...(id === current ? { default: true } : {}), ...effortsOf(thinkingLevels(model)) }];
+          const supported = thinkingLevels(model);
+          return [
+            {
+              id,
+              title: typeof model.name === "string" && model.name ? model.name : model.id,
+              description: String(model.provider),
+              ...(id === current ? { default: true } : {}),
+              ...effortsOf(supported),
+              ...(supported.length > 1 && supported.includes(own) ? { defaultEffort: own } : {}),
+            },
+          ];
         });
       });
     },
@@ -319,6 +332,7 @@ class PiSession {
   readonly #tools = new Map<string, { title: string; step: ChatStep }>();
   #next = 0;
   #message = 0;
+  #turns = 0;
   /** The model Pi is on, as `provider/id`, once it said; the one the chat wants, when that differs. */
   #model: string | undefined;
   #want: string | undefined;
@@ -361,6 +375,7 @@ class PiSession {
 
   send(message: UserMessage): void {
     this.#busy = true;
+    this.#turns++;
     this.#usage = undefined;
     this.#cost = 0;
     this.#failed = undefined;
@@ -441,6 +456,12 @@ class PiSession {
         if (message.role !== "assistant") return;
         this.#add(message.usage);
         this.#failed = message.stopReason === "error" ? String(message.errorMessage ?? "The model failed.") : undefined;
+        return;
+      }
+      case "auto_retry_start": {
+        const attempt = typeof record.attempt === "number" && typeof record.maxAttempts === "number" ? ` ${record.attempt}/${record.maxAttempts}` : "";
+        const reason = typeof record.errorMessage === "string" && record.errorMessage ? `: ${record.errorMessage}` : "";
+        this.#sink.retrying?.(`retry-${this.#prefix}-${this.#turns}`, `Retrying${attempt}${reason}`);
         return;
       }
       case "tool_execution_start": {

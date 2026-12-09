@@ -177,25 +177,42 @@ function listCommands(program: string, first: string[], start: Omit<StartOptions
 /** Codex's models for this person, from `model/list`. */
 function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
   return asking(program, first, start, "models", async (request) => {
+    // A thread starts at the person's model_reasoning_effort when config.toml sets one, whatever the model's own
+    // default: that is the level a chat with none chosen thinks at, so the picker says it.
+    const config = await request("config/read", { cwd: start.cwd }).catch(() => undefined);
+    const configured = typeof config?.config?.model_reasoning_effort === "string" ? (config.config.model_reasoning_effort as string) : undefined;
     const models: ChatModel[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
       const listed = await request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) });
       for (const model of Array.isArray(listed.data) ? (listed.data as Message[]) : [])
-        if (typeof model.id === "string" && !model.hidden)
+        if (typeof model.id === "string" && !model.hidden) {
+          const supported = levels(model);
           models.push({
             id: model.id,
             title: typeof model.displayName === "string" ? model.displayName : model.id,
             ...(typeof model.description === "string" ? { description: model.description } : {}),
             ...(model.isDefault ? { default: true } : {}),
-            ...effortsOf(Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts.map((each: Message) => each?.reasoningEffort) : []),
-            ...(typeof model.defaultReasoningEffort === "string" ? { defaultEffort: model.defaultReasoningEffort } : {}),
+            ...effortsOf(supported),
+            ...defaultEffort(model, supported, configured),
           });
+        }
       cursor = typeof listed.nextCursor === "string" && listed.nextCursor ? listed.nextCursor : undefined;
       if (!cursor) break;
     }
     return models;
   });
+}
+
+/** A model's reasoning levels, as `model/list` gives them. */
+function levels(model: Message): unknown[] {
+  return Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts.map((each: Message) => each?.reasoningEffort) : [];
+}
+
+/** The level a thread on `model` starts at: the person's configured one when the model has it, else the model's own. */
+function defaultEffort(model: Message, supported: unknown[], configured: string | undefined): { defaultEffort?: string } {
+  if (configured && supported.includes(configured)) return { defaultEffort: configured };
+  return typeof model.defaultReasoningEffort === "string" ? { defaultEffort: model.defaultReasoningEffort } : {};
 }
 
 /** From github.com/openai/codex: npm works wherever Node does (Homebrew: `brew install --cask codex`). */
@@ -459,6 +476,15 @@ class CodexSession {
         return this.#sink.todos?.(`todos-${params.turnId}`, todoList(params.plan, "step"));
       case "account/rateLimits/updated":
         return this.#sink.limits?.(codexLimits(params));
+      // A request to the model failed and Codex tries again by itself, minutes apart when the model is at capacity
+      // ("Reconnecting... 1/5", the provider's words in additionalDetails). One that won't be tried again ends the
+      // turn, which turn/completed says.
+      case "error": {
+        if (params.willRetry !== true || !params.turnId) return;
+        const error: Message = params.error ?? {};
+        const details = typeof error.additionalDetails === "string" && error.additionalDetails ? `: ${error.additionalDetails}` : "";
+        return this.#sink.retrying?.(`retry-${params.turnId}`, `${String(error.message ?? "Retrying")}${details}`);
+      }
       case "thread/tokenUsage/updated": {
         const total = codexUsage(params.tokenUsage?.total);
         const last = codexUsage(params.tokenUsage?.last);

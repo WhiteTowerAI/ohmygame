@@ -1265,6 +1265,13 @@ export class Chats {
           const id = ours(item);
           this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "todos", todos });
         },
+        retrying: (item, message) => {
+          if (!live() || !chat.turn) return;
+          this.#flush(chat);
+          const id = ours(item);
+          this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: message, about: "retrying" });
+          chat.turn.progress(oneLine(message, 80));
+        },
         tool: (item, title, status, detail, step) => {
           if (!live()) return;
           this.#flush(chat);
