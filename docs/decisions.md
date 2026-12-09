@@ -140,11 +140,15 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 维护者要的，照旧版的时间线：Agent 还没动作或安静下来时显示「思考中」（旧版也不显示推理原文，只说在想）；步骤产出的图片、模型、声音、视频在这一轮下面显示成方块，轮次折起来也看得见；步骤按种类展开（命令和输出、文件、网页、搜索词、条目名和返回）；出错的一轮是卡片，说明怎么回事、能重试，用量到上限说何时重置、能到时继续（同 `/later limit`），Agent 的原话在「详情」里；开始工作前就停的只说这一句。
 
+Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、ACP 的 `plan`）是一轮一个 `todos` 条目，只在输入框上面显示进度，不占时间线。用量带上下文用了多少（`context`），快满（80%）时输入框上面才出现一行和「压缩」，平时不显示，免得多一样要看的（2026-12-09）。
+
 产出的文件不靠各家 Agent 或各个条目报：引擎在步骤做完时，从它的目标和返回的文字里找项目里存在的媒体文件（绝对路径、`~/` 或项目相对路径），记在步骤上（`files`，最多 8 个）。OhMyGame 自己的条目返回时本来就列出文件，Claude Code 读图片也一样。所以各驱动把步骤的返回整段交给引擎，由引擎一处截到 2,000 字（原来各驱动 300 或 4,000 字，截掉了末尾的文件）。引擎的说明（`note`）带上 `about`（`stopped`、`error`、`limit`、`signedOut`），页面按它用自己的语言说，不去认英文原文；之前的对话没有它，照原文显示。
 
 ### `/` 菜单只列在对话里真能跑的命令；「立即发送」能插话时插话（2026-12-05）
 
-从 Agent 自己的程序问，不发模型请求：Claude Code 只给项目命令、Skill 和 `/compact`、`/context`、`/usage`；Codex 把 `/<skill>` 作为 Skill 输入；Pi 用 `get_commands`，去掉要它终端对话框的。项目的 `.agents/skills` 用 `--skill` 交给 Pi（不去信任整个项目，那会跑项目的 `.pi` 扩展）。排队的消息「立即发送」时，Agent 支持 `steer` 就插进当前这一轮，否则停下再发。
+从 Agent 自己的程序问，不发模型请求：Claude Code 只给项目命令、Skill 和 `/compact`、`/context`、`/usage`；Codex 把 `/<skill>` 作为 Skill 输入；Pi 用 `get_commands`，去掉要它终端对话框的。项目的 `.agents/skills` 用 `--skill` 交给 Pi（不去信任整个项目，那会跑项目的 `.pi` 扩展）。排队的消息「立即发送」时，Agent 支持 `steer` 就插进当前这一轮，否则停下再发。Codex 用 app-server 的 `turn/steer` 插话（2026-12-09）；Claude Code 还是停下再发。
+
+`@` 菜单列项目里有命令的插件和开着的 Skill，选了写 `@名字`。认 `@名字` 的是引擎（`chat_send`），告诉 Agent 那个插件的命令、让它用那个 Skill，所以命令行里写也一样；不是插件或 Skill 的 `@词` 原样留着（2026-12-09）。
 
 ### 联网搜索给 Pi 用 Exa、Parallel 的公开 MCP；MCP 连接的值只走环境变量（2026-12-06）
 

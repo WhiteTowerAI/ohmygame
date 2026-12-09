@@ -57,7 +57,8 @@ const AGENTS = [
       skipped: "Claude Code: Denied: The person skipped these questions, or the turn ended. No answer was given.",
     },
     spent: /Claude Code: omg said: Done after 10 ms$/,
-    usage: { input: 120, cacheRead: 4000, cacheWrite: 300, output: 55, costUsd: 0.0123 },
+    // The context: the last request's tokens, of the window its result's modelUsage says.
+    usage: { input: 120, cacheRead: 4000, cacheWrite: 300, output: 55, costUsd: 0.0123, context: { used: 10_000, window: 200_000 } },
     refusedSpend: "· Ran omg test slow 10 (failed)",
     models: ["default", "sonnet"],
     // Its Skill and the built-ins that work in a chat; /color is for its terminal.
@@ -99,7 +100,7 @@ const AGENTS = [
     setting: "OMG_CODEX",
     edited: "tool:Edited notes.txt",
     // A turn is what the thread's total grew by, also after a resume whose history Codex didn't report first.
-    usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 50 },
+    usage: { input: 200, cacheRead: 800, cacheWrite: 0, output: 50, context: { used: 1050, window: 258_000 } },
     allowedAlways: "  · Ran rm -rf build\n  ? [8] Run rm -rf build (Remove the build folder): always\nCodex: Allowed.",
     denied: /Codex: Declined \(decline\)\.$/,
     // Plan mode: its collaboration mode, said with the thread's model while it changes; the plan is an item of its own.
@@ -422,7 +423,7 @@ describe.each(AGENTS)("$title", (agent) => {
     await start();
     expect(usages((await send("are you back?")).items)).toEqual([agent.usage]);
     const shown = (await client.run("chat_show", {})).text;
-    expect(shown).toContain(agent.name === "claude" ? "  # 4.4k tokens in (4k from cache), 55 out; $0.01 at API prices" : "  # 1k tokens in (800 from cache), 50 out");
+    expect(shown).toContain(agent.name === "claude" ? "  # 4.4k tokens in (4k from cache), 55 out; $0.01 at API prices; context 5% full" : "  # 1k tokens in (800 from cache), 50 out; context 0% full");
     expect(shown.split("\n").at(-1)).toBe(agent.name === "claude" ? "Used 13.3k tokens in (12k from cache), 165 out; $0.04 at API prices, over 3 turns that reported it." : "Used 3k tokens in (2.4k from cache), 150 out, over 3 turns that reported it.");
     expect(sessionOf(first.chat.id)).toBe(session);
     if (agent.name === "claude") expect(JSON.parse(readFileSync(argsFile, "utf8"))).toEqual(expect.arrayContaining(["--resume", session]));
@@ -527,6 +528,10 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
     expect((await client.run("chat_send", { text: "now the enemies", plan: true })).text).toContain("1. Read now the enemies");
     expect(texts((await send("what mode")).items).at(-1)).toBe(`agent:Mode: ${agent.working}`);
+    // Its to-do list is one item a turn, as it last said it (TodoWrite, turn/plan/updated), not a step.
+    const todo = await client.run("chat_send", { text: "make a to-do" });
+    expect((todo.data as Turn).items.filter((item) => item.kind === "todos" || item.kind === "tool")).toEqual([expect.objectContaining({ kind: "todos", todos: [{ text: "Draw the map", status: "done" }, { text: "Add the enemies", status: "running" }] })]);
+    expect(todo.text).toContain("  To do (1/2 done):\n    [x] Draw the map\n    [>] Add the enemies");
   });
 
   test("its subscription windows are read from its program, with no model request", async () => {
@@ -612,6 +617,21 @@ describe.each(AGENTS)("$title", (agent) => {
     const crashed = await client.run("chat_send", { text: "die now" }).catch((cause: EngineCallError) => cause.body);
     expect(crashed).toMatchObject({ code: "failed", message: `${agent.title} quit (3): boom: the fake ran out of luck` });
     expect(texts((await send("hello again")).items)).toEqual(["user:hello again", "agent:You said: hello again"]);
+  });
+
+  test.runIf(agent.name === "codex")("a message sent now goes into Codex's turn running (turn/steer)", async () => {
+    const turn = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
+    for (let tries = 0; tries < 500; tries++) {
+      if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const queued = await client.call("chat_send", { text: "also this" }, { wait: 0 });
+    for (let tries = 0; tries < 500 && !((await client.run("chat_show")).data as { chat: ChatSummary }).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect((await client.run("chat_send_now", { id: "q1" })).data).toMatchObject({ steered: true });
+    const [a, b] = await Promise.all([client.job((turn as { job: JobState }).job.id, 10_000), client.job((queued as { job: JobState }).job.id, 10_000)]);
+    const items = "result" in a ? (a.result.data as Turn).items : [];
+    expect(texts(items).filter((text) => !text.startsWith("agent:1"))).toEqual(["user:slow please", "user:also this", "agent:You also said: also this"]);
+    expect("result" in b && texts((b.result.data as Turn).items)).toEqual(texts(items));
   });
 
   test("without the agent the chat says how to fix it", async () => {

@@ -254,6 +254,12 @@ export interface ChatQuestion {
   other: boolean;
 }
 
+/** One step of an agent's to-do list. */
+export interface ChatTodo {
+  text: string;
+  status: "pending" | "running" | "done";
+}
+
 /** The person's answers to a questions item, by question id: the options' labels picked, or what they wrote. */
 export type ChatQuestionAnswers = Record<string, string[]>;
 
@@ -296,6 +302,8 @@ export type ChatItem = { id: string; at: string } & (
   | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true }
   /** The plan the agent proposed in plan mode (Markdown), for the person to read and then have it carried out. */
   | { kind: "plan"; text: string }
+  /** The agent's to-do list for the turn, as it last updated it (one item a turn). */
+  | { kind: "todos"; todos: ChatTodo[] }
   /** A Skill a turn asked to save one wrote in the project's .agents/skills, after it; `updated`: it was there before. */
   | { kind: "skill"; name: string; description: string; updated: boolean }
   /**
@@ -340,6 +348,8 @@ export interface ChatUsage {
   cacheRead: number;
   cacheWrite: number;
   costUsd?: number;
+  /** How full the model's context was at the turn's last request: its tokens, and the model's window. */
+  context?: { used: number; window: number };
 }
 
 /** `chat.status`'s data. */

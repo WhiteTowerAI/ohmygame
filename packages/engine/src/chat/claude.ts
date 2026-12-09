@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
@@ -124,13 +124,13 @@ const costTotals = new Map<string, number>();
  * isn't known (a session resumed after the engine started again), and then the turn's cost isn't said. A total below
  * it means Claude Code started the session's count again.
  */
-function claudeUsage(message: Message, before: number | undefined): ChatUsage | undefined {
+function claudeUsage(message: Message, before: number | undefined, context?: ChatUsage["context"]): ChatUsage | undefined {
   const usage: Message = message.usage ?? {};
   const spent = { input: count(usage.input_tokens), output: count(usage.output_tokens), cacheRead: count(usage.cache_read_input_tokens), cacheWrite: count(usage.cache_creation_input_tokens) };
   if (!spent.input && !spent.output && !spent.cacheRead && !spent.cacheWrite) return undefined;
   const total = count(message.total_cost_usd);
   const cost = before === undefined ? 0 : Math.round((total >= before ? total - before : total) * 1e9) / 1e9;
-  return { ...spent, ...(cost > 0 ? { costUsd: cost } : {}) };
+  return { ...spent, ...(cost > 0 ? { costUsd: cost } : {}), ...(context ? { context } : {}) };
 }
 
 /** What a tool returned, as text, for the item's detail. */
@@ -360,6 +360,10 @@ class ClaudeSession {
   /** The session's cost so far (`costTotals`); undefined while it isn't known. */
   #costBefore: number | undefined;
   #stopping = false;
+  /** Messages sent, for the to-do list's item: one a turn. */
+  #sends = 0;
+  /** The tokens of the last request's prompt and reply: how full the context is. */
+  #used = 0;
   /** This turn's API error was that it isn't signed in. */
   #signedOut = false;
   #requests = 0;
@@ -377,6 +381,7 @@ class ClaudeSession {
   send(message: UserMessage): void {
     this.#busy = true;
     this.#stopping = false;
+    this.#sends++;
     // Claude Code takes requests in order, so the turn runs on the new model.
     if (message.model && message.model !== this.#model) {
       this.#model = message.model;
@@ -427,6 +432,10 @@ class ClaudeSession {
         return;
       }
       case "assistant": {
+        // Each request's prompt and reply: the context the next one starts from.
+        const request: Message = message.message?.usage ?? {};
+        const used = count(request.input_tokens) + count(request.cache_read_input_tokens) + count(request.cache_creation_input_tokens) + count(request.output_tokens);
+        if (used) this.#used = used;
         // An API error comes as a made-up reply and again as the turn's result: said once, there.
         if (message.is_api_error_message) {
           if (message.error === "authentication_failed") this.#signedOut = true;
@@ -440,6 +449,8 @@ class ClaudeSession {
           if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) this.#sink.text(`${message.message?.id}:${index}`, block.text);
           // The plan it proposes in plan mode is an item of its own; `#answer` refuses the switch out of plan mode.
           if (block.type === "tool_use" && block.name === PLAN_TOOL && typeof block.input?.plan === "string") this.#sink.plan?.(block.id, block.input.plan);
+          // Its to-do list is the turn's progress, one item a turn.
+          else if (block.type === "tool_use" && block.name === "TodoWrite") this.#sink.todos?.(`todos-${this.#sends}`, todoList(block.input?.todos, "content"));
           // Its questions show as their own card (`#answer`), not as a tool call.
           else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
             const title = describeTool(block.name, block.input ?? {}, this.#cwd);
@@ -469,7 +480,8 @@ class ClaudeSession {
         const stopped = this.#stopping;
         this.#stopping = false;
         // The result's usage adds up the turn's requests.
-        const usage = claudeUsage(message, this.#costBefore);
+        const windows = Object.values((message.modelUsage ?? {}) as Record<string, Message>).map((model) => count(model?.contextWindow));
+        const usage = claudeUsage(message, this.#costBefore, this.#used && Math.max(0, ...windows) ? { used: this.#used, window: Math.max(...windows) } : undefined);
         const total = count(message.total_cost_usd);
         if (total) {
           this.#costBefore = total;

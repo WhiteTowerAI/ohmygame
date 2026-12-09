@@ -1,6 +1,7 @@
 // A scripted stand-in for a coding agent, for tests (`OMG_TEST_ENTRIES=1` adds it as agent `fake`). What it does
 // depends on words in the message:
 //   tool   runs a pretend tool call
+//   to-do  keeps a three-step to-do list: the first step done, the second under way
 //   ask    asks for a yes to write notes.txt (or the .txt file the message names) before going on, and says what it got
 //   (plan mode)  proposes a two-step plan for the message and changes nothing
 //   choose asks two questions with choices (an art style, one or your own; levels, several) and says the answers
@@ -97,6 +98,7 @@ export const fakeDriver: AgentDriver = {
         await pause(10);
         sink.tool(`${id}-tool`, "Ran omg status", "done", "engine running", { action: "command", target: "omg status" });
       }
+      if (text.includes("to-do")) sink.todos?.(`${id}-todos`, [{ text: "Draw the boss sprite", status: "done" }, { text: "Save it in assets", status: "running" }, { text: "Playtest the fight", status: "pending" }]);
       if (text.includes("draw a dot")) {
         const file = path.join(options.cwd, ".ohmygame", "media", "dot.png");
         sink.tool(`${id}-picture`, "Used OhMyGame: gen_image", "running", undefined, { action: "mcp", server: "ohmygame", name: "gen_image" });

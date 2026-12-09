@@ -12,7 +12,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
 import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
 
 /** Told to Codex on top of its own instructions. Agents read English. */
@@ -207,6 +207,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     instructions: INSTRUCTIONS,
     forks: "through",
     plans: true,
+    steers: true,
     install: CODEX_INSTALL,
     installed: () => Boolean(options.command) || isFound(codexPath()),
     version() {
@@ -278,6 +279,8 @@ class CodexSession {
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
   #total: ChatUsage | undefined;
   #base: ChatUsage | undefined;
+  /** How full the thread's context was at its last request (`thread/tokenUsage/updated`). */
+  #context: ChatUsage["context"];
   /** The thread's model as Codex names it, and its collaboration mode: plan mode needs the model said with it. */
   #model: string | undefined;
   #mode: "plan" | "default" = "default";
@@ -394,6 +397,20 @@ class CodexSession {
     if (this.#stopWanted) this.stop();
   }
 
+  /** Adds the person's message to the turn running (`turn/steer`): Codex reads it between its steps. */
+  async steer(message: UserMessage): Promise<boolean> {
+    const turn = this.#turn;
+    if (!turn || this.#stopWanted) return false;
+    try {
+      const threadId = await this.#ready;
+      const input = [{ type: "text", text: message.text + attachedNote(message, this.#cwd), text_elements: [] }, ...message.images.map((file) => ({ type: "localImage", path: file }))];
+      const steered = await this.#request("turn/steer", { threadId, expectedTurnId: turn, input });
+      return steered.turnId === turn;
+    } catch {
+      return false;
+    }
+  }
+
   stop(): void {
     this.#stopWanted = true;
     if (!this.#turn) return;
@@ -437,6 +454,8 @@ class CodexSession {
           this.#sink.mark?.(this.#turn!);
         }
         return;
+      case "turn/plan/updated":
+        return this.#sink.todos?.(`todos-${params.turnId}`, todoList(params.plan, "step"));
       case "account/rateLimits/updated":
         return this.#sink.limits?.(codexLimits(params));
       case "thread/tokenUsage/updated": {
@@ -446,6 +465,9 @@ class CodexSession {
         // A resumed thread whose total wasn't reported before this turn: the turn started at its first request.
         if (!this.#base && last) this.#base = minus(total, last);
         this.#total = total;
+        const window = params.tokenUsage?.modelContextWindow;
+        const request = params.tokenUsage?.last;
+        if (typeof window === "number" && window > 0 && typeof request?.inputTokens === "number") this.#context = { used: request.inputTokens + (typeof request.outputTokens === "number" ? request.outputTokens : 0), window };
         return;
       }
       case "turn/completed": {
@@ -453,7 +475,8 @@ class CodexSession {
         if (turn.id && this.#turn && turn.id !== this.#turn) return;
         this.#turn = undefined;
         this.#ended = turn.id;
-        const usage = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
+        const spentNow = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
+        const usage = spentNow && this.#context ? { ...spentNow, context: this.#context } : spentNow;
         this.#base = undefined;
         const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
         if (turn.status === "interrupted") return this.#sink.ended({ stopped: true, ...spent });

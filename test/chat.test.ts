@@ -178,6 +178,17 @@ describe("chats", () => {
     await expect(send("and this", { elements: [{ ...start, tag: "<script>" }] })).rejects.toThrow();
   });
 
+  test("@ names a plugin or a Skill: the agent is told its commands or to use it; other words stay as written", async () => {
+    // A plugin is one installed whose name starts commands: here the preview module's stand in for a plugin's.
+    writeFileSync(path.join(temp, "home", "plugins.json"), JSON.stringify({ plugins: { preview: {} } }));
+    mkdirSync(path.join(project, ".agents/skills/level-tips"), { recursive: true });
+    writeFileSync(path.join(project, ".agents/skills/level-tips/SKILL.md"), "---\nname: level-tips\ndescription: Tips.\n---\n");
+    const said = texts((await send("try @preview with @level-tips, mail me@example.com @nobody")).items)[1]!;
+    expect(said).toMatch(/\n\n\(The person names these with @:\n- @preview is the plugin preview; its commands: `omg preview[^`]*` \(/);
+    expect(said).toContain("\n- @level-tips is the Skill level-tips: use it)");
+    expect(said.split("(The person names")[1]).not.toMatch(/nobody|example/);
+  });
+
   test("tool calls show as items, and a question waits for whoever answers first", async () => {
     const { data } = await client.run("chat_start", {});
     const chat = (data as ChatSummary).id;

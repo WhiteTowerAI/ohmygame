@@ -3,7 +3,7 @@
 // with its outline beside it, edits as Markdown, or both side by side; it goes into the next message whole
 // ("Reference in chat") or as the text picked in it ("Add to chat"). The documents are the canvas's, read and changed
 // through `omg canvas documents|document`, so the canvas and this panel show the same ones.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { EngineClient } from "@omg/client";
 import type { CanvasChangedEvent } from "@omg/protocol";
 import { onEvents } from "../engine.ts";
@@ -12,6 +12,7 @@ import { t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl, scrollMotion } from "../ui/index.ts";
 import { GameIcon } from "../game-icon.tsx";
+import { useTextPick } from "./text-pick.tsx";
 import { keepChoice } from "../choices.ts";
 
 type View = "read" | "edit" | "split";
@@ -25,8 +26,6 @@ interface Heading {
   text: string;
   element: HTMLElement;
 }
-/** The height the Add to chat button takes beside a selection. */
-const PICK_ROOM = 40;
 /** Typing is saved once it pauses this long, and when the editor is left. */
 const SAVE_AFTER_MS = 600;
 /** What the agent is asked when there is no document, as OhMyGame's. */
@@ -253,7 +252,7 @@ function DesignDocument({ view, text, onEdit, onTyping, onQuote }: { view: View;
   const page = useRef<HTMLDivElement>(null);
   const [outline, setOutline] = useState<Heading[]>([]);
   const [current, setCurrent] = useState<HTMLElement>();
-  const [pick, setPick] = useState<{ text: string; x: number; y: number; below: boolean }>();
+  const pick = useTextPick(page, t("designDoc.addToChat"), onQuote);
   // The outline is the rendered document's sections.
   useLayoutEffect(() => {
     const headings = [...(page.current?.querySelectorAll<HTMLElement>(".markdown-content h2, .markdown-content h3") ?? [])];
@@ -265,20 +264,6 @@ function DesignDocument({ view, text, onEdit, onTyping, onQuote }: { view: View;
     setCurrent(outline.filter((item) => item.element.getBoundingClientRect().top - top <= 24).at(-1)?.element);
   };
   useEffect(follow, [outline]);
-  // Text picked in the document offers itself to the chat.
-  const onPick = (event: MouseEvent) => {
-    const selection = getSelection();
-    const picked = selection?.toString().trim();
-    if (!picked || !selection?.rangeCount || !page.current) return setPick(undefined);
-    const rect = selection.getRangeAt(0).getBoundingClientRect();
-    const frame = page.current.getBoundingClientRect();
-    // Above the selection, or below it when that would leave the page; always in view.
-    const below = rect.top - frame.top < PICK_ROOM;
-    const y = Math.min(Math.max(below ? rect.bottom - frame.top : rect.top - frame.top, below ? 0 : PICK_ROOM), frame.height - (below ? PICK_ROOM : 0));
-    const x = Math.min(Math.max(rect.left - frame.left + rect.width / 2, PICK_ROOM * 2), frame.width - PICK_ROOM * 2);
-    setPick({ text: picked, x, y: y + page.current.scrollTop, below });
-    event.stopPropagation();
-  };
   if (text === undefined) return <Loading />;
   return (
     <div className={`design-doc is-${view}`}>
@@ -309,24 +294,9 @@ function DesignDocument({ view, text, onEdit, onTyping, onQuote }: { view: View;
           onBlur={() => onTyping(false)}
         />
       ) : null}
-      <div ref={page} className="design-doc-page" hidden={view === "edit"} onMouseUp={onPick} onScroll={follow}>
+      <div ref={page} className="design-doc-page" hidden={view === "edit"} onMouseUp={pick.onMouseUp} onScroll={follow}>
         <div className="design-doc-text">{text.trim() ? <Markdown text={text} levels /> : <p className="design-doc-blank">{t("canvas.emptyDocument")}</p>}</div>
-        {pick ? (
-          <button
-            type="button"
-            className={`design-doc-pick${pick.below ? " is-below" : ""}`}
-            style={{ left: pick.x, top: pick.y }}
-            onMouseUp={(event) => event.stopPropagation()}
-            onClick={() => {
-              onQuote(pick.text);
-              setPick(undefined);
-              getSelection()?.removeAllRanges();
-            }}
-          >
-            <MessageCircle size="sm" />
-            {t("designDoc.addToChat")}
-          </button>
-        ) : null}
+        {pick.button}
       </div>
     </div>
   );
