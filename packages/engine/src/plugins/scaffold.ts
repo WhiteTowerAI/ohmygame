@@ -200,7 +200,8 @@ language (\`en\` or \`zh-CN\`).
 
 From a script, call an entry with \`parent.postMessage({ omg: "call", id, entry, input }, "*")\` and listen for the
 \`message\` whose \`data.id\` is that id: \`{ omg: "result", result }\` or \`{ omg: "error", message }\`. A page calls its own
-plugin's entries and those in \`uses\` only.
+plugin's entries and those in \`uses\` only. A project's page reads a project file with \`{ omg: "file", id, path }\`:
+\`{ omg: "result", result: { type, bytes } }\` (an ArrayBuffer, up to 20 MB); \`<omg-image file="<path>">\` shows one.
 
 To try a page: once the plugin is in use (\`omg plugin dev plugin\`), the Plugin panel shows it, reloaded on every
 save. To see it yourself, \`omg plugin shot <name>\` draws it with OhMyGame's components, light and dark, saves PNGs

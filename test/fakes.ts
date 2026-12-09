@@ -593,8 +593,8 @@ const DODGE = `<!doctype html>
 </html>
 `;
 
-/** A 1×1 PNG. */
-const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+/** A 1×1 PNG, as base64. */
+export const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 export async function fakeModel(): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];

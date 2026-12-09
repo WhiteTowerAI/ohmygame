@@ -2,12 +2,14 @@
 // page or its cookies. It asks for things with postMessage: `{ omg: "call", id, entry, input }` runs one of this
 // plugin's own entries, or one its manifest "uses", in the project and answers `{ omg: "result", id, result }` or
 // `{ omg: "error", id, message }`. As with host.call, a used entry may change only the project, and the person says
-// yes here first to anything that spends, publishes or asks before it runs.
+// yes here first to anything that spends, publishes or asks before it runs. A project's page reads its files with
+// `{ omg: "file", id, path }`, answered `{ omg: "result", id, result: { type, bytes } }`: no more than its entries
+// may (host.project), up to 20 MB, and never the project's chats.
 // The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest, and the language as `<html lang>`. A page that
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { useEffect, useRef, useState } from "react";
-import { onNewEvents } from "../engine.ts";
+import { fileUrl, onNewEvents } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Empty, Loading, useConfirm } from "../ui/index.ts";
 
@@ -63,8 +65,26 @@ async function withKit(html: string): Promise<string> {
 /** The tokens at the top of the head, so a doctype stays first. */
 const withTokens = (html: string) => (/<head(\s[^>]*)?>/i.test(html) ? html.replace(/<head(\s[^>]*)?>/i, (head) => head + tokens()) : tokens() + html);
 
-/** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. */
-export function PluginPanel({ client, plugin, page: pageId }: { client: EngineClient; plugin: string; page?: string }) {
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+/** A file of the project at `root` for its page, as the type and bytes it has. */
+async function projectFile(root: string | undefined, file: unknown): Promise<{ type: string; bytes: ArrayBuffer }> {
+  if (!root) throw new Error("Only a page in a project can read the project's files");
+  if (typeof file !== "string" || !file) throw new Error("Say which file to read: its path in the project");
+  const response = await fetch(fileUrl(root, file));
+  if (!response.ok) throw new Error(`There is no file ${file} in the project`);
+  const tooBig = () => new Error(`${file} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB, more than a page may read`);
+  if (Number(response.headers.get("content-length")) > MAX_FILE_BYTES) {
+    void response.body?.cancel();
+    throw tooBig();
+  }
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > MAX_FILE_BYTES) throw tooBig();
+  return { type: response.headers.get("content-type") ?? "application/octet-stream", bytes };
+}
+
+/** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
+export function PluginPanel({ client, root, plugin, page: pageId }: { client: EngineClient; root?: string; plugin: string; page?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [page, setPage] = useState<{ html: string; entries: string[]; uses?: string[] }>();
   const [confirm, confirmDialog] = useConfirm();
@@ -98,9 +118,23 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
     if (!page) return;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
-      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown };
+      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown };
       if (!window || event.source !== window || typeof message?.omg !== "string" || message.id === undefined) return;
-      const answer = (body: Record<string, unknown>) => window.postMessage({ ...body, id: message.id }, "*");
+      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => window.postMessage({ ...body, id: message.id }, "*", transfer);
+      if (message.omg === "file") {
+        setCalls((count) => count + 1);
+        try {
+          const file = await projectFile(root, message.path);
+          answer({ omg: "result", result: file }, [file.bytes]);
+        } catch (cause) {
+          const failure = cause instanceof Error ? cause.message : String(cause);
+          console.error(`${plugin} page: reading ${String(message.path)} failed: ${failure}`);
+          answer({ omg: "error", message: failure });
+        } finally {
+          setCalls((count) => count - 1);
+        }
+        return;
+      }
       // One a later OhMyGame answers: refused, so the page doesn't wait for good (docs/compatibility.zh-CN.md).
       if (message.omg !== "call") return answer({ omg: "error", message: `This OhMyGame doesn't answer ${message.omg} from plugin pages; a newer one may` });
       const entry = message.entry;
@@ -141,7 +175,7 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
     };
     addEventListener("message", listen);
     return () => removeEventListener("message", listen);
-  }, [client, page, plugin, confirm]);
+  }, [client, root, page, plugin, confirm]);
 
   if (failed) return <Empty fill tone="error" title={t("plugins.panelFailed")} description={failed} />;
   if (!page) return <Loading />;

@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
-import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket, noPluginAgents } from "../test/fakes.ts";
+import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket, noPluginAgents, PIXEL } from "../test/fakes.ts";
 
 const [out, ...flags] = process.argv.slice(2);
 if (!out) {
@@ -1814,13 +1814,16 @@ try {
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
-  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }];`);
+  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><script>
+    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><script>
       let asked = 0; const waiting = new Map();
-      addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply.id); waiting.delete(reply.id); done(reply); });
+      addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply.id); waiting.delete(reply.id); done?.(reply); });
       const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
+      // A picture the plugin drew into the project, read back through the page; a file that isn't there is said.
+      call("notes_dot").then(() => dot.setAttribute("file", "notes/dot.png"));
+      { const id = ++asked; waiting.set(id, (reply) => (nofile.textContent = reply.message)); parent.postMessage({ omg: "file", id, path: "notes/none.png" }, "*"); }
       call("notes_say").then((reply) => (own.textContent = reply.result.text));
       call("project_files").then((reply) => (other.textContent = reply.message));
       call("test_echo", { message: "hi" }).then((reply) => (used.textContent = reply.result ? "used: " + reply.result.text : reply.message));
@@ -1924,6 +1927,10 @@ try {
   await panel.locator("#used:has-text('used:')").waitFor();
   // A request a later OhMyGame may answer gets an error here, so the page doesn't wait for good.
   await panel.locator("#later:has-text(\"This OhMyGame doesn't answer someday from plugin pages\")").waitFor();
+  // It reads the project's files: OhMyGame's picture shows one, by its path in the project.
+  await panel.locator("#dot img[src^='blob:']").waitFor();
+  await panel.locator("#dot .frame.loaded").waitFor();
+  await panel.locator("#nofile:has-text('There is no file notes/none.png in the project')").waitFor();
   // A used entry that spends: the person says yes over the page first.
   await panel.locator("#spend").click();
   await page.waitForSelector(".ui-dialog :text('notes wants to spend credits')");
@@ -1936,7 +1943,7 @@ try {
   await page.click(".ui-dialog button:has-text('Allow')");
   await panel.locator("#spent:has-text('Done after 1 ms')").waitFor();
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
-  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, and can't call others");
+  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, can't call others, and shows the project's pictures");
   // Working on a plugin: `omg plugin new` with a panel, linked with `omg plugin dev`; saving its page shows it anew.
   omg(["plugin", "new", "tinter", "--page"]);
   omg(["plugin", "dev", "tinter", "--yes"]);

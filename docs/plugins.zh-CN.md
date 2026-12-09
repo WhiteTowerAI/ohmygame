@@ -99,6 +99,8 @@ const call = (entry, input = {}) =>
 // call("palette_make", { color: "#336699" })
 ```
 
+项目里的页面（`place: "project"`）读项目的文件：`parent.postMessage({ omg: "file", id, path: "assets/hero.png" }, "*")`，回 `{ omg: "result", id, result: { type, bytes } }`（`bytes` 是 `ArrayBuffer`，`type` 是 MIME 类型），给 `<img>` 用就 `URL.createObjectURL(new Blob([bytes], { type }))`。只读，路径相对项目、出不了项目，读不到对话，最大 20 MB；能读的和它的条目在 `host.project` 下能读的一样，所以不另外声明。别处的页面没有项目，回错误。
+
 带 `id` 的别的请求（以后的 OhMyGame 才认的）回 `{ omg: "error", id, message }`，页面不会一直等；要用新请求的插件写 `minAppVersion`。
 
 界面的语言写在 `<html lang>` 上（`en` 或 `zh-CN`），页面自己的文字按它选；换语言时页面重新加载。页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时页面重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
@@ -130,7 +132,8 @@ const call = (entry, input = {}) =>
 - 组件的名字、属性和例子见包里的 `ui/1/custom-elements.json`（编辑器能用它补全）和 `ui/1/index.d.ts`：布局（`omg-page`、`omg-section`、`omg-stack`、`omg-grid`、`omg-card`、`omg-list`）、表单（`omg-input`、`omg-textarea`、`omg-select`、`omg-switch`、`omg-checkbox`、`omg-slider`……）、按钮、状态、空状态、表格、标签页、弹出层。
 - `<omg-command-button command="<条目>">` 点了就跑那个条目（本插件的或 `uses` 里的，规则同上），结果在 `omg-command-result` 事件的 `detail.result` 里。
 - 页面脚本不能用 `src` 引别的文件（页面没有源），自己的脚本写在页面里。
-- 旧版的桥（`connect()`、`host.request` 读项目文件、进度）现在没有：用到它的组件（`omg-image` 读项目文件）会显示出错。
+- `<omg-image file="<路径>">` 显示项目里的图片（读法同上，只在项目里的页面）。
+- 旧版的桥（`connect()`、`host.request`、进度）现在没有：组件只用上面这两种请求。
 
 试页面：`omg plugin ui <插件> --page <id>` 打印它的 HTML（不写 `--page` 是第一个）；`omg plugin shot <插件>` 在无头浏览器里用 OhMyGame 的组件和颜色把它画出来，存深浅两张 PNG（在项目里跑存进项目的 `.ohmygame/shots/`，页面的调用也在这个项目里跑；否则在引擎目录的 `shots/`），并列出页面上的脚本错误和失败的调用，`--width`（默认 480）、`--height`、`--appearance`、`--language`、`--out`，Agent 写完页面能自己看；`omg open` 打开网页去看它放的地方。条目先用命令行试。
 
