@@ -42,6 +42,11 @@ export interface EntryDescriptor {
   provides?: Provides;
   /** What only a person does (signing in, pairing a phone): agents don't get it as an MCP tool unless `omg mcp --all`. */
   agents?: false;
+  /**
+   * It has the person's agent answer or work (their subscription or credits): a plugin may call it only once the
+   * person let that plugin use their AI (`plugin_ai`).
+   */
+  ai?: true;
 }
 
 export interface Catalog {
@@ -212,6 +217,8 @@ export interface ChatSummary {
   queued?: ChatQueued[];
   /** When it was archived: out of the list until brought back (`chat_archive --restore`, or a message sent to it). */
   archivedAt?: string;
+  /** A plugin page's own chat (`<plugin>/<page>`), out of the project's list. */
+  panel?: string;
 }
 
 /** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */

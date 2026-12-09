@@ -12,6 +12,9 @@
 // now, for agents (`panels`); it is taken back when the page goes. `{ omg: "subscribe", events }` with some of
 // PLUGIN_EVENTS sends the page `{ omg: "event", type, data }` for each in its project (every project, for a page outside
 // one), with its files relative to the project.
+// A used entry that has the person's agent answer or work (`ai`: ai_answer, chat_send) asks once whether the plugin
+// may use their AI, and is remembered (`plugin_ai`). The page's chats are its own: `chat_start` and `chats` get its
+// `panel`, so the project's list leaves them out.
 // Edit › Undo and Redo in the desktop shell reach a focused frame as `{ omg: "edit", command }`, which the script that
 // goes in with the tokens carries out in it.
 // The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest, and the language as `<html lang>`. A page that
@@ -204,7 +207,9 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
         console.error(`${plugin} page: ${String(entry)} failed: ${refused}`);
         return answer({ omg: "error", message: refused });
       }
-      const input = message.input ?? {};
+      const given = message.input ?? {};
+      // Its own chats, which only it lists.
+      const input = (entry === "chat_start" || entry === "chats") && typeof given === "object" && !Array.isArray(given) ? { ...given, panel: `${plugin}/${page.page}` } : given;
       setCalls((count) => count + 1);
       // Its progress, for a page that asks: started without waiting, so the job is known at once, then heard each
       // second while it runs.
@@ -223,6 +228,11 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
           if (descriptor.risk === "paid" || descriptor.risk === "public") {
             const title = t(descriptor.risk === "paid" ? "pluginPage.spend" : "pluginPage.publish", { plugin });
             if (!(await confirm({ title, description: `omg ${descriptor.command.join(" ")}`, confirmLabel: t("pluginPage.allow") }))) throw new Error("The person said no");
+          }
+          // Asked each time: the person may have taken it back on the plugin's page since.
+          if (descriptor.ai && !((await client.run("plugin_ai", { plugin })).data as { allowed: boolean }).allowed) {
+            if (!(await confirm({ title: t("pluginPage.aiTitle", { plugin }), description: t("pluginPage.aiDescription"), confirmLabel: t("pluginPage.allow") }))) throw new Error("The person said no");
+            await client.run("plugin_ai", { plugin, allow: true });
           }
         }
         try {

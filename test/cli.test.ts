@@ -1625,6 +1625,61 @@ describe("with the engine", () => {
     }
   });
 
+  test("a plugin uses the person's AI once they let it, keeps its panel's chats apart, gives agents its MCP server, and runs a program where the person points", () => {
+    const aiHome = path.join(home, "ai-home");
+    const plugin = path.join(aiHome, "helper");
+    const game = path.join(aiHome, "game");
+    mkdirSync(plugin, { recursive: true });
+    mkdirSync(game);
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(plugin, "omg-plugin.json"),
+      JSON.stringify({ name: "helper", displayName: "Helper", version: "0.1.0", description: "Ideas", entries: "entries.mjs", uses: ["ai_answer"], programs: { tool: { about: "a tool", find: ["omg-test-nothere"] }, node: { about: "Node", find: ["@node"] } }, mcp: [{ name: "helper-tools", program: "node", args: ["./mcp.mjs"] }] }),
+    );
+    writeFileSync(
+      path.join(plugin, "entries.mjs"),
+      `export default [
+        { name: "idea", summary: "An idea", risk: "read", run: async (_input, host) => (await host.call("ai_answer", { prompt: "a name for a cat" })).text },
+        { name: "where", summary: "Where the tool is", risk: "read", run: async (_input, host) => String(await host.which("tool")) },
+      ];\n`,
+    );
+    const there = (...args: string[]) => run({ home: aiHome, cwd: game }, args);
+    try {
+      expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
+      // The person's agent answers once, with nothing kept.
+      expect(there("ai", "answer", "hello")).toMatchObject({ code: 0, stdout: "Fake answer: hello" });
+      // A plugin asks first: outside a chat it's refused until the person lets it.
+      expect(there("helper", "idea").stderr).toContain("let helper use your AI first (omg plugin ai helper --allow, or on its page in Plugins)");
+      expect(there("plugin", "ai", "helper").stdout).toBe("Helper asks before it uses your AI.");
+      expect(there("plugin", "ai", "helper", "--allow").stdout).toBe("Helper may use your AI now.");
+      expect(there("helper", "idea")).toMatchObject({ code: 0, stdout: "Fake answer: a name for a cat" });
+      expect(JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins[0]).toMatchObject({ ai: true, mcp: ["helper-tools"] });
+      expect(there("plugin", "ai", "helper", "--no-allow").stdout).toBe("Helper asks again before it uses your AI.");
+      expect(there("helper", "idea").code).not.toBe(0);
+      // A panel's chats are its own: the project's list leaves them out.
+      const started = JSON.parse(there("chat", "start", "--panel", "helper/board", "--json").stdout).result.data.id as string;
+      expect(there("chat", "list").stdout).not.toContain(started);
+      expect(there("chat", "list", "--panel", "helper/board").stdout).toContain(started);
+      // Every chat's agent gets its MCP server.
+      expect(there("chat", "instructions", "--chat", started).stdout).toMatch(/MCP servers: helper-tools$/);
+      // Its program where the person points, looked for where the plugin says once they take that back.
+      expect(there("plugin", "program", "helper")).toMatchObject({ code: 0, stdout: `tool  not found\nnode  ${process.execPath}` });
+      expect(there("plugin", "program", "helper", "tool", process.execPath).stdout).toBe(`helper runs tool at ${process.execPath}.`);
+      expect(there("helper", "where").stdout).toBe(process.execPath);
+      expect(there("plugin", "program", "helper", "tool").stdout).toBe("tool is looked for again: not found.");
+      expect(there("helper", "where").stdout).toBe("null");
+      // An MCP server can't take OhMyGame's own name, nor run a program the plugin hasn't listed.
+      const bad = path.join(aiHome, "bad");
+      mkdirSync(bad);
+      for (const mcp of [{ name: "ohmygame", program: "node" }, { name: "tools", program: "toString" }]) {
+        writeFileSync(path.join(bad, "omg-plugin.json"), JSON.stringify({ name: "bad", version: "0.1.0", description: "Bad", programs: { node: { about: "Node", find: ["@node"] } }, mcp: [mcp] }));
+        expect(there("plugin", "check", bad).stderr).toContain('"mcp" must list up to 4 servers');
+      }
+    } finally {
+      there("stop", "--no-start");
+    }
+  });
+
   test("omg doctor says what this computer lacks, and bundles a report without tokens", async () => {
     const doctorHome = path.join(home, "doctor-home");
     const plugin = path.join(doctorHome, "needs-tool");

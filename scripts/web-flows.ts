@@ -1947,14 +1947,14 @@ try {
   // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
-  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/options.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/options.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow", "ai_answer"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "wave", summary: "Wave, slowly", risk: "read", scope: "global", run: async (_, host) => { host.progress("Waving", 0.5); await new Promise((done) => setTimeout(done, 2500)); return "Waved from the notes plugin"; } }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><p id=lib></p><p id=kept></p><p id=heard></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
+    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><p id=lib></p><p id=kept></p><p id=heard></p><button id=spend>Spend</button><p id=spent></p><button id=ask>Ask</button><p id=answer></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
       let asked = 0; const waiting = new Map();
       addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply?.id); if (!done) return; waiting.delete(reply.id); done(reply); });
       const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
@@ -1972,6 +1972,7 @@ try {
       call("project_files").then((reply) => (other.textContent = reply.message));
       call("test_echo", { message: "hi" }).then((reply) => (used.textContent = reply.result ? "used: " + reply.result.text : reply.message));
       { const id = ++asked; waiting.set(id, (reply) => (later.textContent = reply.message)); parent.postMessage({ omg: "someday", id }, "*"); }
+      ask.onclick = () => call("ai_answer", { prompt: "name a level" }).then((reply) => (answer.textContent = reply.result ? reply.result.text : reply.message));
       spend.onclick = () => { const id = ++asked; waiting.set(id, (reply) => (spent.textContent = reply.result ? reply.result.text : reply.message)); parent.postMessage({ omg: "call", id, entry: "test_slow", input: { ms: 1 } }, "*"); };
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
     </script></body></html>`,
@@ -2115,13 +2116,40 @@ try {
   await panel.locator("#spend").click();
   await page.click(".ui-dialog button:has-text('Allow')");
   await panel.locator("#spent:has-text('Done after 1 ms')").waitFor();
+  // Its first use of the person's AI asks, once.
+  await panel.locator("#ask").click();
+  await page.waitForSelector(".ui-dialog :text('Let notes use your AI?')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "plugin-panel-ai.png") });
+  await page.click(".ui-dialog button:has-text('Allow')");
+  await panel.locator("#answer:has-text('Fake answer: name a level')").waitFor();
+  await panel.locator("#answer").evaluate((element) => (element.textContent = ""));
+  await panel.locator("#ask").click();
+  await panel.locator("#answer:has-text('Fake answer: name a level')").waitFor();
+  if (await page.isVisible(".ui-dialog")) throw new Error("Using the AI asked again");
+  if (!omg(["plugin", "ai", "notes"]).includes("may use your AI")) throw new Error("Allowing the AI wasn't kept");
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
   // The desktop shell's Edit › Undo (`omg-edit`) undoes typing in the panel's own field.
   await panel.locator("#note").pressSequentially("abc");
   await page.evaluate(`dispatchEvent(new CustomEvent("omg-edit", { cancelable: true, detail: "undo" }))`);
   for (let tries = 0; tries < 20 && (await panel.locator("#note").inputValue()) === "abc"; tries++) await page.waitForTimeout(100);
   if ((await panel.locator("#note").inputValue()) === "abc") throw new Error("Edit › Undo didn't reach the panel's field");
-  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, can't call others, and shows the project's pictures; Edit › Undo undoes typing in it");
+  // Its page in Plugins: Settings has the switch, on, beside its key.
+  const fromPanel = page.url();
+  await page.goto(new URL("/plugins/notes", fromPanel).href);
+  await page.click(".plugin-main [role=tab]:has-text('Settings')");
+  await page.waitForSelector(".plugin-settings [role=switch][aria-checked=true]");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugin-settings-ai-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click(".plugin-settings [role=switch]");
+  await page.waitForSelector(".plugin-settings [role=switch][aria-checked=false]");
+  if (!omg(["plugin", "ai", "notes"]).includes("asks before")) throw new Error("Turning the AI off wasn't kept");
+  await page.goto(fromPanel);
+  step("Plugins: a plugin's panel opens from +, loads its own files, keeps values, says what it shows (omg panels) and hears jobs finish; runs its own entry in the project and the entries it uses, asks before one spends and once before it uses the person's AI, can't call others, and shows the project's pictures; Edit › Undo undoes typing in it; its page's Settings turn the AI off again");
   // Working on a plugin: `omg plugin new` with a panel, linked with `omg plugin dev`; saving its page shows it anew.
   omg(["plugin", "new", "tinter", "--page"]);
   omg(["plugin", "dev", "tinter", "--yes"]);

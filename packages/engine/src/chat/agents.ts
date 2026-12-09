@@ -62,25 +62,35 @@ export function pluginAgents(home: string): Record<string, AgentDriver> {
 const started = new Set(Object.keys(process.env).filter((name) => name.startsWith("OMG_")));
 /** The variables set from Settings, to clear when one is taken out. */
 const fromSettings = new Set<string>();
-const programsFile = (home: string) => path.join(home, "agent-programs.json");
+const programsFile = (home: string) => path.join(home, "programs.json");
 
+/**
+ * Where the person said programs are, when OhMyGame didn't find them: an agent's by its id (Settings › Agent,
+ * `omg chat program`), a plugin's as `<plugin>/<program>` (its page in Plugins, `omg plugin program`).
+ */
 const readPrograms = (home: string) => readStored(programsFile(home), {}, ({ version, ...programs }) => (version === 1 ? stringsOf(programs) : undefined));
 
-/** Where the person said agents' programs are (Settings › Agent, `omg chat program`), by agent. */
-export const agentPrograms = (home: string): Record<string, string> => readPrograms(home).value;
+/** Where the person said agents' programs are, by agent. */
+export const agentPrograms = (home: string): Record<string, string> => Object.fromEntries(Object.entries(readPrograms(home).value).filter(([key]) => !key.includes("/")));
+
+/** Where the person said a plugin's program is. */
+export const pluginProgram = (home: string, plugin: string, program: string): string | undefined => readPrograms(home).value[`${plugin}/${program}`];
 
 /** Whether an agent's program comes from the environment the engine started with, which Settings can't change. */
 export const programFromEnv = (agent: string) => started.has(agentSetting(agent));
 
-/** Saves where an agent's program is (undefined: look for it again) and has drivers use it, as `OMG_<AGENT>`. */
-export function setAgentProgram(home: string, agent: string, file: string | undefined): void {
+/**
+ * Saves where a program is (undefined: look for it again), by an agent's id or `<plugin>/<program>`; an agent's
+ * drivers use as `OMG_<AGENT>`.
+ */
+export function setProgram(home: string, key: string, file: string | undefined): void {
   const stored = readPrograms(home);
   refuseUnreadable(stored, programsFile(home));
   const programs = { ...stored.value };
-  if (file === undefined) delete programs[agent];
-  else programs[agent] = file;
+  if (file === undefined) delete programs[key];
+  else programs[key] = file;
   writeStored(programsFile(home), { version: 1, ...programs });
-  useAgentPrograms(home);
+  if (!key.includes("/")) useAgentPrograms(home);
 }
 
 /** The drivers read `OMG_<AGENT>`: set from Settings where the engine wasn't started with one. */

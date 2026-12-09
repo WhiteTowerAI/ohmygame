@@ -1642,6 +1642,12 @@ a.project-row-open {
   margin: 0;
 }
 
+/* Its AI and Programs groups under Keys: headed as Keys is. */
+.plugin-settings > .settings-group h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
 /* A plugin's agent on its page: what it is, and the way to its Settings. */
 .plugin-agent {
   display: flex;
