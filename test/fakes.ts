@@ -768,7 +768,8 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     const folder = path.join(work, `${name}-${version}`, name);
     mkdirSync(folder, { recursive: true });
     const secrets = { apiKey: { about: "Tint API key, from tint.test", hosts: ["api.tint.test"] } };
-    writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
+    const needs = typeof extra.minAppVersion === "string" ? { minAppVersion: extra.minAppVersion } : {};
+    writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, ...needs, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
     writeFileSync(path.join(folder, "entries.mjs"), `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
     const archive = path.join(work, `${name}-${version}.tar.gz`);
     execFileSync("tar", ["-czf", archive, "-C", path.dirname(folder), name]);

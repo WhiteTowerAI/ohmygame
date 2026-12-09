@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { newer } from "../update/module.ts";
 
 export const MANIFEST = "omg-plugin.json";
 /** Becomes the first word of its commands (`omg pixel-sprites search`) and, with `_`, its entries' prefix. */
@@ -21,6 +22,8 @@ export interface Manifest {
   /** The name people read, such as "ElevenLabs"; `name` is the command's word. */
   displayName?: string;
   version: string;
+  /** The oldest OhMyGame it runs on, such as "0.1.0": a newer plugin needs what older ones lack, so they don't install it. */
+  minAppVersion?: string;
   description: string;
   /** Name → what it is and where to get it, and the only hosts `host.fetch` puts it into requests for. */
   secrets: Record<string, Secret>;
@@ -54,6 +57,17 @@ export interface Manifest {
 }
 
 export const MAX_TRIES = 3;
+
+const APP_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Why this OhMyGame can't run a plugin made for a newer one, or undefined when it can. `release` is the installed
+ * OhMyGame's version; an engine run from source has none, and is newer than any release.
+ */
+export function tooNew(plugin: { name: string; minAppVersion?: string }, release: string | undefined): string | undefined {
+  if (!plugin.minAppVersion || !release || !newer(plugin.minAppVersion, release)) return undefined;
+  return `${plugin.name} needs OhMyGame ${plugin.minAppVersion} or newer; this is ${release}`;
+}
 
 /** The engine's drivers an agent can name: its own for Claude Code, Codex and Pi, and one for any agent speaking ACP. */
 export const AGENT_DRIVERS = ["acp", "claude", "codex", "pi"] as const;
@@ -241,6 +255,8 @@ export async function readManifest(folder: string): Promise<Manifest> {
     return value.trim();
   };
   const name = text("name");
+  if (raw.minAppVersion !== undefined && (typeof raw.minAppVersion !== "string" || !APP_VERSION.test(raw.minAppVersion)))
+    throw bad(`${MANIFEST} "minAppVersion" must be an OhMyGame version, such as "0.1.0"`);
   if (!PLUGIN_NAME.test(name) || name.length > 40) throw bad(`Plugin name "${name}" must be lowercase letters and digits, words joined by "-"`);
   const rawSecrets = (raw.secrets ?? {}) as Record<string, unknown>;
   if (typeof rawSecrets !== "object" || Array.isArray(rawSecrets)) throw bad(`${MANIFEST} "secrets" must map names to { "about", "hosts" }`);
@@ -315,7 +331,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   if (sources.length && !entries) throw bad(`${MANIFEST} "sources" need "entries", the module with their search and fetch`);
   const agents = readAgents(raw.agents);
-  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
 }
 
 const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;

@@ -135,6 +135,7 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 ## omg-plugin.json
 
 - \`name\`: lowercase words joined by \`-\`; the first word of its commands. Name it for what it does.
+- \`minAppVersion\`: the oldest OhMyGame it runs on, such as \`"0.1.0"\`; raise it when it uses something newer.
 - \`displayName\`, \`version\`, \`description\` (one sentence), \`icon\` (an .svg, .png or .webp in the folder, up to 64 KB),
   \`categories\` (engine, gateway, art, 3d, audio, video, design, story, templates, testing, publishing, online,
   workflow, integration, agent, theme, learning).

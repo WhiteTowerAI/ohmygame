@@ -99,8 +99,10 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
       const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown };
-      if (!window || event.source !== window || message?.omg !== "call") return;
+      if (!window || event.source !== window || typeof message?.omg !== "string" || message.id === undefined) return;
       const answer = (body: Record<string, unknown>) => window.postMessage({ ...body, id: message.id }, "*");
+      // One a later OhMyGame answers: refused, so the page doesn't wait for good (docs/compatibility.zh-CN.md).
+      if (message.omg !== "call") return answer({ omg: "error", message: `This OhMyGame doesn't answer ${message.omg} from plugin pages; a newer one may` });
       const entry = message.entry;
       const used = typeof entry === "string" && (page.uses ?? []).includes(entry);
       if (typeof entry !== "string" || (!page.entries.includes(entry) && !used)) {
