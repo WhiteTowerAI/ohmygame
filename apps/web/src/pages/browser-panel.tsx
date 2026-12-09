@@ -51,9 +51,10 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       stop();
     };
   }, [client, root]);
+  const url = state.url && state.url !== "about:blank" ? state.url : undefined;
   useEffect(() => {
-    if (!editing) setAddress(state.url && state.url !== "about:blank" ? state.url : "");
-  }, [state.url, editing]);
+    if (!editing) setAddress(url ?? "");
+  }, [url, editing]);
   // The page shows at the panel's size; frames only stream while the panel is in sight.
   useEffect(() => {
     const element = view.current;
@@ -179,7 +180,6 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
     field.value = "";
   };
 
-  const url = state.url && state.url !== "about:blank" ? state.url : undefined;
   return (
     <section className="browser-pane" aria-label={t("panels.browser")}>
       <form

@@ -5,7 +5,7 @@
 // the same tab, so the person sees what the agent does and can take over at any time. Downloads go to the system's
 // Downloads folder, as any browser's do.
 import { constants } from "node:fs";
-import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -72,10 +72,6 @@ class SharedBrowser {
   constructor(home: string, changed: (project: string, state: BrowserState) => void) {
     this.#profile = path.join(home, "browser");
     this.#changed = changed;
-  }
-
-  get profile(): string {
-    return this.#profile;
   }
 
   #open(): Promise<BrowserContext> {
@@ -286,7 +282,7 @@ class SharedBrowser {
     return this.#closing;
   }
 
-  /** Forgets every sign-in, cookie and download: the browser closes and its profile goes, before it can open again. */
+  /** Forgets every sign-in and cookie: the browser closes and its profile goes, before it can open again. */
   async clear(): Promise<void> {
     void this.close();
     this.#closing = this.#closing.then(() => rm(this.#profile, { recursive: true, force: true }));
@@ -302,9 +298,11 @@ function send(viewer: ServerResponse, frame: Buffer): void {
   viewer.write("\r\n");
 }
 
-/** The project a call is about, or "" outside any: each has its own tab. */
+/** The project a call is about: each has its own tab, which its Browser panel shows. */
 async function projectOf(call: CallContext): Promise<string> {
-  return call.cwd ? ((await findProject(call.cwd)) ?? "") : "";
+  const project = call.cwd ? await findProject(call.cwd) : undefined;
+  if (!project) throw new EngineError("invalid_input", "The browser opens a project's tab: run it in a project.");
+  return project;
 }
 
 async function settle(page: Page): Promise<void> {
@@ -330,7 +328,11 @@ export function browserModule(): EngineModule {
     // Someone watching the panel keeps the engine up.
     const keepUp = setInterval(() => browser.watched && activity(), 30_000);
     keepUp.unref();
-    route("browser-frames", async (url, response) => browser.watch(url.searchParams.get("project") ?? "", response));
+    route("browser-frames", async (url, response) => {
+      const project = await findProject(url.searchParams.get("project") ?? "");
+      if (!project) throw new EngineError("not_found", "Give a project's folder: each project has its own tab.");
+      await browser.watch(project, response);
+    });
 
     /** The project's tab, opened if it has none. */
     const tabFor = async (call: CallContext) => {
@@ -375,8 +377,7 @@ export function browserModule(): EngineModule {
           if (!input.screenshot) return read;
           const picture = await page.screenshot({ timeout: LOAD_MS });
           // In the project, never through a link out of it.
-          const file = project ? await writeInside(project, path.join(".ohmygame", "browser", "screenshot.png"), picture) : path.join(browser.profile, "screenshot.png");
-          if (!project) await writeFile(file, picture);
+          const file = await writeInside(project, path.join(".ohmygame", "browser", "screenshot.png"), picture);
           return { ...read, text: `${read.text}\n\nScreenshot: ${file}`, files: [file] };
         },
       }),

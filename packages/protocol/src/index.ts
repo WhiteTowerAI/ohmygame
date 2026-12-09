@@ -552,7 +552,7 @@ export interface PreviewChangedEvent {
 
 /** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
 export interface BrowserChangedEvent {
-  /** The project's folder, or "" for the tab outside any. */
+  /** The project's folder. */
   project: string;
   open: boolean;
   url?: string;

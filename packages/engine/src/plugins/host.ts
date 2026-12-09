@@ -255,5 +255,3 @@ async function folderInside(root: string, relative: string): Promise<string> {
   if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`host.run: ${relative} is outside the project`);
   return real;
 }
-
-
