@@ -2,13 +2,13 @@
   "name": "godot",
   "displayName": "Godot",
   "version": "2.0.0",
-  "description": "Make Godot 4 games: a 2D template, headless runs that report errors, and the web export the preview plays",
+  "description": {"en": "Make Godot 4 games: a 2D template, headless runs that report errors, and the web export the preview plays", "zh-CN": "做 Godot 4 游戏：2D 模板、无窗口运行并报告错误，预览播放网页导出"},
   "try": [{"en": "Make a small Godot 2D platformer where the player jumps between floating islands.", "zh-CN": "用 Godot 做一个小的 2D 平台跳跃游戏，玩家在浮空岛之间跳。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine"],
   "programs": {
     "godot": {
-      "about": "Godot 4.3 or later, from godotengine.org",
+      "about": {"en": "Godot 4.3 or later, from godotengine.org", "zh-CN": "Godot 4.3 或更新版本，从 godotengine.org 下载"},
       "find": ["godot", "godot4", "/Applications/Godot.app/Contents/MacOS/Godot", "~/Applications/Godot.app/Contents/MacOS/Godot", "/usr/bin/godot", "/usr/local/bin/godot", "/snap/bin/godot", "/var/lib/flatpak/exports/bin/org.godotengine.Godot"]
     }
   },

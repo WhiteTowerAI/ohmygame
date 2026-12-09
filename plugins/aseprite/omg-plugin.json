@@ -2,13 +2,13 @@
   "name": "aseprite",
   "displayName": "Aseprite",
   "version": "2.0.0",
-  "description": "Pixel art with Aseprite: export .aseprite files as sprite sheets with frame and tag data, and edit them with Lua scripts",
+  "description": {"en": "Pixel art with Aseprite: export .aseprite files as sprite sheets with frame and tag data, and edit them with Lua scripts", "zh-CN": "用 Aseprite 做像素画：把 .aseprite 文件导出成带帧和标签数据的精灵图，并用 Lua 脚本修改"},
   "try": [{"en": "Turn the hero's .aseprite file into a sprite sheet the game can play, with each tag as an animation.", "zh-CN": "把主角的 .aseprite 文件导出成游戏能播放的精灵表，每个标签一段动画。"}],
   "icon": "assets/icon.png",
   "categories": ["art"],
   "programs": {
     "aseprite": {
-      "about": "Aseprite 1.3 or later, from aseprite.org or Steam",
+      "about": {"en": "Aseprite 1.3 or later, from aseprite.org or Steam", "zh-CN": "Aseprite 1.3 或更新版本，可从 aseprite.org 或 Steam 获取"},
       "find": [
         "aseprite",
         "/Applications/Aseprite.app/Contents/MacOS/aseprite",

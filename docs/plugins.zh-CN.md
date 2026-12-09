@@ -19,6 +19,7 @@
 - `name`：小写字母和数字，词之间用 `-`。它是命令的第一个词（`omg elevenlabs speak`），不能和引擎的命令重名。
 - `minAppVersion`：它要的最低 OhMyGame 版本，比如 `"0.1.0"`。用了某个版本才有的能力（`host` 的新参数、页面的新请求、清单的新字段）就写上那个版本。更旧的 OhMyGame 不装它，说先更新（`omg update`），插件页「发现」也不列这个版本（列它能装的最新一个）；装好以后 OhMyGame 退回了旧版本，它的条目停用，插件页说明原因。从源码跑的引擎比哪个发行版都新，都能装。不写就是哪个版本都能装。
 - `displayName`：给人看的名字，比如 `ElevenLabs`，插件页用它；没有就用 `name`。
+- 给人看的字（`displayName`、`description`、`secrets` 和 `programs` 的 `about`、页面的 `title`、`try`、素材来源和模板的 `title`、`description`）是一句英文，或语言 → 文字：`{"en": "Pixel Sprites", "zh-CN": "像素精灵"}`，必须有 `en`。界面按当前语言显示，没有的语言显示英文；命令行和 Agent 看到英文，`--json` 带全部语言。
 - `icon`：插件的图标，插件文件夹里的一个 `.svg`、`.png` 或 `.webp`（不超过 64 KB），插件页、面板的标签和「+」菜单都用；没有就用名字的第一个字。单色的标志放在白底上，深色浅色都看得见。
 - `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg provider list`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
@@ -30,7 +31,7 @@
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share publish` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
 - `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
-- `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字，和素材来源的 `title` 一样是一句英文或 `{"en": …, "zh-CN": …}`（没有的语言显示英文）。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
+- `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
 - `agents`：插件带来的 Agent（M38），最多 5 个，每个 `{ "id", "title", "driver", "command", "args", "install": { "command", "url", "signIn" } }`。`driver` 现在插件只用 `acp`：`command` 是说 ACP 的程序的名字（在 PATH 里找，不带路径，`OMG_<ID>` 能指到别处），`args` 是让它走 ACP 的参数（比如 `["--acp"]`）；`install` 是官方的安装命令、说明安装的 https 页面、装好后怎么登录。对话、`omg chat agents`、设置 › Agent 里和自带的 Agent 一样列出来，没装时给 `install`。`claude`、`codex`、`pi` 是引擎自己的，插件写同样的 id 不算。随包的 `antigravity-cli`、`opencode` 就是这样的插件，不用装插件，装了程序就能用。分类写 `agent`。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 

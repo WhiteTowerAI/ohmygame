@@ -20,11 +20,11 @@ export const MEDIA = ["image", "video", "audio", "3d", "assets"] as const;
 export interface Manifest {
   name: string;
   /** The name people read, such as "ElevenLabs"; `name` is the command's word. */
-  displayName?: string;
+  displayName?: Words;
   version: string;
   /** The oldest OhMyGame it runs on, such as "0.1.0": a newer plugin needs what older ones lack, so they don't install it. */
   minAppVersion?: string;
-  description: string;
+  description: Words;
   /** Name → what it is and where to get it, and the only hosts `host.fetch` puts it into requests for. */
   secrets: Record<string, Secret>;
   /** The entries module, relative to the plugin's folder. */
@@ -110,7 +110,7 @@ export interface Source {
 
 export interface Secret {
   /** One sentence on what it is and where to get it. */
-  about: string;
+  about: Words;
   /** Host names, or `*.` and a domain for all its subdomains. */
   hosts: string[];
 }
@@ -126,7 +126,7 @@ export interface Page {
   /** The HTML file, relative to the plugin's folder. */
   file: string;
   /** What it is called where it shows; the plugin's name when left out. */
-  title?: string;
+  title?: Words;
   /** For a project panel: the area it opens in, the middle when left out. */
   area?: (typeof AREAS)[number];
 }
@@ -145,7 +145,7 @@ export async function iconOf(folder: string, manifest: Pick<Manifest, "icon">): 
 const MAX_SOURCES = 4;
 
 /** Text, or language → text with "en" among them; undefined when it isn't either. */
-function words(value: unknown, max: number): Words | undefined {
+export function words(value: unknown, max: number): Words | undefined {
   if (typeof value === "string") return value.trim() && value.length <= max ? value.trim() : undefined;
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const all = Object.entries(value as Record<string, unknown>);
@@ -211,7 +211,8 @@ function readSources(raw: unknown): Source[] {
 export const CATEGORIES = ["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"];
 
 export interface Program {
-  about: string;
+  /** What it is and where to get it. */
+  about: Words;
   /** Names looked up on the PATH, or paths (`~/` is the home folder, `*` any name in a part); the first found is used unless the plugin picks one. */
   find: string[];
 }
@@ -264,9 +265,10 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const secrets: Record<string, Secret> = {};
   for (const [key, value] of Object.entries(rawSecrets)) {
     const secret = value as Partial<Secret>;
-    if (!SECRET_NAME.test(key) || !secret || typeof secret.about !== "string" || !secret.about.trim() || !hostList(secret.hosts))
+    const about = words(secret?.about, 400);
+    if (!SECRET_NAME.test(key) || !about || !hostList(secret.hosts))
       throw bad(`Secret "${key}" needs a camelCase name, "about" (what it is and where to get it) and "hosts" (where it may be sent, such as "api.example.com" or "*.example.com")`);
-    secrets[key] = { about: secret.about.trim(), hosts: secret.hosts! };
+    secrets[key] = { about, hosts: secret.hosts! };
   }
   let entries: string | undefined;
   if (raw.entries !== undefined) {
@@ -286,7 +288,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
     seen.add(page.id);
     if (!PAGE_PLACES.includes(page.place as never)) throw bad(`${at} "place" must be one of ${PAGE_PLACES.join(", ")}`);
     if (typeof page.file !== "string" || !page.file.endsWith(".html") || !path.resolve(folder, page.file).startsWith(path.resolve(folder) + path.sep)) throw bad(`${at} "file" must be an .html file inside the plugin's folder`);
-    if (page.title !== undefined && (typeof page.title !== "string" || !page.title.trim() || page.title.length > 40)) throw bad(`${at} "title" must be a name of up to 40 characters`);
+    if (page.title !== undefined && !words(page.title, 40)) throw bad(`${at} "title" must be a name of up to 40 characters, or language → name with "en"`);
     if (page.area !== undefined && (page.place !== "project" || !AREAS.includes(page.area))) throw bad(`${at} "area" is for project pages: one of ${AREAS.join(", ")}`);
   }
   const uses = raw.uses ?? [];
@@ -311,7 +313,7 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const programs = (raw.programs ?? {}) as Record<string, Partial<Program>>;
   if (typeof programs !== "object" || Array.isArray(programs)) throw bad(`${MANIFEST} "programs" must map names to { about, find }`);
   for (const [key, value] of Object.entries(programs))
-    if (!PLUGIN_NAME.test(key) || typeof value?.about !== "string" || !Array.isArray(value.find) || !value.find.length || !value.find.every((place) => typeof place === "string" && place.trim()))
+    if (!PLUGIN_NAME.test(key) || !words(value?.about, 400) || !Array.isArray(value.find) || !value.find.length || !value.find.every((place) => typeof place === "string" && place.trim()))
       throw bad(`Program "${key}" needs a lowercase name, "about" (what it is) and "find" (names or paths to look for)`);
   let web: WebSpec | undefined;
   if (raw.web !== undefined) {
@@ -324,14 +326,16 @@ export async function readManifest(folder: string): Promise<Manifest> {
   const categories = raw.categories ?? [];
   if (!Array.isArray(categories) || !categories.every((category) => typeof category === "string")) throw bad(`${MANIFEST} "categories" must list words, such as "engine" or "art"`);
   const known = categories.filter((category) => CATEGORIES.includes(category));
-  if (raw.displayName !== undefined && (typeof raw.displayName !== "string" || !raw.displayName.trim() || raw.displayName.length > 60)) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters`);
-  const displayName = typeof raw.displayName === "string" ? raw.displayName.trim() : undefined;
+  const displayName = raw.displayName === undefined ? undefined : words(raw.displayName, 60);
+  if (raw.displayName !== undefined && !displayName) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters, or language → name with "en"`);
+  const description = words(raw.description, 500);
+  if (!description) throw bad(`${MANIFEST} needs "description": a sentence of up to 500 characters, or language → text with "en"`);
   const sources = readSources(raw.sources);
   const tries = raw.try === undefined ? [] : Array.isArray(raw.try) && raw.try.length <= MAX_TRIES ? raw.try.map((each) => words(each, 200)) : [undefined];
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   if (sources.length && !entries) throw bad(`${MANIFEST} "sources" need "entries", the module with their search and fetch`);
   const agents = readAgents(raw.agents);
-  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: value.about!, find: value.find! }])), ...(web ? { web } : {}), description: text("description"), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: title.trim() } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
 }
 
 const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;

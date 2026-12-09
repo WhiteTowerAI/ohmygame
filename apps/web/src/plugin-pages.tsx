@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { engine, onEvents } from "./engine.ts";
 import { Plug } from "./icons.ts";
+import { onLanguage, type Words, wordsIn } from "./i18n.ts";
 
 export type PagePlace = "sidebar" | "settings" | "project" | "home";
 
@@ -21,33 +22,39 @@ export interface PluginPageInfo {
 
 interface Listed {
   name: string;
-  displayName?: string;
+  displayName?: Words;
   icon?: string;
-  pages?: { id: string; place: PagePlace; title?: string; area?: PluginPageInfo["area"] }[];
+  pages?: { id: string; place: PagePlace; title?: Words; area?: PluginPageInfo["area"] }[];
 }
 
+let listed: Listed[] | undefined;
 let pages: PluginPageInfo[] | undefined;
 const listeners = new Set<(pages: PluginPageInfo[]) => void>();
 let watching = false;
 
+// Titles are resolved in the current language, so they are built again when it changes.
+function show(): void {
+  pages = (listed ?? []).flatMap((plugin) =>
+    (plugin.pages ?? []).map((page) => ({
+      plugin: plugin.name,
+      id: page.id,
+      place: page.place,
+      title: wordsIn(page.title ?? plugin.displayName ?? plugin.name),
+      ...(plugin.icon ? { icon: plugin.icon } : {}),
+      ...(page.area ? { area: page.area } : {}),
+    })),
+  );
+  for (const listener of listeners) listener(pages);
+}
+
 /** Lists the pages again, for every page that shows them. */
 export async function refreshPluginPages(): Promise<void> {
   try {
-    const { plugins } = (await engine.run("plugin_list", {})).data as { plugins: Listed[] };
-    pages = plugins.flatMap((plugin) =>
-      (plugin.pages ?? []).map((page) => ({
-        plugin: plugin.name,
-        id: page.id,
-        place: page.place,
-        title: page.title ?? plugin.displayName ?? plugin.name,
-        ...(plugin.icon ? { icon: plugin.icon } : {}),
-        ...(page.area ? { area: page.area } : {}),
-      })),
-    );
+    listed = ((await engine.run("plugin_list", {})).data as { plugins: Listed[] }).plugins;
   } catch {
-    pages ??= [];
+    listed ??= [];
   }
-  for (const listener of listeners) listener(pages);
+  show();
 }
 
 /** The installed plugins' pages for `place`; undefined until they are listed. */
@@ -61,6 +68,7 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
       onEvents((event) => {
         if (event.type === "catalog.changed" || event.type === "plugin.changed") void refreshPluginPages();
       });
+      onLanguage(show);
     }
     return () => void listeners.delete(setAll);
   }, []);

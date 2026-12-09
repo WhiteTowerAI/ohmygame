@@ -1,22 +1,22 @@
 {
   "name": "unreal",
-  "displayName": "Unreal Engine",
+  "displayName": {"en": "Unreal Engine", "zh-CN": "虚幻引擎"},
   "version": "2.0.0",
-  "description": "Work on Unreal Engine projects: the engine version a project needs, Blueprint and C++ builds without a window, the Editor, and connecting agents to the Editor's MCP server",
+  "description": {"en": "Work on Unreal Engine projects: the engine version a project needs, Blueprint and C++ builds without a window, the Editor, and connecting agents to the Editor's MCP server", "zh-CN": "开发虚幻引擎项目：找到项目需要的引擎版本，无窗口构建蓝图和 C++，打开 Editor，并把智能体连到 Editor 的 MCP 服务器"},
   "try": [{"en": "Build this Unreal project without opening the Editor and tell me what fails.", "zh-CN": "不开编辑器构建这个虚幻项目，告诉我哪里出错。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine"],
   "programs": {
     "editor": {
-      "about": "the Unreal Editor of the project's engine version, installed with the Epic Games Launcher (unrealengine.com)",
+      "about": {"en": "the Unreal Editor of the project's engine version, installed with the Epic Games Launcher (unrealengine.com)", "zh-CN": "项目对应引擎版本的 Unreal Editor，用 Epic Games Launcher 安装（unrealengine.com）"},
       "find": ["/Users/Shared/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor", "~/UnrealEngine/UE_*/Engine/Binaries/Linux/UnrealEditor", "C:/Program Files/Epic Games/UE_*/Engine/Binaries/Win64/UnrealEditor.exe"]
     },
     "commandlet": {
-      "about": "the Unreal Editor as it runs without a window and prints to the terminal (UnrealEditor-Cmd on Windows), of the project's engine version",
+      "about": {"en": "the Unreal Editor as it runs without a window and prints to the terminal (UnrealEditor-Cmd on Windows), of the project's engine version", "zh-CN": "项目对应引擎版本的无窗口 Unreal Editor，输出到终端（Windows 上是 UnrealEditor-Cmd）"},
       "find": ["/Users/Shared/Epic Games/UE_*/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor", "~/UnrealEngine/UE_*/Engine/Binaries/Linux/UnrealEditor", "C:/Program Files/Epic Games/UE_*/Engine/Binaries/Win64/UnrealEditor-Cmd.exe"]
     },
     "build": {
-      "about": "Unreal's build script (Build.sh, Build.bat on Windows), which comes with the engine",
+      "about": {"en": "Unreal's build script (Build.sh, Build.bat on Windows), which comes with the engine", "zh-CN": "虚幻引擎自带的构建脚本（Build.sh，Windows 上是 Build.bat）"},
       "find": ["/Users/Shared/Epic Games/UE_*/Engine/Build/BatchFiles/Mac/Build.sh", "~/UnrealEngine/UE_*/Engine/Build/BatchFiles/Linux/Build.sh", "C:/Program Files/Epic Games/UE_*/Engine/Build/BatchFiles/Build.bat"]
     }
   },

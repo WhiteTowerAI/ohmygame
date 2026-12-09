@@ -236,6 +236,10 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 按应用离不开它来分：设置 › 服务商和设置 › Agent 列的 16 个随包（离线能用，跟应用发版）；引擎、工具、素材来源放市场（改了不等发版），官方的叫 `ohmygame/<名>`，从 2.0.0 起。官方插件源码在这个仓库的 `plugins/`，`plugins/market.json` 列出市场的那些，`ohmygame-plugins` 从这里打包发版。索引在 `v3/`，topic、镜像、钥匙和 v2 共用，两边各收自己应用读得懂的；下载先镜像后 GitHub，大小和 sha256 对上签名才装。见[插件](plugins.zh-CN.md#随包的和市场里的)。官方的求少（维护者 2026-12-08）：市场里只放有真命令的引擎和平台桥，只是教法的进 Skills 市场，面板类插件由作者用自己的账号发。
 
+### 插件给人看的字写在清单里，按语言给；命令行和 Agent 用英文（2026-12-09）
+
+名字、说明、密钥和程序的说明、页面标题、模板的标题和说明，和 `try`、素材来源一样，可以是 `{"en": …, "zh-CN": …}`，必须有 `en`。不另放语言文件：字少，跟着清单走，市场索引照抄就能在装之前显示。网页按当前语言挑，换语言立刻变；引擎的文字和 Agent 看到的只用英文，`--json` 原样给出。随包的和市场的官方插件都带中文。见[插件](plugins.zh-CN.md#omg-pluginjson)。
+
 ### 插件发布到作者自己的 GitHub 仓库，不发 npm（2026-12-05）
 
 `omg plugin publish` 建仓库、加 topic、发 `v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一版本不重发。作者工具是条目（`omg plugin new|check|dev|publish`）；插件项目打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。页面组件用 npm 上的 `@ohmygame/plugin-ui`。

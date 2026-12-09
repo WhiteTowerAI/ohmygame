@@ -2,7 +2,7 @@
   "name": "opencode",
   "displayName": "OpenCode",
   "version": "0.1.0",
-  "description": "OpenCode as a coding agent in chats, with its own free models or the providers you sign in to",
+  "description": {"en": "OpenCode as a coding agent in chats, with its own free models or the providers you sign in to", "zh-CN": "在对话里用 OpenCode 做编程智能体，可用它自带的免费模型或你登录的服务商"},
   "icon": "assets/icon.svg",
   "categories": [
     "agent"

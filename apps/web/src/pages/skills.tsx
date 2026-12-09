@@ -8,7 +8,7 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useM
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CirclePlus, FileText, MoreHorizontal, Skill as SkillMark, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
@@ -50,7 +50,8 @@ const body = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t
 export function Skills() {
   // What was read last shows at once (kept.ts) while it is read again.
   const [listed, setListed] = useState(() => kept<Listed>("skills"));
-  const [plugins, setPlugins] = useState(() => kept<Map<string, string>>("skills:plugins") ?? new Map<string, string>());
+  const [plugins, setPlugins] = useState(() => kept<Map<string, Words>>("skills:plugins") ?? new Map<string, Words>());
+  const pluginName = (name: string) => wordsIn(plugins.get(name) ?? name);
   const [failed, setFailed] = useState<string>();
   const [query, setQuery] = useState("");
   // One named in the address (a chat's "View") opens on Installed.
@@ -75,7 +76,7 @@ export function Skills() {
       const [skills, installed] = await Promise.all([engine.run("skill_list", { everywhere: true }), engine.run("plugin_list", {}).catch(() => undefined)]);
       const data = skills.data as { skills: Skill[]; projects?: Listed["projects"] };
       setListed(keep("skills", { skills: data.skills, projects: data.projects ?? [] }));
-      const named = ((installed?.data as { plugins?: { name: string; displayName?: string }[] } | undefined)?.plugins ?? []).map((plugin) => [plugin.name, plugin.displayName ?? plugin.name] as const);
+      const named = ((installed?.data as { plugins?: { name: string; displayName?: Words }[] } | undefined)?.plugins ?? []).map((plugin) => [plugin.name, plugin.displayName ?? plugin.name] as const);
       setPlugins(keep("skills:plugins", new Map(named)));
       setFailed(undefined);
     } catch (cause) {
@@ -103,7 +104,7 @@ export function Skills() {
   };
 
   const words = query.trim().toLowerCase();
-  const matches = (skill: Skill) => !words || `${skill.name} ${skill.description} ${skill.plugin ? (plugins.get(skill.plugin) ?? skill.plugin) : ""}`.toLowerCase().includes(words);
+  const matches = (skill: Skill) => !words || `${skill.name} ${skill.description} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
   const global = (listed?.skills ?? []).filter((skill) => skill.scope === "global" && matches(skill));
   const projects = (listed?.projects ?? []).map((project) => ({ ...project, skills: project.skills.filter(matches) })).filter((project) => project.skills.length);
   const bundled = (listed?.skills ?? []).filter((skill) => (skill.scope === "plugin" || skill.scope === "builtin") && matches(skill));
@@ -129,7 +130,7 @@ export function Skills() {
             </span>
           </span>
           <span className="installed-plugin-meta">
-            <span className="discover-row-text">{skill.scope === "plugin" ? (plugins.get(skill.plugin!) ?? skill.plugin) : skill.scope === "builtin" ? "OhMyGame" : skill.description || t("skills.noDescription")}</span>
+            <span className="discover-row-text">{skill.scope === "plugin" ? pluginName(skill.plugin!) : skill.scope === "builtin" ? "OhMyGame" : skill.description || t("skills.noDescription")}</span>
           </span>
         </span>
       </button>
@@ -183,7 +184,7 @@ export function Skills() {
                 skill={open.skill}
                 root={open.root}
                 beside={(open.root ? listed?.projects.find((project) => project.root === open.root)?.skills : listed?.skills.filter((each) => each.scope === "global")) ?? []}
-                usedIn={open.skill.scope === "plugin" ? t("skills.withPlugin", { name: plugins.get(open.skill.plugin!) ?? open.skill.plugin! }) : open.skill.scope === "builtin" ? t("skills.withNext") : (projectOf(open.root) ?? t("skills.everyProject"))}
+                usedIn={open.skill.scope === "plugin" ? t("skills.withPlugin", { name: pluginName(open.skill.plugin!) }) : open.skill.scope === "builtin" ? t("skills.withNext") : (projectOf(open.root) ?? t("skills.everyProject"))}
                 onRemoved={async () => {
                   setChosen(undefined);
                   await load();

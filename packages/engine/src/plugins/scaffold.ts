@@ -139,6 +139,8 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 - \`displayName\`, \`version\`, \`description\` (one sentence), \`icon\` (an .svg, .png or .webp in the folder, up to 64 KB),
   \`categories\` (engine, gateway, art, 3d, audio, video, design, story, templates, testing, publishing, online,
   workflow, integration, agent, theme, learning).
+- Text people read (\`displayName\`, \`description\`, \`about\`, page \`title\`, \`try\`) is English, or language → text
+  with "en": \`{ "en": "Pixel Sprites", "zh-CN": "像素精灵" }\`. The app shows the person's language, else English.
 - \`secrets\`: \`{ "apiKey": { "about": "What it is and where to get it", "hosts": ["api.example.com"] } }\`. The person
   sets it with \`omg plugin config <name> apiKey <value>\`; the plugin never sees it.
 - \`entries\`: the entries module. \`pages\`: \`[{ "id", "place": "project" | "sidebar" | "settings" | "home", "file", "title"? }]\`.

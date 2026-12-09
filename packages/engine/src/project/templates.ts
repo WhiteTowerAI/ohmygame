@@ -1,12 +1,12 @@
-// What `omg new` starts a project from: a folder in templates/ with a template.json (title, description, and
-// `vendor`: library files to copy into the project, from the engine's own packages). Libraries travel with the
-// project so a game runs and ships without the network or a build step. The package (scripts/package.ts) puts the
-// library files into the template folders, so there they are already in place. Installed plugins add theirs,
-// named `<plugin>/<template>`.
+// What `omg new` starts a project from: a folder in templates/ with a template.json (title and description, each text
+// or language → text with "en", and `vendor`: library files to copy into the project, from the engine's own
+// packages). Libraries travel with the project so a game runs and ships without the network or a build step. The
+// package (scripts/package.ts) puts the library files into the template folders, so there they are already in place.
+// Installed plugins add theirs, named `<plugin>/<template>`.
 import { access, cp, copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { type Manifest, readManifest } from "../plugins/manifest.ts";
+import { type Manifest, readManifest, type Words, words } from "../plugins/manifest.ts";
 
 export const TEMPLATES = path.join(import.meta.dirname, "templates");
 export const DEFAULT_TEMPLATE = "canvas";
@@ -15,8 +15,8 @@ export interface Template {
   name: string;
   /** The plugin it comes from. */
   plugin?: string;
-  title: string;
-  description: string;
+  title: Words;
+  description: Words;
   folder: string;
   /** Project path → package path (`<package>/<file>`). */
   vendor: Record<string, string>;
@@ -24,9 +24,10 @@ export interface Template {
 
 export async function readTemplate(folder: string, name: string): Promise<Template | undefined> {
   try {
-    const manifest = JSON.parse(await readFile(path.join(folder, "template.json"), "utf8")) as Partial<Template>;
-    if (typeof manifest.title !== "string") return undefined;
-    return { name, title: manifest.title, description: typeof manifest.description === "string" ? manifest.description : "", folder, vendor: manifest.vendor && typeof manifest.vendor === "object" ? manifest.vendor : {} };
+    const manifest = JSON.parse(await readFile(path.join(folder, "template.json"), "utf8")) as Partial<Record<keyof Template, unknown>>;
+    const title = words(manifest.title, 60);
+    if (!title) return undefined;
+    return { name, title, description: words(manifest.description, 500) ?? "", folder, vendor: manifest.vendor && typeof manifest.vendor === "object" ? (manifest.vendor as Record<string, string>) : {} };
   } catch {
     return undefined;
   }

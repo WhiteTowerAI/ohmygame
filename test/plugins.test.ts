@@ -745,16 +745,20 @@ describe("working on a plugin", () => {
     const listed = ((await client(home).run("project_list", {})).data as { projects: { root: string; plugin?: true }[] }).projects;
     expect(listed.find((project) => project.root === realpathSync(root))).toMatchObject({ plugin: true });
     expect(listed.filter((project) => project.plugin)).toHaveLength(1);
-    // Try it: up to three requests, in English or by language; anything else is said.
+    // Text people read is English or language → text with "en", carried as it is; try it: up to three requests.
+    // Anything else is said.
     const manifestFile = path.join(root, "plugin", "omg-plugin.json");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
-    writeFileSync(manifestFile, JSON.stringify({ ...manifest, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] }));
+    const lamp = { en: "Lamp Maker", "zh-CN": "做灯" };
+    const about = { en: "Makes lamps", "zh-CN": "做灯的插件" };
+    const pages = [{ ...manifest.pages[0], title: { en: "Lamps", "zh-CN": "灯" } }];
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, displayName: lamp, description: about, pages, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] }));
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     const plugins = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; dev?: true; try?: unknown }[] }).plugins;
-    expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
-    for (const wrong of [["a", "b", "c", "d"], [{ "zh-CN": "只有中文" }], "Light it"]) {
-      writeFileSync(manifestFile, JSON.stringify({ ...manifest, try: wrong }));
-      await expect(client(root).run("plugin_check", { folder: "plugin" })).rejects.toThrow('"try" must list up to 3 requests');
+    expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, displayName: lamp, description: about, pages: [{ title: pages[0].title }], try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
+    for (const [wrong, said] of [[{ try: ["a", "b", "c", "d"] }, '"try" must list up to 3 requests'], [{ try: [{ "zh-CN": "只有中文" }] }, '"try" must list up to 3 requests'], [{ try: "Light it" }, '"try" must list up to 3 requests'], [{ description: { "zh-CN": "只有中文" } }, '"description"'], [{ displayName: { en: "" } }, '"displayName"']] as const) {
+      writeFileSync(manifestFile, JSON.stringify({ ...manifest, ...wrong }));
+      await expect(client(root).run("plugin_check", { folder: "plugin" })).rejects.toThrow(said);
     }
     // A broken manifest says what is wrong; a project that isn't a plugin project says so.
     writeFileSync(path.join(root, "plugin", "omg-plugin.json"), "{");
