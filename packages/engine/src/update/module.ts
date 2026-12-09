@@ -19,13 +19,12 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
 import { netFetch } from "../core/network.ts";
+import { TAR } from "../core/process.ts";
 import type { UpdateChangedEvent } from "@omg/protocol";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
 export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/latest", "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"];
 const EXE = process.platform === "win32" ? ".exe" : "";
-/** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
-export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 const UPDATE_PREFIX = ".omg-update-";
 /** How often a running engine looks for a newer version. */
 const CHECK_EVERY_MS = 24 * 60 * 60_000;

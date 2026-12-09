@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
@@ -18,6 +17,7 @@ import { Jobs } from "./core/jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan/module.ts";
 import type { Check, EngineModule } from "./core/module.ts";
 import { networkEntries, useProxy } from "./core/network.ts";
+import { listenHttp, rememberedHttpPort } from "./core/listen.ts";
 import { EngineError } from "./core/errors.ts";
 import type { AskInChat } from "./core/consent.ts";
 import { createEngineServer, type RouteHandler } from "./core/server.ts";
@@ -182,23 +182,18 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const checks: CheckSource[] = [
     () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
   ];
-  const listen = (port: number) =>
-    new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(port, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
-      });
-    });
+  const requested = options.port === "last" ? rememberedHttpPort(web.port) : options.port;
+  let port: number;
   try {
     // The port it had before, so a page left open finds it again; any free one when that's taken.
-    if (options.port !== "last") await listen(options.port ?? 0);
-    else await listen(web.port ?? 0).catch((cause: NodeJS.ErrnoException) => (web.port && cause.code === "EADDRINUSE" ? listen(0) : Promise.reject(cause)));
+    port = await listenHttp(server, "127.0.0.1", requested).catch((cause: NodeJS.ErrnoException) => {
+      if (options.port === "last" && requested && cause.code === "EADDRINUSE") return listenHttp(server, "127.0.0.1");
+      throw cause;
+    });
   } catch (cause) {
     releaseLock();
     throw cause;
   }
-  const { port } = server.address() as AddressInfo;
   if (options.port === "last") web.listening(port);
   url = `http://127.0.0.1:${port}`;
   syncPi();
@@ -215,6 +210,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const modules = (options.modules ?? []).map((module) =>
     module({
       home,
+      ...(root ? { release: version } : {}),
       catalog,
       config,
       log,

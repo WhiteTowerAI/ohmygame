@@ -3,9 +3,10 @@
 // board as its file stores it, all applied or none. Connecting is a data reference on the node that reads; the
 // board's `edges` (lines the old app drew) go only when disconnected or with their nodes.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { CanvasTable } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
-import { changeTable, newTable } from "./table.ts";
+import { changeTable, isTable, newTable } from "./table.ts";
 
 export type Json = Record<string, any>;
 
@@ -29,7 +30,7 @@ export const RESIZABLE: Record<string, { width: number; height: number }> = {
 };
 
 export interface Edit {
-  op: "add" | "update" | "remove" | "group" | "connect" | "disconnect" | "document" | "table";
+  op: "add" | "update" | "remove" | "group" | "connect" | "disconnect" | "document" | "table" | "restore";
   [key: string]: any;
 }
 
@@ -330,10 +331,67 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const table = changeTable(before, { title: edit.title, columns: edit.columns, rows: edit.rows });
       tables.set(tableId, table);
       if (edit.title !== undefined) update(current.id, { title: table.title });
+    } else if (edit.op === "restore") {
+      // As `reverseEdits` gives it: whole nodes, lines, documents and tables put back as they were, nothing worked out.
+      const ids = (value: unknown) => Array.isArray(value) && value.every((id) => typeof id === "string");
+      if ((edit.remove !== undefined && !ids(edit.remove)) || (edit.order !== undefined && !ids(edit.order)) || !Array.isArray(edit.nodes ?? []) || (edit.edges !== undefined && !Array.isArray(edit.edges))) throw fail("restore takes what canvas edit gave back as undo");
+      for (const id of (edit.remove ?? []) as string[]) nodes.splice(nodes.indexOf(node(id)), 1);
+      for (const saved of (edit.nodes ?? []) as unknown[]) {
+        if (!isObject(saved) || typeof saved.id !== "string") throw fail("restore's nodes are whole nodes");
+        const at = nodes.findIndex((candidate) => candidate.id === saved.id);
+        nodes.splice(at < 0 ? nodes.length : at, at < 0 ? 0 : 1, structuredClone(saved));
+      }
+      if (edit.edges) edges = structuredClone(edit.edges as Json[]);
+      if (edit.order) {
+        const order = edit.order as string[];
+        if (order.length !== nodes.length || new Set(order).size !== order.length || !nodes.every((candidate) => order.includes(candidate.id))) throw fail("restore's order names each node on the board once");
+        nodes.sort((one, other) => order.indexOf(one.id) - order.indexOf(other.id));
+      }
+      for (const document of (edit.documents ?? []) as unknown[]) {
+        if (!isObject(document) || typeof document.id !== "string" || !/^[\w-]{1,100}$/.test(document.id) || (document.title !== undefined && typeof document.title !== "string") || (document.markdown !== undefined && typeof document.markdown !== "string")) throw fail("restore's documents are {id, title?, markdown?}");
+        documents.push({ id: document.id, ...(document.title !== undefined ? { title: document.title } : {}), ...(document.markdown !== undefined ? { markdown: document.markdown } : {}) });
+      }
+      for (const table of (edit.tables ?? []) as unknown[]) {
+        if (!isTable(table)) throw fail("restore's tables are whole tables");
+        tables.set(table.id, structuredClone(table));
+      }
     } else throw fail(`Unknown edit ${String(edit.op)}`);
   }
   const next = { ...board, nodes, edges };
   const issue = boardIssue(next);
   if (issue) throw fail(issue);
   return { board: next, added, documents, tables: [...tables.values()] };
+}
+
+/** The documents and tables a change rewrote, as they were before it; new ones aren't here. */
+export interface Previous {
+  documents: { id: string; title?: string; markdown?: string }[];
+  tables: CanvasTable[];
+}
+
+/**
+ * The edit that changes `after` back into `before`: a restore with the nodes the change removed or changed as they
+ * were, the ones it added to remove, the nodes' order and lines when they changed, and the documents and tables it
+ * rewrote. None when nothing changed. Applying it gives the one that redoes the change.
+ */
+export function reverseEdits(before: Board, after: Board, previous: Previous): Edit[] {
+  const now = new Map(after.nodes.map((node) => [node.id as string, node]));
+  const was = new Set(before.nodes.map((node) => node.id as string));
+  const nodes = before.nodes.filter((node) => !isDeepStrictEqual(node, now.get(node.id)));
+  const remove = after.nodes.filter((node) => !was.has(node.id)).map((node) => node.id as string);
+  const order = before.nodes.map((node) => node.id as string);
+  const reordered = !isDeepStrictEqual(order, after.nodes.map((node) => node.id));
+  const lines = !isDeepStrictEqual(before.edges, after.edges);
+  if (!nodes.length && !remove.length && !reordered && !lines && !previous.documents.length && !previous.tables.length) return [];
+  return [
+    {
+      op: "restore",
+      nodes,
+      ...(remove.length ? { remove } : {}),
+      ...(reordered ? { order } : {}),
+      ...(lines ? { edges: before.edges } : {}),
+      ...(previous.documents.length ? { documents: previous.documents } : {}),
+      ...(previous.tables.length ? { tables: previous.tables } : {}),
+    },
+  ];
 }

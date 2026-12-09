@@ -16,6 +16,10 @@ const HELD_TITLE = "data-ui-title";
 /** Marks an `aria-label` lent from the title to a control the title alone names. */
 const LENT_LABEL = "data-ui-title-label";
 const SOURCES = `[title], [${HELD_TITLE}], [data-tooltip]`;
+/** What gets a tip from its title: controls. Anything else asks for one with `data-tooltip`. */
+const CONTROLS = "button, a[href], input, select, textarea, summary, [role=button], [role=tab], [role=link], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=radio], [role=checkbox], [role=switch], [data-tooltip]";
+/** Tips of controls inside it show above them, where a native view below (the desktop's game) can't cover them. */
+const ABOVE = "[data-tips-above]";
 
 /**
  * Shows every control's `title` (and `data-tooltip`) as the app's own tip, in
@@ -25,6 +29,8 @@ const SOURCES = `[title], [${HELD_TITLE}], [data-tooltip]`;
  * control named by its title alone keeps that name as its `aria-label`
  * meanwhile. A frame's `title` names the frame and shows no tip, and neither
  * does a title that only repeats the control's text when none of it is cut off.
+ * Only controls get tips: a date or a description in a tip is a block of text
+ * over the page, so other titles show only text that is cut off.
  */
 export function TooltipLayer() {
   const [tip, setTip] = useState<{ text: string; anchor: Element }>();
@@ -98,7 +104,8 @@ export function TooltipLayer() {
         if (current !== element) return;
         if (!element.isConnected) return hide();
         // The title stays held, so the browser's tip can't show it either.
-        if (repeatsText(element, textOf(element))) return;
+        const text = textOf(element);
+        if (element.matches(CONTROLS) ? repeatsText(element, text) && !cutOff(element) : !(repeatsText(element, text) && cutOff(element))) return;
         shown = true;
         setTip({ text: textOf(element), anchor: element });
         // A control that goes away, or is no longer pointed at or focused, takes its tip with it.
@@ -160,22 +167,22 @@ export function TooltipLayer() {
   return tip ? createPortal(<Tip text={tip.text} anchor={tip.anchor} />, document.body) : null;
 }
 
-/**
- * A title that says just what the control shows, as a name in the sidebar, is
- * there for when the name is cut off. Text overflows its box only where the box
- * clips it (an ellipsis or a line clamp), so only then is the tip needed.
- */
+/** A title that says just what the element shows, as a name in the sidebar: there for when the name is cut off. */
 function repeatsText(element: Element, text: string): boolean {
   const flat = (value: string | null) => (value ?? "").replace(/\s+/g, " ").trim();
-  if (flat(element.textContent) !== flat(text)) return false;
-  return ![element, ...element.querySelectorAll("*")].some((node) => {
+  return flat(element.textContent) === flat(text);
+}
+
+/** Text overflows its box only where the box clips it (an ellipsis or a line clamp). */
+function cutOff(element: Element): boolean {
+  return [element, ...element.querySelectorAll("*")].some((node) => {
     if (node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1) return false;
     const style = getComputedStyle(node);
     return style.overflowX !== "visible" || style.overflowY !== "visible";
   });
 }
 
-/** Below its control, centred, or above it when there is no room below. */
+/** Below its control, centred, or above it when there is no room below or the control is in a `data-tips-above`. */
 function Tip({ text, anchor }: { text: string; anchor: Element }) {
   const panel = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties>({ opacity: 0 });
@@ -185,8 +192,9 @@ function Tip({ text, anchor }: { text: string; anchor: Element }) {
       const element = panel.current;
       if (!element) return;
       const { width, height } = element.getBoundingClientRect();
-      let top = a.bottom + GAP;
-      if (top + height > innerHeight - EDGE && a.top - GAP - height > EDGE) top = a.top - GAP - height;
+      const above = a.top - GAP - height;
+      let top = anchor.closest(ABOVE) && above > EDGE ? above : a.bottom + GAP;
+      if (top + height > innerHeight - EDGE && above > EDGE) top = above;
       const left = Math.min(Math.max(EDGE, a.left + a.width / 2 - width / 2), innerWidth - width - EDGE);
       setStyle({ top: Math.max(EDGE, top), left });
     };

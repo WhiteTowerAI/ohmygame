@@ -64,7 +64,7 @@ export function McpConnections() {
           ) : null
         }
       >
-        {servers && !servers.length ? <Row title={t("settings.mcp.empty")} description={t("settings.mcp.emptyHint")} /> : null}
+        {servers && !servers.length ? <Row title={t("settings.mcp.empty")} /> : null}
         {servers?.map((server) => (
           <Row
             key={server.name}
