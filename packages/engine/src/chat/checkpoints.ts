@@ -8,10 +8,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
+import { replaceFile } from "../core/stored.ts";
 import { filesUnder, projectFiles } from "../project/contents.ts";
 import { CANVAS_FOLDER } from "../canvas/store.ts";
 
@@ -68,7 +69,7 @@ async function writeAtomic(file: string, body: Uint8Array): Promise<void> {
   const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     await writeFile(temporary, body);
-    await rename(temporary, file);
+    await replaceFile(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -93,7 +94,7 @@ async function keep(file: string, source: string, size: number): Promise<void> {
   const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     if (!(size >= CLONE_FROM_BYTES && (await clone(source, temporary)))) await copyFile(source, temporary);
-    await rename(temporary, file);
+    await replaceFile(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }

@@ -2,7 +2,7 @@
 // becomes a paired device with its own cookie, and the engine listens on the
 // local network only while a device is paired.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { listenHttp, rememberedHttpPort } from "../core/listen.ts";
-import { readStored } from "../core/stored.ts";
+import { readStored, replaceFile } from "../core/stored.ts";
 import { browserMayAsk, readCookie } from "../core/web.ts";
 
 export const DEVICE_COOKIE = "omg_device";
@@ -120,7 +120,7 @@ export class Devices {
         await mkdir(path.dirname(this.#file), { recursive: true });
         const temporary = `${this.#file}.${process.pid}.tmp`;
         await writeFile(temporary, text, { mode: 0o600 });
-        await rename(temporary, this.#file);
+        await replaceFile(temporary, this.#file);
       })
       .catch(() => {});
     return this.#writing;
