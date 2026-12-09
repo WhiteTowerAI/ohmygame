@@ -519,6 +519,7 @@ export default {
     providerModelsImage: "The image model ids, separated by commas.",
     providerRemove: "Remove provider",
     providerRemoveHint: "Its models and key go with it.",
+    providerNoKey: "Needs no key",
     providerMissing: "No such provider",
     providerConnection: "Connection",
     providerModelsTitle: "Models",

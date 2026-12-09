@@ -770,6 +770,16 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
       setFailed(failure(cause));
     }
   };
+  // Its keys, as fields; a model service's are on its provider's page, unless it isn't one here.
+  const keysSection = keys.length ? (
+    <section className="plugins-section">
+      <h2>{t("plugins.keys")}</h2>
+      {keys.map((key) => (
+        <KeyField key={key} plugin={plugin.name} name={key} note={keyNote(plugin, key)} set={plugin.keys[key]!} local={local} onChanged={onChanged} />
+      ))}
+      <p className="plugins-note">{t("plugins.keyKept")}</p>
+    </section>
+  ) : null;
   const [updating, setUpdating] = useState(false);
   // What changes shows before it does, as `omg plugin update` without --yes.
   const update = async () => {
@@ -863,19 +873,9 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
             <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} />
           </div>
-          {service ? (
+          {settings ? (
             <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
-              <ProviderDetail plugin={plugin.name} embedded onChanged={onChanged} />
-            </div>
-          ) : keys.length ? (
-            <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
-              <section className="plugins-section">
-                <h2>{t("plugins.keys")}</h2>
-                {keys.map((key) => (
-                  <KeyField key={key} plugin={plugin.name} name={key} note={keyNote(plugin, key)} set={plugin.keys[key]!} local={local} onChanged={onChanged} />
-                ))}
-                <p className="plugins-note">{t("plugins.keyKept")}</p>
-              </section>
+              {service ? <ProviderDetail plugin={plugin.name} embedded fallback={keysSection} onChanged={onChanged} /> : keysSection}
             </div>
           ) : null}
         </div>

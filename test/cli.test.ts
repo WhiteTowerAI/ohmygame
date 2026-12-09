@@ -775,6 +775,14 @@ describe("with the engine", () => {
     expect(providers().find((provider) => provider.id === "pics")).toMatchObject({ set: true });
     expect(omg("plugin", "remove", "pics", "--yes").code).toBe(0);
     expect(providers().map((provider) => provider.id)).not.toContain("pics");
+    // A provider's id is its address: a plugin named as a custom provider added before isn't a provider, and the key stays the custom one's.
+    expect(omg("provider", "add", "Pics", "http://127.0.0.1:9/v1", "pic-1").code).toBe(0);
+    expect(omg("plugin", "add", pics, "--yes").code).toBe(0);
+    expect(providers().filter((provider) => provider.id === "pics")).toEqual([expect.objectContaining({ custom: expect.anything() })]);
+    expect(omg("provider", "key", "pics", "custom-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set Pics's key") });
+    expect(omg("plugin", "config", "pics").stdout).toMatch(/token +not set/);
+    expect(omg("provider", "remove", "pics").code).toBe(0);
+    expect(omg("plugin", "remove", "pics", "--yes").code).toBe(0);
     rmSync(pics, { recursive: true });
   });
 

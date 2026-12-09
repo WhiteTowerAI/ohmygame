@@ -520,6 +520,7 @@ const zhCN: typeof en = {
     providerModelsImage: "图片模型的 ID，用逗号隔开。",
     providerRemove: "删除服务商",
     providerRemoveHint: "它的模型和密钥会一起删除。",
+    providerNoKey: "不需要密钥",
     providerMissing: "没有这个服务商",
     providerConnection: "连接",
     providerModelsTitle: "模型",

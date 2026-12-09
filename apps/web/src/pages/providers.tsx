@@ -2,7 +2,7 @@
 // of the companies whose keys give OhMyGame its models (`omg provider list`), and installed plugins that make media.
 // Each opens a page of its own (/settings/providers/<id>): its key, its models and the plugin that makes its media.
 // A model service's plugin page shows the same page as its Settings.
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
@@ -353,7 +353,7 @@ const FEW_MODELS = 8;
  * media, and the plugin that makes its media. `plugin` picks the provider a model service's plugin adds; `embedded`
  * is the plugin's Settings tab, without the page's head or the plugin.
  */
-export function ProviderDetail({ id, plugin, embedded = false, onChanged }: { id?: string; plugin?: string; embedded?: boolean; onChanged?: () => Promise<void> }) {
+export function ProviderDetail({ id, plugin, embedded = false, fallback, onChanged }: { id?: string; plugin?: string; embedded?: boolean; fallback?: ReactNode; onChanged?: () => Promise<void> }) {
   const local = isLocal();
   const config = useConfig();
   const [provider, setProvider] = useState<ModelProvider | null>();
@@ -389,10 +389,13 @@ export function ProviderDetail({ id, plugin, embedded = false, onChanged }: { id
     await onChanged?.();
   };
   if (provider === undefined) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
-  if (provider === null) return <Empty title={t("settings.providerMissing")} action={embedded ? undefined : <Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
+  // A plugin that isn't a provider here (its name is another provider's) has its plugin page's own settings.
+  if (provider === null) return embedded ? fallback : <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
-  // A plugin's own provider with more than one key: each of its keys, as its plugin page has them.
-  const pluginKeys = provider.plugin && !provider.pluginKey && from ? Object.keys(from.keys) : [];
+  // The provider's own key (a plugin's one key is it), then the plugin's other keys once it is installed: a second
+  // region's, a service of its own. A plugin with no keys has no key to set.
+  const ownKey = !provider.plugin || Boolean(provider.pluginKey);
+  const pluginKeys = from && !from.builtIn ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
   const removeCustom = async () => {
     try {
       await engine.run("provider_remove", { provider: provider.id });
@@ -437,20 +440,20 @@ export function ProviderDetail({ id, plugin, embedded = false, onChanged }: { id
             </Row>
           </>
         ) : null}
-        {pluginKeys.length ? (
-          pluginKeys.map((key) => (
-            <Row key={key} title={key} description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}>
-              <KeyControl label={`${name} ${key}`} set={from!.keys[key]!} local={local} onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await changed())} />
-            </Row>
-          ))
-        ) : (
+        {ownKey ? (
           <Row
             title={t("settings.providerApiKey")}
             description={embedded && (provider.pi || provider.keyUrl) ? t("settings.providerSharedKey", { name }) : provider.custom && !provider.set ? t("settings.providerKeyOptional") : undefined}
           >
             <KeyControl label={t("settings.providerApiKey")} set={provider.set} local={local} onSave={async (value) => (await engine.run("provider_key", { provider: provider.id, value }), await changed())} />
           </Row>
-        )}
+        ) : null}
+        {pluginKeys.map((key) => (
+          <Row key={key} title={key} description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}>
+            <KeyControl label={`${name} ${key}`} set={from!.keys[key]!} local={local} onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await changed())} />
+          </Row>
+        ))}
+        {!ownKey && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
       </Group>
       <Group title={t("settings.providerModelsTitle")} bare>
         {kinds.map((kind) => (

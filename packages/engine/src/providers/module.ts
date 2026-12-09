@@ -164,7 +164,8 @@ export function providersModule(): EngineModule {
       const bundled = new Set((await bundledPlugins()).map((plugin) => plugin.manifest.name));
       const set = keys.read();
       const installed = ((await catalog.get("plugin_list")?.run({}, context))?.data as { plugins?: InstalledPlugin[] } | undefined)?.plugins ?? [];
-      const taken = new Set([...PROVIDERS.map((provider) => provider.id), ...PROVIDERS.flatMap((provider) => (provider.plugin ? [provider.plugin.name] : []))]);
+      // A provider's id is its address (`omg provider key <id>`, its page): a plugin named as another provider isn't one.
+      const taken = new Set([...PROVIDERS.map((provider) => provider.id), ...PROVIDERS.flatMap((provider) => (provider.plugin ? [provider.plugin.name] : [])), ...readCustom(home).map((provider) => provider.id)]);
       // Installed plugins that make media, besides OhMyGame's own: each is a provider of its own, its key the plugin's.
       const added = installed.flatMap((plugin): Listed[] => {
         if (!plugin.provides?.length || taken.has(plugin.name)) return [];
