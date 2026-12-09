@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { EngineRunningError, startEngine } from "./engine.ts";
+import { DEFAULT_PORT } from "./core/listen.ts";
 import { claudeDriver } from "./chat/claude.ts";
 import { codexDriver } from "./chat/codex.ts";
 import { piDriver } from "./chat/pi.ts";
@@ -48,6 +49,8 @@ async function main(): Promise<void> {
     const engine = await startEngine({
       home,
       port: values.port ? Number(values.port) : "last",
+      // Everyone's engine on the same address, which the page keeps its choices for; test and dev homes pick their own.
+      ...(path.resolve(home) === path.join(os.homedir(), ".ohmygame") ? { firstPort: DEFAULT_PORT } : {}),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
       modules: [projectModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), pi: piDriver(), claude: claudeDriver(), codex: codexDriver() }, more: pluginAgents })],
