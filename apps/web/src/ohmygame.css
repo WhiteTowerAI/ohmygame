@@ -4769,7 +4769,7 @@ img.library-pixel-art,
      the corner its bubble and composer share. */
   --chat-inset: var(--space-6);
   /* between turns, where the speaker changes */
-  --chat-turn-gap: 32px;
+  --chat-turn-gap: 16px;
   --chat-radius: calc(var(--radius-lg) + var(--space-1) / 2);
   --composer-accent: var(--color-ink);
   --composer-accent-hover: var(--color-ink-hover);
@@ -6446,10 +6446,10 @@ button {
   display: flex;
   width: 100%;
   max-width: 100%;
-  margin: 0 0 var(--chat-turn-gap) auto;
+  margin: 0 0 var(--space-2) auto;
   align-items: flex-end;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 .user-message {
   align-self: flex-end;
@@ -6472,8 +6472,7 @@ button {
   opacity: 0;
   transition: opacity var(--duration-reveal) ease;
 }
-.user-message:hover + .user-message-actions,
-.user-message-actions:hover,
+.user-input:hover > .user-message-actions,
 .user-message-actions:focus-within {
   opacity: 1;
 }
@@ -6660,6 +6659,7 @@ button {
   opacity: 0;
   transition: opacity var(--duration-reveal) ease;
 }
+.assistant-response-latest .assistant-response-footer button,
 .assistant-response:hover .assistant-response-footer button,
 .assistant-response:focus-within .assistant-response-footer button,
 .assistant-response:hover .assistant-response-footer time,
@@ -7203,12 +7203,36 @@ summary.work-summary:hover {
 .tool-activity-group[open] > .tool-group-items .tool-row {
   min-height: 22px;
 }
+.thinking-activity {
+  min-height: 28px;
+  padding: 6px 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
 .activity-shimmer {
   position: relative;
   display: inline-block;
   width: fit-content;
   max-width: 100%;
   color: var(--color-text-tertiary);
+}
+.activity-shimmer-highlight {
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  background: linear-gradient(90deg, transparent 40%, var(--color-text) 50%, transparent 60%);
+  background-repeat: no-repeat;
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: activity-shimmer 4s linear infinite;
+}
+:root[data-appearance="light"] .activity-shimmer-highlight {
+  background-image: linear-gradient(90deg, transparent 40%, #fff 50%, transparent 60%);
 }
 .tool-activity-details[open] > .tool-details {
   animation: tool-details-reveal 140ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -8679,6 +8703,7 @@ summary.work-summary:hover {
   .segmented-control button {
     transition: none;
   }
+  .activity-shimmer-highlight,
   .tool-activity-group[open] > .tool-group-items,
   .tool-activity-details[open] > .tool-details {
     animation: none;

@@ -1025,6 +1025,7 @@ export default {
     stop: "Stop",
     steps: "{{count}} steps",
     failed: "{{count}} failed",
+    thinking: "Thinking",
     workingFor: "Working for {{duration}}",
     workedFor: "Worked for {{duration}}",
     copyResponse: "Copy response",

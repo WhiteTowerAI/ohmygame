@@ -1026,6 +1026,7 @@ const zhCN: typeof en = {
     stop: "停止",
     steps: "{{count}} 步",
     failed: "{{count}} 步失败",
+    thinking: "思考中",
     workingFor: "已工作 {{duration}}",
     workedFor: "工作了 {{duration}}",
     copyResponse: "复制回复",

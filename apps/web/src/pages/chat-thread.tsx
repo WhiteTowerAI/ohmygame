@@ -52,6 +52,15 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
   const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
   const from = Math.max(since, turns.length - showing);
   const waiting = items.some(waitsForAnswer);
+  // The running turn goes quiet: no step running and no reply being written (a reply still for a second). The agent is
+  // thinking, as OhMyGame says under its last step.
+  const running = busy ? turns.at(-1) : undefined;
+  const lastEntry = running?.entries.at(-1);
+  const writing = lastEntry && !Array.isArray(lastEntry) && lastEntry.kind === "agent" ? `${lastEntry.id}:${lastEntry.text.length}` : "";
+  const wrote = useSettled(writing, 1000);
+  // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
+  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && splitTurn(turn.entries).final.length > 0);
+  const quiet = Boolean(running && lastEntry && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && (!writing || wrote));
   // The chat's latest plan, while nothing the person said came after it.
   const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
   const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
@@ -117,31 +126,7 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
           </div>
         </div>
       ) : (
-        <>
-          <div className="user-message">{item.text}</div>
-          <div className="user-message-actions">
-            <button
-              type="button"
-              aria-label={t("chat.copyMessage")}
-              title={t("common.copy")}
-              onClick={() =>
-                void copyText(item.text).then((done) => {
-                  if (!done) return;
-                  setCopied(item.id);
-                  setTimeout(() => setCopied(undefined), 1500);
-                })
-              }
-            >
-              {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
-            </button>
-            <button type="button" aria-label={t("chat.editMessage")} title={t("chat.edit")} disabled={busy} onClick={() => setEditing({ id: item.id, draft: item.text })}>
-              <Pencil size="sm" />
-            </button>
-            <button type="button" aria-label={t("chat.retryHere")} title={t("chat.retryHere")} disabled={busy} onClick={() => goBack(item.id)}>
-              <RotateCcw size="sm" />
-            </button>
-          </div>
-        </>
+        <div className="user-message">{item.text}</div>
       )}
       {conflict?.id === item.id && (
         <div className="chat-edit-conflict" role="alert">
@@ -182,11 +167,35 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
           ))}
         </div>
       ) : null}
+      {editing?.id !== item.id && (
+        <div className="user-message-actions">
+          <button
+            type="button"
+            aria-label={t("chat.copyMessage")}
+            title={t("common.copy")}
+            onClick={() =>
+              void copyText(item.text).then((done) => {
+                if (!done) return;
+                setCopied(item.id);
+                setTimeout(() => setCopied(undefined), 1500);
+              })
+            }
+          >
+            {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
+          </button>
+          <button type="button" aria-label={t("chat.editMessage")} title={t("chat.edit")} disabled={busy} onClick={() => setEditing({ id: item.id, draft: item.text })}>
+            <Pencil size="sm" />
+          </button>
+          <button type="button" aria-label={t("chat.retryHere")} title={t("chat.retryHere")} disabled={busy} onClick={() => goBack(item.id)}>
+            <RotateCcw size="sm" />
+          </button>
+        </div>
+      )}
     </div>
   );
-  const entry = (item: Entry) =>
+  const entry = (item: Entry, thinking = false) =>
     Array.isArray(item) ? (
-      <Steps key={item[0]!.id} steps={item} />
+      <Steps key={item[0]!.id} steps={item} thinking={thinking} />
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
         <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
@@ -243,10 +252,23 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
                 return (
                   <article key={key} className="agent-turn">
                     {turn.user && userMessage(turn.user)}
+                    {/* Waiting on a question with nothing done yet: the card above the composer is all there is. */}
+                    {(!waiting || turn.entries.length > 0) && (
                     <section className="work-activity work-activity-active">
-                      {!waiting && <Working since={since} />}
-                      {turn.entries.length > 0 && <div className="active-work-items">{turn.entries.map(entry)}</div>}
+                      {!waiting && <Working since={since} started={turn.entries.length > 0} />}
+                      {turn.entries.length > 0 && (
+                        <div className="active-work-items">
+                          {/* Quiet after steps: their line says so; after anything else, a line of its own. */}
+                          {turn.entries.map((each, at) => entry(each, quiet && at === turn.entries.length - 1))}
+                          {quiet && !Array.isArray(lastEntry) && (
+                            <div className="thinking-activity" role="status">
+                              <Shimmer text={t("chat.thinking")} />
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </section>
+                    )}
                   </article>
                 );
               // A finished turn: its work folded under how long it took, the answer it ended with, its changes.
@@ -260,7 +282,7 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
                       <div className="work-summary work-summary-stopped">
                         <span>{t("chat.workedFor", { duration: duration(since, lastAt(turn.entries)) })}</span>
                       </div>
-                      <div className="work-items">{work.map(entry)}</div>
+                      <div className="work-items">{work.map((each) => entry(each))}</div>
                     </section>
                   ) : work.length > 0 && (
                     <details className="work-activity">
@@ -268,15 +290,15 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
                         <span>{t("chat.workedFor", { duration: duration(since, lastAt(turn.entries)) })}</span>
                         <ChevronRight className="work-chevron" size="sm" />
                       </summary>
-                      <div className="work-items">{work.map(entry)}</div>
+                      <div className="work-items">{work.map((each) => entry(each))}</div>
                     </details>
                   )}
                   {final.length > 0 ? (
-                    <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} usage={turnUsage(footer)} other={entry} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
-                      {footer.map(entry)}
+                    <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} latest={from + index === answered} usage={turnUsage(footer)} other={(each) => entry(each)} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
+                      {footer.map((each) => entry(each))}
                     </FinalResponse>
                   ) : (
-                    footer.map(entry)
+                    footer.map((each) => entry(each))
                   )}
                 </article>
               );
@@ -318,13 +340,13 @@ function turnUsage(entries: Entry[]): string | undefined {
 }
 
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
-/** `other` draws what isn't a reply: the plan a turn proposed. */
-function FinalResponse({ items, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
+/** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
+function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const text = items.map((item) => item.text).join("\n\n");
   const at = items.at(-1)!.at;
   return (
-    <div className="assistant-response">
+    <div className={`assistant-response${latest ? " assistant-response-latest" : ""}`}>
       {items.map((item) =>
         item.kind === "agent" ? (
           <div key={item.id} className="assistant-message">
@@ -603,18 +625,16 @@ function ChangedFile({ item, path, change, load }: { item: string; path: string;
 }
 
 /** Tool calls in a row, folded into one line as OhMyGame does: the one running, or what they did together. */
-function Steps({ steps }: { steps: Tool[] }) {
+function Steps({ steps, thinking = false }: { steps: Tool[]; thinking?: boolean }) {
   const running = steps.findLast((step) => step.status === "running");
   const shown = running ? runningLine(running) : undefined;
-  const label = shown?.label ?? stepsSummary(steps);
+  const label = thinking ? t("chat.thinking") : (shown?.label ?? stepsSummary(steps));
   const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
   return (
     <details className="tool-activity-group">
       <summary className="tool-group-summary">
-        <Icon size={13} aria-hidden="true" />
-        <span className={`tool-label${running ? " activity-shimmer" : ""}`} title={label}>
-          {label}
-        </span>
+        {!thinking && <Icon size={13} aria-hidden="true" />}
+        <Shimmer text={label} active={Boolean(running) || thinking} className="tool-label" title={label} role={thinking ? "status" : undefined} />
         <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
       </summary>
       <div className="tool-group-items">
@@ -849,14 +869,38 @@ function approvalOf(item: ChatItem & { kind: "confirm" }, agent: string): { titl
   return { title: t("chat.asks", { agent }), code: item.title };
 }
 
-/** "Working for 12s", as OhMyGame's turn summary while the agent works. */
-function Working({ since }: { since?: string }) {
-  const now = useNow(true);
+/** OhMyGame's turn summary while the agent works: "Thinking" until it does something, then "Working for 12s". */
+function Working({ since, started }: { since?: string; started: boolean }) {
+  const now = useNow(started);
   return (
     <div className="work-summary work-summary-active">
-      <span className="activity-shimmer">{t("chat.workingFor", { duration: duration(since, now) })}</span>
+      {started ? <span>{t("chat.workingFor", { duration: duration(since, now) })}</span> : <Shimmer text={t("chat.thinking")} role="status" />}
     </div>
   );
+}
+
+/** Text with OhMyGame's sheen passing over it while it is live: the agent thinking, a step running. */
+function Shimmer({ text, active = true, className, title, role }: { text: string; active?: boolean; className?: string; title?: string; role?: "status" }) {
+  return (
+    <span className={[className, active ? "activity-shimmer" : undefined].filter(Boolean).join(" ") || undefined} title={title} role={role}>
+      {text}
+      {active ? (
+        <span className="activity-shimmer-highlight" aria-hidden="true">
+          {text}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** Whether `key` has stayed the same for `ms`. */
+function useSettled(key: string, ms: number): boolean {
+  const [settled, setSettled] = useState<string>();
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(key), ms);
+    return () => clearTimeout(timer);
+  }, [key, ms]);
+  return settled === key;
 }
 
 /** Items in order; tool calls in a row become one group. */

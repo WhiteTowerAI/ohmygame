@@ -704,6 +704,28 @@ try {
   if (await page.locator(".user-message:has-text('queued two')").count()) throw new Error("A removed message was sent");
   step("Chat: messages sent while the agent works wait above the composer; one is removed, Send now stops the turn and sends the other");
 
+  // Quiet before it does anything, the turn says the agent is thinking; quiet again after a reply, a line says it.
+  await page.fill(field, "ponder");
+  await page.press(field, "Enter");
+  await page.waitForSelector(".work-summary-active [role=status]:has-text('Thinking') .activity-shimmer-highlight");
+  await page.waitForSelector(".active-work-items :text('Let me think.')");
+  await page.waitForSelector(".active-work-items .thinking-activity[role=status]:has-text('Thinking')");
+  if (!(await page.locator(".work-summary-active:has-text('Working for')").count())) throw new Error("Once the agent wrote, the summary didn't say how long it has worked");
+  await page.locator(".active-work-items .thinking-activity").scrollIntoViewIfNeeded();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `chat-thinking-${scheme}.png`) });
+  }
+  await page.click("button[aria-label=Stop]");
+  await page.waitForSelector(".thinking-activity", { state: "detached" });
+  // The latest answer keeps Copy and Branch in sight; earlier ones show them on hover.
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(300);
+  const opacities = (await page.evaluate(`[...document.querySelectorAll(".assistant-response button[aria-label='Copy response']")].map((button) => getComputedStyle(button).opacity)`)) as string[];
+  if (opacities.length < 2 || opacities.at(-1) !== "1" || opacities.slice(0, -1).some((opacity) => opacity !== "0")) throw new Error(`Copy shows on the latest answer only: ${JSON.stringify(opacities)}`);
+  step("Chat: while the agent is quiet, Thinking shimmers at the top of the turn, and under what it wrote once it goes quiet again; the latest answer keeps Copy and Branch in sight (dark, light)");
+
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
   await page.click("button[aria-label=Stop]", { timeout: 5000 });

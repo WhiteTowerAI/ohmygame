@@ -5,6 +5,7 @@
 //   (plan mode)  proposes a two-step plan for the message and changes nothing
 //   choose asks two questions with choices (an art style, one or your own; levels, several) and says the answers
 //   slow   writes a line every 20 ms, up to 500, until stopped
+//   ponder says nothing for 1.5 s, then "Let me think.", then nothing again until stopped
 //   crash  quits mid-turn
 //   which model  says the model it is on
 //   what effort  says the effort it thinks at ("its own" when none was set)
@@ -106,6 +107,12 @@ export const fakeDriver: AgentDriver = {
         ]);
         if (stopped) return sink.ended({ stopped: true });
         sink.text(`${id}-choices`, answers ? `Style: ${answers["0"]!.join(", ")}. Levels: ${answers["1"]!.join(", ")}.` : "Skipped.");
+      }
+      if (text.includes("ponder")) {
+        await pause(1500);
+        if (!stopped && !closed) sink.text(id, "Let me think.");
+        while (!stopped && !closed) await pause(20);
+        return sink.ended({ stopped: true });
       }
       if (text.includes("slow")) {
         for (let line = 1; line <= 500 && !stopped && !closed; line++) {
