@@ -1,7 +1,7 @@
 {
   "name": "cocos-creator",
   "displayName": "Cocos Creator",
-  "version": "2.0.0",
+  "version": "0.1.0",
   "description": {"en": "Work on Cocos Creator 3.x projects: the Creator version a project needs, builds for the web and mini-game platforms, the editor, and the web build the preview plays", "zh-CN": "开发 Cocos Creator 3.x 项目：找到项目需要的 Creator 版本，构建网页和小游戏平台，打开编辑器，预览播放网页构建"},
   "try": [{"en": "Build this Cocos project for the web and tell me what failed.", "zh-CN": "把这个 Cocos 项目构建成网页版，告诉我哪里出错了。"}],
   "icon": "assets/icon.svg",

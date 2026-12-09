@@ -1,7 +1,7 @@
 {
   "name": "blender",
   "displayName": "Blender",
-  "version": "2.0.0",
+  "version": "0.1.0",
   "description": {"en": "3D models with Blender: export .blend files to the glTF games load, run Blender's Python to make or change them, and a three.js template", "zh-CN": "用 Blender 做 3D 模型：把 .blend 导出成游戏可加载的 glTF，运行 Blender 的 Python 来制作或修改，附 three.js 模板"},
   "try": [{"en": "Make a low-poly treasure chest in Blender and export it as a GLB for the game.", "zh-CN": "用 Blender 做一个低多边形的宝箱，导出成游戏用的 GLB。"}],
   "icon": "assets/icon.png",
