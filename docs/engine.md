@@ -24,8 +24,9 @@ changing the page.
 `bun run package` builds one folder for this platform, and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
 nothing else installed. It then tries the result in a temp home. Set
-`OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY` and `OMG_DEFAULT_CLOUD_URL`
-while building to give the package defaults for the three settings below.
+`OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
+`OMG_DEFAULT_GAMES_URL` while building to give the package defaults for the
+settings below.
 
 `bun run package --desktop` adds the desktop shell (`apps/desktop`, Tauri):
 `OhMyGame.app` on macOS, `bin\omg-desktop.exe` on Windows (a release
@@ -84,24 +85,31 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/health` | No token needed |
 | `GET /v1/catalog` | Every entry: command, risk, input schema |
 | `POST /v1/call/<entry>?wait=<ms>&yes=1` | A result, a running job, a preview to confirm, or an error |
+| `GET /v1/jobs` | Running and recent jobs |
 | `GET /v1/jobs/<id>?wait=<ms>` | The job, once done or when the wait ends |
 | `POST /v1/jobs/<id>/cancel` | Cancels it |
 | `GET /v1/events?since=<id>` | Server-sent events; `x-omg-boot` names this run of the engine (ids start at 1 again in the next) and `x-omg-oldest` the oldest event still kept. While one is open the engine doesn't stop for being idle |
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
+| `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
+| `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
 | `POST /v1/pair` | Trades `omg device pair`'s code for a paired device's cookie (network listener only) |
 | `GET /auth/callback/<id>` | Where the browser comes back after `omg account login github` (this computer only) |
+| `/gateway/v1/…` | OhMyGame's model relay for agents: takes the engine's token (bearer or `x-api-key`) and sends the request on with the account's relay key (this computer only) |
 
 Signing in and sharing need three settings, the public values OhMyGame's
-builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`. A
+builds use: `omg config set auth.url …`, `auth.key …` and `cloud.url …`;
+`games.url` names the game service for cloud saves and leaderboards when
+`cloud.url` isn't OhMyGame's own. A
 package built with defaults has them already; `omg config set` still wins,
 and `omg config unset` goes back to the default.
 
 The sign-in is kept in the system's keychain (macOS Keychain, or the Secret
 Service through `secret-tool` on Linux), one item per engine home, else in
-`<home>/account.json` readable only by you. `OMG_KEYCHAIN=file` keeps it in
+`<home>/account.json` readable only by you (always the file on Windows).
+`OMG_KEYCHAIN=file` keeps it in
 the file; `OMG_KEYCHAIN=<path>` uses that macOS keychain file.
 
 Chats with coding agents: `omg chat send "<message>"` talks
