@@ -15,8 +15,10 @@ From a checkout, `bun run dev` starts the engine on the source in a home of
 its own (`omg-dev` in the system temp folder, or `OMG_HOME`) and the web UI's
 dev server against it (`OMG_ENGINE_URL`), and opens the page signed in, with
 hot reload; `--desktop` opens it in the desktop shell, which shows the dev
-server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Without the dev
-server, the engine serves `apps/web/dist`: run `bun run build:web` after
+server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Ctrl-C stops the
+services started by that launcher. If the home already has an engine, stop it
+or choose another `OMG_HOME` before starting a new dev session. Without the dev
+server, the engine serves `apps/web/dist`. Run `bun run build:web` after
 changing the page.
 
 ## Packaging and installing
