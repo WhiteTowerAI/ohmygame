@@ -17,6 +17,7 @@
 ```
 
 - `name`：小写字母和数字，词之间用 `-`。它是命令的第一个词（`omg elevenlabs speak`），不能和引擎的命令重名。
+- `minAppVersion`：它要的最低 OhMyGame 版本，比如 `"0.1.0"`。用了某个版本才有的能力（`host` 的新参数、页面的新请求、清单的新字段）就写上那个版本。更旧的 OhMyGame 不装它，说先更新（`omg update`），插件页「发现」也不列这个版本（列它能装的最新一个）；装好以后 OhMyGame 退回了旧版本，它的条目停用，插件页说明原因。从源码跑的引擎比哪个发行版都新，都能装。不写就是哪个版本都能装。
 - `displayName`：给人看的名字，比如 `ElevenLabs`，插件页用它；没有就用 `name`。
 - `icon`：插件的图标，插件文件夹里的一个 `.svg`、`.png` 或 `.webp`（不超过 64 KB），插件页、面板的标签和「+」菜单都用；没有就用名字的第一个字。单色的标志放在白底上，深色浅色都看得见。
 - `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg provider list`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
@@ -96,6 +97,8 @@ const call = (entry, input = {}) =>
   });
 // call("palette_make", { color: "#336699" })
 ```
+
+带 `id` 的别的请求（以后的 OhMyGame 才认的）回 `{ omg: "error", id, message }`，页面不会一直等；要用新请求的插件写 `minAppVersion`。
 
 界面的语言写在 `<html lang>` 上（`en` 或 `zh-CN`），页面自己的文字按它选；换语言时页面重新加载。页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时页面重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
 
@@ -177,9 +180,9 @@ const call = (entry, input = {}) =>
 一份签过名的索引（index v3，`WhiteTowerAI/ohmygame-plugins` 每半小时生成），列出 GitHub 上带 `ohmygame-plugin` topic 的公开仓库里通过检查的 Release，包镜像在索引旁边。
 
 - 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件，默认是 `https://plugins.ohmygame.ai/plugins/v3/index.json`，写 `off` 关掉（测试里关着，用 `test/fakes.ts` 的假索引）。
-- 指针 `{latest, sha256}` 指向按摘要命名的索引（`schemaVersion: 3`），`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`，钥匙是插件市场的 `ohmygame-market-1`。验不过的版本不列；每个 id 只列最新的签过名的版本。id 是 `<仓库主人小写>/<名字>`，`ohmygame/…` 只能来自 WhiteTowerAI 的仓库。
+- 指针 `{latest, sha256}` 指向按摘要命名的索引（`schemaVersion: 3`），`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`，钥匙是插件市场的 `ohmygame-market-1`。验不过的版本不列；每个 id 只列这个 OhMyGame 能装的（看 `minAppVersion`）最新的签过名的版本。id 是 `<仓库主人小写>/<名字>`，`ohmygame/…` 只能来自 WhiteTowerAI 的仓库。
 - 索引任务不跑插件的代码，只做 `check.ts` 里的检查（清单、清单里写的文件、大小）；装的时候和 `omg plugin check` 再查一遍要这个引擎才知道的（名字、`uses`、条目）。
-- `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame/plugins-index.json`，半小时内不重读；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
+- `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame/plugins-index.json`，半小时内不重读（换了 OhMyGame 版本就重读）；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
 - `omg plugin add <owner/name>`：索引里有这个 id 就从索引装（没有才当 GitHub 仓库，`owner/repo@tag` 总是 GitHub）。下载顺序看 `plugins.download`：`auto`（默认，中国大陆的时区先镜像，别处先 GitHub）、`mirror`、`github`；一处失败换另一处，核对大小和 sha256 都对才装，清单的 `name` 要和 id 的名字一样。`plugins.json` 记来源 `market:<id>`；`omg plugin update` 从索引取新版本。
 - 索引来的和别处来的同名插件不互相替换（设置和密钥属于一个来源）：先 `omg plugin remove <name>`。
 - 插件页「发现」把索引里没装的插件和自带的一起按组列出；点开看它的仓库、要的密钥和主机、调用的条目，再装。

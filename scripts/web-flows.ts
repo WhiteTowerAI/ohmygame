@@ -1817,13 +1817,14 @@ try {
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head></head><body><p id=own></p><p id=other></p><p id=used></p><button id=spend>Spend</button><p id=spent></p><script>
+    `<!doctype html><html><head></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><script>
       let asked = 0; const waiting = new Map();
       addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply.id); waiting.delete(reply.id); done(reply); });
       const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
       call("notes_say").then((reply) => (own.textContent = reply.result.text));
       call("project_files").then((reply) => (other.textContent = reply.message));
       call("test_echo", { message: "hi" }).then((reply) => (used.textContent = reply.result ? "used: " + reply.result.text : reply.message));
+      { const id = ++asked; waiting.set(id, (reply) => (later.textContent = reply.message)); parent.postMessage({ omg: "someday", id }, "*"); }
       spend.onclick = () => { const id = ++asked; waiting.set(id, (reply) => (spent.textContent = reply.result ? reply.result.text : reply.message)); parent.postMessage({ omg: "call", id, entry: "test_slow", input: { ms: 1 } }, "*"); };
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
     </script></body></html>`,
@@ -1921,6 +1922,8 @@ try {
   await panel.locator("#own:has-text('Hello from second')").waitFor();
   await panel.locator("#other:has-text(\"The notes page can only call notes's own entries and those its manifest uses\")").waitFor();
   await panel.locator("#used:has-text('used:')").waitFor();
+  // A request a later OhMyGame may answer gets an error here, so the page doesn't wait for good.
+  await panel.locator("#later:has-text(\"This OhMyGame doesn't answer someday from plugin pages\")").waitFor();
   // A used entry that spends: the person says yes over the page first.
   await panel.locator("#spend").click();
   await page.waitForSelector(".ui-dialog :text('notes wants to spend credits')");

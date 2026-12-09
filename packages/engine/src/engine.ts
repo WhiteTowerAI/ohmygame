@@ -215,6 +215,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const modules = (options.modules ?? []).map((module) =>
     module({
       home,
+      ...(root ? { release: version } : {}),
       catalog,
       config,
       log,

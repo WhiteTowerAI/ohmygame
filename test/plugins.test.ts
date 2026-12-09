@@ -837,6 +837,53 @@ describe("the plugin index", () => {
     expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.tint).toMatchObject({ source: "market:ada/tint", version: "0.2.0" });
   });
 
+  test("an installed OhMyGame lists and installs only plugins made for it or older; from source, any", async () => {
+    // A package of OhMyGame 0.1.0 (lib/omg/VERSION, as installed); it doesn't look for updates here.
+    const installed = path.join(home, "package");
+    mkdirSync(path.join(installed, "lib", "omg"), { recursive: true });
+    writeFileSync(path.join(installed, "lib", "omg", "VERSION"), "0.1.0\n");
+    process.env.OMG_NO_UPDATE_CHECK = "1";
+    const startAt = async (root: string | undefined) => {
+      await engine?.close();
+      engine = await startEngine({ home, installRoot: root, modules: [projectModule(), pluginsModule()] });
+    };
+    try {
+      // ada/tint 0.3.0 needs OhMyGame 0.2.0: Discover keeps offering 0.1.0, and an update doesn't come up.
+      index.add("ada/tint", "0.3.0", "Tints sprites with what OhMyGame 0.2.0 brings", { minAppVersion: "0.2.0" }, "ada/tint-plugin");
+      await startAt(installed);
+      expect((await client().run("plugin_market", {})).data).toMatchObject({ plugins: [{ id: "ada/tint", version: "0.1.0" }, { id: "bob/openai" }, { id: "ohmygame/sprites" }] });
+      // A folder made for a newer OhMyGame doesn't install, and says how to move on.
+      const newer = path.join(home, "newer");
+      writePlugin(newer, { ...manifest, minAppVersion: "0.2.0" });
+      await expect(client().run("plugin_add", { source: newer }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict", message: "demo needs OhMyGame 0.2.0 or newer; this is 0.1.0. Update OhMyGame first.", next: "omg update" } });
+      writePlugin(path.join(home, "odd"), { ...manifest, minAppVersion: "soon" });
+      await expect(client().run("plugin_add", { source: path.join(home, "odd") }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining('"minAppVersion" must be an OhMyGame version, such as "0.1.0"') } });
+
+      // Linked with omg plugin dev, it goes off as soon as a save asks for a newer OhMyGame.
+      const linked = path.join(home, "linked");
+      writePlugin(linked, { ...manifest, minAppVersion: "0.1.0" });
+      await client().run("plugin_dev", { folder: linked }, { yes: true });
+      expect((await client().run("demo_echo", { text: "hi" })).text).toContain("hi");
+      writeFileSync(path.join(linked, "omg-plugin.json"), JSON.stringify({ ...manifest, minAppVersion: "0.2.0" }));
+      for (let tries = 0; tries < 200 && engine!.catalog.get("demo_echo"); tries++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(engine!.catalog.get("demo_echo")).toBeUndefined();
+      await client().run("plugin_remove", { name: "demo" }, { yes: true });
+
+      // From source the engine is newer than any release: it lists 0.3.0 (the index read for 0.1.0 isn't reused) and installs both.
+      await startAt(undefined);
+      expect((await client().run("plugin_market", {})).data).toMatchObject({ plugins: [{ id: "ada/tint", version: "0.3.0" }, { id: "bob/openai" }, { id: "ohmygame/sprites" }] });
+      await client().run("plugin_add", { source: newer }, { yes: true });
+      expect((await client().run("demo_echo", { text: "hi" })).text).toContain("hi");
+
+      // Back on 0.1.0 (an older OhMyGame opened the same data): the plugin stays, its entries are off and it says why.
+      await startAt(installed);
+      expect(engine!.catalog.get("demo_echo")).toBeUndefined();
+      expect((await client().run("plugin_list", {})).text).toContain("demo needs OhMyGame 0.2.0 or newer; this is 0.1.0, so its entries are off");
+    } finally {
+      delete process.env.OMG_NO_UPDATE_CHECK;
+    }
+  });
+
   test("one from the index doesn't take the place of one of the same name from elsewhere; offline, the index read before serves", async () => {
     await start();
     await client().run("plugin_add", { source: path.resolve("plugins/openai") }, { yes: true });

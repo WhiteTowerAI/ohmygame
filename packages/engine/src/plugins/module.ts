@@ -17,7 +17,7 @@ import { providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStored } from "../core/stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
-import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest } from "./manifest.ts";
+import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest, tooNew } from "./manifest.ts";
 import { DATA, findProgram } from "./programs.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
@@ -63,7 +63,7 @@ interface Loaded {
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
 
 export function pluginsModule(): EngineModule {
-  return ({ home, catalog, config, log, loading, check, ask, publish }) => {
+  return ({ home, release, catalog, config, log, loading, check, ask, publish }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -124,7 +124,13 @@ export function pluginsModule(): EngineModule {
       const pluginFolder = await realpath(path.join(folder, name));
       const manifest = await readManifest(pluginFolder);
       let state: Loaded = { manifest, entries: [], problems: [] };
-      if (manifest.entries) {
+      // Installed by a newer OhMyGame than this one (it went back a version): its entries may need what this one lacks.
+      const old = tooNew(manifest, release);
+      if (old) {
+        catalog.replaceGroup(`plugin:${name}`, []);
+        state = { ...state, problems: [`${old}, so its entries are off`] };
+      }
+      else if (manifest.entries) {
         const data = dataOf(name);
         await mkdir(data, { recursive: true });
         const runner = new PluginProcesses(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data));
@@ -154,6 +160,12 @@ export function pluginsModule(): EngineModule {
       loaded.get(name)?.process?.stop();
       loaded.delete(name);
       catalog.replaceGroup(`plugin:${name}`, []);
+    };
+
+    /** Refuses a plugin made for a newer OhMyGame than this one. */
+    const runnable = (manifest: Manifest) => {
+      const reason = tooNew(manifest, release);
+      if (reason) throw new EngineError("conflict", `${reason}. Update OhMyGame first.`, { next: "omg update" });
     };
 
     /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
@@ -197,6 +209,7 @@ export function pluginsModule(): EngineModule {
           }
         }
         const manifest = await readManifest(root);
+        runnable(manifest);
         if (recorded.startsWith("market:") && manifest.name !== recorded.split("/")[1])
           throw new EngineError("invalid_input", `${recorded.slice("market:".length)} downloaded as the plugin ${manifest.name}`);
         return { dir, root, manifest, source: recorded, cleanup };
@@ -213,7 +226,7 @@ export function pluginsModule(): EngineModule {
         if (required) throw new EngineError("unavailable", "The plugin index is off (plugins.url)", { next: "omg config set plugins.url <address>" });
         return undefined;
       }
-      const found = (await readIndex(home, url, true).catch((cause: unknown) => (required ? Promise.reject(cause) : undefined)))?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id.toLowerCase());
+      const found = (await readIndex(home, url, release, true).catch((cause: unknown) => (required ? Promise.reject(cause) : undefined)))?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id.toLowerCase());
       if (!found && required) throw new EngineError("not_found", `The plugin index has no ${id}`, { next: "omg plugin market" });
       return found;
     };
@@ -257,7 +270,7 @@ export function pluginsModule(): EngineModule {
     const indexedVersion = (source: string): string | undefined => {
       const url = indexUrl(config.get("plugins.url").value);
       const id = source.slice("market:".length).toLowerCase();
-      return url ? keptIndex(home, url)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
+      return url ? keptIndex(home, url, release)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
     };
 
     /** Where a plugin's newer version comes from: what comes with OhMyGame, its GitHub repository; a folder can't say. */
@@ -757,6 +770,7 @@ export function pluginsModule(): EngineModule {
             throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
           });
           const manifest = await readManifest(root);
+          runnable(manifest);
           await replaceable(manifest.name, root);
           const earlier = (await readState()).plugins[manifest.name];
           return {
@@ -770,6 +784,7 @@ export function pluginsModule(): EngineModule {
           });
           return exclusive(async () => {
             const manifest = await readManifest(root);
+            runnable(manifest);
             await replaceable(manifest.name, root);
             const taken = nameTaken(manifest.name);
             if (taken) throw new EngineError("conflict", taken);
@@ -903,7 +918,7 @@ export function pluginsModule(): EngineModule {
         run: async (input) => {
           const url = indexUrl(config.get("plugins.url").value);
           if (!url) return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
-          const { index, saved, problem } = await readIndex(home, url, input.refresh === true);
+          const { index, saved, problem } = await readIndex(home, url, release, input.refresh === true);
           const state = await readState();
           const installed = new Map(Object.entries(state.plugins).filter(([, each]) => each.source.startsWith("market:")).map(([name, each]) => [each.source.slice("market:".length).toLowerCase(), { name, version: each.version }]));
           const plugins = index.plugins.map(({ release: _release, github: _github, iconFrom: _iconFrom, secrets, uses, ...plugin }) => {

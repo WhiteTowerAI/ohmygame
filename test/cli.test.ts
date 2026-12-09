@@ -1588,6 +1588,14 @@ describe("installed as `bun run package` lays it out", () => {
       expect(omgThere("plugin", "add", path.join(root, "plugins/tiled"), "--yes").code).toBe(0);
       expect(omgThere("new", "level", "--template", "tiled/phaser").code).toBe(0);
       expect(readFileSync(path.join(home, "level/vendor/phaser.js"))).toEqual(readFileSync(path.join(engine, "templates/phaser/vendor/phaser.js")));
+      // One made for a newer OhMyGame than this package doesn't install, and says what to run.
+      const later = path.join(home, "later");
+      mkdirSync(later);
+      writeFileSync(path.join(later, "omg-plugin.json"), JSON.stringify({ name: "later", version: "0.1.0", minAppVersion: "9.0.0", description: "Needs OhMyGame 9" }));
+      const refused = omgThere("plugin", "add", later, "--yes");
+      expect(refused.code).not.toBe(0);
+      expect(refused.stderr).toContain("later needs OhMyGame 9.0.0 or newer; this is 0.1.0. Update OhMyGame first.");
+      expect(refused.stderr).toContain("omg update");
     } finally {
       omgThere("stop", "--no-start");
     }
