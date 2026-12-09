@@ -93,7 +93,7 @@ function itemOf(value: unknown, source: Source, license: string | undefined): So
 const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
 
 /** A file name the project can hold, from what the source called it. */
-function fileName(name: string, fallback: string): string {
+export function fileName(name: string, fallback: string): string {
   const base = path.basename(name).replace(/[\p{Cc}/\\:*?"<>|]+/gu, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "").slice(0, 120);
   return base || fallback;
 }
@@ -106,8 +106,6 @@ export function sourceEntries(options: { catalog: Catalog; loaded: () => Loaded[
   const asked = new Map<string, number[]>();
   /** What searches showed, by source and id, so asking first can say what an item is. */
   const seen = new Map<string, SourceItem>();
-  /** CREDITS.md writes take turns in each project, so two adds at once both keep their line. */
-  const credits = new Map<string, Promise<unknown>>();
 
   const all = (): (SourceInfo & { source: Source })[] =>
     loaded().flatMap(({ plugin, manifest }) =>
@@ -198,14 +196,6 @@ export function sourceEntries(options: { catalog: Catalog; loaded: () => Loaded[
     if (seconds > 0) keep(answers, key, { answer, expires: now() + seconds * 1000 }, CACHED_ANSWERS);
     for (const item of items) keep(seen, `${found.id}\n${item.id}`, item, SEEN_ITEMS);
     return answer;
-  };
-
-  const credit = (root: string, write: () => Promise<boolean>): Promise<boolean> => {
-    const done = (credits.get(root) ?? Promise.resolve()).then(write, write);
-    const settled = done.catch(() => undefined);
-    credits.set(root, settled);
-    void settled.then(() => credits.get(root) === settled && credits.delete(root));
-    return done;
   };
 
   return [
@@ -303,13 +293,7 @@ export function sourceEntries(options: { catalog: Catalog; loaded: () => Loaded[
           context.signal.throwIfAborted();
           const credited = { author: text(fetched.author, 200) ?? item?.author, license: text(fetched.license, 100) ?? item?.license, url: https(fetched.url) ?? item?.url };
           const sourcedFrom = { source: found.id, item: input.id, ...Object.fromEntries(Object.entries(credited).filter(([, value]) => value)) };
-          const relative = await withCanvasLock(root, async () => {
-            const target = await placeFile(root, path.posix.join(MEDIA_FOLDER, found.plugin), name, file);
-            await registerAsset(root, { name, path: target, sourcedFrom });
-            return target;
-          });
-          const needsCredit = (credited.author || credited.license) && !(credited.license && NO_CREDIT.test(credited.license));
-          const wrote = needsCredit ? await credit(root, () => addCredit(root, relative, name, credited)) : false;
+          const { path: relative, credited: needsCredit, wrote } = await keepCredited(root, path.posix.join(MEDIA_FOLDER, found.plugin), name, file, sourcedFrom, credited);
           return {
             text: [
               `Added ${name} from ${title} at ${relative}. Once the game's own source uses it, it is part of the game.`,
@@ -330,6 +314,31 @@ export function sourceEntries(options: { catalog: Catalog; loaded: () => Loaded[
       },
     }),
   ];
+}
+
+/** CREDITS.md writes take turns in each project, so two adds at once both keep their line. */
+const credits = new Map<string, Promise<unknown>>();
+const credit = (root: string, write: () => Promise<boolean>): Promise<boolean> => {
+  const done = (credits.get(root) ?? Promise.resolve()).then(write, write);
+  const settled = done.catch(() => undefined);
+  credits.set(root, settled);
+  void settled.then(() => credits.get(root) === settled && credits.delete(root));
+  return done;
+};
+
+/**
+ * Puts a file someone else made into the project's media `folder` as an asset that says where it came from
+ * (`sourcedFrom`); a license that asks for credit gets a line in CREDITS.md. Asset sources and the browser use it.
+ */
+export async function keepCredited(root: string, folder: string, name: string, file: string, sourcedFrom: Record<string, unknown>, credited: { author?: string; license?: string; url?: string }): Promise<{ path: string; credited: boolean; wrote: boolean }> {
+  const relative = await withCanvasLock(root, async () => {
+    const target = await placeFile(root, folder, name, file);
+    await registerAsset(root, { name, path: target, sourcedFrom });
+    return target;
+  });
+  const needsCredit = Boolean((credited.author || credited.license) && !(credited.license && NO_CREDIT.test(credited.license)));
+  const wrote = needsCredit ? await credit(root, () => addCredit(root, relative, name, credited)) : false;
+  return { path: relative, credited: needsCredit, wrote };
 }
 
 /** Copies `file` into `folder` as `name`, or `name-2` and on when another file has it; the same bytes are the same file. */

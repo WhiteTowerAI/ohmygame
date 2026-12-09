@@ -47,6 +47,8 @@ import { PluginBuilder } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
 import { GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
+import { BrowserPanel } from "./browser-panel.tsx";
+import type { BrowserChangedEvent } from "@omg/protocol";
 import { keepChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -284,6 +286,20 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setMaximized(undefined);
     if (narrow) setPhoneActive(id);
   };
+  // An agent browsing for the first time: the Browser panel comes in beside the game, so the person sees it.
+  useEffect(
+    () =>
+      onEvents((event) => {
+        const data = event.data as BrowserChangedEvent;
+        if (event.type !== "browser.changed" || data.project !== project.root || !data.agent) return;
+        setLayout((current) => {
+          const next = addPanel(current, "browser");
+          if (next !== current) saveLayout(project.root, next);
+          return next;
+        });
+      }),
+    [project.root],
+  );
   // Something generating lands in Assets: open it, without taking the place of what is shown.
   useEffect(() => {
     if (jobs.length)
@@ -454,6 +470,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     design: () => design.content,
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
     assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
+    browser: () => <BrowserPanel root={project.root} client={client} />,
     files: () => <CodePanel root={project.root} files={files} folders={folders} git={git} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {

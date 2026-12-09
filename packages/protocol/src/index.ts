@@ -133,6 +133,7 @@ export const EVENT_TYPES = [
   "chat.changed",
   "canvas.changed",
   "preview.changed",
+  "browser.changed",
   "project.renamed",
   "plugin.changed",
   "providers.changed",
@@ -547,6 +548,18 @@ export interface PreviewChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */
   files: string[];
+}
+
+/** `browser.changed`: a project's browser tab went somewhere, opened, closed, or an agent acted in it (`browser_state`). */
+export interface BrowserChangedEvent {
+  /** The project's folder, or "" for the tab outside any. */
+  project: string;
+  open: boolean;
+  url?: string;
+  title?: string;
+  canGoBack?: boolean;
+  /** An agent acted in the last few seconds. */
+  agent?: boolean;
 }
 
 /**

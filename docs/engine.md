@@ -98,6 +98,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
+| `GET /v1/browser-frames?project=` | The project's browser tab as JPEG frames (`multipart/x-mixed-replace`), for the Browser panel's `<img>`; the tab streams only while one is open |
 | `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
 | `GET /v1/ui`, `PUT /v1/ui` | The pages' choices (language, appearance, sidebar, layouts), kept in `<home>/ui.json`; a PUT sets `{ values }` (null removes one) and sends `ui.changed`. Not on the network listener |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
@@ -204,6 +205,19 @@ follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gi
 (nodes, lines, the files they made, each node's latest run), and from then on
 `canvas.changed` says when the project's canvas files change, whoever changed
 them.
+
+## Browser
+
+The engine runs one headless Chrome (the one playtests find) with its sign-ins
+and cookies in `<home>/browser`, shared by every project, and one tab for each
+project. `omg browser open` opens a page or searches, `omg browser look` reads
+it as an accessibility snapshot whose refs `omg browser act` clicks and types
+into, and `omg browser save` keeps a picture, sound, model or download in the
+project's assets, recording where it came from and crediting it in
+`CREDITS.md` when its license asks. The Browser panel shows the same tab
+through `/v1/browser-frames` and sends the person's input with `browser_input`;
+`browser.changed` says where the tab is and when an agent acts in it. `omg
+browser clear` forgets every sign-in. The tab closes after 10 minutes unused.
 
 ## Exit codes
 

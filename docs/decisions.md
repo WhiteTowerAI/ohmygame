@@ -162,6 +162,10 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 维护者定的。旧版的最后一版（0.0.0-beta.5.15）用这边的公开命令把项目和设置搬过来：`omg init` 登记项目，`omg provider key` 和 `omg provider add` 搬密钥和自定义服务商，`omg config set` 搬代理；搬之前用旧版自己的代码把画布升到现在的格式、移进 `.ohmygame/canvas`。这边就不用一整套只跑一次的读旧数据的代码：`omg import`、`legacy/`、首页的提示和旧画布的转换都删了。对话不搬：旧版的会话有几种 Agent 的格式，搬过来也接不上原来的会话；旧版每段对话能复制成文字，贴进新的对话接着做。
 
+### 浏览器面板：引擎的一个 Chrome，人和所有 Agent 共用（2026-12-09）
+
+Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex 命令行和 Pi 各不相同，Pi 没有浏览器。所以浏览器放在引擎里：试玩找到的那个 Chrome 无界面地跑，浏览数据放在 `<home>/browser`，所有项目共用一份登录（登一次素材站哪个项目都能用），每个项目一个标签页。面板显示这个标签页的 JPEG 画面（有人看时才推，约 10 帧/秒），把人的点击、滚动、按键发回去；打字经一个看不见的文本框，输入法和粘贴都能用。网页、桌面和手机看到的一样，桌面壳不另开原生视图，否则人和 Agent 看的不是同一个页面。Agent 只多四个工具（`browser_open`、`browser_look`、`browser_act`、`browser_save`），按快照里的编号操作，不用坐标，也不做 computer use。人和 Agent 同时操作不拦，不做「接管」：Agent 下一步会重新读页面。遇到登录、付款、密码，Agent 停下请人在面板里自己操作。存下来的文件和素材站走同一条路（`keepCredited`）：记下来源，许可证要求署名的写进 `CREDITS.md`。面板默认不在布局里，从 + 加；Agent 第一次在项目里用浏览器时自动加到游戏旁边。
+
 ## 生成和模型
 
 ### 生成走带 `provides` 的条目；模型能做什么就是它条目的输入 schema（2026-12-05）

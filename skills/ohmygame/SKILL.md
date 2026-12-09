@@ -32,6 +32,11 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
   Also `omg gen audio`, `omg gen video`, `omg gen 3d`.
 - `omg image cutout <file> --trim` removes a picture's plain one-color
   background, on this computer and for free.
+- Ready-made assets from the web: `omg browser open "free pixel art knight sprite"`
+  opens a page in the Browser panel the person sees, `omg browser act click <ref>`
+  acts on the refs it lists, and `omg browser save --ref <ref> --license CC0`
+  keeps a file in the project with its credit. Keep only what its license lets
+  the game use; at a sign-in or payment, stop and ask the person to do it there.
 - Put the result where the game loads it with `--save-as`:
   `omg gen image "…" --save-as assets/ship.png`. The output names both files;
   the extension follows the real file type, so use the name it prints.

@@ -1331,6 +1331,60 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["file", "history"]).stdout).toBe("No turns kept.");
   });
 
+  test("omg browser opens a page in the project's tab, reads it with refs, acts on them, saves its picture; the panel's frames stream", async () => {
+    const data = new Uint8Array(8 * 8 * 4).fill(200);
+    await writePicture(path.join(home, "hero.png"), { width: 8, height: 8, data });
+    const page = `<!doctype html><title>Asset shop</title><h1>Free knights</h1><img src="/hero.png" alt="Hero knight"><label>Find <input id="q"></label><button onclick="document.querySelector('h1').textContent='Found ' + q.value">Search</button><a href="/pack.zip" download>Download pack</a>`;
+    const server = createServer((request, response) => {
+      if (request.url === "/hero.png") return response.writeHead(200, { "content-type": "image/png" }).end(readFileSync(path.join(home, "hero.png")));
+      if (request.url === "/pack.zip") return response.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="knights.zip"' }).end(Buffer.from("PK\x05\x06" + "\0".repeat(18), "binary"));
+      response.writeHead(200, { "content-type": "text/html" }).end(page);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const site = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+    try {
+      expect(omg("new", "shop-game").code).toBe(0);
+      const game = realpathSync(path.join(home, "shop-game"));
+      // Async: the site is served from this process, which a synchronous run would block.
+      const inGame = (...args: string[]) => runAsync({ home, cwd: game }, args);
+      const opened = await inGame("browser", "open", site);
+      expect(opened).toMatchObject({ code: 0, stdout: expect.stringContaining("Asset shop") });
+      expect(opened.stdout).toContain("third-party content");
+      expect(await inGame("browser", "open", "file:///etc/hosts")).toMatchObject({ code: 2, stderr: expect.stringContaining("not this computer's files") });
+      const refOf = (text: string, role: string) => new RegExp(`${role}[^\\n]*\\[ref=(\\w+)\\]`).exec(text)![1]!;
+      const typed = await inGame("browser", "act", "type", refOf(opened.stdout, "textbox"), "--text", "Lancelot");
+      expect(typed.code).toBe(0);
+      expect((await inGame("browser", "act", "click", refOf(typed.stdout, "button"))).stdout).toContain("Found Lancelot");
+      // Its picture, kept as an asset that says where it came from; CC-BY asks for credit.
+      const looked = await inGame("browser", "look", "--screenshot");
+      expect(looked.stdout).toContain(path.join(game, ".ohmygame/browser/screenshot.png"));
+      const saved = await inGame("browser", "save", "--ref", refOf(looked.stdout, "img"), "--author", "Ann", "--license", "CC-BY 4.0");
+      expect(saved).toMatchObject({ code: 0, stdout: expect.stringContaining("Saved hero.png at .ohmygame/media/web/hero.png.\nAdded a credit to CREDITS.md") });
+      const assets = JSON.parse(readFileSync(path.join(game, ".ohmygame/assets.json"), "utf8")).assets as Record<string, { path: string; sourcedFrom?: Record<string, string> }>;
+      expect(Object.values(assets).find((asset) => asset.path === ".ohmygame/media/web/hero.png")?.sourcedFrom).toEqual({ source: "web", url: `${site}hero.png`, page: site, author: "Ann", license: "CC-BY 4.0" });
+      expect(readFileSync(path.join(game, "CREDITS.md"), "utf8")).toContain(`- \`.ohmygame/media/web/hero.png\`: hero.png by Ann, CC-BY 4.0, <${site}>`);
+      // A link that downloads: the click says so, and the download is kept by asking for it.
+      const clicked = await inGame("browser", "act", "click", refOf(looked.stdout, "link"));
+      expect(clicked.stdout).toContain("Downloaded knights.zip");
+      expect((await inGame("browser", "save", "--download", "--license", "CC0")).stdout).toContain("Saved knights.zip at .ohmygame/media/web/knights.zip. It is a ZIP");
+      expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop" });
+      // What the panel shows: JPEG frames of the same tab, while someone watches.
+      const endpoint = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint;
+      const frames = new AbortController();
+      const response = await fetch(`${endpoint.url}/v1/browser-frames?${new URLSearchParams({ project: game })}`, { headers: { authorization: `Bearer ${endpoint.token}` }, signal: frames.signal });
+      expect(response.headers.get("content-type")).toBe("multipart/x-mixed-replace; boundary=frame");
+      const reader = response.body!.getReader();
+      let received = Buffer.alloc(0);
+      while (!received.includes(Buffer.from([0xff, 0xd8]))) received = Buffer.concat([received, (await reader.read()).value!]);
+      expect(received.toString("latin1")).toContain("Content-Type: image/jpeg");
+      frames.abort();
+      expect(await inGame("browser", "clear")).toMatchObject({ code: 0 });
+      expect(existsSync(path.join(home, "browser"))).toBe(false);
+    } finally {
+      server.close();
+    }
+  });
+
   test("omg search asks Exa or Parallel, the other when one fails, or a custom MCP server; keys stay secret", async () => {
     // Fake search services: Parallel is busy until told otherwise; the custom one answers as server-sent events.
     const seen: { path: string; auth?: string; body: { method: string; params: { name?: string; arguments?: Record<string, unknown> } } }[] = [];
