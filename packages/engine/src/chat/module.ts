@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
+import os from "node:os";
 import path from "node:path";
 import type { ChatCommand, ChatLaterEvent, ChatModel, EntryDescriptor } from "@omg/protocol";
 import { type Static, Type } from "typebox";
@@ -15,6 +16,7 @@ import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
 import { type AgentInstall, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
+import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
 import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
@@ -28,6 +30,8 @@ import { DAY_MS, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 4;
+/** How long `ai_answer` waits for the agent. */
+const ANSWER_MS = 3 * 60_000;
 /** Other files with a message, as OhMyGame's attachments: each up to 500 MB, a thousand and 1 GB at a time. */
 const MAX_FILES = 1000;
 const MAX_FILE_BYTES = 500 * 1024 ** 2;
@@ -136,6 +140,14 @@ export function mentionContext(text: string, home: string, project: string, entr
     ];
   });
   return lines.length ? `\n\n(The person names these with @:\n${lines.join("\n")})` : "";
+}
+
+/** For a plugin page's own chat: the page the person talks beside, where to read what it shows, and the plugin's commands. */
+function panelContext(panel: string, entries: EntryDescriptor[]): string {
+  const plugin = panel.split("/")[0]!;
+  const commands = entries.filter((entry) => entry.command[0] === plugin && entry.agents !== false);
+  const listed = commands.length ? ` Its commands: ${commands.map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`).join("; ")}.` : "";
+  return `\n\n(This chat is beside the plugin ${plugin}'s page ${panel}, which the person sees; \`omg panels\` says what it shows now.${listed})`;
 }
 
 /**
@@ -267,6 +279,10 @@ export function chatModule(options: ChatOptions): EngineModule {
       options.laterTickMs,
     );
     later.start();
+    useAgentPrograms(context.home);
+    chats.onLimit = (chat, at) => {
+      if (!later.list(chat.project, chat.meta.id).some((item) => item.afterLimit && !item.missed)) later.add(chat.project, chat.meta.id, CONTINUE, at, true);
+    };
     // Whether Claude Code and Codex are signed in, known before the first chat picks its agent.
     for (const agent of chats.agents) void chats.signedIn(agent);
     // omg doctor: which agents are here, asked fresh as the chat page does.
@@ -324,6 +340,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     };
     const agentInput = Type.Optional(Type.String({ description: `Which agent: ${chats.agents.join(", ") || "none yet"}; the first installed one by default` }));
     const titleOf = (agent: string) => chats.drivers[agent]?.title ?? agent;
+    const panelInput = Type.Optional(Type.String({ pattern: "^[a-z0-9-]+/[a-z0-9-]+$", description: "A plugin page's own chats (<plugin>/<page>), which the project's list leaves out; its page passes it" }));
     const modelInput = Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The agent's model, by its id (see `omg chat models`); kept for the chat's later messages" }));
 
     context.catalog.register(
@@ -365,9 +382,9 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "read",
         scope: "project",
         experimental: true,
-        input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })) }),
+        input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })), panel: panelInput }),
         async run(input, call) {
-          const list = chats.list(await project(call.cwd), input.archived ?? false);
+          const list = chats.list(await project(call.cwd), input.archived ?? false, input.panel);
           const text = list.length
             ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
             : input.archived
@@ -376,10 +393,11 @@ export function chatModule(options: ChatOptions): EngineModule {
           const needs = await Promise.all(chats.agents.map((name) => needsOf(name)));
           // The default once every agent has said whether it is signed in: one asked later may change it.
           const chosen = chats.defaultAgent;
+          const hidden = chats.hidden;
           const agents = chats.agents.map((name, index) => {
             const install: AgentInstall | undefined = chats.drivers[name]?.install;
             const need = needs[index];
-            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chosen, ...(install ? { install } : {}), ...(chats.drivers[name]?.steers ? { steers: true } : {}), ...(chats.drivers[name]?.plans ? { plans: true } : {}), ...(need ? { needs: need } : {}) };
+            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chosen, ...(hidden.has(name) ? { hidden: true } : {}), ...(install ? { install } : {}), ...(chats.drivers[name]?.steers ? { steers: true } : {}), ...(chats.drivers[name]?.plans ? { plans: true } : {}), ...(need ? { needs: need } : {}) };
           });
           const missing = agents.filter((agent) => !agent.installed);
           const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.flatMap((agent) => (agent.install ? [`${agent.title}: ${agent.install.command}`] : [])).join("; ")}.` : "";
@@ -396,13 +414,18 @@ export function chatModule(options: ChatOptions): EngineModule {
         scope: "global",
         input: Type.Object({}),
         async run() {
+          const hidden = chats.hidden;
+          const programs = agentPrograms(context.home);
           const found = await Promise.all(
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
               const installed = chats.installed(name);
               const version = installed ? await driver?.version?.().catch(() => undefined) : undefined;
               const needs = await needsOf(name);
-              return { name, title: titleOf(name), installed, ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}) };
+              // Where its program is, and whether Settings may say (`chat_program`): not when the environment does.
+              const program = driver?.program ? { program: installed ? driver.program() : null, programSet: programs[name] ?? null, programFixed: programFromEnv(name) } : {};
+              const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...program, ...client };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.
@@ -414,6 +437,41 @@ export function chatModule(options: ChatOptions): EngineModule {
             .map((agent) => `${agent.name.padEnd(width)}  ${agent.title}${agent.installed ? `${agent.version ? `  ${agent.version}` : ""}${agent.default ? "  (new chats)" : ""}${needed(agent)}` : `  not installed${agent.install ? `: ${agent.install.command}` : ""}`}`)
             .join("\n");
           return { text: text || "No agents.", data: { agents, setting: context.config.get("chat.agent").value ?? null } };
+        },
+      }),
+      defineEntry({
+        name: "chat_program",
+        command: ["chat", "program"],
+        agents: false,
+        summary: "Say where an agent's program is, when OhMyGame doesn't find it; without a path, look for it again",
+        description: "For Claude Code, Codex and the agents plugins add (not Pi, which comes with OhMyGame). An OMG_<AGENT> variable the engine started with wins.",
+        risk: "write",
+        scope: "global",
+        positional: ["agent", "path"],
+        input: Type.Object({ agent: Type.String({ minLength: 1, description: "The agent, as `omg chat agents` names it" }), path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })) }),
+        async run(input) {
+          if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
+          const typed = input.path?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
+          if (typed !== undefined && !(path.isAbsolute(typed) && existsSync(typed))) throw new EngineError("invalid_input", `${input.path} isn't a program on this computer: give its absolute path.`);
+          setProgram(context.home, input.agent, typed);
+          const title = titleOf(input.agent);
+          return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
+        },
+      }),
+      defineEntry({
+        name: "ai_answer",
+        command: ["ai", "answer"],
+        agents: false,
+        summary: "One answer from the person's agent's model, in no project, changing nothing and keeping nothing",
+        description: `For plugins: words, names, ideas, a little JSON. Asks the agent new chats use (or --agent) once, in an empty folder of the engine's (Claude Code with no tools, Codex read-only), and uses the person's subscription or credits as a chat turn does; up to ${ANSWER_MS / 60_000} minutes. A plugin calls it (host.call, or its page) once the person lets it use their AI (\`omg plugin ai\`).`,
+        risk: "read",
+        ai: true,
+        scope: "global",
+        positional: ["prompt"],
+        input: Type.Object({ prompt: Type.String({ minLength: 1, maxLength: 20_000 }), agent: agentInput }),
+        async run(input, call) {
+          const answer = await chats.answerOnce(input.prompt, { ...(input.agent ? { agent: input.agent } : {}), signal: AbortSignal.any([call.signal, AbortSignal.timeout(ANSWER_MS)]) });
+          return { text: answer.text, data: { agent: answer.agent, answer: answer.text } };
         },
       }),
       defineEntry({
@@ -503,9 +561,9 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "write",
         scope: "project",
         experimental: true,
-        input: Type.Object({ agent: agentInput, model: modelInput }),
+        input: Type.Object({ agent: agentInput, model: modelInput, panel: panelInput }),
         async run(input, call) {
-          const chat = chats.start(await project(call.cwd), input.agent, "", input.model);
+          const chat = chats.start(await project(call.cwd), input.agent, "", input.model, input.panel);
           return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
         },
       }),
@@ -517,6 +575,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         description:
           "Sends the message to the chat (the project's latest, or a new one with --agent when there is none) and waits until the agent's turn ends. With --chat and another --agent, the chat moves to that agent from this message on: each agent keeps its own session in the chat, and one coming back is told what happened since it left. While the agent is busy the message waits in the chat's queue and goes when the turns before it end (`omg chat unqueue`, `omg chat send-now`). Its reply, tool calls and questions are also events (chat.item, chat.delta) for every frontend. When the agent asks for a yes, answer with `omg chat answer`. Cancelling the job stops the turn.",
         risk: "write",
+        ai: true,
         scope: "project",
         experimental: true,
         positional: ["text"],
@@ -559,7 +618,8 @@ export function chatModule(options: ChatOptions): EngineModule {
             const picked = input.elements?.length ? elementContext(input.elements) : undefined;
             if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
             const sent = input.document ? await documentContext(root, input.document) : undefined;
-            const mentioned = mentionContext(input.text, call.home, root, catalog.document().entries);
+            const entries = catalog.document().entries;
+            const mentioned = mentionContext(input.text, call.home, root, entries) + (chat.meta.panel ? panelContext(chat.meta.panel, entries) : "");
             const context = (await designContext(chat)) + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
             const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;
@@ -580,6 +640,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         description:
           "Everything after the message is folded (still there to read) and the files later turns changed are put back, as `omg chat undo` does: a file edited since is a conflict, and nothing goes until you choose --conflicts keep or overwrite. The agent carries on from just before the message in its own session (Pi, Claude Code and Codex can), else in a new one told what was said. Waits for the reply as `omg chat send` does.",
         risk: "write",
+        ai: true,
         scope: "project",
         experimental: true,
         positional: ["item", "text"],
@@ -628,6 +689,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         description:
           "when: 30m, 2h, 1d (a plain number is hours) or 02:30 (its next time on this computer's clock), or limit: once the usage limit the agent reported resets. The engine keeps running while messages wait. One that comes due while the engine is stopped isn't sent by itself: `omg chat show` lists it as missed, to send or take out (`omg chat unschedule`). Without text it says to continue where it left off.",
         risk: "write",
+        ai: true,
         scope: "project",
         experimental: true,
         positional: ["when", "text"],
@@ -817,11 +879,16 @@ export function chatModule(options: ChatOptions): EngineModule {
           answer: Type.Optional(Type.Union([Type.Literal("yes"), Type.Literal("always"), Type.Literal("no")], { description: "For a yes-or-no question: yes, always (don't ask again for this), or no" })),
           answers: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String({ maxLength: 4000 }), { maxItems: 20 }), { description: "For questions with choices: each question's id to the labels picked or the person's own words" })),
           skip: Type.Boolean({ default: false, description: "For questions with choices: skip them" }),
+          hold: Type.Boolean({ default: false, description: "For questions with choices: don't take the recommended answers by themselves (chat.answerAfter); answer later" }),
           chat: chatInput,
         }),
         async run(input, call) {
           if (call.chat) throw new EngineError("unauthorized", "Only the person answers questions in a chat; an agent in one can't.");
           const chat = await named(call.cwd, input.chat);
+          if (input.hold) {
+            if (chat.items.get(input.question)?.kind !== "questions") throw new EngineError("invalid_input", `${input.question} isn't questions with choices.`);
+            return { text: "Waiting for your answers.", data: { item: chats.holdQuestions(chat, input.question) } };
+          }
           if (chat.items.get(input.question)?.kind === "questions") {
             if (input.answer || (input.answers ? input.skip : !input.skip)) throw new EngineError("invalid_input", `${input.question} is questions with choices: give --answers or --skip.`);
             const item = chats.answerQuestions(chat, input.question, input.skip ? undefined : { ...input.answers });

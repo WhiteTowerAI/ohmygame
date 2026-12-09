@@ -1,5 +1,5 @@
 import type { EntryCatalog } from "./catalog.ts";
-import type { CallResult, EntryDescriptor, EventType } from "@omg/protocol";
+import type { CallResult, EngineEvent, EntryDescriptor, EventType } from "@omg/protocol";
 import type { Config } from "./config.ts";
 import type { AccountAccess } from "../account/module.ts";
 import type { LanAccess } from "../lan/module.ts";
@@ -33,6 +33,8 @@ export interface ModuleContext {
   loading(work: Promise<unknown>): void;
   /** Puts an event on the stream every frontend follows. */
   publish(type: EventType, data: unknown): void;
+  /** Hears every event put on that stream. */
+  subscribe(listener: (event: EngineEvent) => void): void;
   /** Counts as use, so the engine doesn't stop for being idle (e.g. a preview being played). */
   activity(): void;
   /**
@@ -44,6 +46,11 @@ export interface ModuleContext {
   onCall(listener: (entry: EntryDescriptor, cwd: string | undefined) => void): void;
   /** Adds a read-only `GET /v1/<name>` route, signed in like the rest. Part of the protocol: document it. */
   route(name: string, handler: RouteHandler): void;
+  /**
+   * Adds `GET /<name>/…`, which needs no sign-in: files a sandboxed frame loads (it can't send the session's cookie),
+   * so the path must hold a secret only the engine's pages are told, and the files must be fine for any page to read.
+   */
+  files(name: string, handler: RouteHandler): void;
   /** Answers paid and public calls made from a chat (the chat module). */
   askInChat(handler: AskInChat): void;
   /** Asks the person in a chat, as for an agent's paid call there (`consent.ts`); false when no chat module answers. */

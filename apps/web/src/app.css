@@ -602,6 +602,10 @@ textarea.prompt-editor {
 .plugin-store-adds .plugin-capability-items > .plugin-mark-quiet {
   margin-left: var(--space-1);
 }
+/* A page's title, then where it shows. */
+.plugin-store-adds li > div > div > .plugin-mark-quiet {
+  margin-left: var(--space-2);
+}
 
 /* Home's new-project cards stay one row of three while each keeps room for its name (the cards' own rules shorten the
    hint as they narrow); in a narrow window they are short rows, one under another, so the projects stay on the first
@@ -1074,16 +1078,6 @@ button.project-name > svg {
 /* What an update changes, one fact a line, in its confirm. */
 .plugin-update-line {
   display: block;
-}
-
-/* A shared game's title opens its page; it reads as the row's title until pointed at. */
-.settings-share-link {
-  color: inherit;
-  text-decoration: none;
-}
-
-.settings-share-link:hover {
-  text-decoration: underline;
 }
 
 /* Run selected: over the nodes picked together, as OhMyGame's group toolbar. */
@@ -1646,6 +1640,12 @@ a.project-row-open {
 
 .plugin-settings .settings-provider-detail :is(h2, h3, p) {
   margin: 0;
+}
+
+/* Its AI and Programs groups under Keys: headed as Keys is. */
+.plugin-settings > .settings-group h2 {
+  margin: 0;
+  font-size: var(--text-lg);
 }
 
 /* A plugin's agent on its page: what it is, and the way to its Settings. */
@@ -2667,6 +2667,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   gap: var(--space-2);
 }
 
+/* Settings › Agent: the sign-in command under its row, and each usage window on a row. */
+.settings-agent-command {
+  padding: 0 var(--space-4) var(--space-3);
+}
+.agent-usage-row .settings-row-control {
+  gap: var(--space-3);
+}
+.agent-usage-row .agent-usage-meter {
+  width: 120px;
+  height: 4px;
+}
+
 /* A plugin's own icon in the @ menu. */
 .composer-context-menu-icon img {
   width: 16px;
@@ -2728,4 +2740,87 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   z-index: 6;
   transform: translateX(-50%);
   box-shadow: var(--shadow-float);
+}
+
+/* A community card's end: its likes, and on one's own page the game's menu, above the card's link. */
+.community-card-end {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The Browser panel (browser-panel.tsx): an address row, then the engine's browser tab, shown at the panel's size. */
+.browser-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-surface);
+}
+
+.browser-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 var(--space-2) var(--space-2);
+}
+
+.browser-address {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0 var(--space-1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-stage);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.browser-address:hover {
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+
+.browser-address:focus {
+  box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
+}
+
+.browser-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-stage);
+  touch-action: none;
+}
+
+.browser-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top left;
+  user-select: none;
+}
+
+/* Where typing goes: out of sight, focused when the page is clicked, so input methods and pasting work. */
+.browser-typing {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  resize: none;
 }

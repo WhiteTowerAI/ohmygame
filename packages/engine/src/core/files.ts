@@ -32,13 +32,13 @@ const TYPES: Record<string, string> = {
  * Serves the file at `url` (a path, maybe with a query) from inside `root`, never outside it, even through symlinks.
  * `chatPictures`: also the pictures people sent in chats (for the engine's own pages, not previews). `inject`: HTML
  * put at the start of each page's head (the preview's own script). `manifest`: serves each manifest.json as it returns
- * (the preview's game service), or as it is when it returns undefined.
+ * (the preview's game service), or as it is when it returns undefined. `headers`: more headers for every file served.
  */
 export async function serveFile(
   root: string,
   url: string,
   response: ServerResponse,
-  options: { chatPictures?: boolean; inject?: string; manifest?: (text: string) => Promise<string | undefined> } = {},
+  options: { chatPictures?: boolean; inject?: string; manifest?: (text: string) => Promise<string | undefined>; headers?: Record<string, string> } = {},
 ): Promise<void> {
   const fail = (status: number, message: string) => {
     response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
@@ -92,6 +92,7 @@ export async function serveFile(
     "content-type": TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream",
     "content-length": info.size,
     "cache-control": "no-store",
+    ...options.headers,
   });
   createReadStream(file).pipe(response);
 }

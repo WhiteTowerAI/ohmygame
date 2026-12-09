@@ -103,6 +103,24 @@ fn open_in_browser(url: &str) {
     let _ = Command::new(opener).arg(url).spawn();
 }
 
+/// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
+/// Only a plain command: words of letters, digits and `-._/:@=`, so nothing is chained or quoted. macOS and Windows.
+#[tauri::command]
+fn open_terminal(command: String) -> Result<(), String> {
+    let plain = !command.trim().is_empty() && command.len() <= 200 && command.chars().all(|each| each.is_ascii_alphanumeric() || " -._/:@=".contains(each));
+    if !plain {
+        return Err("Only a plain command opens in a terminal.".to_owned());
+    }
+    let started = if cfg!(target_os = "macos") {
+        Command::new("osascript").args(["-e", &format!("tell application \"Terminal\" to do script \"{command}\""), "-e", "tell application \"Terminal\" to activate"]).spawn()
+    } else if cfg!(windows) {
+        Command::new("cmd").args(["/c", "start", "", "cmd", "/k", &command]).spawn()
+    } else {
+        return Err("No terminal to open here.".to_owned());
+    };
+    started.map(|_| ()).map_err(|cause| cause.to_string())
+}
+
 /// `name` in `folder`, or with " 2", " 3"… before its extension when that is taken.
 fn free_path(folder: &Path, name: &str) -> PathBuf {
     let (stem, extension) = match name.rfind('.') {
@@ -646,9 +664,11 @@ fn main() {
         .plugin(webkit::plugin())
         .menu(app_menu)
         .on_menu_event(on_app_menu)
-        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, community_window])
+        .on_window_event(game_view::window_event)
+        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, game_view::game_fullscreen, community_window, open_terminal])
         .setup(|app| {
             game_view::keep_pointer();
+            game_view::watch_escape(app.handle().clone());
             tray(app.handle())?;
             show(app.handle());
             Ok(())

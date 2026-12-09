@@ -379,6 +379,30 @@ try {
   await page.screenshot({ path: path.join(out, "after-playtest.png") });
   step("Playtest opens its panel, with three screenshots and no errors");
 
+  {
+    // The Browser panel shows the project's tab of the engine's browser. The tab opening (an agent's call here) brings
+    // the panel in beside the game; the person then opens a page from the address bar.
+    const project = realpathSync(path.join(work, "second"));
+    const game = omg(["preview"], project);
+    execFileSync(omgBinary, ["browser", "open", game], { cwd: project, env, encoding: "utf8" });
+    await page.waitForSelector(".dock-area-center [role=tab]:has-text('Browser')");
+    await openPanel(page, "Browser");
+    await page.waitForFunction(`(document.querySelector(".browser-frame")?.naturalWidth ?? 0) > 0`);
+    await page.screenshot({ path: path.join(out, "browser.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "browser-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.fill(".browser-address", `${game}?again`);
+    await page.press(".browser-address", "Enter");
+    await page.waitForFunction(`document.querySelector(".browser-address").value.endsWith("?again")`);
+    await page.click(".browser-frame", { position: { x: 200, y: 200 } });
+    await page.mouse.wheel(0, 300);
+    if (!JSON.parse(omg(["browser", "state", "--json"], project)).result.data.url.endsWith("?again")) throw new Error("The address bar didn't open the page");
+    step("Browser: the tab opening brings the panel in, showing the tab; the address bar opens a page (light, dark)");
+    await openPanel(page, "Playtest");
+  }
+
   await page.click(".playtest-head button:has-text('Record')");
   await page.waitForSelector(".playtest-video", { timeout: 60_000 });
   await page.waitForFunction(`(() => { const video = document.querySelector(".playtest-video"); return video && video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 1; })()`, undefined, { timeout: 10_000 });
@@ -1977,17 +2001,24 @@ try {
   // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
-  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/options.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/options.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow", "ai_answer"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "wave", summary: "Wave, slowly", risk: "read", scope: "global", run: async (_, host) => { host.progress("Waving", 0.5); await new Promise((done) => setTimeout(done, 2500)); return "Waved from the notes plugin"; } }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
+    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><p id=lib></p><p id=kept></p><p id=heard></p><button id=spend>Spend</button><p id=spent></p><button id=ask>Ask</button><p id=answer></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
       let asked = 0; const waiting = new Map();
       addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply?.id); if (!done) return; waiting.delete(reply.id); done(reply); });
       const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
+      // Its own script, by its address next to the page; a value kept and read back; what it shows, for agents; and the
+      // jobs that finish in the project, its own drawing below among them.
+      const lib = document.createElement("script"); lib.type = "module"; lib.src = "lib.js"; document.head.append(lib);
+      { const id = ++asked; waiting.set(id, () => { const again = ++asked; waiting.set(again, (reply) => (kept.textContent = "kept " + reply.result.value)); parent.postMessage({ omg: "store", id: again, key: "last" }, "*"); }); parent.postMessage({ omg: "store", id, key: "last", value: "a note" }, "*"); }
+      parent.postMessage({ omg: "state", summary: "Writing a note", state: { lines: 1 } }, "*");
+      addEventListener("message", (event) => { if (event.data?.omg === "event" && event.data.data.entry === "notes_dot") heard.textContent = "heard " + event.data.data.files.join(","); });
+      parent.postMessage({ omg: "subscribe", events: ["job.finished"] }, "*");
       // A picture the plugin drew into the project, read back through the page; a file that isn't there is said.
       call("notes_dot").then(() => dot.setAttribute("file", "notes/dot.png"));
       { const id = ++asked; waiting.set(id, (reply) => (nofile.textContent = reply.message)); parent.postMessage({ omg: "file", id, path: "notes/none.png" }, "*"); }
@@ -1995,10 +2026,12 @@ try {
       call("project_files").then((reply) => (other.textContent = reply.message));
       call("test_echo", { message: "hi" }).then((reply) => (used.textContent = reply.result ? "used: " + reply.result.text : reply.message));
       { const id = ++asked; waiting.set(id, (reply) => (later.textContent = reply.message)); parent.postMessage({ omg: "someday", id }, "*"); }
+      ask.onclick = () => call("ai_answer", { prompt: "name a level" }).then((reply) => (answer.textContent = reply.result ? reply.result.text : reply.message));
       spend.onclick = () => { const id = ++asked; waiting.set(id, (reply) => (spent.textContent = reply.result ? reply.result.text : reply.message)); parent.postMessage({ omg: "call", id, entry: "test_slow", input: { ms: 1 } }, "*"); };
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
     </script></body></html>`,
   );
+  writeFileSync(path.join(notes, "ui", "lib.js"), 'document.getElementById("lib").textContent = "lib.js loaded";\n');
   // Its other pages: a whole page, a Settings section and a Home card, each calling an entry that needs no project.
   writeFileSync(
     path.join(notes, "ui", "board.html"),
@@ -2114,6 +2147,10 @@ try {
   await openPanel(page, "Notes");
   const panel = page.frameLocator("iframe.plugin-panel");
   await panel.locator("#own:has-text('Hello from second')").waitFor();
+  await panel.locator("#lib:has-text('lib.js loaded')").waitFor();
+  await panel.locator("#kept:has-text('kept a note')").waitFor();
+  await panel.locator("#heard:has-text('heard notes/dot.png')").waitFor();
+  if (omg(["panels"], path.join(work, "second")) !== "Notes (notes/panel): Writing a note\n  state: {\"lines\":1}") throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
   await panel.locator("#other:has-text(\"The notes page can only call notes's own entries and those its manifest uses\")").waitFor();
   await panel.locator("#used:has-text('used:')").waitFor();
   // A request a later OhMyGame may answer gets an error here, so the page doesn't wait for good.
@@ -2133,13 +2170,40 @@ try {
   await panel.locator("#spend").click();
   await page.click(".ui-dialog button:has-text('Allow')");
   await panel.locator("#spent:has-text('Done after 1 ms')").waitFor();
+  // Its first use of the person's AI asks, once.
+  await panel.locator("#ask").click();
+  await page.waitForSelector(".ui-dialog :text('Let notes use your AI?')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "plugin-panel-ai.png") });
+  await page.click(".ui-dialog button:has-text('Allow')");
+  await panel.locator("#answer:has-text('Fake answer: name a level')").waitFor();
+  await panel.locator("#answer").evaluate((element) => (element.textContent = ""));
+  await panel.locator("#ask").click();
+  await panel.locator("#answer:has-text('Fake answer: name a level')").waitFor();
+  if (await page.isVisible(".ui-dialog")) throw new Error("Using the AI asked again");
+  if (!omg(["plugin", "ai", "notes"]).includes("may use your AI")) throw new Error("Allowing the AI wasn't kept");
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
   // The desktop shell's Edit › Undo (`omg-edit`) undoes typing in the panel's own field.
   await panel.locator("#note").pressSequentially("abc");
   await page.evaluate(`dispatchEvent(new CustomEvent("omg-edit", { cancelable: true, detail: "undo" }))`);
   for (let tries = 0; tries < 20 && (await panel.locator("#note").inputValue()) === "abc"; tries++) await page.waitForTimeout(100);
   if ((await panel.locator("#note").inputValue()) === "abc") throw new Error("Edit › Undo didn't reach the panel's field");
-  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, can't call others, and shows the project's pictures; Edit › Undo undoes typing in it");
+  // Its page in Plugins: Settings has the switch, on, beside its key.
+  const fromPanel = page.url();
+  await page.goto(new URL("/plugins/notes", fromPanel).href);
+  await page.click(".plugin-main [role=tab]:has-text('Settings')");
+  await page.waitForSelector(".plugin-settings [role=switch][aria-checked=true]");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugin-settings-ai-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click(".plugin-settings [role=switch]");
+  await page.waitForSelector(".plugin-settings [role=switch][aria-checked=false]");
+  if (!omg(["plugin", "ai", "notes"]).includes("asks before")) throw new Error("Turning the AI off wasn't kept");
+  await page.goto(fromPanel);
+  step("Plugins: a plugin's panel opens from +, loads its own files, keeps values, says what it shows (omg panels) and hears jobs finish; runs its own entry in the project and the entries it uses, asks before one spends and once before it uses the person's AI, can't call others, and shows the project's pictures; Edit › Undo undoes typing in it; its page's Settings turn the AI off again");
   // Working on a plugin: `omg plugin new` with a panel, linked with `omg plugin dev`; saving its page shows it anew.
   omg(["plugin", "new", "tinter", "--page"]);
   omg(["plugin", "dev", "tinter", "--yes"]);
@@ -2150,21 +2214,24 @@ try {
   // The button inside: the element is as wide as the section.
   await tinter.getByRole("button", { name: "Say hello" }).click();
   await tinter.locator("#said:has-text('Hello, Ada!')").waitFor();
+  // Its script, saved again with the page as it was, comes in a new frame, which shows the greeting it kept.
+  const tinterScript = path.join(work, "tinter", "pages", "panel.js");
+  writeFileSync(tinterScript, `${readFileSync(tinterScript, "utf8")}document.body.dataset.saved = "again";\n`);
+  await tinter.locator("body[data-saved=again] #said:has-text('Hello, Ada!')").waitFor();
+  if (!omg(["panels"], path.join(work, "second")).includes("Tinter (tinter/panel): Hello, Ada!")) throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
   const tinterPage = path.join(work, "tinter", "pages", "panel.html");
-  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("Not yet", "Saved again"));
-  await tinter.locator("#said:has-text('Saved again')").waitFor();
   // `omg plugin shot`: the page drawn as OhMyGame shows it, light and dark, with what went wrong on it. Run in a
   // project, the pictures go in the project and its calls run there.
   const shot = JSON.parse(omg(["plugin", "shot", "tinter", "--width", "420", "--json"], path.join(work, "first"))).result.data;
   if (shot.files.length !== 2 || !shot.files.every((file: string) => file.startsWith(path.join(realpathSync(path.join(work, "first")), ".ohmygame", "shots")) && existsSync(file)) || shot.problems.length)
     throw new Error(`omg plugin shot: ${JSON.stringify(shot)}`);
-  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("</body>", `<script>parent.postMessage({ omg: "call", id: "x", entry: "openai_image" }, "*"); missing();</script></body>`));
-  await tinter.locator("#said:has-text('Saved again')").waitFor();
+  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("<body>", "<body data-broken>").replace("</body>", `<script>parent.postMessage({ omg: "call", id: "x", entry: "openai_image" }, "*"); missing();</script></body>`));
+  await tinter.locator("body[data-broken]").waitFor();
   const broken = JSON.parse(omg(["plugin", "shot", "tinter", "--appearance", "dark", "--json"])).result.data;
   if (broken.files.length !== 1 || !broken.problems.some((line: string) => line.includes("missing is not defined")) || !broken.problems.some((line: string) => line.includes("openai_image failed")))
     throw new Error(`omg plugin shot on a broken page: ${JSON.stringify(broken)}`);
   omg(["plugin", "remove", "tinter", "--yes"]);
-  step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which shows anew when its file is saved; omg plugin shot draws it light and dark and reports its script errors and refused calls");
+  step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which keeps its greeting, says it for agents and shows anew when its script is saved; omg plugin shot draws it light and dark and reports its script errors and refused calls");
   // A plugin project, from Plugins › Mine's Create with AI: the Plugin panel in front; once in use, its command runs
   // from a form made from its schema and its page shows; Publish asks to sign in to GitHub first.
   const beforePluginProject = page.url();
@@ -2220,6 +2287,9 @@ try {
     const tried = "Find pixel sprites for a sword, a shield and a potion and add them to the project.";
     await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
     await page.waitForSelector(`.plugin-prompt:has-text('${tried}')`);
+    // What it adds besides its commands: its panel, with where it shows, and its asset source.
+    await page.waitForSelector(".plugin-store-adds li:has-text('Panel'):has-text('Add it with + in a project')");
+    await page.waitForSelector(".plugin-store-adds li:has-text('Asset sources'):has-text('Pixel Sprites')");
     await page.click(".plugin-head-actions button:has-text('Try now')");
     await page.waitForSelector(".ui-dialog .plugin-try-project:has-text('second')");
     for (const scheme of ["dark", "light"] as const) {
@@ -2269,7 +2339,7 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["plugin", "remove", "pixel-sprites", "--yes"]);
     await page.goto(beforePluginProject);
-    step("Plugins: Mine lists the plugin project with Create with AI; Try it puts a plugin's request in a new chat's box in the project picked or a new one, whose Design panel offers to have a document written (light, dark, phone)");
+    step("Plugins: Mine lists the plugin project with Create with AI; a plugin lists the panel and asset source it adds; Try it puts a plugin's request in a new chat's box in the project picked or a new one, whose Design panel offers to have a document written (light, dark, phone)");
   }
   {
     // An agent that can't answer yet (here Claude Code signed out; Pi without a model shows the same notice): the
@@ -3284,11 +3354,8 @@ try {
   }
   step("Project menu → Change icon: a default icon and background replace the picture in the sidebar; Reset goes back (dark, light, phone)");
 
-  // Settings list what was shared, from here and elsewhere, and take one down.
-  cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+  // Settings › Account: who is signed in and their credits; what they shared is on their community page.
   await page.goto(new URL("/settings/account", page.url()).href);
-  await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
-  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('second'):has-text('In the community · Just now')");
   // The credits: what's left, the last 30 days, the latest requests; adding more opens the account dashboard.
   await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Balance'):has-text('$4.50')");
   await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Spent in the last 30 days'):has-text('2 requests'):has-text('$0.04')");
@@ -3300,16 +3367,12 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `settings-account-${scheme}.png`) });
   }
+  if (await page.locator("section[aria-label='Shared games']").count()) throw new Error("Settings › Account still lists shared games");
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator("section[aria-label='Shared games']").scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "settings-account-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.click("section[aria-label='Shared games'] .settings-row:has-text('Elsewhere') button:has-text('Unpublish')");
-  await page.click(".ui-dialog button:has-text('Unpublish')");
-  await page.waitForSelector(".settings-share-link:text-is('Elsewhere')", { state: "detached" });
-  if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
-  step("Settings: the account, its credits and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
+  step("Settings: the account and its credits (dark, light, phone)");
 
   {
     // Token usage: a turn now, and an older chat's turns over the year, added up in the browser's time zone.
@@ -3323,7 +3386,8 @@ try {
       usageLines.push({ item: { id: `t${index}`, at: daysAgo(days, 6), kind: "usage", usage: { input: 2000 * (index + 1), output: 900, cacheRead: 40_000, cacheWrite: 1000 } } });
     }
     writeFileSync(path.join(usageChat, "usagedemo.jsonl"), usageLines.map((line) => JSON.stringify(line)).join("\n") + "\n");
-    await page.reload();
+    await page.click(".settings-nav-item:has-text('Usage')");
+    await page.waitForURL(/\/settings\/usage$/);
     const usage = page.locator("section[aria-label='Token usage']");
     // Five of the fake agent's, and the turn a chat had with OpenCode (the fake ACP agent reports every turn), twice:
     // in that chat and in its branch.
@@ -3349,7 +3413,7 @@ try {
     if (!(await page.evaluate('(() => { const map = document.querySelector(".usage-heatmap"); return map.scrollWidth > map.clientWidth && map.scrollLeft + map.clientWidth >= map.scrollWidth - 1; })()'))) throw new Error("On a phone the heatmap doesn't start at today");
     await page.screenshot({ path: path.join(out, "settings-usage-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
-    step("Settings → Account: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
+    step("Settings → Usage: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
   }
   // Signed in, OhMyGame's models are there for Pi with no key: the relay's chat ones, through the engine's gateway.
   await page.click(".settings-nav-item:has-text('Providers')");
@@ -3456,14 +3520,51 @@ try {
     await page.screenshot({ path: path.join(out, "community-creator.png") });
     await page.click(".community-back");
     await page.waitForURL(/\/community$/);
-    // My games: the account's own page, with a way to manage them.
+    // My games: the account's own page, shared from here and elsewhere, each with its menu: edit, open project, unpublish.
+    cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
     await page.click(".community-filters button:has-text('My games')");
     await page.waitForURL(/\/community\/creators\/user-1$/);
-    await page.locator(".community-profile button:has-text('Manage')").waitFor();
+    const card = (title: string) => page.locator(".community-card").filter({ has: page.locator(".community-card-title", { hasText: new RegExp(`^${title}$`) }) });
+    await card("Elsewhere").waitFor();
+    await card("second").locator("button[aria-label='More game actions']").click();
+    await page.locator("[role=menuitem]:has-text('Open project')").waitFor();
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `community-my-games-${scheme}.png`) });
+    }
+    await page.keyboard.press("Escape");
+    await card("Elsewhere").locator("button[aria-label='More game actions']").click();
+    if (await page.locator("[role=menuitem]:has-text('Open project')").count()) throw new Error("A game shared elsewhere offers Open project");
+    await page.click("[role=menuitem]:has-text('Edit game')");
+    const editor = page.locator(".ui-dialog:has-text('Edit game')");
+    await editor.getByLabel("Name").fill("Elsewhere Too");
+    await editor.getByLabel("Description").fill("Shared from another computer.");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "community-edit-game.png") });
+    await editor.locator("button:has-text('Save')").click();
+    await editor.waitFor({ state: "detached" });
+    await card("Elsewhere Too").waitFor();
+    if (cloud.games.get("game-9")?.title !== "Elsewhere Too" || cloud.games.get("game-9")?.description !== "Shared from another computer.") throw new Error("Edit game didn't reach the cloud");
+    // One's own game's page: the link to share, and the same menu; Unpublish goes back to My games without it.
+    await card("Elsewhere Too").locator(".community-card-open").click();
+    await page.waitForURL(/\/community\/game-9$/);
+    await page.click("button[aria-label='Copy the link']");
+    await page.locator(".ui-toast:has-text('Link copied')").waitFor();
+    await page.click(".community-game-actions button[aria-label='More game actions']");
+    await page.locator("[role=menuitem]:has-text('Edit game')").waitFor();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "community-game-mine.png") });
+    await page.click("[role=menuitem]:has-text('Unpublish')");
+    await page.click(".ui-dialog button:has-text('Unpublish')");
+    await page.waitForURL(/\/community\/creators\/user-1$/);
+    await card("second").waitFor();
+    if (await card("Elsewhere Too").count()) throw new Error("The unpublished game is still on My games");
+    if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
     await page.click(".community-back");
     await page.waitForURL(/\/community$/);
     await page.goto(new URL("/settings/agents", page.url()).href);
-    step("Community: the community's games with covers, makers and likes, sorted (views too) and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays, here or in a new window, with its views and comments; a maker's name opens their page, My games the account's (dark, light, phone)");
+    step("Community: the community's games with covers, makers and likes, sorted (views too) and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays, here or in a new window, with its views and comments; a maker's name opens their page, My games the account's, where each game's menu edits, opens its project or unpublishes it; a game's page copies its link (dark, light, phone)");
   }
 
   {
@@ -3481,10 +3582,36 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "settings-agents-usage-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await codexRow.locator("button:has-text('Make default')").click();
-    await codexRow.locator("text=Default").waitFor();
+    // Its page: Make default, its windows with their resets, and whether pickers show it.
+    await codexRow.click();
+    await page.waitForURL(/\/settings\/agents\/codex$/);
+    await page.click(".settings-detail-head button:has-text('Make default')");
+    await page.locator(".settings-detail-head >> text=Default").waitFor();
     if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
     omg(["config", "unset", "chat.agent", "--yes"]);
+    await page.locator(".agent-usage-row").first().waitFor();
+    await page.click("[role=switch][aria-label='Show in pickers']");
+    await page.locator("[role=switch][aria-label='Show in pickers'][aria-checked=false]").waitFor();
+    if (omg(["config", "get", "chat.hidden"]) !== "codex") throw new Error("Show in pickers didn't set chat.hidden");
+    omg(["config", "unset", "chat.hidden", "--yes"]);
+    await page.screenshot({ path: path.join(out, "settings-agent-page.png") });
+    const clientSwitch = page.getByRole("switch", { name: "Report OhMyGame as the client" });
+    if (await clientSwitch.count()) throw new Error("Codex shows Claude's client setting");
+    await page.click(".settings-detail-head button[aria-label='Agents']");
+    await page.waitForURL(/\/settings\/agents$/);
+    if (await clientSwitch.count()) throw new Error("Claude's client setting shows outside its detail page");
+    await page.locator(".settings-agent-row:has-text('Claude Code')").click();
+    await page.waitForURL(/\/settings\/agents\/claude$/);
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=true]');
+    await clientSwitch.press("Space");
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=false]:focus');
+    if (omg(["config", "get", "chat.claude.identifyAsOhMyGame"]) !== "off") throw new Error("Claude's client setting wasn't saved");
+    await page.reload();
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=false]');
+    await clientSwitch.click();
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=true]');
+    await page.click(".settings-detail-head button[aria-label='Agents']");
+    await page.waitForURL(/\/settings\/agents$/);
     // My instructions: saved as chat.instructions, which every agent gets.
     const mine = page.locator(".settings-group[aria-label='My instructions']");
     await mine.locator("textarea").fill("Reply in haiku.");
@@ -3502,7 +3629,7 @@ try {
     await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["config", "unset", "chat.instructions", "--yes"]);
-    step("Settings: Agents shows each agent's version and its subscription's windows; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
+    step("Settings: Agents shows versions and subscription windows; agent pages set the default and picker visibility; only Claude's page has the persistent client switch; My instructions are saved for every agent (light, dark, phone)");
   }
 
   if (flags.includes("--lan")) {

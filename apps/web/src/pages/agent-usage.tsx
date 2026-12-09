@@ -54,3 +54,25 @@ export function AgentUsageInline({ limits, agent, compact = false, now = Date.no
     </span>
   );
 }
+
+/** Each window on a row of its own with when it resets: an agent's page in Settings. */
+export function AgentUsageRows({ limits, agent, now = Date.now() }: { limits: readonly AgentLimit[]; agent: string; now?: number }) {
+  return limits.map((reported) => {
+    const percent = wasReset(reported, now) ? 0 : Math.round(reported.usedPercent);
+    const window = windowLabel(reported, agent);
+    return (
+      <div key={reported.id} className="settings-row is-compact agent-usage-row">
+        <div className="settings-row-text">
+          <strong>{window}</strong>
+          <span>{resetLabel(reported, now) ?? ""}</span>
+        </div>
+        <div className="settings-row-control">
+          <span className={`cloud-quota-meter agent-usage-meter${percent >= 95 ? " is-danger" : percent >= 80 ? " is-warning" : ""}`} role="meter" aria-label={window} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+            <span style={{ width: `${percent}%` }} />
+          </span>
+          <small>{t("agentUsage.used", { percent })}</small>
+        </div>
+      </div>
+    );
+  });
+}

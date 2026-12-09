@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync }
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { providerKeys } from "../providers/module.ts";
@@ -115,6 +115,8 @@ export class Chat {
   readonly confirms = new Map<string, (answer: ChatAnswer) => void>();
   /** Questions items waiting for answers: item id → what takes them (undefined: skipped). */
   readonly questions = new Map<string, (answers: ChatQuestionAnswers | undefined) => void>();
+  /** Questions items whose recommended answers go in by themselves (`answerAt`), by item id. */
+  readonly answerTimers = new Map<string, NodeJS.Timeout>();
   /** Agent replies still being written: our item id → text so far. */
   readonly open = new Map<string, string>();
   idle?: NodeJS.Timeout;
@@ -129,7 +131,7 @@ export class Chat {
   queued = 0;
   /** A queued message let go that hasn't started its turn yet: nothing else may start meanwhile. */
   handoff = false;
-  /** A provider key changed during the turn: the agent starts again once it ends. */
+  /** A launch setting changed during the turn: the agent starts again once it ends. */
   restart = false;
   /** Messages being got ready to send (pictures saved, context read), and whether a stop came meanwhile: the turn they
    * start stops at once. */
@@ -185,10 +187,11 @@ export class Chats {
     this.#awake = new KeepAwake(() => context.config.get("power.keepAwake").value !== "off");
     const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
     // Changed MCP connections reach every agent: its process starts over, now or after its turn.
-    const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAll());
+    const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAgents());
     // The person's own instructions reach agents as they start: each starts over, now or after its turn.
     context.config.onChange((changed) => {
-      if (changed === "chat.instructions") this.#restartAll();
+      if (changed === "chat.instructions") this.#restartAgents();
+      if (changed === "chat.claude.identifyAsOhMyGame") this.#restartAgents((agent) => agent === "claude");
     });
     this.#unwatch = () => {
       unwatchKeys();
@@ -196,10 +199,10 @@ export class Chats {
     };
   }
 
-  /** Every agent starts over: idle ones now (the next message starts them), working ones after their turn. */
-  #restartAll(): void {
+  /** Affected agents start over: idle ones now (the next message starts them), working ones after their turn. */
+  #restartAgents(matches: (agent: string) => boolean = () => true): void {
     for (const chat of this.#chats.values()) {
-      if (!chat.agent) continue;
+      if (!chat.agent || !matches(chat.meta.agent)) continue;
       if (chat.turn) chat.restart = true;
       else void this.#closeAgent(chat);
     }
@@ -208,12 +211,9 @@ export class Chats {
   /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
   #keysChanged(id: string): void {
     // OhMyGame's models are in every agent's list.
-    for (const [agent, driver] of Object.entries(this.#drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
-    for (const chat of this.#chats.values()) {
-      if (!chat.agent || !this.#drivers[chat.meta.agent]?.providerKeys) continue;
-      if (chat.turn) chat.restart = true;
-      else void this.#closeAgent(chat);
-    }
+    const drivers = this.#drivers;
+    for (const [agent, driver] of Object.entries(drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
+    this.#restartAgents((agent) => drivers[agent]?.providerKeys === true);
   }
 
   /** Every agent chats can use now: the engine's own, then the ones plugins declare. */
@@ -228,6 +228,10 @@ export class Chats {
 
   get agents(): string[] {
     return Object.keys(this.#drivers);
+  }
+
+  get identifyClaudeAsOhMyGame(): boolean {
+    return this.#context.config.get("chat.claude.identifyAsOhMyGame").value !== "off";
   }
 
   /** Whether an agent's program is on this computer now. */
@@ -262,13 +266,24 @@ export class Chats {
    * the first installed, else the first; Pi last.
    */
   get defaultAgent(): string | undefined {
+    const hidden = this.hidden;
     const chosen = this.#context.config.get("chat.agent").value;
-    if (chosen && this.agents.includes(chosen) && this.installed(chosen)) return chosen;
+    if (chosen && this.agents.includes(chosen) && this.installed(chosen) && !hidden.has(chosen)) return chosen;
     // Pi, listed first, is always here but answers only with a model's key or OhMyGame's sign-in: an agent the person
-    // installed comes before it.
-    const agents = [...this.agents.filter((agent) => agent !== "pi"), ...this.agents.filter((agent) => agent === "pi")];
-    return agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? agents.find((agent) => this.installed(agent)) ?? agents[0];
+    // installed comes before it. Hidden ones only when no other is installed.
+    const pick = (agents: string[]) => agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? agents.find((agent) => this.installed(agent));
+    const shown = this.agents.filter((agent) => !hidden.has(agent));
+    const order = [...shown.filter((agent) => agent !== "pi"), ...shown.filter((agent) => agent === "pi")];
+    return pick(order) ?? pick(this.agents.filter((agent) => hidden.has(agent))) ?? order[0] ?? this.agents[0];
   }
+
+  /** The agents the chat.hidden setting leaves out of pickers. */
+  get hidden(): Set<string> {
+    return new Set(this.#context.config.get("chat.hidden").value?.split(",") ?? []);
+  }
+
+  /** A turn ended at its agent's usage limit with chat.autoContinue on: the module sets a message for when it resets. */
+  onLimit?: (chat: Chat, at: number) => void;
 
   /** What to do about an agent that isn't installed: its official install command, then signing in. */
   #notInstalled(agent: string): EngineError {
@@ -281,16 +296,33 @@ export class Chats {
     );
   }
 
-  /** The project's chats, newest first: the ones in use, or with `archived` the archived ones. */
-  list(project: string, archived = false): ChatSummary[] {
+  /**
+   * One answer to `prompt` from an agent's model (the one new chats use, unless `agent` says), with no tools, no
+   * project and nothing kept: naming a project, a plugin's `ai_answer`.
+   */
+  async answerOnce(prompt: string, options: { agent?: string; signal: AbortSignal }): Promise<{ agent: string; text: string }> {
+    const agent = options.agent ?? this.defaultAgent;
+    const driver = agent ? this.#drivers[agent] : undefined;
+    if (!agent || !driver) throw new EngineError("not_found", `No agent ${options.agent ?? ""}`.trim(), { next: "omg chat agents" });
+    if (!driver.answer) {
+      const can = this.agents.filter((each) => this.#drivers[each]?.answer && this.installed(each)).map((each) => this.#drivers[each]!.title);
+      throw new EngineError("invalid_input", `${driver.title} can't give a single answer${can.length ? `; ${can.join(", ")} can` : ""}.`, { next: "omg chat agents" });
+    }
+    if (!this.installed(agent)) throw this.#notInstalled(agent);
+    const text = await driver.answer({ prompt, cwd: path.join(this.#context.home, "answering"), env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: options.signal });
+    return { agent, text: text.trim() };
+  }
+
+  /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
+  list(project: string, archived = false, panel?: string): ChatSummary[] {
     const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
-    return stored.filter((chat) => !!chat.archivedAt === archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return stored.filter((chat) => !!chat.archivedAt === archived && chat.panel === panel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */
   find(project: string, id?: string): Chat | undefined {
     if (id === undefined) {
-      const latest = listChats(project).find((chat) => !chat.meta.archived);
+      const latest = listChats(project).find((chat) => !chat.meta.archived && !chat.meta.panel);
       return latest && this.find(project, latest.meta.id);
     }
     const known = this.#chats.get(key(project, id));
@@ -432,11 +464,11 @@ export class Chats {
   }
 
   /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
-  start(project: string, agent = this.defaultAgent, title = "", model?: string): Chat {
+  start(project: string, agent = this.defaultAgent, title = "", model?: string, panel?: string): Chat {
     this.#driver(agent);
     const id = randomBytes(4).toString("hex");
     const auto = this.#context.config.get("chat.auto").value === "on";
-    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}) });
+    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}), ...(panel ? { panel } : {}) });
     const chat = new Chat(project, meta, [], meta.createdAt);
     this.#chats.set(key(project, id), chat);
     this.#ensureAgent(chat);
@@ -561,7 +593,7 @@ export class Chats {
       chat.meta.handoff = null;
       appendMeta(chat.project, chat.meta.id, { handoff: null });
     }
-    if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
+    if (!chat.meta.panel && existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
@@ -591,10 +623,9 @@ export class Chats {
   async #nameProject(chat: Chat, text: string): Promise<void> {
     const project = chat.project;
     rmSync(path.join(project, UNNAMED_FILE), { force: true });
-    const driver = this.#drivers[chat.meta.agent];
-    if (!driver) return;
+    if (!this.#drivers[chat.meta.agent]?.answer) return;
     try {
-      const name = await suggestName(driver, text, { home: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+      const name = await suggestName((prompt, signal) => this.answerOnce(prompt, { agent: chat.meta.agent, signal }).then((answer) => answer.text), text);
       if (!name) return this.#context.log(`${path.basename(project)}: the first message gave no name`);
       this.#names.set(project, name);
     } catch (cause) {
@@ -867,6 +898,7 @@ export class Chats {
       ...(chat.meta.model ? { model: chat.meta.model } : {}),
       ...(chat.meta.effort ? { effort: chat.meta.effort } : {}),
       ...(chat.meta.auto ? { auto: true } : {}),
+      ...(chat.meta.panel ? { panel: chat.meta.panel } : {}),
       ...(chat.allowed.size ? { allowed: [...chat.allowed] } : {}),
       ...from,
     });
@@ -993,7 +1025,11 @@ export class Chats {
   askQuestions(chat: Chat, questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined> {
     if (!chat.turn) return Promise.resolve(undefined);
     this.#flush(chat);
-    const item = this.#add(chat, { kind: "questions", questions });
+    // The chat.answerAfter setting: each question's one recommended option, picked once no one has answered in time.
+    const after = Number(this.#context.config.get("chat.answerAfter").value ?? 0) * 1000;
+    const picks = after ? recommended(questions) : undefined;
+    const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}) });
+    if (picks) chat.answerTimers.set(item.id, setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after));
     this.#status(chat, "waiting");
     chat.turn.progress(`Waiting for answers: ${oneLine(questions[0]!.question, 80)} (omg chat answer ${item.id} --answers '{…}' --chat ${chat.meta.id})`);
     return new Promise((resolve) => chat.questions.set(item.id, resolve));
@@ -1019,10 +1055,20 @@ export class Chats {
     return this.#answerQuestions(chat, id, answers);
   }
 
-  #answerQuestions(chat: Chat, id: string, answers: ChatQuestionAnswers | undefined): ChatItem {
+  /** The person is answering: the recommended answers don't go in by themselves. */
+  holdQuestions(chat: Chat, id: string): ChatItem {
+    if (!chat.questions.has(id)) throw new EngineError("conflict", `Questions ${id} are no longer waiting.`);
+    clearTimeout(chat.answerTimers.get(id));
+    chat.answerTimers.delete(id);
+    return this.#change(chat, id, (item) => ({ ...item, answerAt: undefined }) as ChatItem);
+  }
+
+  #answerQuestions(chat: Chat, id: string, answers: ChatQuestionAnswers | undefined, auto = false): ChatItem {
     const resolve = chat.questions.get(id)!;
     chat.questions.delete(id);
-    const item = this.#change(chat, id, (item) => ({ ...item, ...(answers ? { answers } : { skipped: true }) }) as ChatItem);
+    clearTimeout(chat.answerTimers.get(id));
+    chat.answerTimers.delete(id);
+    const item = this.#change(chat, id, (item) => ({ ...item, answerAt: undefined, ...(answers ? { answers } : { skipped: true }), ...(auto ? { auto } : {}) }) as ChatItem);
     if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
     resolve(answers);
     return item;
@@ -1111,6 +1157,7 @@ export class Chats {
         ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
+        ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
         mcp: mcpServers(this.#context.home).forAgents(),
         ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
@@ -1184,9 +1231,12 @@ export class Chats {
           if (outcome.signedOut) this.#signedIn.set(chat.meta.agent, { at: Date.now(), value: false });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
-          // Let go before the turn ends, so a queued message starts the agent again with the new key.
+          // Let go before the turn ends, so a queued message starts the agent again with the new settings.
           if (chat.restart) this.#letGo(chat);
           else this.#status(chat, "idle");
+          // Cut short by the limit, not a turn that finished as a window filled up.
+          const resets = outcome.error && !outcome.stopped && this.#context.config.get("chat.autoContinue").value === "on" ? this.limitAt(chat.meta.agent) : undefined;
+          if (resets !== undefined) this.onLimit?.(chat, resets);
           chat.turn?.done(outcome.error);
           if (chat.agent) this.#idleLater(chat);
         },
@@ -1308,9 +1358,11 @@ export class Chats {
 
   #status(chat: Chat, status: ChatStatus): void {
     if (chat.status === status) return;
+    const ended = status === "idle" && (chat.status === "working" || chat.status === "waiting");
     chat.status = status;
     this.#awake.set([...this.#chats.values()].some((each) => each.status === "working"));
     this.#context.publish("chat.status", { chat: chat.meta.id, project: chat.project, status } satisfies ChatStatusEvent);
+    if (ended) this.#context.publish("chat.finished", { chat: chat.meta.id, project: chat.project } satisfies ChatFinishedEvent);
   }
 }
 
@@ -1363,8 +1415,22 @@ function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, effort, title, createdAt, archived, auto } = meta;
-  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}) };
+  const { id, agent, model, effort, title, createdAt, archived, auto, panel } = meta;
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}) };
+}
+
+/**
+ * Each question's recommended option, as the agent marks it in its label ("(Recommended)", Claude Code's and Codex's
+ * convention); undefined unless every question takes one answer and has exactly one.
+ */
+function recommended(questions: ChatQuestion[]): ChatQuestionAnswers | undefined {
+  const picks: ChatQuestionAnswers = {};
+  for (const question of questions) {
+    const marked = question.options.filter((option) => /\((?:recommended|推荐)\)|（推荐）/i.test(option.label));
+    if (question.multiple || marked.length !== 1) return undefined;
+    picks[question.id] = [marked[0]!.label];
+  }
+  return picks;
 }
 
 /** Each of the project's own Skills by folder name, with its SKILL.md, to tell which a turn wrote. */

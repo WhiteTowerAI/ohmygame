@@ -38,6 +38,22 @@ export const CONFIG_KEYS = {
     description: "on: new chats start in auto, answering their agents' questions and OhMyGame's spending yes by themselves (publishing still asks); off (the default): they ask",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "chat.auto is on or off"),
   },
+  "chat.claude.identifyAsOhMyGame": {
+    description: "on (the default): Claude Code chats report OhMyGame as their client; off: Claude Code uses its default",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "chat.claude.identifyAsOhMyGame is on or off"),
+  },
+  "chat.hidden": {
+    description: "Agents left out of the agent and model pickers, comma-separated as `omg chat agents` names them; new chats don't start with one",
+    check: (value: string) => (/^[a-z0-9-]+(,[a-z0-9-]+)*$/.test(value) ? undefined : "chat.hidden lists agents comma-separated, e.g. opencode,antigravity"),
+  },
+  "chat.answerAfter": {
+    description: "Seconds (60, 180 or 300) after which an agent's questions take their recommended answers when no one has answered; unset waits",
+    check: (value: string) => (["60", "180", "300"].includes(value) ? undefined : "chat.answerAfter is 60, 180 or 300"),
+  },
+  "chat.autoContinue": {
+    description: "on: a turn that ends at the agent's usage limit continues by itself once the limit resets (as `omg chat later limit`); off (the default): it waits",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "chat.autoContinue is on or off"),
+  },
   "chat.instructions": {
     description: "Your own instructions for every chat's agent, added after OhMyGame's (at most 4,000 characters); agents get changes when they next start",
     check: (value: string) => (value.length > 4000 ? "chat.instructions is at most 4,000 characters" : undefined),

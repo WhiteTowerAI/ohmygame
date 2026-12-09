@@ -1,5 +1,5 @@
 // The routes: /login (from `omg open`), /pair (from `omg device pair`), / (home), /projects, /p/<project>, /community[/<game> | /creators/<maker>],
-// /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (/settings/providers/<id> a provider's page; a plugin's section is
+// /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (/settings/providers/<id> a provider's page, /settings/agents/<name> an agent's; a plugin's section is
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
@@ -92,7 +92,7 @@ export function App() {
       ) : path === "/projects" ? (
         <Projects paid={paid} />
       ) : settings ? (
-        <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} detail={settingsSection === "providers" && settings[2] ? decodeURIComponent(settings[2]) : undefined} />
+        <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} detail={settings[2] ? decodeURIComponent(settings[2]) : undefined} />
       ) : path === "/community" ? (
         <Community />
       ) : communityCreator ? (

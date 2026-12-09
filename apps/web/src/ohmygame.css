@@ -3266,7 +3266,7 @@
   font-size: var(--text-title);
   font-weight: var(--weight-semibold);
 }
-/* A page one step into a section (a provider): the way back, its mark, name and actions. */
+/* A page one step into a section (a provider, an agent): the way back, its mark, name and actions. */
 .settings-detail-head {
   display: flex;
   align-items: center;
@@ -3301,7 +3301,7 @@
   width: 32px;
   height: 32px;
 }
-.settings-body .settings-provider-detail {
+.settings-body :is(.settings-provider-detail, .settings-agent-detail) {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
@@ -4371,6 +4371,23 @@
 .community-player:fullscreen {
   border: 0;
   border-radius: 0;
+}
+/* Where the shell's view of the game goes, in the desktop shell on macOS (native-game.tsx). */
+.community-player-native {
+  position: absolute;
+  inset: 0;
+}
+/* Full screen in the shell's view: the window goes full screen and the player fills it. */
+.community-player.is-filling {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  border: 0;
+  border-radius: 0;
+}
+.community-player.is-filling .community-player-stage {
+  height: 100%;
+  aspect-ratio: auto;
 }
 /* Covers the player while its game loads (community-loader.tsx). */
 .community-loader {

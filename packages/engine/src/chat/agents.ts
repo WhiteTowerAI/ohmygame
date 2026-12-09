@@ -5,7 +5,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { type AgentSpec, readAgents } from "../plugins/manifest.ts";
 import { bundledFolder } from "../plugins/bundled.ts";
-import { acpDriver } from "./acp.ts";
+import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
+import { acpDriver, agentSetting } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
 
 const MANIFEST = "omg-plugin.json";
@@ -55,4 +56,53 @@ export function pluginAgents(home: string): Record<string, AgentDriver> {
   for (const spec of found.sort((a, b) => rank(a.id) - rank(b.id))) if (!drivers[spec.id]) drivers[spec.id] = acpDriver(spec);
   cache.set(home, { stamp, drivers });
   return drivers;
+}
+
+/** Agents' programs set when the engine started (`OMG_CLAUDE`…): they win over Settings' (tests block real agents so). */
+const started = new Set(Object.keys(process.env).filter((name) => name.startsWith("OMG_")));
+/** The variables set from Settings, to clear when one is taken out. */
+const fromSettings = new Set<string>();
+const programsFile = (home: string) => path.join(home, "programs.json");
+
+/**
+ * Where the person said programs are, when OhMyGame didn't find them: an agent's by its id (Settings › Agent,
+ * `omg chat program`), a plugin's as `<plugin>/<program>` (its page in Plugins, `omg plugin program`).
+ */
+const readPrograms = (home: string) => readStored(programsFile(home), {}, ({ version, ...programs }) => (version === 1 ? stringsOf(programs) : undefined));
+
+/** Where the person said agents' programs are, by agent. */
+export const agentPrograms = (home: string): Record<string, string> => Object.fromEntries(Object.entries(readPrograms(home).value).filter(([key]) => !key.includes("/")));
+
+/** Where the person said a plugin's program is. */
+export const pluginProgram = (home: string, plugin: string, program: string): string | undefined => readPrograms(home).value[`${plugin}/${program}`];
+
+/** Whether an agent's program comes from the environment the engine started with, which Settings can't change. */
+export const programFromEnv = (agent: string) => started.has(agentSetting(agent));
+
+/**
+ * Saves where a program is (undefined: look for it again), by an agent's id or `<plugin>/<program>`; an agent's
+ * drivers use as `OMG_<AGENT>`.
+ */
+export function setProgram(home: string, key: string, file: string | undefined): void {
+  const stored = readPrograms(home);
+  refuseUnreadable(stored, programsFile(home));
+  const programs = { ...stored.value };
+  if (file === undefined) delete programs[key];
+  else programs[key] = file;
+  writeStored(programsFile(home), { version: 1, ...programs });
+  if (!key.includes("/")) useAgentPrograms(home);
+}
+
+/** The drivers read `OMG_<AGENT>`: set from Settings where the engine wasn't started with one. */
+export function useAgentPrograms(home: string): void {
+  // An engine started by one that set these (an update's relaunch) got them from Settings, not the person.
+  for (const [agent, file] of Object.entries(agentPrograms(home))) if (process.env[agentSetting(agent)] === file && started.delete(agentSetting(agent))) fromSettings.add(agentSetting(agent));
+  for (const name of fromSettings) delete process.env[name];
+  fromSettings.clear();
+  for (const [agent, file] of Object.entries(agentPrograms(home))) {
+    const name = agentSetting(agent);
+    if (started.has(name)) continue;
+    process.env[name] = file;
+    fromSettings.add(name);
+  }
 }

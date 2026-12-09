@@ -29,6 +29,8 @@
 - `skills`：一个文件夹，里面每个带 `SKILL.md` 的子文件夹是一个 [Skill](skills.zh-CN.md)。插件装着时每个对话的 Agent 都拿到，卸了就没了；「添加插件」的预览和 `omg plugin list` 列出来。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录，Windows 上写 `C:/Program Files/...`、在 Windows 上找时补上 PATHEXT 的扩展名；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share publish` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
+- `on`：插件要听的事，事件 → 本插件的一个条目：`{ "job.finished": "tidy" }`。见下面「听事件」。
+- `mcp`：插件带给 Agent 的 MCP 服务器（stdio），最多 4 个，名字不能是 OhMyGame 自己的 `ohmygame`：`[{ "name": "blender-tools", "program": "node", "args": ["./mcp.mjs"] }]`。`program` 是 `programs` 里的一个（用 JavaScript 写的写 `"find": ["@node"]`），`args` 里以 `./` 开头的是插件文件夹里的文件。插件装着时每个对话的 Agent 都拿到它，和设置里加的 MCP 服务器一样（同名的以设置里的为准）；程序找不到就不给。见下面「用这个人的 AI」。
 - `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
 - `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
@@ -56,7 +58,7 @@ export default [
 ];
 ```
 
-`input` 是 JSON Schema，引擎在调用前校验、补默认值。`examples`（最多 10 个）是给 `omg plugin check` 的：每个的 `input` 先对 schema 校验，`risk: "read"` 的再真跑一遍。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
+`input` 是 JSON Schema，引擎在调用前校验、补默认值。`agents: false` 的条目只给页面用（比如存页面自己的文件），不进 Agent 的 MCP 工具，也不在面板对话里列给 Agent。`examples`（最多 10 个）是给 `omg plugin check` 的：每个的 `input` 先对 schema 校验，`risk: "read"` 的再真跑一遍。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
 
 ### host
 
@@ -71,9 +73,29 @@ export default [
 - `host.project`：项目的路径，不在项目里时没有。它下面能直接用 `node:fs`（和要文件路径的库）读写，见下面「运行」；这样写的文件不自动列进结果的 `files`，要列就在返回值里写上，或用 `host.write`。
 - `host.run(program, args, { timeoutMs?, background?, env?, progress? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output, stdout, stderr }`（各取最后 4 万字；`output` 是两路按到达顺序合在一起）；输出的最后一行自动当进度，`progress: false` 不当（程序会打出令牌时用）。在项目文件夹里跑（`cwd` 给项目里的一个文件夹就在那里跑，给只认当前文件夹的工具用；不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。`at` 见下一条。
 - `host.which(program, { all? })`：程序在哪，没有是 `null`；`all: true` 给出找到的每一个（按 `find` 的顺序，`*` 那段新的在前），插件按项目要的版本挑。
-- `host.call(entry, input)`：调 `uses` 里的条目或本插件自己的，返回 `{ text, data?, files? }`，它的 `files` 也算进这次结果。只读的直接跑；写的只能是 `scope: "project"` 的，在这次调用的项目里跑，改项目以外东西的（装插件、改设置）拒绝。比插件自己的条目说的更多的（`read` 或 `write` 的条目去调花钱的，任何公开发布的，要先确认的比如装东西）要人点头：调用来自对话时，在那个对话里弹确认卡（和 Agent 自己调时一样）；不在对话里就拒绝，说让人自己跑。`risk: "paid"` 的条目调花钱的不再问，人已经同意过它花钱。没在 `uses` 里的拒绝。
+- `host.call(entry, input)`：调 `uses` 里的条目或本插件自己的，返回 `{ text, data?, files? }`，它的 `files` 也算进这次结果。只读的直接跑；写的只能是 `scope: "project"` 的，在这次调用的项目里跑，改项目以外东西的（装插件、改设置）拒绝。比插件自己的条目说的更多的（`read` 或 `write` 的条目去调花钱的，任何公开发布的，要先确认的比如装东西）要人点头：调用来自对话时，在那个对话里弹确认卡（和 Agent 自己调时一样）；不在对话里就拒绝，说让人自己跑。`risk: "paid"` 的条目调花钱的不再问，人已经同意过它花钱。让这个人的 Agent 回答或干活的条目（`ai_answer`、`chat_send`、`chat_edit`、`chat_later`）要人先允许插件用 AI，见下面「用这个人的 AI」。没在 `uses` 里的拒绝。
 - `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
 - `host.mcp({ program, args?, env?, timeoutMs? }, method, params?)`：和 `programs` 里一个说 MCP（stdio）的程序对话，`method` 是 `tools/list` 或 `tools/call`，返回 MCP 的原样结果。引擎在项目文件夹里起它、初始化（问根目录时答项目文件夹），同一个项目、同一条命令行的接着用，闲 10 分钟、插件卸载或引擎停时关掉。一次调用默认最多 10 分钟，`timeoutMs` 最多一小时；任务取消时发 `notifications/cancelled`。它的 stderr 不出引擎。
+
+## 听事件
+
+清单的 `on` 让插件在项目里发生某件事之后跑自己的一个条目，比如生成完图片就整理一下。插件只是听：OhMyGame 不等它，也不能拦下或改掉发生的事。现在有两件：
+
+- `job.finished`：一个会改东西的条目跑完了（只读的不算，它们太多，也没留下什么）。`data` 是 `{ entry, status, subject?, files }`：条目的完整名字，`succeeded`、`failed` 或 `cancelled`，它的第一个参数，它做出的文件（相对项目）。插件自己听事件的条目跑完不再触发谁，免得两个插件互相叫醒。
+- `chat.finished`：一个对话里 Agent 这一轮做完了，`data` 是 `{ chat }`。
+
+条目的输入是 `{ event, data }`，必须 `scope: "project"`，在事情发生的项目里跑，作为一个任务列出来；只能是 `read` 或 `write`（没人在旁边说好，花钱和发布的不行）。同一个插件、同一个项目、同一件事一次只跑一个，跑的时候又来的，跑完再跑一次；只有 `chat.finished` 例外，它跑的时候结束的对话轮（可能是它自己用 `chat_send` 发的）不再叫醒它，免得一直叫醒自己。以后要加的事件写进 `PLUGIN_EVENTS`，旧引擎不认识的忽略。
+
+## 用这个人的 AI
+
+插件用的是这个人自己的 Agent（新对话用的那个），花他的订阅或额度，不另配 key：
+
+- `ai_answer`：一问一答，`host.call("ai_answer", { prompt })` 回 `{ text }`。在引擎的一个空文件夹里问，不进项目、什么都不改也不留（Claude Code 不带工具，Codex 只读），适合起名字、写一段文字、出几个点子、返回一小段 JSON。最长等 3 分钟。命令行是 `omg ai answer "<问题>"`。
+- 面板自己的对话：页面调 `chat_start`、`chats` 时，OhMyGame 替它加上 `panel: "<插件>/<页面>"`。这样的对话不进项目的对话列表，也不给项目起名；页面用 `chats` 列自己的，用 `chat_send`（`{ chat, text }`，等这一轮做完，回 Agent 的回复）和 `chat_show` 收发。Agent 在这里和普通对话一样能改项目、用工具、问人；每条消息都告诉它是在哪个页面旁边、`omg panels` 能读到页面显示什么，以及这个插件的命令（`agents: false` 的不算）。
+
+这几个条目（描述里带 `ai: true`）插件第一次用时问一次人：「允许 Pixel FX 使用你的 AI？」。在页面上弹确认框，点「允许」就记住；条目里 `host.call` 的，在对话里弹确认卡，不在对话里就拒绝，说去插件页打开。插件页的「设置」里有「使用你的 AI」开关，`omg plugin ai <插件> [--allow | --no-allow]` 一样。卸载插件就忘掉。
+
+插件的 `mcp` 让 Agent 直接用插件带的工具（Blender、Unreal 的 MCP），不用插件自己转一道。
 
 ## 页面
 
@@ -103,6 +125,14 @@ const call = (entry, input = {}) =>
 要看进度的调用加上 `progress: true`（`{ omg: "call", id, entry, input, progress: true }`），跑的时候还会收到 `{ omg: "progress", id, progress: { message, fraction } }`（条目的 `host.progress`），最后照样是 `result` 或 `error`；不加的只收到结果。
 
 项目里的页面（`place: "project"`）读项目的文件：`parent.postMessage({ omg: "file", id, path: "assets/hero.png" }, "*")`，回 `{ omg: "result", id, result: { type, bytes } }`（`bytes` 是 `ArrayBuffer`，`type` 是 MIME 类型），给 `<img>` 用就 `URL.createObjectURL(new Blob([bytes], { type }))`。只读，路径相对项目、出不了项目，读不到对话，最大 20 MB；能读的和它的条目在 `host.project` 下能读的一样，所以不另外声明。别处的页面没有项目，回错误。
+
+页面自己的文件（脚本、样式、图片、wasm）按相对地址加载：`<head>` 开头放了一个指向页面所在文件夹的 `<base>`，`ui/board.html` 里的 `<script type="module" src="lib.js">` 拿到的是插件的 `ui/lib.js`。以 `.` 开头的文件和文件夹不给。这个地址每次引擎启动都换，别存下来。
+
+下面三个请求不调条目：
+
+- 存几个值：`{ omg: "store", id, key, value }` 存一个（任意 JSON），`{ omg: "store", id, key }` 读，回 `{ value }`（没有是 `null`），加 `remove: true` 删，不写 `key` 回全部 `{ values }`。存在插件自己的文件夹（`host.data`）的 `store.json` 里，条目也能读，最多 1 MB；大文件用 `host.save`。命令行是 `omg plugin store <插件> [键] [--value]`。
+- 说它现在显示什么：`{ omg: "state", summary, state }`，`summary` 一句话（最长 500 字），`state` 是任意 JSON（最多 64 KB），不回答，变了再发一次。Agent 用 `omg panels` 读这个项目里开着的页面说的（还有项目外的页面），所以人说「面板里选中的那一帧」时 Agent 不用截图就知道是哪一帧。页面关了就撤掉；只在引擎运行期间记着。
+- 听事件：`{ omg: "subscribe", events: ["job.finished"] }`，之后每件收到 `{ omg: "event", type, data }`，内容和下面「听事件」里条目拿到的一样。项目面板只收这个项目里的，别处的页面收所有项目的，`data` 多一个 `project`。再发一次换成新的一组，发空数组就不听了。
 
 带 `id` 的别的请求（以后的 OhMyGame 才认的）回 `{ omg: "error", id, message }`，页面不会一直等；要用新请求的插件写 `minAppVersion`。
 
@@ -134,7 +164,6 @@ const call = (entry, input = {}) =>
 
 - 组件的名字、属性和例子见包里的 `ui/1/custom-elements.json`（编辑器能用它补全）和 `ui/1/index.d.ts`：布局（`omg-page`、`omg-section`、`omg-stack`、`omg-grid`、`omg-card`、`omg-list`）、表单（`omg-input`、`omg-textarea`、`omg-select`、`omg-switch`、`omg-checkbox`、`omg-slider`……）、按钮、状态、空状态、表格、标签页、弹出层。
 - `<omg-command-button command="<条目>">` 点了就跑那个条目（本插件的或 `uses` 里的，规则同上），旁边显示它的进度，结果在 `omg-command-result` 事件的 `detail.result` 里。
-- 页面脚本不能用 `src` 引别的文件（页面没有源），自己的脚本写在页面里。
 - `<omg-image file="<路径>">` 显示项目里的图片（读法同上，只在项目里的页面）。
 - 旧版的桥（`connect()`、`host.request`）现在没有：组件只用上面这几种请求。
 
@@ -177,6 +206,8 @@ const call = (entry, input = {}) =>
 
 - `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指随 OhMyGame 带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），不是随包的就当索引里的 `ohmygame/<名字>`；同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
 - `omg plugin list`：版本、条目数、哪些密钥没填、加载时的问题。`--all` 再列出没装的自带插件，各自要哪些密钥和程序（程序这台电脑有没有）；网页「添加插件」把它们列在填来源的框上面，点一个先看预览再装。
+- `omg plugin program <插件> [程序] [路径]`：不带程序列出它的每个程序在哪（找不到的说没找到）；带路径说这个程序就在这里（绝对路径，`~` 是家目录），先于插件自己写的地方去找；不带路径就忘掉，回到按插件写的找。和设置 › Agent 里指定 Agent 程序是同一份记录（引擎目录的 `programs.json`）。插件页的「设置」里每个程序一行。卸载插件就忘掉。
+- `omg plugin ai <插件> [--allow | --no-allow]`：插件能不能用这个人的 AI，见「用这个人的 AI」。
 - `omg plugin config <插件> [密钥] [值]`：列出、查看、设置（空值清掉）。密钥和登录存在一处（系统钥匙串，用不了就是只有本人可读的文件），任何输出里都没有。
 - 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、命令、面板、密钥和它发往的主机、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
 - `omg plugin update [插件]`：不带名字时，把随 OhMyGame 带、这一版里有更新版本的插件都更新（`omg update` 之后）；带名字时，GitHub 来的也取它最新的 release。文件夹来的不认，重新 `add` 那个文件夹。不带 `--yes` 只列出要变的（版本、新的密钥、密钥新发往的主机、新起的程序）；没有可更新的就直接说，不用 `--yes`。密钥和设置都留着。`omg plugin list` 和插件页在有自带的新版本时提示。
@@ -222,7 +253,7 @@ const call = (entry, input = {}) =>
 
 插件自己的进程起不了子进程，要用这台电脑上的程序（Godot、Aseprite、Blender）就在 `programs` 里写出来，由引擎替它起。装的时候预览里有一行「Runs: godot (…), in the project's folder」。程序是这个人自己装的，能做的事不受插件的限制：所以只列真要用的。`find` 里还能写两种：`@node` 是跑引擎的那个 Node（用 JavaScript 写的工具不用这个人装 Node），`@data/<路径>` 是插件下载到自己文件夹（`host.data`）里的程序（出不了这个文件夹）。这样起的程序同样不受限制：插件下载什么就跑什么，所以装的时候也列出来。`omg doctor` 不把只在 `@data/` 里的程序算作缺：那要插件自己先下载。
 
-[`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去。导出发现没有模板时自己调它，不用人去终端）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；新版 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot、设置里选 Godot 的路径（按 PATH 和常见位置找）。
+[`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去。导出发现没有模板时自己调它，不用人去终端）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；新版 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot。找不到的 Godot 在插件页的「设置」里指定位置（`omg plugin program godot godot <路径>`）。
 
 [`plugins/aseprite/`](../plugins/aseprite/)：`omg aseprite export <文件>` 把 `.aseprite` 导出成 `assets/` 里的 PNG 精灵表和 JSON（帧按序号命名的 hash 格式，Phaser 的 `load.aseprite` 加 `anims.createFromAseprite` 直接能用；默认紧排，`--grid` 等大格子，`--scale` 整数放大，`--trim`），导出后查每帧在图里、每个标签指向存在的帧；`script <lua>` 不开窗口跑 Lua 脚本（Aseprite 改图的正路，`--param` 给 `app.params`）；`open`、`status`。和旧版比：旧版是一份 Skill，教 Agent 自己找 Aseprite（含 Steam、Windows）、拼导出命令、自己检查；新版把这些做进条目，Agent 只给文件名。没搬：Windows 上找 Aseprite。注意：macOS 上 Aseprite 不认 HOME，每次运行都会改写这个人的 `~/Library/Application Support/Aseprite/aseprite.ini`（批量模式不加最近文件），和他自己打开一样。
 

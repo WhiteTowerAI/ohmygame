@@ -21,14 +21,28 @@ import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSideb
 import type { Project } from "../engine.ts";
 import { startProject } from "./new-game.tsx";
 import { ProviderDetail } from "./providers.tsx";
+import { Group, Row, TextControl } from "./settings.tsx";
 import { createPortal } from "react-dom";
-import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Skeleton, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Skeleton, Switch, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 
 interface Entry {
   name: string;
   command: string[];
   summary: string;
   risk: string;
+}
+
+/** A page a plugin adds, and where it shows. */
+interface PageFact {
+  id: string;
+  place: "sidebar" | "settings" | "project" | "home";
+  title?: Words;
+}
+
+/** An asset source it adds to the Assets panel. */
+interface SourceFact {
+  id: string;
+  title: Words;
 }
 
 interface Installed {
@@ -43,7 +57,13 @@ interface Installed {
   network?: string[];
   /** Programs on this computer it starts (Godot). */
   programs?: string[];
-  ui?: boolean;
+  pages?: PageFact[];
+  skills?: string[];
+  sources?: SourceFact[];
+  /** The MCP servers it gives every chat's agent, by name. */
+  mcp?: string[];
+  /** The person let it use their AI (`plugin_ai`). */
+  ai?: true;
   /** Entry names; their commands come from the catalog. */
   entries: string[];
   templates?: { name: string; title: Words }[];
@@ -84,10 +104,14 @@ interface Update {
 interface Used {
   name: string;
   command?: string;
+  /** It has the person's agent answer or work: the plugin needs their yes once. */
+  ai?: true;
 }
 
 /** What a plugin's AsksList shows for the entries it calls. */
 const usedCommands = (uses: Used[] | undefined) => (uses ?? []).map((each) => (each.command ? `omg ${each.command}` : each.name));
+/** It calls an entry that has the person's agent answer or work. */
+const usesAi = (uses: Used[] | undefined) => (uses ?? []).some((each) => each.ai);
 
 /** A plugin that comes with OhMyGame, or one in the plugin index, that isn't installed. */
 interface Available {
@@ -107,7 +131,10 @@ interface Available {
   uses?: Used[];
   programs: { name: string; about: Words; found: boolean }[];
   templates?: { name: string; title: Words }[];
-  ui?: boolean;
+  pages?: PageFact[];
+  skills?: string[];
+  sources?: SourceFact[];
+  mcp?: string[];
   try?: Words[];
 }
 
@@ -620,7 +647,7 @@ export function Plugins({ selected }: { selected?: string }) {
 }
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
-function AddsList({ entries, templates, ui, agents }: { entries: Entry[]; templates?: { name: string; title: Words }[]; ui?: boolean; agents?: string }) {
+function AddsList({ entries, templates, pages, skills, sources, mcp, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; sources?: SourceFact[]; mcp?: string[]; agents?: string; name: string }) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
@@ -653,7 +680,44 @@ function AddsList({ entries, templates, ui, agents }: { entries: Entry[]; templa
         ]
       : []),
     ...(templates?.length ? [[t("plugins.addsTemplate"), templates.map((template) => <div key={template.name}>{wordsIn(template.title)}</div>)] as [string, ReactNode]] : []),
-    ...(ui ? [[t("plugins.addsPanel"), <div key="panel">{t("plugins.panelHint")}</div>] as [string, ReactNode]] : []),
+    ...(pages?.length
+      ? [
+          [
+            t("plugins.addsPanel"),
+            pages.map((page) => (
+              <div key={page.id}>
+                {page.title ? wordsIn(page.title) : name}
+                <span className="plugin-mark-quiet">{t(`plugins.place.${page.place}`)}</span>
+              </div>
+            )),
+          ] as [string, ReactNode],
+        ]
+      : []),
+    ...(sources?.length ? [[t("plugins.addsSource"), sources.map((source) => <div key={source.id}>{wordsIn(source.title)}</div>)] as [string, ReactNode]] : []),
+    ...(skills?.length
+      ? [
+          [
+            t("plugins.addsSkill"),
+            <span key="skills" className="plugin-capability-items">
+              {skills.map((skill) => (
+                <code key={skill}>{skill}</code>
+              ))}
+            </span>,
+          ] as [string, ReactNode],
+        ]
+      : []),
+    ...(mcp?.length
+      ? [
+          [
+            t("plugins.addsMcp"),
+            <span key="mcp" className="plugin-capability-items">
+              {mcp.map((server) => (
+                <code key={server}>{server}</code>
+              ))}
+            </span>,
+          ] as [string, ReactNode],
+        ]
+      : []),
     ...(agents
       ? [
           [
@@ -689,9 +753,10 @@ export const keyNote = (plugin: { keyNotes: Record<string, Words>; keyHosts?: Re
   [plugin.keyNotes[key] ? wordsIn(plugin.keyNotes[key]) : "", plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
 
 /** What a plugin asks for, as OhMyGame's PluginCapabilityList: its own code first (which can use the internet), then programs. */
-export function AsksList({ code, programs, uses }: { code: boolean; programs: string[]; uses: string[] }) {
+export function AsksList({ code, programs, uses, ai = false }: { code: boolean; programs: string[]; uses: string[]; ai?: boolean }) {
   const rows = [
     ...(code ? [{ key: "native", icon: <TriangleAlert size={15} />, label: t("plugins.capNative") }] : []),
+    ...(ai ? [{ key: "ai", icon: <Sparkles size={15} />, label: t("plugins.capAi") }] : []),
     ...(programs.length ? [{ key: "processes", icon: <Terminal size={15} />, label: t("plugins.capProcesses"), items: programs }] : []),
     ...(uses.length ? [{ key: "uses", icon: <Code size={15} />, label: t("plugins.capUses"), items: uses }] : []),
     ...(code ? [{ key: "network", icon: <Globe2 size={15} />, label: t("plugins.capNetwork") }] : []),
@@ -767,7 +832,9 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
   const keys = Object.keys(plugin.keys);
   // A model service is set up as a provider: its Settings are the provider's page, the same as Settings › Providers.
   const service = Boolean(plugin.provides?.length);
-  const settings = keys.length > 0 || service;
+  // Using the person's AI and where its programs are, too.
+  const options = usesAi(plugin.uses) || Boolean(plugin.ai) || Boolean(plugin.programs?.length);
+  const settings = keys.length > 0 || service || options;
   // A key it can't work without opens Settings, as OhMyGame opens a plugin that needs setting up.
   const [tab, setTab] = useState<"about" | "settings">(needsKey(plugin) ? "settings" : "about");
   const [trying, setTrying] = useState<string>();
@@ -882,12 +949,13 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
             <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
-            <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
-            <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} />
+            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} mcp={plugin.mcp} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
+            <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
           </div>
           {settings ? (
             <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
               {service ? <ProviderDetail plugin={plugin.name} embedded fallback={keysSection} onChanged={onChanged} /> : keysSection}
+              {options ? <PluginOptions plugin={plugin} local={local} onChanged={onChanged} /> : null}
             </div>
           ) : null}
         </div>
@@ -896,6 +964,65 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
       {trying ? <TryProject label={t("plugins.tryName", { name: titleOf(plugin) })} description={t("plugins.promptAdded")} words={trying} query={{ try: trying }} onClose={() => setTrying(undefined)} /> : null}
       {confirmDialog}
     </div>
+  );
+}
+
+/** Where `plugin_program` finds one of a plugin's programs, and where the person said it is. */
+interface ProgramPlace {
+  name: string;
+  about: Words;
+  found: string | null;
+  set: string | null;
+}
+
+/** What a plugin may do on this computer: use the person's AI, and run its programs from where they are. */
+function PluginOptions({ plugin, local, onChanged }: { plugin: Installed; local: boolean; onChanged: () => Promise<void> }) {
+  const [programs, setPrograms] = useState<ProgramPlace[]>();
+  const [failed, setFailed] = useState<string>();
+  const load = useCallback(
+    () =>
+      engine.run("plugin_program", { plugin: plugin.name }).then(
+        (result) => setPrograms((result.data as { programs: ProgramPlace[] }).programs),
+        (cause: unknown) => setFailed(failure(cause)),
+      ),
+    [plugin.name],
+  );
+  useEffect(() => void load(), [load]);
+  const change = async (work: () => Promise<unknown>) => {
+    setFailed(undefined);
+    try {
+      await work();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  return (
+    <>
+      {usesAi(plugin.uses) || plugin.ai ? (
+        <Group title={t("plugins.ai")}>
+          <Row title={t("plugins.aiUse")} description={t("plugins.aiHint")}>
+            <Switch checked={Boolean(plugin.ai)} label={t("plugins.aiUse")} disabled={!local} onChange={(on) => void change(async () => (await engine.run("plugin_ai", { plugin: plugin.name, allow: on }), await onChanged()))} />
+          </Row>
+        </Group>
+      ) : null}
+      {programs?.length ? (
+        <Group title={t("plugins.programs")}>
+          {programs.map((program) => (
+            <Row key={program.name} title={program.name} description={program.found ?? `${t("plugins.programNotFound")} · ${wordsIn(program.about)}`}>
+              {local && isLocal() ? (
+                <TextControl
+                  label={program.name}
+                  placeholder={`/usr/local/bin/${program.name}`}
+                  value={program.set ?? undefined}
+                  onChange={(next) => change(async () => (await engine.run("plugin_program", next ? { plugin: plugin.name, program: program.name, path: next } : { plugin: plugin.name, program: program.name }), await load()))}
+                />
+              ) : null}
+            </Row>
+          ))}
+        </Group>
+      ) : null}
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+    </>
   );
 }
 
@@ -1017,8 +1144,8 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
                 <p className="plugins-note">{t("plugins.enableToTry")}</p>
               </>
             ) : null}
-            <AddsList entries={[]} templates={plugin.templates} ui={plugin.ui} />
-            <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} />
+            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} mcp={plugin.mcp} name={titleOf(plugin)} />
+            <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
                 <h2>{t("plugins.keys")}</h2>

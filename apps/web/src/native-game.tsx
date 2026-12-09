@@ -30,7 +30,8 @@ function placement(element: HTMLElement, wanted: boolean): Placement {
   let top = Math.max(0, rect.top);
   let right = Math.min(window.innerWidth, rect.right);
   let bottom = Math.min(window.innerHeight, rect.bottom);
-  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+  // What scrolls clips it, up to a box fixed to the window (a game filling it), which nothing above clips.
+  for (let child: HTMLElement = element, parent = element.parentElement; parent && getComputedStyle(child).position !== "fixed"; child = parent, parent = parent.parentElement) {
     const style = getComputedStyle(parent);
     const bounds = parent.getBoundingClientRect();
     if (/(auto|scroll|hidden|clip)/.test(style.overflowX)) {

@@ -42,6 +42,11 @@ export interface EntryDescriptor {
   provides?: Provides;
   /** What only a person does (signing in, pairing a phone): agents don't get it as an MCP tool unless `omg mcp --all`. */
   agents?: false;
+  /**
+   * It has the person's agent answer or work (their subscription or credits): a plugin may call it only once the
+   * person let that plugin use their AI (`plugin_ai`).
+   */
+  ai?: true;
 }
 
 export interface Catalog {
@@ -125,6 +130,7 @@ export const EVENT_TYPES = [
   "job.finished",
   "catalog.changed",
   "chat.status",
+  "chat.finished",
   "chat.item",
   "chat.delta",
   "chat.queue",
@@ -132,6 +138,7 @@ export const EVENT_TYPES = [
   "chat.changed",
   "canvas.changed",
   "preview.changed",
+  "browser.changed",
   "project.renamed",
   "plugin.changed",
   "providers.changed",
@@ -156,6 +163,31 @@ export interface ProjectRenamedEvent {
   from: string;
   to: string;
 }
+
+/** `job.finished`'s data: a job ended (succeeded, failed or cancelled), with the files it wrote when it succeeded. */
+export interface JobFinishedEvent {
+  id: string;
+  entry: string;
+  status: JobStatus;
+  /** The folder it was called from, for project entries. */
+  cwd?: string;
+  subject?: string;
+  /** Absolute paths. */
+  files?: string[];
+}
+
+/** `chat.finished`'s data: a chat's agent ended its turn and waits for the next message. */
+export interface ChatFinishedEvent {
+  chat: string;
+  project: string;
+}
+
+/**
+ * The events plugins hear: an entry their manifest's `on` names runs on each, in the project it happened in, and
+ * their pages may subscribe to them. Each is in a project: its data says which (`cwd`, `project`).
+ */
+export const PLUGIN_EVENTS = ["job.finished", "chat.finished"] as const;
+export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
 
 export interface EngineEvent {
   /** Increasing; resume a stream with `?since=<id>`. */
@@ -186,6 +218,8 @@ export interface ChatSummary {
   queued?: ChatQueued[];
   /** When it was archived: out of the list until brought back (`chat_archive --restore`, or a message sent to it). */
   archivedAt?: string;
+  /** A plugin page's own chat (`<plugin>/<page>`), out of the project's list. */
+  panel?: string;
 }
 
 /** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */
@@ -299,8 +333,10 @@ export type ChatItem = { id: string; at: string } & (
   /**
    * The agent asks the person one or more questions with choices and waits; answer with `chat_answer` (`answers`, or
    * `skip`). Once answered it has `answers`, or `skipped` when the person skipped them or the turn ended first.
+   * `answerAt`: when each question's recommended option is picked by itself (the chat.answerAfter setting); `auto`:
+   * it was.
    */
-  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true }
+  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true; answerAt?: string; auto?: true }
   /** The plan the agent proposed in plan mode (Markdown), for the person to read and then have it carried out. */
   | { kind: "plan"; text: string }
   /** The agent's to-do list for the turn, as it last updated it (one item a turn). */
@@ -519,6 +555,16 @@ export interface PreviewChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */
   files: string[];
+}
+
+/** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
+export interface BrowserChangedEvent {
+  /** The project's folder. */
+  project: string;
+  open: boolean;
+  url?: string;
+  title?: string;
+  canGoBack?: boolean;
 }
 
 /**

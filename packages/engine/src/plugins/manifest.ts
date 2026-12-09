@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { PLUGIN_EVENTS, type PluginEvent } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
 
@@ -54,6 +55,17 @@ export interface Manifest {
   try?: Words[];
   /** Coding agents it adds to chats (Settings › Agents, the model menu), each run by one of the engine's drivers. */
   agents?: AgentSpec[];
+  /** Event → one of its entries, which runs on each in the project it happened in (PLUGIN_EVENTS). */
+  on?: Partial<Record<PluginEvent, string>>;
+  /** MCP servers (stdio) every chat's agent gets while the plugin is installed, each one of its `programs`. */
+  mcp?: McpSpec[];
+}
+
+/** One of a plugin's MCP servers: `program` (one of its `programs`) started with `args`; "./" in one is the plugin's folder. */
+export interface McpSpec {
+  name: string;
+  program: string;
+  args: string[];
 }
 
 export const MAX_TRIES = 3;
@@ -234,6 +246,8 @@ export interface EntrySpec {
   input: Record<string, unknown>;
   positional?: string[];
   provides?: (typeof MEDIA)[number];
+  /** Only its pages call it (writing their own files): left out of agents' MCP tools and a panel chat's list. */
+  agents?: false;
   /** Inputs `omg plugin check` checks against the schema, and runs for entries that only read. */
   examples?: { input: Record<string, unknown>; about?: string }[];
 }
@@ -335,7 +349,39 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   if (sources.length && !entries) throw bad(`${MANIFEST} "sources" need "entries", the module with their search and fetch`);
   const agents = readAgents(raw.agents);
-  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+  const on = readOn(raw.on);
+  const mcp = readMcp(raw.mcp, programs);
+  if (Object.keys(on).length && !entries) throw bad(`${MANIFEST} "on" needs "entries", the module with the entries it names`);
+  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}), ...(Object.keys(on).length ? { on } : {}), ...(mcp.length ? { mcp } : {}) };
+}
+
+/** The manifest's `on`: event → entry. Events this OhMyGame doesn't have (a newer one's) are left out, as unknown fields are. */
+const MAX_MCP = 4;
+
+/** The manifest's `mcp`, checked against its `programs`. */
+function readMcp(value: unknown, programs: Record<string, unknown>): McpSpec[] {
+  if (value === undefined) return [];
+  const shape = `${MANIFEST} "mcp" must list up to ${MAX_MCP} servers, each { "name" (not "ohmygame", OhMyGame's own), "program": one of its "programs", "args": [...] }`;
+  if (!Array.isArray(value) || value.length > MAX_MCP) throw bad(shape);
+  const seen = new Set<string>();
+  return value.map((raw) => {
+    const spec = (raw ?? {}) as Partial<McpSpec>;
+    const args = spec.args ?? [];
+    if (typeof spec.name !== "string" || !PLUGIN_NAME.test(spec.name) || spec.name.length > 40 || seen.has(spec.name) || spec.name === "ohmygame" || typeof spec.program !== "string" || !Object.hasOwn(programs, spec.program) || !Array.isArray(args) || args.length > 50 || !args.every((arg) => typeof arg === "string" && arg.length <= 1000)) throw bad(shape);
+    seen.add(spec.name);
+    return { name: spec.name, program: spec.program, args: args as string[] };
+  });
+}
+
+function readOn(value: unknown): Partial<Record<PluginEvent, string>> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw bad(`${MANIFEST} "on" must map events to entries, such as { "job.finished": "tidy" }`);
+  const on: Partial<Record<PluginEvent, string>> = {};
+  for (const [event, entry] of Object.entries(value)) {
+    if (typeof entry !== "string" || !ENTRY_NAME.test(entry)) throw bad(`${MANIFEST} "on" "${event}" must name one of its entries, such as "tidy"`);
+    if ((PLUGIN_EVENTS as readonly string[]).includes(event)) on[event as PluginEvent] = entry;
+  }
+  return on;
 }
 
 const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;
@@ -396,6 +442,7 @@ export function checkEntry(value: unknown): EntrySpec | string {
     input: input as Record<string, unknown>,
     ...(Array.isArray(spec.positional) ? { positional: spec.positional.filter((item): item is string => typeof item === "string") } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(spec.agents === false ? { agents: false as const } : {}),
     ...(examples.length ? { examples: examples.map(({ input, about }) => ({ input, ...(about ? { about } : {}) })) } : {}),
   };
 }

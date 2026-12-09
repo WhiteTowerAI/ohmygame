@@ -609,7 +609,7 @@ describe("working on a plugin", () => {
     await start();
     const made = await client(home).run("plugin_new", { folder: "tinter", page: true, skill: true }, { yes: true });
     const folder = path.join(home, "tinter");
-    expect(made.data).toMatchObject({ name: "tinter", files: expect.arrayContaining(["omg-plugin.json", "entries.mjs", "pages/panel.html", "skills/tinter/SKILL.md"]) });
+    expect(made.data).toMatchObject({ name: "tinter", files: expect.arrayContaining(["omg-plugin.json", "entries.mjs", "pages/panel.html", "pages/panel.js", "skills/tinter/SKILL.md"]) });
     await expect(client(home).run("plugin_new", { folder: "tinter" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
     await expect(client(home).run("plugin_new", { folder: "My Plugin" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client(home).run("plugin_new", { folder: "x", name: "plugin" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
@@ -681,12 +681,12 @@ describe("working on a plugin", () => {
       await client().run("github_login", {});
 
       const preview = await client(home).call("plugin_publish", { folder: "tinter" });
-      expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 4 } } });
+      expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 5 } } });
       const published = await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
       expect(published.data).toEqual({ id: "octo/tinter", repository: "https://github.com/Octo/tinter", tag: "v0.1.0", release: "https://github.com/Octo/tinter/releases/tag/v0.1.0", asset: "tinter-0.1.0.tar.gz" });
       const repo = fake.repos.get("octo/tinter")!;
       expect(repo.topics).toEqual(["ohmygame-plugin"]);
-      expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json", "pages/panel.html"]);
+      expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json", "pages/panel.html", "pages/panel.js"]);
       expect(repo.releases.map((release) => [release.tag, release.assets.map((asset) => asset.name)])).toEqual([["v0.1.0", ["tinter-0.1.0.tar.gz"]]]);
 
       // The same version again changes nothing.
@@ -697,6 +697,7 @@ describe("working on a plugin", () => {
       await expect(client(home).run("plugin_publish", { folder: "tinter" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("Page panel's file pages/panel.html isn't there") } });
       // A new version: what went is taken out of the repository too.
       const manifestFile = path.join(folder, "omg-plugin.json");
+      rmSync(path.join(folder, "pages"), { recursive: true });
       writeFileSync(manifestFile, JSON.stringify({ ...JSON.parse(readFileSync(manifestFile, "utf8")), version: "0.2.0", pages: undefined }));
       await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
       expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json"]);
