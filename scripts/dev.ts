@@ -5,7 +5,7 @@
 // new run; the page reloads by itself. The source has no package defaults (defaults.json): the community comes from
 // OhMyGame's cloud, which anyone may read; signing in and sharing need OMG_AUTH_URL and OMG_AUTH_KEY, from .env.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +21,13 @@ const home = process.env.OMG_HOME || path.join(os.tmpdir(), "omg-dev");
 mkdirSync(home, { recursive: true });
 const env = { ...process.env, OMG_HOME: home, OMG_KEYCHAIN: process.env.OMG_KEYCHAIN || "file", OMG_CLOUD_URL: process.env.OMG_CLOUD_URL || PRODUCTION_CLOUD };
 const say = (message: string) => process.stderr.write(`${message}\n`);
+const readText = (file: string) => {
+  try {
+    return readFileSync(file, "utf8").trim();
+  } catch {
+    return "";
+  }
+};
 
 function run(command: string, args: string[], cwd = repo): string {
   const result = spawnSync(command, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
@@ -28,11 +35,11 @@ function run(command: string, args: string[], cwd = repo): string {
   return result.stdout;
 }
 
-/** A port nobody is listening on now. */
-const freePort = () =>
+/** `wanted` when nobody is listening on it now, else any free port. */
+const freePort = (wanted = 0): Promise<number> =>
   new Promise<number>((resolve, reject) => {
-    const server = createServer().once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    const server = createServer().once("error", (cause) => (wanted ? resolve(freePort()) : reject(cause)));
+    server.listen(wanted, "127.0.0.1", () => {
       const { port } = server.address() as { port: number };
       server.close(() => resolve(port));
     });
@@ -46,7 +53,11 @@ stopEngine();
 const signIn = new URL((JSON.parse(run(omg, ["open", "--no-browser", "--json"])) as { result: { data: { url: string } } }).result.data.url);
 say(`Engine on ${signIn.origin}, home ${home}`);
 
-const port = await freePort();
+// The page keeps its choices (language, appearance, the sidebar's width, layouts) in the browser, for its address: the
+// same port as last run keeps them.
+const portFile = path.join(home, "dev-web-port");
+const port = await freePort(Number(readText(portFile)) || 0);
+writeFileSync(portFile, String(port));
 const page = `http://127.0.0.1:${port}`;
 const children: ChildProcess[] = [];
 const vite = spawn(process.execPath, [path.join(repo, "apps/web/node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
