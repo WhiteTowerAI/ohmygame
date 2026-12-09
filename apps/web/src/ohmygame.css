@@ -5083,6 +5083,18 @@ body {
 .sidebar-page-inner:has(> .page-wide) {
   width: min(var(--page-width-wide), 100%);
 }
+/* A page whose content is an empty state centres it in the space below its header: the page and each box down to
+   it grow (a split list keeps its own layout). */
+.sidebar-page:has(.ui-empty.is-fill) {
+  display: flex;
+  flex-direction: column;
+}
+.sidebar-page-inner:has(.ui-empty.is-fill),
+.sidebar-page-inner :not(.is-split, .is-split *):has(.ui-empty.is-fill) {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
 .sidebar-page-header {
   display: flex;
   flex-wrap: wrap;

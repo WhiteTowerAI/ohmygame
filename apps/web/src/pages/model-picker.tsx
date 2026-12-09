@@ -3,8 +3,9 @@
 // where it comes from, when you browse or type. Claude Code's and Codex's models are each one group under the agent's
 // logo; Pi's are grouped by the company in their id (`openai/gpt-…`). Choosing a model of another agent changes the
 // agent too, so a new chat (and a new project's first message) offers every ready agent's models in one list.
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { EngineClient } from "@omg/client";
 import type { ChatModel } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
@@ -80,7 +81,7 @@ const RECENTS_KEY = "ohmygame:model-recents";
 /** Recent models the card offers besides the current one. */
 const RECENT_ROWS = 3;
 
-interface Recent {
+export interface Recent {
   agent: string;
   id: string;
   effort?: string;
@@ -103,6 +104,54 @@ function remember(entries: Recent[]): void {
   } catch {
     // Only the card's shortcuts are lost.
   }
+}
+
+/** The agent's model chosen last, which its new chats start on: the agent is the one set for new chats. */
+export function lastModel(agent: string | undefined): Recent | undefined {
+  return agent ? loadRecents().find((entry) => entry.agent === agent) : undefined;
+}
+
+const MODELS_KEY = "ohmygame:agent-models";
+
+function storedModels(): Record<string, ChatModel[]> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(MODELS_KEY) ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(saved).filter((entry): entry is [string, ChatModel[]] => Array.isArray(entry[1]) && entry[1].every((model) => typeof model?.id === "string" && typeof model?.title === "string")));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Each agent's models. Listing starts the agent's program, so the lists read last time show at once (the button names
+ * the model, not the agent) and each is asked again the first time it is needed while the page is open.
+ */
+export function useAgentModels(client: Pick<EngineClient, "run">) {
+  const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>(storedModels);
+  const asked = useRef(new Set<string>());
+  const load = useCallback(
+    (agents: readonly string[]) => {
+      for (const agent of agents) {
+        if (asked.current.has(agent)) continue;
+        asked.current.add(agent);
+        setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "loading" }));
+        client.run("chat_models", { agent }).then(
+          (result) => {
+            const list = (result.data as { models: ChatModel[] }).models;
+            setModels((known) => ({ ...known, [agent]: list }));
+            try {
+              localStorage.setItem(MODELS_KEY, JSON.stringify({ ...storedModels(), [agent]: list }));
+            } catch {
+              // Only the names shown before the menu opens are lost.
+            }
+          },
+          () => setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "failed" })),
+        );
+      }
+    },
+    [client],
+  );
+  return { models, load };
 }
 
 const same = (a: { agent: string; id: string }, b: { agent: string; id: string } | undefined) => !!b && a.agent === b.agent && a.id === b.id;

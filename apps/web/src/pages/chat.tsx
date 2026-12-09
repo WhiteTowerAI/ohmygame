@@ -2,7 +2,7 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
+import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { onEvents } from "../engine.ts";
@@ -15,7 +15,7 @@ import { Alert, Button, Empty, IconButton } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { place } from "./panels.tsx";
 import { ChatHistory } from "./chat-history.tsx";
-import { pickerModels, type PickerModel } from "./model-picker.tsx";
+import { lastModel, pickerModels, useAgentModels, type PickerModel } from "./model-picker.tsx";
 import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
 
@@ -72,7 +72,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
    */
   /** A model chosen in the menu for the next message; `agent`: another agent's, which the chat moves to with it. */
   const [picked, setPicked] = useState<{ chat?: string; agent?: string; model?: string; effort?: string }>();
-  const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>({});
+  const { models, load: loadLists } = useAgentModels(client);
   const [commands, setCommands] = useState<Record<string, ChatCommand[] | "loading" | "failed">>({});
   /** Each agent's subscription windows, asked when the model menu opens (the engine asks its program once a minute). */
   const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
@@ -193,10 +193,13 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   );
 
   const chat = chats?.find((candidate) => candidate.id === current);
-  const mine = picked && picked.chat === current ? picked : undefined;
+  // A new chat's agent is the one set for new chats; it starts on that agent's model chosen last, as the old app's did.
+  const usual = ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
+  const last = useMemo(() => (current || newAgent ? undefined : lastModel(usual)), [current, newAgent, usual, picked]);
+  const mine = picked && picked.chat === current ? picked : last && { agent: last.agent, model: last.id, effort: last.effort };
   // Another agent's model chosen in a chat: the chat moves to it with the next message.
   const moving = chat && mine?.agent && mine.agent !== chat.agent ? mine.agent : undefined;
-  const agent = moving ?? chat?.agent ?? newAgent ?? ready.find((candidate) => candidate.default)?.name ?? ready[0]?.name ?? agents[0]?.name;
+  const agent = moving ?? chat?.agent ?? newAgent ?? usual;
   const agentTitle = agents.find((candidate) => candidate.name === agent)?.title ?? agent ?? "the agent";
   const model = mine?.model ?? (moving ? undefined : chat?.model);
   // Another model starts at its own effort, as the engine does it.
@@ -211,15 +214,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
       (result) => setLimits((known) => ({ ...known, [agent]: (result.data as { agents: { limits: AgentLimit[] }[] }).agents[0]?.limits ?? [] })),
       () => {},
     );
-    for (const { name } of listedAgents) {
-      if (models[name]) continue;
-      setModels((known) => ({ ...known, [name]: "loading" }));
-      client.run("chat_models", { agent: name }).then(
-        (result) => setModels((known) => ({ ...known, [name]: (result.data as { models: ChatModel[] }).models })),
-        () => setModels((known) => ({ ...known, [name]: "failed" })),
-      );
-    }
-  }, [client, agent, models, listedAgents]);
+    loadLists(listedAgents.map(({ name }) => name));
+  }, [client, agent, listedAgents, loadLists]);
+  // The button names the model: an agent whose models were never listed here has them asked now.
+  useEffect(() => {
+    if (agent && !models[agent]) loadLists([agent]);
+  }, [agent, models, loadLists]);
   /** What the picker lists: undefined while none has answered yet. */
   const picker = useMemo(() => {
     const lists = listedAgents.map((each) => ({ each, list: models[each.name] }));
@@ -300,7 +300,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
     current,
     open: setCurrent,
     /** A new chat starts with the next message. */
-    startNew: () => setCurrent(undefined),
+    startNew: () => {
+      setCurrent(undefined);
+      // Back to the agent set for new chats, on its model chosen last.
+      setNewAgent(undefined);
+      setPicked(undefined);
+    },
     root,
     agent,
     agentTitle,

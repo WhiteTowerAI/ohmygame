@@ -42,7 +42,7 @@ export function AgentUsageInline({ limits, agent, compact = false, now = Date.no
         const window = windowLabel(reported, agent);
         const used = t("agentUsage.used", { percent });
         return (
-          <span key={reported.id} title={[window, used, resetLabel(reported, now)].filter(Boolean).join(" · ")}>
+          <span key={reported.id} data-tooltip={[window, used, resetLabel(reported, now)].filter(Boolean).join(" · ")}>
             <small>{window}</small>
             <span className={`cloud-quota-meter agent-usage-meter${percent >= 95 ? " is-danger" : percent >= 80 ? " is-warning" : ""}`} role="meter" aria-label={window} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={used}>
               <span style={{ width: `${percent}%` }} />

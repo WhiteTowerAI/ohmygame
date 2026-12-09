@@ -147,7 +147,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, run, vers
         <Icon size={14} aria-hidden="true" />
         <span title={label}>{label}</span>
         {run?.status === "failed" && (
-          <small className="canvas-node-status is-danger" role="status" title={run.error}>
+          <small className="canvas-node-status is-danger" role="status" data-tooltip={run.error}>
             {t("canvas.failed")}
           </small>
         )}

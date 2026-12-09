@@ -4,7 +4,7 @@
 // a chat there with the message, and opens it; the message names the folder. Start blank makes the project without a
 // message; Choose project starts from a game's ZIP or folder. What was typed stays when the dialog closes.
 import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ChatModel, ChatSummary } from "@omg/protocol";
+import type { ChatSummary } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { engine, projectClient, type Project } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -12,7 +12,7 @@ import { ArrowUp, FilePlus, FolderOpen, GalleryWide, Gamepad2, Globe2, Lightbulb
 import { sendsMessage } from "../preferences.ts";
 import { projectPath, useProjects } from "../shell.tsx";
 import { Button, Dialog } from "../ui/index.ts";
-import { ModelPicker, pickerModels, type PickerModel } from "./model-picker.tsx";
+import { lastModel, ModelPicker, pickerModels, useAgentModels, type PickerModel } from "./model-picker.tsx";
 import { NewProject, readProjectsFolder, suggestFolder, useProjectsFolder } from "./projects.tsx";
 import webGame from "../project-types/web-game.webp";
 import general from "../project-types/general.webp";
@@ -71,8 +71,8 @@ interface AgentRow {
 /** Every ready agent's models, as a new chat's picker lists them; asked once the picker opens. */
 function useNewChatModel() {
   const [agents, setAgents] = useState<AgentRow[]>();
-  const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>({});
-  const [picked, setPicked] = useState<{ agent: string; model: string; effort?: string }>();
+  const { models, load: loadLists } = useAgentModels(engine);
+  const [chosen, setPicked] = useState<{ agent: string; model: string; effort?: string }>();
   useEffect(() => {
     void engine.run("agents", {}).then(
       (result) => setAgents((result.data as { agents: AgentRow[] }).agents),
@@ -80,17 +80,15 @@ function useNewChatModel() {
     );
   }, []);
   const ready = (agents ?? []).filter((each) => each.installed);
+  // The agent set for new chats, on its model chosen last, as a new chat in a project starts.
+  const last = chosen ? undefined : lastModel(ready.find((each) => each.default)?.name ?? ready[0]?.name);
+  const picked = chosen ?? (last && { agent: last.agent, model: last.id, effort: last.effort });
   const agent = picked?.agent ?? ready.find((each) => each.default)?.name ?? ready[0]?.name;
-  const load = () => {
-    for (const { name } of ready) {
-      if (models[name]) continue;
-      setModels((known) => ({ ...known, [name]: "loading" }));
-      engine.run("chat_models", { agent: name }).then(
-        (result) => setModels((known) => ({ ...known, [name]: (result.data as { models: ChatModel[] }).models })),
-        () => setModels((known) => ({ ...known, [name]: "failed" })),
-      );
-    }
-  };
+  const load = () => loadLists(ready.map(({ name }) => name));
+  // The button names the model: an agent whose models were never listed here has them asked now.
+  useEffect(() => {
+    if (agent && !models[agent]) loadLists([agent]);
+  }, [agent, models, loadLists]);
   const lists = ready.map((each) => ({ each, list: models[each.name] }));
   const loaded = lists.flatMap(({ each, list }) => (Array.isArray(list) ? pickerModels(each, list) : []));
   const pending = lists.some(({ list }) => list === "loading" || list === undefined);
@@ -98,7 +96,7 @@ function useNewChatModel() {
   const ownDefault = Array.isArray(own) ? own.find((each) => each.default)?.id : undefined;
   const title = ready.find((each) => each.name === agent)?.title ?? agent ?? "";
   const value: PickerModel | undefined = picked
-    ? loaded.find((each) => each.agent === picked.agent && each.id === picked.model)
+    ? (loaded.find((each) => each.agent === picked.agent && each.id === picked.model) ?? { agent: picked.agent, id: picked.model, title: picked.model, group: picked.agent, groupName: title })
     : (loaded.find((each) => each.agent === agent && each.id === ownDefault) ?? (agent ? { agent, id: "", title, group: agent, groupName: title } : undefined));
   return {
     /** No agent at all: nothing can answer the message. */
@@ -119,10 +117,13 @@ async function makeProject(kind: Kind, projects: Project[]): Promise<{ root: str
   return { root: made.root, path: `${projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) })}?kind=${kind}` };
 }
 
-/** Makes a project of `kind` with no message and opens it: Start blank, and Plugins › Mine's Create with AI. */
-export async function startProject(kind: Kind, projects: Project[], tried?: string): Promise<void> {
+/**
+ * Makes a project of `kind` with no message and opens it: Start blank, and Plugins › Mine's Create with AI. `query`:
+ * what its new chat starts with (`try`: words in the box; `skill`: making a Skill).
+ */
+export async function startProject(kind: Kind, projects: Project[], query?: Record<string, string>): Promise<void> {
   const made = await makeProject(kind, projects);
-  navigate(tried ? `${made.path}&${new URLSearchParams({ try: tried })}` : made.path);
+  navigate(query ? `${made.path}&${new URLSearchParams(query)}` : made.path);
 }
 
 export function NewGameHost() {

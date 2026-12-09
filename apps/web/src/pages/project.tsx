@@ -97,7 +97,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
     forgetProject(name);
     return (
       <PageFrame active="projects">
-        <Empty title={t("project.notFound", { name })} />
+        <Empty fill title={t("project.notFound", { name })} />
       </PageFrame>
     );
   }
@@ -168,14 +168,16 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, []);
   // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
   // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
-  const [{ kind, tried }] = useState(() => {
+  // Skills › Add › Make with AI (`?skill=1`): a new chat that asks for a Skill.
+  const [{ kind, tried, makingSkill }] = useState(() => {
     const query = new URLSearchParams(location.search);
     const asked = query.get("kind");
     const words = query.get("try")?.trim().slice(0, 2000) || undefined;
-    if (asked || words) history.replaceState(null, "", location.pathname);
-    return { kind: isKind(asked) ? asked : undefined, tried: words };
+    const skill = query.get("skill") === "1";
+    if (asked || words || skill) history.replaceState(null, "", location.pathname);
+    return { kind: isKind(asked) ? asked : undefined, tried: words, makingSkill: skill };
   });
-  const chat = useChat(client, project.root, { fresh: Boolean(tried) });
+  const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill });
 
   const loadPlaytest = useCallback(
     () =>
@@ -233,11 +235,21 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
   const front: PanelId = kind === "plugin" ? "plugin" : kind === "assets" ? "canvas" : "game";
-  const [layout, setLayout] = useState<Layout>(() => loadLayout(project.root, defaultLayout(front)));
+  // A project opened for the first time starts from the latest layout and keeps a copy of its own at once, so
+  // arranging another project later doesn't move its panels.
+  const [firstOpen] = useState(() => Boolean(kind) || !hasOwnLayout(project.root));
+  const [layout, setLayout] = useState<Layout>(() => loadLayout(project.root, defaultLayout(front), Boolean(kind)));
+  // Whether the person arranged the panels since the page opened.
+  const arranged = useRef(false);
   const changeLayout = (next: Layout) => {
+    arranged.current = true;
     setLayout(next);
     saveLayout(project.root, next);
   };
+  useEffect(() => {
+    if (firstOpen) saveLayout(project.root, layout);
+    // Once, as it opened; changes are saved as they are made.
+  }, [firstOpen, project.root]);
   const [phoneActive, setPhoneActive] = useState<PanelId>(front);
   // A plugin project (its ohmygame.json names the plugin's folder) opens on its Plugin panel the first time.
   const [pluginProject, setPluginProject] = useState(kind === "plugin");
@@ -249,7 +261,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       .then((result) => {
         if (!(result.data as { plugin: unknown }).plugin) return;
         setPluginProject(true);
-        if (hasOwnLayout(project.root)) return;
+        if (!firstOpen || arranged.current) return;
         changeLayout(defaultLayout("plugin"));
         setPhoneActive("plugin");
       })
@@ -261,6 +273,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // Where panels open when they aren't in the layout, as the registry has it (plugin pages say so themselves).
   const homes = useRef(new Map<PanelId, AreaId>());
   const show = (id: PanelId) => {
+    arranged.current = true;
     setLayout((current) => {
       const next = showPanel(current, id, homes.current.get(id));
       saveLayout(project.root, next);
@@ -584,7 +597,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             placeholder={chatKind && kindPlaceholder(chatKind)}
             focus={canvasShown ? canvasFocus : undefined}
             picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
-            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked, ...(tried ? { draft: tried } : {}) }}
+            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked, ...(tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
           />,
           chatInput,
         )}

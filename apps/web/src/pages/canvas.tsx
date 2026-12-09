@@ -8,7 +8,8 @@ import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Columns2, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Type, Undo2, Upload } from "../icons.ts";
+import { Box, ChevronDown, Columns2, Copy, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { shortcut } from "../command-menu.tsx";
 import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel, MediaNode, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
@@ -219,16 +220,28 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   }, [current]);
   useEffect(() => {
     if (phone) return;
+    // Text fields undo their own typing; a canvas out of sight isn't the one meant.
+    // A frame (a plugin's panel) keeps its own.
+    const mine = (target: Element | null) => !target?.closest("input, textarea, [contenteditable], iframe") && Boolean(surface.current?.offsetParent);
+    let keyed = 0;
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== "z") return;
-      const target = event.target as HTMLElement;
-      // Text fields undo their own typing; a canvas out of sight isn't the one meant.
-      if (target.closest("input, textarea, [contenteditable]") || !surface.current?.offsetParent) return;
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== "z" || !mine(event.target as Element)) return;
       event.preventDefault();
+      keyed = Date.now();
       void undo();
     };
+    // The desktop shell's Edit › Undo (main.rs), which has the keys on macOS; once, when the page saw them too.
+    const onEdit = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== "undo" || !mine(document.activeElement)) return;
+      event.preventDefault();
+      if (Date.now() - keyed > 300) void undo();
+    };
     addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
+    addEventListener("omg-edit", onEdit);
+    return () => {
+      removeEventListener("keydown", onKey);
+      removeEventListener("omg-edit", onEdit);
+    };
   }, [undo, phone]);
 
   const [mediaModels, setMediaModels] = useState<Record<string, MediaModel[] | "loading" | "failed">>({});
@@ -411,10 +424,47 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain]);
-  // As OhMyGame's: right-click on a picture offers to save the selected pictures' style as a Skill.
-  const [styleMenu, setStyleMenu] = useState<{ x: number; y: number }>();
+  // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
+  // ones (a picture's style saved as a Skill among them).
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown }>();
   // The board as its file has it, for working out how to undo a change.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
+  // Copies of the nodes beside them, selected; Undo takes them off.
+  const duplicate = async (ids: string[]) => {
+    const copies = ids.flatMap((id) => {
+      const before = saved(id);
+      if (!before) return [];
+      const { type, title, description, position, width, height, parentId, data: fields } = before;
+      return [{ op: "add", id: `${type}-${crypto.randomUUID().slice(0, 8)}`, type, position: { x: position.x + 40, y: position.y + 40 }, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(parentId ? { parentId } : {}) }];
+    });
+    const added = copies.length ? await change(copies, []) : undefined;
+    if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
+  };
+  const contextItems = (menu: { at?: { x: number; y: number }; node?: Shown }): MenuEntry[] => {
+    if (!menu.node)
+      return [
+        { heading: t("canvas.addNode") },
+        ...addItems(menu.at),
+        "separator",
+        { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
+        { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
+        "separator",
+        { label: t("canvas.undo"), icon: <Undo2 size="sm" />, shortcut: shortcut("Z"), disabled: !undoable, onSelect: () => void undo() },
+      ];
+    const chosen = menu.node.selected ? nodes.filter((node) => node.selected) : [menu.node];
+    // A document's, a table's or a group's copy would share what it holds; those aren't duplicated.
+    const copyable = chosen.every((node) => !["document", "table", "group"].includes(node.data.node.type));
+    const one = chosen.length === 1 ? chosen[0] : undefined;
+    const running = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
+    const pictures = onSaveStyle && chosen.every((node) => node.data.node.type === "image" && node.data.file);
+    return [
+      ...running,
+      ...(copyable ? [{ label: t("canvas.duplicate"), icon: <Copy size="sm" />, onSelect: () => void duplicate(chosen.map((node) => node.id)) }] : []),
+      ...(pictures ? [{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle() }] : []),
+      "separator",
+      { label: t("canvas.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void flow.deleteElements({ nodes: chosen.map((node) => ({ id: node.id })) }) },
+    ];
+  };
   const empty = data && !data.board?.nodes.length;
   const board = data?.boards.find((option) => option.id === current);
   // What the chat tells the agent: the board and, as OhMyGame's, the nodes selected on it.
@@ -470,10 +520,16 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
             )
           }
           onNodeContextMenu={(event, node) => {
-            if (!onSaveStyle || phone || node.data.node.type !== "image" || !node.data.file) return;
+            // A field being written in keeps the browser's own menu (cut, copy, paste).
+            if (phone || (event.target as Element).closest("input:not([readonly]), textarea:not([readonly]), [contenteditable=true]")) return;
             event.preventDefault();
             if (!node.selected) setNodes((list) => list.map((each) => (each.selected === (each.id === node.id) ? each : { ...each, selected: each.id === node.id })));
-            setStyleMenu({ x: event.clientX, y: event.clientY });
+            setContextMenu({ x: event.clientX, y: event.clientY, node });
+          }}
+          onPaneContextMenu={(event) => {
+            if (phone || panning) return;
+            event.preventDefault();
+            setContextMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
           }}
           onConnect={(connection: Connection) => void change([{ op: "connect", from: connection.source, to: connection.target }], [{ op: "disconnect", from: connection.source, to: connection.target }])}
           onNodesDelete={(gone) => {
@@ -516,7 +572,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
             if (phone || panning || !(event.target as Element).classList.contains("react-flow__pane")) return;
             setAddMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
           }}
-          onMoveStart={() => (setAddMenu(undefined), setPortMenu(undefined))}
+          onMoveStart={() => (setAddMenu(undefined), setPortMenu(undefined), setContextMenu(undefined))}
           deleteKeyCode={phone ? null : ["Backspace", "Delete"]}
           minZoom={0.1}
           maxZoom={2}
@@ -585,7 +641,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
           items={portMenu ? [{ heading: t(portMenu.port === "source" ? "canvas.continueFromNode" : "canvas.addContext") }, ...addItems(undefined, portMenu)] : []}
           onClose={() => setPortMenu(undefined)}
         />
-        <MenuAtPoint point={styleMenu} items={[{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle?.() }]} onClose={() => setStyleMenu(undefined)} />
+        <MenuAtPoint point={contextMenu} items={contextMenu ? contextItems(contextMenu) : []} onClose={() => setContextMenu(undefined)} />
         {picking && (
           <MediaPicker
             title={t("mediaPicker.fromAssets")}
