@@ -1405,6 +1405,7 @@ describe("with the engine", () => {
       expect(omg("chat", "send", "your instructions").stdout).toContain("You are a fake agent in a test, working on the game in the current folder.\n\nThe person's own instructions for you:\nReply in haiku.");
       const id = JSON.parse(omg("chat", "list", "--json").stdout).result.data.chats[0].id as string;
       expect(omg("chat", "instructions").stdout).toMatch(/^OhMyGame's instructions for Fake agent:\nYou are a fake agent in a test[^\n]*\n\nYours \(chat\.instructions\):\nReply in haiku\.\n\nSkills: .+\n\nMCP servers: none$/);
+      expect(omg("chat", "program", "claude", game)).toMatchObject({ code: 2, stderr: expect.stringContaining(`${game} isn't a program on this computer`) });
       expect(omg("chat", "program", "claude", process.execPath)).toMatchObject({ code: 0, stdout: `Claude Code runs ${process.execPath}.` });
       expect(omg("chat", "program", "claude")).toMatchObject({ code: 0, stdout: "Claude Code is looked for again on this computer." });
       expect(omg("chat", "rename", "Haiku chat")).toMatchObject({ code: 0, stdout: `Renamed chat ${id}: Haiku chat` });
@@ -1664,6 +1665,9 @@ describe("with the engine", () => {
       expect(there("chat", "instructions", "--chat", started).stdout).toMatch(/MCP servers: helper-tools$/);
       // Its program where the person points, looked for where the plugin says once they take that back.
       expect(there("plugin", "program", "helper")).toMatchObject({ code: 0, stdout: `tool  not found\nnode  ${process.execPath}` });
+      // A folder isn't a program: refused, and what was set stays.
+      expect(there("plugin", "program", "helper", "tool", aiHome)).toMatchObject({ code: 2, stderr: expect.stringContaining(`${aiHome} isn't a program on this computer`) });
+      expect(there("plugin", "program", "helper").stdout).not.toContain("(set by you)");
       expect(there("plugin", "program", "helper", "tool", process.execPath).stdout).toBe(`helper runs tool at ${process.execPath}.`);
       expect(there("helper", "where").stdout).toBe(process.execPath);
       expect(there("plugin", "program", "helper", "tool").stdout).toBe("tool is looked for again: not found.");

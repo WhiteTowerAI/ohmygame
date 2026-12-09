@@ -1,8 +1,8 @@
 // The programs a plugin may start (`programs` in omg-plugin.json), found and run by the engine for it: a plugin's
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
-import { killProgram, programIn, spawnProgram } from "../core/process.ts";
-import { accessSync, constants, readdirSync, statSync } from "node:fs";
+import { killProgram, programIn, runnable, spawnProgram } from "../core/process.ts";
+import { readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
@@ -16,16 +16,6 @@ export const NODE = "@node";
 export const DATA = "@data/";
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 30 * 60_000;
-
-const runnable = (file: string) => {
-  try {
-    // Windows has no execute bit: a file is a program by its extension (programIn).
-    if (process.platform !== "win32") accessSync(file, constants.X_OK);
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
-};
 
 /** Newest first: editors installed side by side are named by version (`2022.3.10f1`, `UE_5.4`). */
 const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric: true });

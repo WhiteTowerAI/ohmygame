@@ -2,7 +2,7 @@
 // `name` plus one of PATHEXT's extensions, and a `.cmd` or `.bat` (what npm installs) only starts through cmd.exe with
 // its arguments quoted for it, which cross-spawn does; elsewhere both are the plain thing.
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import crossSpawn from "cross-spawn";
@@ -24,6 +24,25 @@ export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv =
     }
   }
   return undefined;
+}
+
+/** Whether `file` is a program: a file, and outside Windows (which goes by its extension) one that may be run. */
+export function runnable(file: string): boolean {
+  try {
+    if (process.platform !== "win32") accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The program at a path, as the engine will start it: the file, or on Windows the file that `…\editor` names
+ * (`editor.exe`, `editor.cmd`). Undefined for a folder, or for anything else that isn't a program.
+ */
+export function programAt(file: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const named = programIn(path.dirname(file), path.basename(file), env) ?? file;
+  return runnable(named) ? named : undefined;
 }
 
 /**

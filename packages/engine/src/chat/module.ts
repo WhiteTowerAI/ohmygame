@@ -9,6 +9,7 @@ import type { ChatCommand, ChatLaterEvent, ChatModel, EntryDescriptor } from "@o
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { programAt } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { piHasKey } from "../providers/module.ts";
@@ -444,7 +445,8 @@ export function chatModule(options: ChatOptions): EngineModule {
         async run(input) {
           if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
           const typed = input.path?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
-          if (typed !== undefined && !(path.isAbsolute(typed) && existsSync(typed))) throw new EngineError("invalid_input", `${input.path} isn't a program on this computer: give its absolute path.`);
+          // As the engine will start it: a file that runs, not a folder or anything else that merely exists.
+          if (typed !== undefined && !(path.isAbsolute(typed) && programAt(typed))) throw new EngineError("invalid_input", `${input.path} isn't a program on this computer: give the absolute path of its file.`);
           setProgram(context.home, input.agent, typed);
           const title = titleOf(input.agent);
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };

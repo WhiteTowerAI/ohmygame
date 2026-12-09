@@ -9,6 +9,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { programAt } from "../core/process.ts";
 import type { Check, EngineModule } from "../core/module.ts";
 import { chosenPlugin, findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
@@ -1137,7 +1138,8 @@ export function pluginsModule(): EngineModule {
           }
           if (!(input.program in current.manifest.programs)) throw new EngineError("invalid_input", `${input.plugin} starts no program ${input.program}; it has ${Object.keys(current.manifest.programs).join(", ") || "none"}`);
           const typed = input.path?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
-          if (typed !== undefined && !(path.isAbsolute(typed) && existsSync(typed))) throw new EngineError("invalid_input", `${input.path} isn't a program on this computer: give its absolute path.`);
+          // As the engine will start it: a file that runs, not a folder or anything else that merely exists.
+          if (typed !== undefined && !(path.isAbsolute(typed) && programAt(typed))) throw new EngineError("invalid_input", `${input.path} isn't a program on this computer: give the absolute path of its file.`);
           setProgram(home, `${input.plugin}/${input.program}`, typed);
           const found = where(input.program);
           return { text: typed ? `${input.plugin} runs ${input.program} at ${typed}.` : `${input.program} is looked for again: ${found ?? "not found"}.`, data: { program: input.program, found: found ?? null, set: typed ?? null } };
