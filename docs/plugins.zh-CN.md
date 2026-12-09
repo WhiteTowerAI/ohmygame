@@ -24,7 +24,7 @@
 - `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg provider list`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
 - `uses`：插件代码（`host.call`）和页面要调的别的条目，写完整名字：`["canvas_gen", "project_files"]`，引擎的、别的插件的都行，最多 50 个。装的时候预览和插件页列出它们的命令。本插件自己的条目不用写。规则见下面 `host.call`。
-- `pages`：插件的页面，每个是一个自带样式和脚本的 HTML 文件，最多 8 个：`[{ "id": "board", "place": "sidebar", "file": "ui/board.html", "title": "Board" }]`。`place` 说放在哪：`sidebar`（侧边栏多一项，点开是一整页）、`settings`（设置里「插件」下一个分区）、`project`（项目页「+」菜单里的一个面板，`area` 定它开在哪个区：`left`、`center`、`right`、`bottom`，默认中间）、`home`（首页一张卡片）。`title` 不写就用插件的名字。装上就出现，卸了就没。见下面「页面」。只要密钥的插件不用写设置页：密钥在「设置 › 服务商 › 插件密钥」里填。旧的 `ui` 不再认，装的时候会报错并给出改成 `pages` 的写法。
+- `pages`：插件的页面，每个是一个自带样式和脚本的 HTML 文件，最多 8 个：`[{ "id": "board", "place": "sidebar", "file": "ui/board.html", "title": "Board" }]`。`place` 说放在哪：`sidebar`（侧边栏多一项，点开是一整页）、`settings`（设置里「插件」下一个分区）、`project`（项目页「+」菜单里的一个面板，`area` 定它开在哪个区：`left`、`center`、`right`、`bottom`，默认中间）、`home`（首页一张卡片）。`title` 不写就用插件的名字。装上就出现，卸了就没。见下面「页面」。只要密钥的插件不用写设置页：密钥在插件页的「设置」里填；有条目 `provides` 图片、视频、音频或 3D 的插件装上后还是设置 › 服务商里的一行。旧的 `ui` 不再认，装的时候会报错并给出改成 `pages` 的写法。
 - `templates`：一个文件夹，里面每个子文件夹是一个 `omg new` 的模板，见下面「模板」。
 - `skills`：一个文件夹，里面每个带 `SKILL.md` 的子文件夹是一个 [Skill](skills.zh-CN.md)。插件装着时每个对话的 Agent 都拿到，卸了就没了；「添加插件」的预览和 `omg plugin list` 列出来。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录，Windows 上写 `C:/Program Files/...`、在 Windows 上找时补上 PATHEXT 的扩展名；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
@@ -198,7 +198,7 @@ const call = (entry, input = {}) =>
 
 每个插件只放一处（2026-12-07 定的）：
 
-- **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、fish-audio、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（antigravity-cli、opencode、codebuddy-code、command-code）。填了密钥、装了程序就能用，离线也行，跟着应用发版。
+- **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、fish-audio、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（antigravity-cli、opencode、codebuddy-code、command-code）。它们算装好的（`omg plugin list --all` 列成 `builtIn`），插件页「已安装」里有、不能移除；填了密钥、装了程序就能用，离线也行，跟着应用发版。
 - **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、小游戏平台（wechat-minigame、douyin-minigame、bilibili-minigame、xiaohongshu）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。版本从 0.1.0 起；它们在 `ohmygame-plugins` 的标签是 `<名字>@<版本>`，旧版插件的是 `<名字>-v<版本>`，两个索引各读各的，版本号不相干。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>@<版本>`。
 
 ### 换掉旧版的插件仓库

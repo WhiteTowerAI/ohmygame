@@ -5,6 +5,8 @@
 //   (plan mode)  proposes a two-step plan for the message and changes nothing
 //   choose asks two questions with choices (an art style, one or your own; levels, several) and says the answers
 //   slow   writes a line every 20 ms, up to 500, until stopped
+//   ponder says nothing for 1.5 s, then "Let me think.", then nothing again until stopped
+//   draw a dot  makes .ohmygame/media/dot.png with a pretend OhMyGame entry that says where it saved it
 //   crash  quits mid-turn
 //   which model  says the model it is on
 //   what effort  says the effort it thinks at ("its own" when none was set)
@@ -27,6 +29,8 @@ let sessions = 0;
 /** Each session's messages, with the mark of the turn each started. */
 const histories = new Map<string, { mark: string; text: string }[]>();
 
+/** A 1×1 orange PNG, the picture `draw a dot` makes. */
+const DOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const INSTRUCTIONS = "You are a fake agent in a test, working on the game in the current folder.";
 
 export const fakeDriver: AgentDriver = {
@@ -93,6 +97,13 @@ export const fakeDriver: AgentDriver = {
         await pause(10);
         sink.tool(`${id}-tool`, "Ran omg status", "done", "engine running", { action: "command", target: "omg status" });
       }
+      if (text.includes("draw a dot")) {
+        const file = path.join(options.cwd, ".ohmygame", "media", "dot.png");
+        sink.tool(`${id}-picture`, "Used OhMyGame: gen_image", "running", undefined, { action: "mcp", server: "ohmygame", name: "gen_image" });
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, Buffer.from(DOT, "base64"));
+        sink.tool(`${id}-picture`, "Used OhMyGame: gen_image", "done", `Made a picture: a dot\n${file}`, { action: "mcp", server: "ohmygame", name: "gen_image" });
+      }
       if (text.includes("ask")) {
         const file = /[\w-]+\.txt/.exec(text)?.[0] ?? "notes.txt";
         const answer = await sink.confirm({ title: `Write ${file}`, detail: `${file} in the project`, always: true, key: `fake\0write\0${file}`, step: { action: "write", target: file } });
@@ -106,6 +117,12 @@ export const fakeDriver: AgentDriver = {
         ]);
         if (stopped) return sink.ended({ stopped: true });
         sink.text(`${id}-choices`, answers ? `Style: ${answers["0"]!.join(", ")}. Levels: ${answers["1"]!.join(", ")}.` : "Skipped.");
+      }
+      if (text.includes("ponder")) {
+        await pause(1500);
+        if (!stopped && !closed) sink.text(id, "Let me think.");
+        while (!stopped && !closed) await pause(20);
+        return sink.ended({ stopped: true });
       }
       if (text.includes("slow")) {
         for (let line = 1; line <= 500 && !stopped && !closed; line++) {

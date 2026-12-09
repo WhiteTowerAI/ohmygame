@@ -458,16 +458,34 @@ try {
   await page.screenshot({ path: path.join(out, "chat-question.png") });
   await page.click(".approval-card button:has-text('Always allow')");
   await page.waitForSelector("text=Got always.");
-  // As OhMyGame's: the turn's work folds under how long it took, its steps under what they did together.
+  // As OhMyGame's: the turn's work folds under how long it took; a lone step stands on its own, several fold under what they did together.
   const turn = page.locator(".agent-turn").last();
   await turn.locator(".work-summary:has-text('Worked for')").click();
   await turn.locator(".timeline-event:has-text('Always allowed: notes.txt')").waitFor();
-  await turn.locator(".tool-group-summary:has-text('Checked OhMyGame')").click();
   await turn.locator(".tool-activity-details > summary:has-text('Checked OhMyGame')").click();
   await turn.locator(".tool-shell-command:has-text('omg status')").waitFor();
   await turn.locator("pre:has-text('engine running')").waitFor();
+  await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "chat-steps.png") });
   step("Chat: a question waits as a card above the composer and is answered there; a turn's work folds, its steps open for their output");
+
+  // What a step made shows under the turn with its work folded; the step's details say the entry and what it returned.
+  await page.fill(field, "run a tool, then draw a dot");
+  await page.press(field, "Enter");
+  const drew = page.locator(".agent-turn").last();
+  await drew.locator(".tool-artifact-tile img[alt='dot.png']").waitFor();
+  await page.waitForFunction(`[...document.querySelectorAll(".tool-artifact-tile img[alt='dot.png']")].at(-1)?.naturalWidth > 0`);
+  await drew.locator(".work-summary:has-text('Worked for')").click();
+  await drew.locator(".tool-group-summary").click();
+  await drew.locator(".tool-activity-details > summary").last().click();
+  await drew.locator(".tool-detail-label:has-text('ohmygame · gen_image')").waitFor();
+  await drew.locator("pre:has-text('Made a picture: a dot')").waitFor();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `chat-made-${scheme}.png`) });
+  }
+  step("Chat: a picture a step made shows under its turn; the step's details name the entry and what it returned (dark, light)");
 
   {
     // The agent's questions with choices: one at a time, an own answer, several picks; Submit sends them all.
@@ -704,12 +722,69 @@ try {
   if (await page.locator(".user-message:has-text('queued two')").count()) throw new Error("A removed message was sent");
   step("Chat: messages sent while the agent works wait above the composer; one is removed, Send now stops the turn and sends the other");
 
+  // Quiet before it does anything, the turn says the agent is thinking; quiet again after a reply, a line says it.
+  await page.fill(field, "ponder");
+  await page.press(field, "Enter");
+  await page.waitForSelector(".work-summary-active [role=status]:has-text('Thinking') .activity-shimmer-highlight");
+  await page.waitForSelector(".active-work-items :text('Let me think.')");
+  await page.waitForSelector(".active-work-items .thinking-activity[role=status]:has-text('Thinking')");
+  if (!(await page.locator(".work-summary-active:has-text('Working for')").count())) throw new Error("Once the agent wrote, the summary didn't say how long it has worked");
+  await page.locator(".active-work-items .thinking-activity").scrollIntoViewIfNeeded();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `chat-thinking-${scheme}.png`) });
+  }
+  await page.click("button[aria-label=Stop]");
+  await page.waitForSelector(".thinking-activity", { state: "detached" });
+  // The latest answer keeps Copy and Branch in sight; earlier ones show them on hover.
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(300);
+  const opacities = (await page.evaluate(`[...document.querySelectorAll(".assistant-response button[aria-label='Copy response']")].map((button) => getComputedStyle(button).opacity)`)) as string[];
+  if (opacities.length < 2 || opacities.at(-1) !== "1" || opacities.slice(0, -1).some((opacity) => opacity !== "0")) throw new Error(`Copy shows on the latest answer only: ${JSON.stringify(opacities)}`);
+  step("Chat: while the agent is quiet, Thinking shimmers at the top of the turn, and under what it wrote once it goes quiet again; the latest answer keeps Copy and Branch in sight (dark, light)");
+
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
   await page.click("button[aria-label=Stop]", { timeout: 5000 });
-  await page.waitForSelector("text=Stopped.");
+  await page.locator(".agent-turn").last().locator(".work-summary-stopped:has-text('Stopped after')").waitFor();
   await page.waitForSelector("button[aria-label=Send]");
   step("Chat: Stop ends a turn");
+
+  {
+    // A turn that ends on an error is a card: what happened, Retry, the agent's words behind Details.
+    await page.fill(field, "crash");
+    await page.press(field, "Enter");
+    const failed = page.locator(".agent-error-card:has-text('The agent stopped on an error')").last();
+    await failed.locator(".agent-error-preview:has-text('The fake agent crashed.')").waitFor();
+    await failed.locator("button:has-text('Try again')").waitFor();
+    await failed.locator("button:has-text('Details')").click();
+    await failed.locator(".agent-error-rows dd:has-text('The fake agent crashed.')").waitFor();
+    await page.screenshot({ path: path.join(out, "chat-error.png") });
+    // At a usage limit it says when it resets and offers to go on then, as /later limit does.
+    await page.fill(field, "exhausted");
+    await page.press(field, "Enter");
+    const limited = page.locator(".agent-error-card:has-text('Usage limit reached')").last();
+    await limited.locator(".agent-error-text:has-text('It resets at')").waitFor();
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-limit-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await limited.locator("button:has-text('Continue when it resets')").click();
+    await limited.locator("button:has-text('Continues when it resets'):disabled").waitFor();
+    const resumes = page.locator(".message-queue[aria-label='Scheduled messages'] .message-queue-row:has-text('Continue where you left off.')");
+    await resumes.waitFor();
+    await resumes.hover();
+    await resumes.locator("button[aria-label='Remove scheduled message']").click();
+    await resumes.waitFor({ state: "detached" });
+    // Stopped before it did anything, the turn says just that.
+    await page.fill(field, "ponder");
+    await page.press(field, "Enter");
+    await page.waitForSelector(".work-summary-active [role=status]:has-text('Thinking')");
+    await page.click("button[aria-label=Stop]");
+    await page.locator(".agent-turn").last().locator(".stopped-work-note:has-text('Stopped before work began')").waitFor();
+  }
+  step("Chat: a turn that ends on an error is a card with Try again and the agent's words behind Details; at a usage limit it offers to continue when it resets (dark, light); stopped before work it says so");
 
   const todo = path.join(work, "second", "notes", "todo.txt");
   await page.fill(field, "write notes/todo.txt buy milk");
@@ -1916,12 +1991,33 @@ try {
     await page.screenshot({ path: path.join(out, `plugins-icons-${scheme}.png`) });
   }
   await page.emulateMedia({ colorScheme: "light" });
+  // AI models opens to what they make; Image has the ones that make pictures, and nothing that only makes sound.
+  // The group lists each once: fal under Gateways only.
+  await page.click(".plugins-rail-item:has-text('AI models')");
+  await page.waitForSelector(".plugins-section[aria-label='Model gateways'] .plugin-card-name:text-is('fal')");
+  if ((await page.locator(".plugin-card-name:text-is('fal')").count()) !== 1) throw new Error("AI models lists fal more than once");
+  await page.click(".plugins-rail-sections .plugins-rail-item:has-text('Image')");
+  await page.waitForSelector(".plugins-section[aria-label=Image] .plugin-card:has-text('OpenAI')");
+  if (await page.isVisible(".plugin-card:has-text('ElevenLabs')")) throw new Error("Image lists ElevenLabs");
+  // A kind lists the gateways too, after the companies' own.
+  const names = await page.locator(".plugins-section[aria-label=Image] .plugin-card-name").allTextContents();
+  if (names.indexOf("fal") < names.indexOf("OpenAI")) throw new Error(`Image lists a gateway first: ${names.join(", ")}`);
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugins-models-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click(".plugins-rail-item:has-text('All')");
   await page.click(".plugin-card:has-text('Godot')");
   await page.waitForSelector(".discover-dialog :text('Run these programs')");
   await page.screenshot({ path: path.join(out, "plugins-discover.png") });
   await page.keyboard.press("Escape");
+  // Installed starts with what is part of OhMyGame: the agents and the model services, which nothing removes.
   await page.click("[role=tab]:has-text('Installed')");
-  await page.waitForSelector("text=No plugins installed yet");
+  await page.click(".installed-plugin-row:has-text('OpenCode')");
+  await page.waitForSelector(".plugin-store-adds :text('OpenCode in chats.')");
+  if (await page.isVisible(".plugin-head-actions button[aria-label^='More actions']")) throw new Error("OpenCode, part of OhMyGame, can be removed");
   // Add is a menu, as OhMyGame's: Create with AI, or from GitHub or this computer.
   await page.click(".plugins-toolbar button:has-text('Add')");
   await page.waitForSelector("[role=menuitem]:has-text('Create with AI')");
@@ -2145,8 +2241,9 @@ try {
       await page.screenshot({ path: path.join(out, "agent-setup-failed.png") });
       throw new Error(`No sign-in notice; the chat says: ${(await page.locator(".dock-area-left").innerText()).slice(-600)}`, { cause });
     });
-    const notes = await page.locator(".dock-area-left .timeline-event-wrap").allInnerTexts();
-    if (notes.filter((note) => note.includes("isn't signed in")).length !== 1 || (await page.locator(".dock-area-left :text('Please run /login')").count())) throw new Error(`The signed-out turn said: ${notes.join(" | ")}`);
+    // The turn ends on one card saying so, which points at the notice above the box; not Claude Code's own words.
+    const notes = await page.locator(".dock-area-left .agent-error-card").allInnerTexts();
+    if (notes.filter((note) => note.includes("The agent isn't signed in")).length !== 1 || (await page.locator(".dock-area-left :text('Please run /login')").count())) throw new Error(`The signed-out turn said: ${notes.join(" | ")}`);
     await box.fill("hello again");
     if (await sendButton.isEnabled()) throw new Error("Signed-out Claude Code can still send");
     for (const scheme of ["light", "dark"] as const) {
@@ -2563,24 +2660,37 @@ try {
   await page.waitForSelector(".settings-provider-row:has-text('Meshy')");
   if (await page.isVisible(".settings-provider-row:has-text('DeepSeek')")) throw new Error("The 3D filter still shows DeepSeek");
   await page.click("[role=tab]:has-text('All')");
+  // Connect opens the provider's page: its key, its models once the key is set, and the way back.
   await page.click("button[aria-label='Connect DeepSeek']");
-  await page.fill(".ui-dialog input[type=password]", "sk-flow-123");
+  await page.waitForURL("**/settings/providers/deepseek");
+  await page.waitForSelector(".settings-detail-head h1:has-text('DeepSeek')");
+  await page.waitForSelector(".provider-models[aria-label=Language] :text('once the key is set')");
+  await page.fill(".settings-provider-detail input[type=password]", "sk-flow-123");
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "providers-key.png") });
-  await page.click(".ui-dialog button:has-text('Save')");
-  await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('DeepSeek')");
+  await page.click(".settings-provider-detail button:has-text('Save')");
+  await page.waitForSelector(".settings-provider-detail .settings-key-state:text-is('set')");
   if (!/^deepseek\s+set\b/m.test(omg(["provider", "list"]))) throw new Error("The DeepSeek key wasn't kept");
   if ((await page.content()).includes("sk-flow-123")) throw new Error("The page shows the key");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `provider-page-${scheme}.png`), fullPage: true });
+  }
   const settingsSize = page.viewportSize()!;
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "providers-phone.png") });
   await page.setViewportSize(settingsSize);
+  await page.click(".settings-detail-head button[aria-label=Providers]");
+  await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('DeepSeek')");
   await page.click("button[aria-label='Manage DeepSeek']");
-  await page.click(".ui-dialog button:has-text('Remove key')");
-  await page.waitForSelector("button[aria-label='Connect DeepSeek']");
+  await page.click(".settings-provider-detail button:has-text('Clear')");
+  await page.waitForSelector(".settings-provider-detail input[type=password]");
   if (!/^deepseek\s+not set\b/m.test(omg(["provider", "list"]))) throw new Error("The DeepSeek key wasn't removed");
-  step("Settings → Providers: filtered by kind; a key connects one, which moves to Added, and is removed again (dark, light, phone)");
+  await page.click(".settings-detail-head button[aria-label=Providers]");
+  await page.waitForSelector("button[aria-label='Connect DeepSeek']");
+  step("Settings → Providers: filtered by kind; Connect opens the provider's page, where its key is set, which moves it to Added, and cleared (dark, light, phone)");
 
   {
     // Agents: only the ones here, then where more come from; one not installed isn't listed.
@@ -2597,15 +2707,15 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "agents-phone.png"), fullPage: true });
     await page.setViewportSize(size);
-    // The agents that come with Next aren't plugins to add.
+    // The agents that come with Next are plugins too: Discover lists them under Agents, as part of OhMyGame.
     await page.click("section[aria-label='On this computer'] .settings-row:has-text('More agents') button:has-text('Plugins')");
-    await page.waitForSelector(".plugin-card");
-    if (await page.isVisible(".plugin-card:has-text('Antigravity CLI')")) throw new Error("Discover lists Antigravity CLI's plugin");
+    await page.click(".plugins-rail-item:has-text('Agents')");
+    await page.waitForSelector(".plugins-section[aria-label=Agents] .plugin-card:has-text('Antigravity CLI')");
     await page.goBack();
     await page.click(".settings-nav-item:has-text('Providers')");
     await page.waitForSelector(".settings-catalogue");
   }
-  step("Settings → Agents: only the agents here, then Plugins for more, where the bundled ones aren't listed (dark, light, phone)");
+  step("Settings → Agents: only the agents here, then Plugins for more, where Discover lists the ones that come with Next under Agents (dark, light, phone)");
   // A custom provider: a model on this computer, which needs no key, named with its models.
   await page.click(".settings-catalogue-head button:has-text('Custom')");
   await page.fill(".ui-dialog input >> nth=0", "Local Llama");
@@ -2621,8 +2731,9 @@ try {
   await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('Local Llama'):has-text('Custom')");
   if (!/^local-llama\s+not set\s+Local Llama \(added: http:\/\/127\.0\.0\.1:11434\/v1\): language$/m.test(omg(["provider", "list"]))) throw new Error(`omg provider list doesn't list Local Llama:\n${omg(["provider", "list"])}`);
   await page.click("button[aria-label='Manage Local Llama']");
-  await page.waitForSelector(".ui-dialog :text('llama-4, qwen-4')");
-  await page.click(".ui-dialog button:has-text('Remove provider')");
+  await page.waitForSelector(".settings-provider-detail :text('http://127.0.0.1:11434/v1')");
+  await page.waitForSelector(".provider-models[aria-label=Language] :text('llama-4')");
+  await page.click(".settings-provider-detail button:has-text('Remove provider')");
   await page.waitForSelector(".settings-provider-row:has-text('Local Llama')", { state: "detached" });
   step("Settings → Providers: Custom adds a provider by its address and models, listed under Added, and removes it (dark, light)");
 

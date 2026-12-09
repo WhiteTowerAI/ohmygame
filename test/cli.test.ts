@@ -723,36 +723,67 @@ describe("with the engine", () => {
     }
   });
 
-  test("plugins that come with OhMyGame: omg plugin list --all, omg plugin add <name>; the others are ohmygame/<name> in the index", () => {
-    const listed = omg("plugin", "list", "--all", "--json");
-    const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; description: unknown; categories?: string[]; try?: unknown[]; keyNotes: Record<string, unknown>; programs: { name: string; about: unknown }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
-    expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "codebuddy-code", "command-code", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
+  test("plugins that come with OhMyGame: the agents and model services count as installed (omg plugin list --all), omg plugin add <name>; a plugin that makes media is a provider", () => {
+    type Row = { name: string; builtIn?: true; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
+    const listed = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[]; available: { name: string }[] } } }).result.data;
+    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "codebuddy-code", "command-code", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
+    expect(listed.plugins.every((plugin) => plugin.builtIn)).toBe(true);
+    expect(listed.available).toEqual([]);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
-    expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: both }, programs: [], categories: ["gateway"] });
-    // What each is for groups them on the plugins page; one that says nothing has no categories.
-    expect(available.find((plugin) => plugin.name === "antigravity-cli")).toMatchObject({ displayName: "Antigravity CLI", categories: ["agent"] });
-    expect(available.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
+    // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
+    expect(listed.plugins.find((plugin) => plugin.name === "fal")).toMatchObject({ keys: { apiKey: false }, keyNotes: { apiKey: both }, categories: ["gateway"], provides: ["image", "video", "audio", "3d"] });
+    expect(listed.plugins.find((plugin) => plugin.name === "antigravity-cli")).toMatchObject({ displayName: "Antigravity CLI", categories: ["agent"], agents: ["antigravity"], keys: {} });
+    expect(listed.plugins.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
     // Each says what it is, and what to try it with (Try it on the plugins page), in English and Chinese; one that adds an
-    // agent is tried in a chat with it. The command line shows the English.
-    for (const plugin of available) {
+    // agent is tried in a chat with it.
+    for (const plugin of listed.plugins) {
       expect(plugin.description, plugin.name).toMatchObject(both);
-      if (!plugin.categories?.includes("agent")) expect(plugin.try?.[0], plugin.name).toMatchObject(both);
+      if (!plugin.agents) expect(plugin.try?.[0], plugin.name).toMatchObject(both);
     }
-    expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with OhMyGame \(omg plugin add <name>\):\n {2}antigravity-cli {2}Google's Antigravity CLI/);
+    expect(omg("plugin", "list", "--all").stdout).toMatch(/^Part of OhMyGame:\n {2}antigravity-cli 0\.1\.0\n[^]* {2}fal 0\.1\.\d+ {2}needs apiKey \(omg provider key\)/);
+    // Only what's installed without --all; nothing removes them.
+    expect(omg("plugin", "list").stdout).toContain("No plugins installed.");
+    expect(omg("plugin", "remove", "opencode", "--yes").code).not.toBe(0);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "openrouter"));
     expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.1, which comes with OhMyGame: ") });
     expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.1") });
     // Up to date: it says so without asking for --yes.
     expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.1 is the newest that comes with this OhMyGame." });
-    const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: { name: string; source: string }[]; available: { name: string }[] } } }).result;
-    expect(after.data.plugins).toMatchObject([{ name: "openrouter", displayName: "OpenRouter", source: "openrouter", categories: ["gateway"] }]);
-    expect(after.data.available.map((plugin) => plugin.name)).not.toContain("openrouter");
+    const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
+    // Installed, what it makes comes from the entries it loaded.
+    expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", categories: ["gateway"], provides: ["image", "video"] })]);
+    expect(after.find((plugin) => plugin.name === "openrouter")).not.toHaveProperty("builtIn");
     // A plugin plugins/market.json names doesn't come with OhMyGame: its name is ohmygame/<name> in the index (off here).
     expect(omg("plugin", "add", "godot")).toMatchObject({ code: 2, stderr: expect.stringContaining("nor ohmygame/godot in the plugin index") });
     expect(omg("plugin", "add", "nothing-like-it")).toMatchObject({ code: 2, stderr: expect.stringContaining("omg plugin list --all") });
     expect(omg("plugin", "remove", "openrouter", "--yes").code).toBe(0);
     rmSync(path.join(home, "openrouter"), { recursive: true });
+
+    // Another plugin that makes media is a provider once it is installed, its key the plugin's.
+    const pics = path.join(home, "pics-plugin");
+    mkdirSync(pics);
+    writeFileSync(path.join(pics, "omg-plugin.json"), JSON.stringify({ name: "pics", displayName: { en: "Pics", "zh-CN": "图片" }, version: "0.1.0", description: "Pictures", secrets: { token: { about: "Its token", hosts: ["pics.example.test"] } }, entries: "entries.mjs" }));
+    writeFileSync(path.join(pics, "entries.mjs"), `export default [{ name: "draw", summary: "Draw", risk: "paid", scope: "project", provides: "image", input: { type: "object", properties: { prompt: { type: "string" } } }, run: async () => "drew" }];\n`);
+    const providers = () => (JSON.parse(omg("provider", "list", "--json").stdout) as { result: { data: { providers: { id: string }[] } } }).result.data.providers;
+    expect(providers().map((provider) => provider.id)).not.toContain("pics");
+    expect(omg("plugin", "add", pics, "--yes").code).toBe(0);
+    expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, plugin: "pics", pluginKey: "token" });
+    expect(omg("provider", "list").stdout).toMatch(/pics +not set +Pics: image/);
+    expect(omg("provider", "key", "pics", "pics-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set pics token") });
+    expect(omg("plugin", "config", "pics").stdout).toMatch(/token +set/);
+    expect(providers().find((provider) => provider.id === "pics")).toMatchObject({ set: true });
+    expect(omg("plugin", "remove", "pics", "--yes").code).toBe(0);
+    expect(providers().map((provider) => provider.id)).not.toContain("pics");
+    // A provider's id is its address: a plugin named as a custom provider added before isn't a provider, and the key stays the custom one's.
+    expect(omg("provider", "add", "Pics", "http://127.0.0.1:9/v1", "pic-1").code).toBe(0);
+    expect(omg("plugin", "add", pics, "--yes").code).toBe(0);
+    expect(providers().filter((provider) => provider.id === "pics")).toEqual([expect.objectContaining({ custom: expect.anything() })]);
+    expect(omg("provider", "key", "pics", "custom-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set Pics's key") });
+    expect(omg("plugin", "config", "pics").stdout).toMatch(/token +not set/);
+    expect(omg("provider", "remove", "pics").code).toBe(0);
+    expect(omg("plugin", "remove", "pics", "--yes").code).toBe(0);
+    rmSync(pics, { recursive: true });
   });
 
   test("the 3D, video and picture plugins: omg plugin add meshy tripo hyper3d minimax volcengine openrouter, their models in omg models, and gen asks for the key", () => {
@@ -1149,6 +1180,9 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/^Chat [a-z0-9]+ with Fake agent \(idle\): use a tool\nYou \[1\]: use a tool\n/);
     // A tool's item says what it did for a page to word in its own language.
     expect(JSON.parse(run({ home, cwd: game }, ["chat", "show", "--json"]).stdout).result.data.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Ran omg status", step: { action: "command", target: "omg status" } }));
+    // A step that names a picture in the project, as an entry that made one does, lists it for a page to show.
+    expect(run({ home, cwd: game }, ["chat", "send", "draw a dot"])).toMatchObject({ code: 0 });
+    expect(JSON.parse(run({ home, cwd: game }, ["chat", "show", "--json"]).stdout).result.data.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Used OhMyGame: gen_image", status: "done", files: [".ohmygame/media/dot.png"] }));
     expect(run({ home, cwd: game }, ["chat", "answer", "7", "yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no question 7") });
     // The agent's questions with choices wait in the chat; --answers gives each question's picks or own words.
     const choosing = runAsync({ home, cwd: game }, ["chat", "send", "choose for me"]);

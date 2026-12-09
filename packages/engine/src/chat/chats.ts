@@ -5,8 +5,9 @@
 import { isOwnModel } from "../gateway/module.ts";
 import { OHMYGAME_PROVIDER } from "../providers/custom.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
@@ -1182,7 +1183,8 @@ export class Chats {
           if (!live()) return;
           this.#flush(chat);
           const id = ours(item);
-          const changed: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail } : {}), ...(step ? { step } : {}) };
+          const files = status === "done" ? namedFiles(chat.project, [step?.target, detail]) : [];
+          const changed: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(files.length ? { files } : {}) };
           this.#save(chat, changed);
           chat.turn?.progress(title);
         },
@@ -1192,8 +1194,12 @@ export class Chats {
           if (!live()) return;
           this.#flush(chat);
           this.#closeQuestions(chat);
-          if (outcome.stopped && !chat.closing) this.#add(chat, { kind: "note", text: "Stopped." });
-          if (outcome.error) this.#add(chat, { kind: "note", text: outcome.error });
+          if (outcome.stopped && !chat.closing) this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
+          if (outcome.error) {
+            // At a usage limit when the agent said one is full: the page offers to go on once it resets.
+            const resets = outcome.signedOut ? undefined : this.limitAt(chat.meta.agent);
+            this.#add(chat, { kind: "note", text: outcome.error, about: outcome.signedOut ? "signedOut" : resets ? "limit" : "error", ...(resets ? { resets: new Date(resets).toISOString() } : {}) });
+          }
           // Known at once, not at the next minute's asking: the composer says how to sign in.
           if (outcome.signedOut) this.#signedIn.set(chat.meta.agent, { at: Date.now(), value: false });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
@@ -1212,7 +1218,7 @@ export class Chats {
           this.#flush(chat);
           chat.agent = undefined;
           this.#closeQuestions(chat);
-          if (error) this.#add(chat, { kind: "note", text: error });
+          if (error) this.#add(chat, { kind: "note", text: error, about: "error" });
           clearTimeout(chat.idle);
           this.#status(chat, "off");
           chat.turn?.done(error ?? "The agent stopped.");
@@ -1348,6 +1354,33 @@ function agentPath(): { PATH?: string } {
 
 const key = (project: string, id: string) => `${project}\0${id}`;
 const now = () => new Date().toISOString();
+/** What a step returned, as long as a chat keeps it. */
+const DETAIL_LENGTH = 2_000;
+const shortened = (text: string) => (text.length > DETAIL_LENGTH ? `${text.slice(0, DETAIL_LENGTH - 1)}…` : text);
+
+/** Pictures, models, sounds and videos a page can show. */
+const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm)$/i;
+
+/**
+ * The project's media files `texts` name (a step's target, what it returned): absolute, home-relative (`~/`) or
+ * project-relative paths without spaces, that are files in the project. Project-relative, at most 8.
+ */
+function namedFiles(project: string, texts: (string | undefined)[]): string[] {
+  const found = new Set<string>();
+  // An agent may name the project by its real path (macOS's /private/var for /var).
+  const roots = [project, realpathSync(project)];
+  for (const text of texts)
+    for (const word of text?.match(/[^\s"'`()<>[\]{},;]+/g) ?? []) {
+      const named = word.replace(/[.:]+$/, "");
+      if (found.size >= 8 || !MEDIA.test(named)) continue;
+      const full = path.resolve(project, named.startsWith("~/") ? path.join(os.homedir(), named.slice(2)) : named);
+      const relative = roots.map((root) => path.relative(root, full)).find((each) => each && !each.startsWith("..") && !path.isAbsolute(each));
+      if (!relative || !statSync(full, { throwIfNoEntry: false })?.isFile()) continue;
+      found.add(relative.split(path.sep).join("/"));
+    }
+  return [...found];
+}
+
 function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
   return { id, text, ...(images ? { images } : {}), ...(files ? { files } : {}), at };
 }

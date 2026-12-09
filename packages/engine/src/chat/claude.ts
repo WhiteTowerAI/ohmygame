@@ -110,7 +110,6 @@ export function toolStep(name: string, input: Message, cwd: string): ChatStep {
   }
 }
 
-/** What a tool returned, shortly, for the item's detail. */
 const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
 
 /**
@@ -134,10 +133,10 @@ function claudeUsage(message: Message, before: number | undefined): ChatUsage | 
   return { ...spent, ...(cost > 0 ? { costUsd: cost } : {}) };
 }
 
+/** What a tool returned, as text, for the item's detail. */
 function resultText(content: unknown): string {
   const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part: Message) => (part?.type === "text" ? part.text : "")).join("\n") : "";
-  const trimmed = text.trim();
-  return trimmed.length > 300 ? `${trimmed.slice(0, 299)}…` : trimmed;
+  return text.trim();
 }
 
 /** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */

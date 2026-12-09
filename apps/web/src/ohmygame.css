@@ -2004,6 +2004,14 @@
   color: var(--color-text);
   font-weight: var(--weight-medium);
 }
+.plugins-rail-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 var(--space-1) var(--space-3);
+  padding-inline-start: var(--space-2);
+  border-inline-start: 1px solid var(--color-border);
+}
 .plugins-rail-item[data-nested="true"] {
   min-height: 28px;
   font-size: var(--text-sm);
@@ -2050,6 +2058,8 @@
   .plugins-rail-item[data-within="true"] {
     background: var(--color-selected);
   }
+  /* a row has the groups only, and no room for what the search left empty */
+  .plugins-rail-sections,
   .plugins-rail-item:disabled {
     display: none;
   }
@@ -3256,7 +3266,7 @@
   font-size: var(--text-title);
   font-weight: var(--weight-semibold);
 }
-/* A page one step into a section (an agent): the way back, its mark, name and actions. */
+/* A page one step into a section (a provider, an agent): the way back, its mark, name and actions. */
 .settings-detail-head {
   display: flex;
   align-items: center;
@@ -3291,7 +3301,7 @@
   width: 32px;
   height: 32px;
 }
-.settings-body .settings-agent-detail {
+.settings-body :is(.settings-provider-detail, .settings-agent-detail) {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
@@ -4810,7 +4820,7 @@ img.library-pixel-art,
      the corner its bubble and composer share. */
   --chat-inset: var(--space-6);
   /* between turns, where the speaker changes */
-  --chat-turn-gap: 32px;
+  --chat-turn-gap: 16px;
   --chat-radius: calc(var(--radius-lg) + var(--space-1) / 2);
   --composer-accent: var(--color-ink);
   --composer-accent-hover: var(--color-ink-hover);
@@ -6487,10 +6497,10 @@ button {
   display: flex;
   width: 100%;
   max-width: 100%;
-  margin: 0 0 var(--chat-turn-gap) auto;
+  margin: 0 0 var(--space-2) auto;
   align-items: flex-end;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 .user-message {
   align-self: flex-end;
@@ -6513,8 +6523,7 @@ button {
   opacity: 0;
   transition: opacity var(--duration-reveal) ease;
 }
-.user-message:hover + .user-message-actions,
-.user-message-actions:hover,
+.user-input:hover > .user-message-actions,
 .user-message-actions:focus-within {
   opacity: 1;
 }
@@ -6701,6 +6710,7 @@ button {
   opacity: 0;
   transition: opacity var(--duration-reveal) ease;
 }
+.assistant-response-latest .assistant-response-footer button,
 .assistant-response:hover .assistant-response-footer button,
 .assistant-response:focus-within .assistant-response-footer button,
 .assistant-response:hover .assistant-response-footer time,
@@ -7168,6 +7178,173 @@ summary.work-summary:hover {
   margin-top: 8px;
   color: var(--color-text-secondary);
 }
+.tool-detail-block {
+  min-width: 0;
+}
+.tool-detail-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+.tool-detail-link {
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+.tool-detail-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.tool-detail-open:hover {
+  color: var(--color-text);
+  text-decoration: underline;
+}
+/* What steps made, small. Every kind takes the same square, so a row of them reads as one set. */
+.tool-artifact-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+.tool-artifact-tile {
+  position: relative;
+  display: grid;
+  flex: none;
+  width: 96px;
+  height: 96px;
+  overflow: hidden;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+}
+.tool-artifact-tile img,
+.tool-artifact-tile video {
+  display: block;
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+}
+/* A picture is the result itself, so all of it shows. */
+.tool-artifact-tile img {
+  object-fit: contain;
+}
+.tool-artifact-open {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.tool-artifact-open:hover {
+  color: var(--color-text);
+}
+.tool-artifact-open:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+.tool-artifact-name {
+  max-width: 84px;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-artifact-kind {
+  display: grid;
+  gap: 6px;
+  place-items: center;
+}
+.stopped-work-note {
+  min-height: 28px;
+  padding: 6px 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+/* A turn that ended on an error: what happened and what to do, the agent's own words behind Details. */
+.agent-error-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 4px 0 8px;
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  font-family: var(--font-sans);
+}
+.agent-error-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text);
+  font-size: var(--text-md);
+}
+.agent-error-head > svg {
+  flex: none;
+  color: var(--color-danger);
+}
+.agent-error-head strong {
+  font-weight: var(--weight-medium);
+}
+.agent-error-text,
+.agent-error-preview {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+.agent-error-preview {
+  overflow: hidden;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-error-rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px var(--space-3);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-stage);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+.agent-error-rows > div {
+  display: contents;
+}
+.agent-error-rows dt {
+  color: var(--color-text-tertiary);
+}
+.agent-error-rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+}
+.agent-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.agent-error-spacer {
+  flex: 1;
+}
 .tool-shell-prompt {
   color: var(--color-text-tertiary);
 }
@@ -7244,12 +7421,36 @@ summary.work-summary:hover {
 .tool-activity-group[open] > .tool-group-items .tool-row {
   min-height: 22px;
 }
+.thinking-activity {
+  min-height: 28px;
+  padding: 6px 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
 .activity-shimmer {
   position: relative;
   display: inline-block;
   width: fit-content;
   max-width: 100%;
   color: var(--color-text-tertiary);
+}
+.activity-shimmer-highlight {
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  background: linear-gradient(90deg, transparent 40%, var(--color-text) 50%, transparent 60%);
+  background-repeat: no-repeat;
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: activity-shimmer 4s linear infinite;
+}
+:root[data-appearance="light"] .activity-shimmer-highlight {
+  background-image: linear-gradient(90deg, transparent 40%, #fff 50%, transparent 60%);
 }
 .tool-activity-details[open] > .tool-details {
   animation: tool-details-reveal 140ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -8720,6 +8921,7 @@ summary.work-summary:hover {
   .segmented-control button {
     transition: none;
   }
+  .activity-shimmer-highlight,
   .tool-activity-group[open] > .tool-group-items,
   .tool-activity-details[open] > .tool-details {
     animation: none;

@@ -147,21 +147,21 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
             {/* In the desktop shell, the page's top edge drags the window, as OhMyGame's. */}
             {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
             <div className="settings-body">
-              {/* A page one step in has its own head, with the way back. */}
+{/* A page one step in has its own head, with the way back. */}
               {detail ? null : (
-                <header className="settings-head">
-                  {narrow ? (
-                    <IconButton label={t("settings.title")} onClick={() => navigate("/settings")}>
-                      <ChevronLeft size="md" />
-                    </IconButton>
-                  ) : null}
-                  <h1>{isPluginSection(shown) ? (pluginShown?.title ?? "") : t(`settings.nav.${shown}`)}</h1>
-                </header>
+              <header className="settings-head">
+                {narrow ? (
+                  <IconButton label={t("settings.title")} onClick={() => navigate("/settings")}>
+                    <ChevronLeft size="md" />
+                  </IconButton>
+                ) : null}
+                <h1>{isPluginSection(shown) ? (pluginShown?.title ?? "") : t(`settings.nav.${shown}`)}</h1>
+              </header>
               )}
               {shown === "general" ? <General /> : null}
               {shown === "appearance" ? <Appearance /> : null}
               {shown === "agents" ? <Agents detail={detail} /> : null}
-              {shown === "providers" ? <Providers /> : null}
+              {shown === "providers" ? <Providers detail={detail} /> : null}
               {shown === "search" ? <WebSearch /> : null}
               {shown === "mcp" ? <McpConnections /> : null}
               {shown === "mcpServer" ? <McpServer /> : null}
@@ -213,8 +213,8 @@ export function useConfig(): { value: (key: string) => string | undefined; chang
   };
 }
 
-/** A key in a row: set or not; a new one typed here goes to the engine and isn't shown again. */
-export function KeyControl({ plugin, name, set, local, onChanged }: { plugin: string; name: string; set: boolean; local: boolean; onChanged: () => Promise<void> }) {
+/** A key in a row: set or not; a new one typed here goes to the engine and isn't shown again. `onSave("")` clears it. */
+export function KeyControl({ label, set, local, onSave }: { label: string; set: boolean; local: boolean; onSave: (value: string) => Promise<void> }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -223,10 +223,9 @@ export function KeyControl({ plugin, name, set, local, onChanged }: { plugin: st
     setBusy(true);
     setFailed(undefined);
     try {
-      await engine.run("plugin_config", { plugin, key: name, value: next });
+      await onSave(next);
       setValue("");
       setEditing(false);
-      await onChanged();
     } catch (cause) {
       setFailed(failure(cause));
     }
@@ -255,7 +254,7 @@ export function KeyControl({ plugin, name, set, local, onChanged }: { plugin: st
       <Input
         size="sm"
         type="password"
-        aria-label={`${plugin} ${name}`}
+        aria-label={label}
         aria-invalid={failed ? true : undefined}
         title={failed}
         value={value}

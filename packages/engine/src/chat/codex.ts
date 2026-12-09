@@ -118,9 +118,11 @@ function commandStep(text: unknown, actions?: unknown, cwd?: string): ChatStep {
   return step("command", (wrapped ? wrapped[2]! : raw).replace(/\s+/g, " ").trim().slice(0, 300) || undefined);
 }
 
-const short = (text: unknown) => {
-  const trimmed = String(text ?? "").trim();
-  return trimmed.length > 300 ? `${trimmed.slice(0, 299)}…` : trimmed;
+/** What an MCP call returned, as text: its text parts, else its error. */
+const mcpResult = (item: Message): string => {
+  const content: Message[] = Array.isArray(item.result?.content) ? item.result.content : [];
+  const text = content.map((part) => (part?.type === "text" ? String(part.text ?? "") : "")).join("\n").trim();
+  return text || String(item.error?.message ?? "").trim();
 };
 
 /** Runs `ask` against a short-lived app-server, which only answers requests: no model request is made. */
@@ -482,7 +484,7 @@ class CodexSession {
       case "commandExecution": {
         const done = status(item.status);
         const failedExit = done === "done" && typeof item.exitCode === "number" && item.exitCode !== 0;
-        const output = completed ? short(item.aggregatedOutput) : "";
+        const output = completed ? String(item.aggregatedOutput ?? "").trim() : "";
         return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined, commandStep(item.command, item.commandActions, this.#cwd));
       }
       case "fileChange": {
@@ -490,7 +492,7 @@ class CodexSession {
         return this.#sink.tool(item.id, `Edited ${files.length ? files.join(", ") : "files"}`, status(item.status), undefined, files.length ? { action: "edit", target: files.join(", ") } : { action: "edit" });
       }
       case "mcpToolCall":
-        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), item.error?.message ? short(item.error.message) : undefined, { action: "mcp", server: String(item.server), name: String(item.tool) });
+        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), mcpResult(item) || undefined, { action: "mcp", server: String(item.server), name: String(item.tool) });
       case "webSearch":
         return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running", undefined, item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" });
     }

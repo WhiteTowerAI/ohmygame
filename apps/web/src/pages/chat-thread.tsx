@@ -9,7 +9,7 @@ import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, ChatSquare, Check, ChevronRight, Copy, FileText, GitBranch, type IconComponent, InfoCircle, Layers3, Skill as SkillMark, MousePointer2, Pencil, RotateCcw, Terminal, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, Copy, DangerCircle, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Terminal, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, Input } from "../ui/index.ts";
@@ -52,6 +52,17 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
   const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
   const from = Math.max(since, turns.length - showing);
   const waiting = items.some(waitsForAnswer);
+  // The latest message the person sent: a turn after it that ended on an error can send it again.
+  const latestUser = turns.at(-1)?.user?.id;
+  // The running turn goes quiet: no step running and no reply being written (a reply still for a second). The agent is
+  // thinking, as OhMyGame says under its last step.
+  const running = busy ? turns.at(-1) : undefined;
+  const lastEntry = running?.entries.at(-1);
+  const writing = lastEntry && !Array.isArray(lastEntry) && lastEntry.kind === "agent" ? `${lastEntry.id}:${lastEntry.text.length}` : "";
+  const wrote = useSettled(writing, 1000);
+  // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
+  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && splitTurn(turn.entries).final.length > 0);
+  const quiet = Boolean(running && lastEntry && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && (!writing || wrote));
   // The chat's latest plan, while nothing the person said came after it.
   const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
   const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
@@ -117,31 +128,7 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
           </div>
         </div>
       ) : (
-        <>
-          <div className="user-message">{item.text}</div>
-          <div className="user-message-actions">
-            <button
-              type="button"
-              aria-label={t("chat.copyMessage")}
-              title={t("common.copy")}
-              onClick={() =>
-                void copyText(item.text).then((done) => {
-                  if (!done) return;
-                  setCopied(item.id);
-                  setTimeout(() => setCopied(undefined), 1500);
-                })
-              }
-            >
-              {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
-            </button>
-            <button type="button" aria-label={t("chat.editMessage")} title={t("chat.edit")} disabled={busy} onClick={() => setEditing({ id: item.id, draft: item.text })}>
-              <Pencil size="sm" />
-            </button>
-            <button type="button" aria-label={t("chat.retryHere")} title={t("chat.retryHere")} disabled={busy} onClick={() => goBack(item.id)}>
-              <RotateCcw size="sm" />
-            </button>
-          </div>
-        </>
+        <div className="user-message">{item.text}</div>
       )}
       {conflict?.id === item.id && (
         <div className="chat-edit-conflict" role="alert">
@@ -182,11 +169,36 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
           ))}
         </div>
       ) : null}
+      {editing?.id !== item.id && (
+        <div className="user-message-actions">
+          <button
+            type="button"
+            aria-label={t("chat.copyMessage")}
+            title={t("common.copy")}
+            onClick={() =>
+              void copyText(item.text).then((done) => {
+                if (!done) return;
+                setCopied(item.id);
+                setTimeout(() => setCopied(undefined), 1500);
+              })
+            }
+          >
+            {copied === item.id ? <Check size="sm" /> : <Copy size="sm" />}
+          </button>
+          <button type="button" aria-label={t("chat.editMessage")} title={t("chat.edit")} disabled={busy} onClick={() => setEditing({ id: item.id, draft: item.text })}>
+            <Pencil size="sm" />
+          </button>
+          <button type="button" aria-label={t("chat.retryHere")} title={t("chat.retryHere")} disabled={busy} onClick={() => goBack(item.id)}>
+            <RotateCcw size="sm" />
+          </button>
+        </div>
+      )}
     </div>
   );
-  const entry = (item: Entry) =>
+  // `live`: in the running turn, steps show what they made under them; a finished turn shows it under its summary.
+  const entry = (item: Entry, thinking = false, live = false) =>
     Array.isArray(item) ? (
-      <Steps key={item[0]!.id} steps={item} />
+      <Steps key={item[0]!.id} steps={item} thinking={thinking} made={live} root={state.root} onOpenFile={onOpenFile} />
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
         <Markdown text={item.text} root={state.root} onFile={onOpenFile} />
@@ -215,7 +227,11 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
         ) : null}
       </section>
     ) : item.kind === "note" ? (
-      <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
+      item.about === "stopped" ? null : item.about ? (
+        <TurnError key={item.id} item={item} retry={latestUser && Number(item.id) > Number(latestUser) && !busy ? () => goBack(latestUser) : undefined} state={state} />
+      ) : (
+        <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
+      )
     ) : item.kind === "switched" ? (
       <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: state.agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
     ) : item.kind === "changes" ? (
@@ -243,40 +259,59 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
                 return (
                   <article key={key} className="agent-turn">
                     {turn.user && userMessage(turn.user)}
+                    {/* Waiting on a question with nothing done yet: the card above the composer is all there is. */}
+                    {(!waiting || turn.entries.length > 0) && (
                     <section className="work-activity work-activity-active">
-                      {!waiting && <Working since={since} />}
-                      {turn.entries.length > 0 && <div className="active-work-items">{turn.entries.map(entry)}</div>}
+                      {!waiting && <Working since={since} started={turn.entries.length > 0} />}
+                      {turn.entries.length > 0 && (
+                        <div className="active-work-items">
+                          {/* Quiet after steps: their line says so; after anything else, a line of its own. */}
+                          {turn.entries.map((each, at) => entry(each, quiet && at === turn.entries.length - 1, true))}
+                          {quiet && !Array.isArray(lastEntry) && (
+                            <div className="thinking-activity" role="status">
+                              <Shimmer text={t("chat.thinking")} />
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </section>
+                    )}
                   </article>
                 );
               // A finished turn: its work folded under how long it took, the answer it ended with, its changes.
               const { work, final, footer } = splitTurn(turn.entries);
+              const stopped = turn.entries.some((each) => !Array.isArray(each) && each.kind === "note" && each.about === "stopped");
+              const took = duration(since, lastAt(turn.entries));
+              const made = [...new Set(work.flatMap((each) => (Array.isArray(each) ? each.flatMap((step) => step.files ?? []) : [])))];
               return (
                 <article key={key} className="agent-turn">
                   {turn.user && userMessage(turn.user)}
                   {/* No answer at the end (stopped, failed): the work is what there is, open, as OhMyGame's. */}
-                  {work.length > 0 && !final.length ? (
+                  {stopped && work.every((each) => !Array.isArray(each) && each.kind === "note") ? (
+                    <div className="stopped-work-note">{t("chat.stoppedBefore")}</div>
+                  ) : work.length > 0 && !final.length ? (
                     <section className="work-activity work-activity-stopped">
                       <div className="work-summary work-summary-stopped">
-                        <span>{t("chat.workedFor", { duration: duration(since, lastAt(turn.entries)) })}</span>
+                        <span>{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
                       </div>
-                      <div className="work-items">{work.map(entry)}</div>
+                      <div className="work-items">{work.map((each) => entry(each))}</div>
                     </section>
                   ) : work.length > 0 && (
                     <details className="work-activity">
                       <summary className="work-summary">
-                        <span>{t("chat.workedFor", { duration: duration(since, lastAt(turn.entries)) })}</span>
+                        <span>{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
                         <ChevronRight className="work-chevron" size="sm" />
                       </summary>
-                      <div className="work-items">{work.map(entry)}</div>
+                      <div className="work-items">{work.map((each) => entry(each))}</div>
                     </details>
                   )}
+                  {made.length > 0 && <StepFiles files={made} root={state.root} onOpenFile={onOpenFile} />}
                   {final.length > 0 ? (
-                    <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} usage={turnUsage(footer)} other={entry} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
-                      {footer.map(entry)}
+                    <FinalResponse items={final as (ChatItem & { kind: "agent" | "plan" })[]} latest={from + index === answered} usage={turnUsage(footer)} other={(each) => entry(each)} root={state.root} onFile={onOpenFile} onBranch={busy ? undefined : () => state.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}>
+                      {footer.map((each) => entry(each))}
                     </FinalResponse>
                   ) : (
-                    footer.map(entry)
+                    footer.map((each) => entry(each))
                   )}
                 </article>
               );
@@ -318,13 +353,13 @@ function turnUsage(entries: Entry[]): string | undefined {
 }
 
 /** The answer a turn ended with, its changes, and OhMyGame's footer: copy it, branch from it, and when it came. */
-/** `other` draws what isn't a reply: the plan a turn proposed. */
-function FinalResponse({ items, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
+/** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
+function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const text = items.map((item) => item.text).join("\n\n");
   const at = items.at(-1)!.at;
   return (
-    <div className="assistant-response">
+    <div className={`assistant-response${latest ? " assistant-response-latest" : ""}`}>
       {items.map((item) =>
         item.kind === "agent" ? (
           <div key={item.id} className="assistant-message">
@@ -603,53 +638,206 @@ function ChangedFile({ item, path, change, load }: { item: string; path: string;
 }
 
 /** Tool calls in a row, folded into one line as OhMyGame does: the one running, or what they did together. */
-function Steps({ steps }: { steps: Tool[] }) {
+/** `made`: under the line, what they made (pictures, models, sounds, videos), in sight without opening it. */
+function Steps({ steps, thinking = false, made: showMade, root, onOpenFile }: { steps: Tool[]; thinking?: boolean; made: boolean; root: string; onOpenFile?: (file: string) => void }) {
   const running = steps.findLast((step) => step.status === "running");
   const shown = running ? runningLine(running) : undefined;
-  const label = shown?.label ?? stepsSummary(steps);
+  const label = thinking ? t("chat.thinking") : (shown?.label ?? stepsSummary(steps));
   const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
-  return (
-    <details className="tool-activity-group">
-      <summary className="tool-group-summary">
-        <Icon size={13} aria-hidden="true" />
-        <span className={`tool-label${running ? " activity-shimmer" : ""}`} title={label}>
-          {label}
+  const made = [...new Set(steps.flatMap((step) => step.files ?? []))];
+  const rows = steps.map((step) => {
+    const { icon: StepIcon, label: line } = stepLine(step);
+    const opens = stepDetails(step, onOpenFile);
+    const row = (
+      <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${opens ? " tool-row-expandable" : ""}`}>
+        <StepIcon size={13} aria-hidden="true" />
+        <span className="tool-label" title={line}>
+          {line}
         </span>
-        <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
-      </summary>
-      <div className="tool-group-items">
-        {steps.map((step) => {
-          const { icon: StepIcon, label: line } = stepLine(step);
-          const row = (
-            <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${step.detail ? " tool-row-expandable" : ""}`}>
-              <StepIcon size={13} aria-hidden="true" />
-              <span className="tool-label" title={line}>
-                {line}
-              </span>
-              {step.detail ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
-              <span className="tool-result" aria-label={step.status}>
-                {step.status === "failed" ? <X size="xs" /> : null}
-              </span>
-            </div>
-          );
-          return step.detail ? (
-            <details key={step.id} className="tool-activity-details">
-              <summary>{row}</summary>
-              <div className="tool-details tool-shell-details">
-                {step.step?.action === "command" && step.step.target ? (
-                  <pre className="tool-shell-command">
-                    <span className="tool-shell-prompt">$</span> {step.step.target}
-                  </pre>
-                ) : null}
-                <pre className="tool-shell-output">{step.detail}</pre>
-              </div>
-            </details>
-          ) : (
-            <div key={step.id}>{row}</div>
-          );
-        })}
+        {opens ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
+        <span className="tool-result" aria-label={step.status}>
+          {step.status === "failed" ? <X size="xs" /> : null}
+        </span>
       </div>
-    </details>
+    );
+    return opens ? (
+      <details key={step.id} className="tool-activity-details">
+        <summary>{row}</summary>
+        {opens}
+      </details>
+    ) : (
+      <div key={step.id}>{row}</div>
+    );
+  });
+  return (
+    <>
+      {/* One finished step needs no group: its summary would only say the same line again. */}
+      {steps.length === 1 && !running && !thinking ? (
+        rows
+      ) : (
+        <details className="tool-activity-group">
+          <summary className="tool-group-summary">
+            {!thinking && <Icon size={13} aria-hidden="true" />}
+            <Shimmer text={label} active={Boolean(running) || thinking} className="tool-label" title={label} role={thinking ? "status" : undefined} />
+            <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
+          </summary>
+          <div className="tool-group-items">{rows}</div>
+        </details>
+      )}
+      {showMade && made.length > 0 && <StepFiles files={made} root={root} onOpenFile={onOpenFile} />}
+    </>
+  );
+}
+
+/** What a step did, as fits its kind: the command and its output, the file it worked on, the page or search, the entry. */
+function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode {
+  const { action, target, server, name } = step.step ?? {};
+  // One path in the project: the file opens; several, or outside it, they are said.
+  const file = target && (action === "read" || action === "write" || action === "edit") && !target.includes(", ") && !target.startsWith("/") && !target.startsWith("..") ? target : undefined;
+  const head =
+    action === "command" && target ? (
+      <pre className="tool-shell-command">
+        <span className="tool-shell-prompt">$</span> {target}
+      </pre>
+    ) : file && onOpenFile ? (
+      <button type="button" className="tool-detail-open" onClick={() => onOpenFile(file)}>
+        {file}
+      </button>
+    ) : action === "web_fetch" && target && /^https?:\/\//.test(target) ? (
+      <a className="tool-detail-link" href={target} target="_blank" rel="noreferrer">
+        {target}
+      </a>
+    ) : action === "web_search" && target ? (
+      <div className="tool-detail-block">
+        <span className="tool-detail-label">{t("chat.searchedFor")}</span>
+        <span className="tool-detail-link">{target}</span>
+      </div>
+    ) : action === "mcp" && server && name ? (
+      <span className="tool-detail-label">
+        {server} · {name}
+      </span>
+    ) : target && action !== "todo" && action !== "helper" ? (
+      <span className="tool-detail-link">{target}</span>
+    ) : null;
+  if (!head && !step.detail) return null;
+  return (
+    <div className={`tool-details${action === "command" ? " tool-shell-details" : ""}`}>
+      {head}
+      {step.detail ? <pre className={action === "command" ? "tool-shell-output" : undefined}>{step.detail}</pre> : null}
+    </div>
+  );
+}
+
+const PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
+const VIDEO = /\.(?:mp4|webm)$/i;
+const MODEL = /\.(?:glb|gltf)$/i;
+
+/** Files steps made, as tiles of one size: a picture or video itself, a model or sound by its kind and name; each opens. */
+function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string; onOpenFile?: (file: string) => void }) {
+  return (
+    <div className="tool-artifact-strip">
+      {files.map((file) => {
+        const name = file.split("/").at(-1) ?? file;
+        const Kind = MODEL.test(file) ? Box : VIDEO.test(file) ? Film : Music2;
+        const tile = PICTURE.test(file) ? (
+          <img src={fileUrl(root, file)} alt={name} loading="lazy" />
+        ) : VIDEO.test(file) ? (
+          <video src={fileUrl(root, file)} muted preload="metadata" />
+        ) : (
+          <span className="tool-artifact-kind">
+            <Kind size="lg" aria-hidden="true" />
+            <span className="tool-artifact-name">{name}</span>
+          </span>
+        );
+        return (
+          <div key={file} className="tool-artifact-tile" title={file}>
+            {onOpenFile ? (
+              <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={() => onOpenFile(file)}>
+                {tile}
+              </button>
+            ) : (
+              tile
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** What a turn that ended on an error says, by why it ended. */
+const ENDED = {
+  failed: ["chat.endedFailed", "chat.endedFailedHint"],
+  limit: ["chat.endedLimit", "chat.endedLimitHint"],
+  signedOut: ["chat.endedSignedOut", "chat.endedSignedOutHint"],
+} as const;
+
+/**
+ * A turn that ended on an error, as OhMyGame shows one: what happened and what to do; the agent's own words behind
+ * Details. The latest turn's can send its message again, and one at a usage limit go on once it resets.
+ */
+function TurnError({ item, retry, state }: { item: ChatItem & { kind: "note" }; retry?: () => void; state: ChatState }) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
+  const [title, hint] = ENDED[kind];
+  const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
+  const scheduled = state.later.some((each) => each.afterLimit);
+  const limitReset = kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
+  return (
+    <div className="agent-error-card" role="alert">
+      <div className="agent-error-head">
+        <DangerCircle size="sm" aria-hidden="true" />
+        <strong>{t(title)}</strong>
+        <span className="agent-error-spacer" />
+        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {t("chat.showDetails")}
+        </Button>
+      </div>
+      {kind === "failed" ? (
+        <p className="agent-error-preview" title={item.text}>
+          {item.text.replace(/\s+/g, " ").trim()}
+        </p>
+      ) : null}
+      <p className="agent-error-text">{t(hint, { time: resets })}</p>
+      {open ? (
+        <dl className="agent-error-rows">
+          <div>
+            <dt>{t("chat.agentSaid")}</dt>
+            <dd>{item.text}</dd>
+          </div>
+        </dl>
+      ) : null}
+      {retry || open ? (
+        <div className="agent-error-actions">
+          {retry ? (
+            <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} onClick={retry}>
+              {t("common.retry")}
+            </Button>
+          ) : null}
+          {limitReset && retry ? (
+            <Button size="sm" disabled={scheduled} onClick={() => void state.schedule("limit").catch(state.fail)}>
+              {t(scheduled ? "chat.continuesAtReset" : "chat.continueAtReset")}
+            </Button>
+          ) : null}
+          {open ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                void copyText(item.text).then((done) => {
+                  if (!done) return;
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                })
+              }
+            >
+              {t(copied ? "common.copied" : "chat.copyDetails")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -863,14 +1051,38 @@ function approvalOf(item: ChatItem & { kind: "confirm" }, agent: string): { titl
   return { title: t("chat.asks", { agent }), code: item.title };
 }
 
-/** "Working for 12s", as OhMyGame's turn summary while the agent works. */
-function Working({ since }: { since?: string }) {
-  const now = useNow(true);
+/** OhMyGame's turn summary while the agent works: "Thinking" until it does something, then "Working for 12s". */
+function Working({ since, started }: { since?: string; started: boolean }) {
+  const now = useNow(started);
   return (
     <div className="work-summary work-summary-active">
-      <span className="activity-shimmer">{t("chat.workingFor", { duration: duration(since, now) })}</span>
+      {started ? <span>{t("chat.workingFor", { duration: duration(since, now) })}</span> : <Shimmer text={t("chat.thinking")} role="status" />}
     </div>
   );
+}
+
+/** Text with OhMyGame's sheen passing over it while it is live: the agent thinking, a step running. */
+function Shimmer({ text, active = true, className, title, role }: { text: string; active?: boolean; className?: string; title?: string; role?: "status" }) {
+  return (
+    <span className={[className, active ? "activity-shimmer" : undefined].filter(Boolean).join(" ") || undefined} title={title} role={role}>
+      {text}
+      {active ? (
+        <span className="activity-shimmer-highlight" aria-hidden="true">
+          {text}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** Whether `key` has stayed the same for `ms`. */
+function useSettled(key: string, ms: number): boolean {
+  const [settled, setSettled] = useState<string>();
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(key), ms);
+    return () => clearTimeout(timer);
+  }, [key, ms]);
+  return settled === key;
 }
 
 /** Items in order; tool calls in a row become one group. */
