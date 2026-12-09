@@ -70,11 +70,15 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
 
   // The list, and the shown document's text; again when the canvas changes, unless the person is typing in it.
   const typing = useRef(false);
-  const saving = useRef(false);
-  /** The document's text as last read or saved: what the draft is written from. */
-  const base = useRef<{ id: string; text: string } | undefined>(undefined);
-  /** A save refused because the document changed meanwhile: the person's text, kept until they choose. */
-  const [conflict, setConflict] = useState<{ id: string; text: string }>();
+  /** The document being saved. */
+  const saving = useRef<string | undefined>(undefined);
+  /** Each document's text as last read or saved: what a draft of it is written from. */
+  const bases = useRef(new Map<string, string>());
+  /** Saves refused because the document changed meanwhile: the person's text for each, kept until they choose. */
+  const [conflicts, setConflicts] = useState<Record<string, string>>({});
+  const conflict = doc && conflicts[doc.id] !== undefined ? { id: doc.id, text: conflicts[doc.id]! } : undefined;
+  const settle = (id: string, text?: string) =>
+    setConflicts(({ [id]: _settled, ...rest }) => (text === undefined ? rest : { ...rest, [id]: text }));
   const load = useCallback(async () => {
     try {
       const listed = (await client.run("canvas_documents", {})).data as { documents: Listed[] };
@@ -90,8 +94,8 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
         const result = (await client.run("canvas_documents", { document: id })).data as { document: { markdown: string } };
         setMarkdown({ id, text: result.document.markdown });
         // What is being typed or saved stays shown; the next read after it shows what was saved.
-        if (!typing.current && !saving.current && !pending.current) {
-          base.current = { id, text: result.document.markdown };
+        if (!typing.current && saving.current !== id && pending.current?.id !== id) {
+          bases.current.set(id, result.document.markdown);
           setDraft(undefined);
         }
       } catch (cause) {
@@ -119,9 +123,9 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
     else setMarkdown(undefined);
   }, [doc?.id, documents, read]);
 
+  // A document left with a refused save keeps it: it shows again, still to be chosen, on coming back.
   const choose = (id: string) => {
     void flush();
-    setConflict(undefined);
     setChosen(id);
     setDraft(undefined);
     keepChoice(storageKey, id);
@@ -137,17 +141,17 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
       const save = pending.current;
       pending.current = undefined;
       if (!save) return;
-      saving.current = true;
-      const from = base.current?.id === save.id && !force ? base.current.text : undefined;
+      saving.current = save.id;
+      const from = force ? undefined : bases.current.get(save.id);
       try {
         await client.run("canvas_document", { document: save.id, markdown: save.text, ...(from !== undefined ? { base: from } : {}) });
-        base.current = { id: save.id, text: save.text };
-        setConflict(undefined);
+        bases.current.set(save.id, save.text);
+        settle(save.id);
       } catch (cause) {
-        if ((cause as { body?: { code?: string } }).body?.code === "conflict") setConflict(save);
+        if ((cause as { body?: { code?: string } }).body?.code === "conflict") settle(save.id, save.text);
         else say(cause);
       } finally {
-        saving.current = false;
+        saving.current = undefined;
       }
     },
     [client, say],
@@ -157,7 +161,7 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
     if (!doc) return;
     setDraft(text);
     // Until the person chooses, nothing more is saved over the other change.
-    if (conflict?.id === doc.id) return setConflict({ id: doc.id, text });
+    if (conflict) return settle(doc.id, text);
     pending.current = { id: doc.id, text };
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush(), SAVE_AFTER_MS);
@@ -166,9 +170,12 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
   const cursor = useRef<number | undefined>(undefined);
   const [picking, setPicking] = useState(false);
   const insertPicture = async (item: Parameters<typeof intoProject>[1]) => {
+    const into = doc?.id;
     try {
       const path = await intoProject(root, item);
-      const current = draft ?? (markdown && markdown.id === doc?.id ? markdown.text : "");
+      // Into the text as it is now: the person may have typed, or gone to another document, while it was copied.
+      if (shown.current.id !== into) return;
+      const current = shown.current.text;
       const at = Math.min(cursor.current ?? current.length, current.length);
       const name = path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
       const picture = `![${name}](${/[\s()]/.test(path) ? `<${path}>` : path})`;
@@ -185,7 +192,7 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
   };
   const useTheirs = () => {
     if (!conflict) return;
-    setConflict(undefined);
+    settle(conflict.id);
     setDraft(undefined);
     void read(conflict.id);
   };
@@ -212,7 +219,9 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
       say(cause);
     }
   };
-  const text = draft ?? (markdown && markdown.id === doc?.id ? markdown.text : undefined);
+  const text = conflict?.text ?? draft ?? (markdown && markdown.id === doc?.id ? markdown.text : undefined);
+  const shown = useRef({ id: doc?.id, text: text ?? "" });
+  shown.current = { id: doc?.id, text: text ?? "" };
 
   const views: { value: View; label: string }[] = [
     { value: "read", label: t("designDoc.read") },

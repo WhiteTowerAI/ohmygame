@@ -66,6 +66,24 @@ function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
   return held;
 }
 
+/** `data` with each node it reads (`{ type: "node", nodeId }`) as `to` says: another id, or left out. */
+function readsOn(data: CanvasNode["data"], to: (id: string) => string | undefined): CanvasNode["data"] {
+  const walk = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(walk).filter((item) => item !== undefined);
+    if (!value || typeof value !== "object") return value;
+    const fields = value as Record<string, unknown>;
+    if (fields.type === "node" && typeof fields.nodeId === "string") {
+      const id = to(fields.nodeId);
+      return id ? { ...fields, nodeId: id } : undefined;
+    }
+    return Object.fromEntries(Object.entries(fields).flatMap(([key, item]) => {
+      const next = walk(item);
+      return next === undefined ? [] : [[key, next]];
+    }));
+  };
+  return walk(data) as CanvasNode["data"];
+}
+
 /** The lines a board shows, as OhMyGame draws them: what each node reads, and the board's own lines. */
 function lines(board: CanvasBoardData["board"]): { id: string; source: string; target: string }[] {
   if (!board) return [];
@@ -501,14 +519,17 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   // The board as its file has it.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
   // Copies of nodes, selected; Undo takes them off. Beside the originals, or with the first where `at` says; in their
-  // group only while it is on this board.
+  // group only while it is on this board. A copy reads the copy of a node copied with it, else the node on this board,
+  // else nothing.
   const place = async (originals: CanvasNode[], at?: { x: number; y: number }) => {
     const first = originals[0];
     if (!first) return;
     const shift = at ? { x: at.x - first.position.x, y: at.y - first.position.y } : { x: 40, y: 40 };
-    const copies = originals.map(({ type, title, description, position, width, height, parentId, data: fields }) => {
+    const ids = new Map(originals.map((node) => [node.id, `${node.type}-${crypto.randomUUID().slice(0, 8)}`]));
+    const copies = originals.map(({ id, type, title, description, position, width, height, parentId, data: fields }) => {
       const kept = parentId && !at && saved(parentId) ? parentId : undefined;
-      return { op: "add", id: `${type}-${crypto.randomUUID().slice(0, 8)}`, type, position: { x: Math.round(position.x + shift.x), y: Math.round(position.y + shift.y) }, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(kept ? { parentId: kept } : {}) };
+      const data = readsOn(fields, (read) => ids.get(read) ?? (saved(read) ? read : undefined));
+      return { op: "add", id: ids.get(id), type, position: { x: Math.round(position.x + shift.x), y: Math.round(position.y + shift.y) }, data, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(kept ? { parentId: kept } : {}) };
     });
     const added = await change(copies);
     if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
@@ -517,7 +538,8 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     const chosen = ids.flatMap((id) => saved(id) ?? []).filter(copyable);
     if (chosen.length) copied = { root, nodes: chosen };
   };
-  const pasteable = copied?.root === root;
+  // Asked when used: a copy with the keyboard doesn't draw the page again.
+  const pasteable = () => copied?.root === root;
   const paste = (at?: { x: number; y: number }) => {
     if (copied?.root !== root) return;
     // Where they were, a little off, on the board they came from; in the middle of the view on another.
@@ -533,7 +555,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       return true;
     },
     paste: () => {
-      if (!pasteable) return false;
+      if (!pasteable()) return false;
       paste();
       return true;
     },
@@ -548,7 +570,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         "separator",
         { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
         { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
-        { label: t("canvas.paste"), icon: <Clipboard size="sm" />, shortcut: shortcut("V"), disabled: !pasteable, onSelect: () => paste(menu.at) },
+        { label: t("canvas.paste"), icon: <Clipboard size="sm" />, shortcut: shortcut("V"), disabled: !pasteable(), onSelect: () => paste(menu.at) },
         "separator",
         { label: t("canvas.undo"), icon: <Undo2 size="sm" />, shortcut: shortcut("Z"), disabled: !steps.undo, onSelect: () => void undo() },
         { label: t("canvas.redo"), icon: <Redo2 size="sm" />, shortcut: shortcut("Z", true), disabled: !steps.redo, onSelect: () => void redo() },

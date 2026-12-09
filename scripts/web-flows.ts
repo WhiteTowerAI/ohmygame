@@ -1268,18 +1268,20 @@ try {
   await page.waitForFunction(`document.querySelectorAll(".react-flow__node-text").length === 1`);
   step("Canvas: right-click on a node offers Duplicate, which Edit › Undo takes back and ⇧⌘Z redoes; on the board, Add's nodes, Upload, Undo and Redo (light, dark)");
 
-  // Copy, then Paste where the board was right-clicked, and ⌘V; Undo takes the copies off.
+  // ⌘C then at once ⌘V; Copy, then Paste where the board was right-clicked; Undo takes the copies off.
+  await note.locator(".canvas-node-label").click();
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.keyboard.press("ControlOrMeta+v");
+  await until(() => nodeCount() === counted + 1, "⌘V right after ⌘C didn't paste");
   await note.click({ button: "right", position: { x: 20, y: 10 } });
   await page.click("[role=menuitem]:has-text('Copy')");
-  await page.locator(".react-flow__pane").click({ button: "right", position: { x: 300, y: 520 } });
+  await page.locator(".react-flow__pane").click({ button: "right", position: { x: 400, y: 20 } });
   await page.click("[role=menuitem]:has-text('Paste')");
-  await until(() => nodeCount() === counted + 1, "Paste didn't put the copy on the board");
-  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
-  await page.keyboard.press("ControlOrMeta+v");
-  await until(() => nodeCount() === counted + 2, "⌘V didn't paste");
+  await until(() => nodeCount() === counted + 2, "Paste didn't put the copy on the board");
   await page.keyboard.press("ControlOrMeta+z");
   await page.keyboard.press("ControlOrMeta+z");
   await until(() => nodeCount() === counted, "Undo didn't take the pasted copies off");
+  await page.waitForFunction(`document.querySelectorAll(".react-flow__node-text").length === 1`);
   // Two nodes chosen together are grouped; Ungroup takes the group away and leaves them.
   await note.locator(".canvas-node-label").click();
   await image.locator(".canvas-node-label").click({ modifiers: ["Shift"] });
@@ -1391,14 +1393,14 @@ try {
   await tableNode.locator("td:has-text('2')").click();
   await page.evaluate(`(() => {
     const data = new DataTransfer();
-    data.setData("text/plain", "7\\tbig\\n8\\tsmall\\n");
+    data.setData("text/plain", "7\\t\\"big\\nslow\\"\\n8\\tsmall\\n");
     document.querySelector(".react-flow__node-table td input").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   })()`);
-  await until(() => JSON.stringify(cells()) === JSON.stringify([[5, ""], [7, "big"], [8, "small"]]), "The pasted cells weren't saved");
+  await until(() => JSON.stringify(cells()) === JSON.stringify([[5, ""], [7, "big\nslow"], [8, "small"]]), "The pasted cells weren't saved");
   const exported = page.waitForEvent("download");
   await tableNode.locator("button:has-text('Export CSV')").click();
   const csv = readFileSync((await (await exported).path())!, "utf8");
-  if (!csv.includes("7,big\r\n8,small")) throw new Error(`Export CSV gave ${JSON.stringify(csv)}`);
+  if (!csv.includes('7,"big\nslow"\r\n8,small')) throw new Error(`Export CSV gave ${JSON.stringify(csv)}`);
   await page.screenshot({ path: path.join(out, "canvas-table-light.png") });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(300);

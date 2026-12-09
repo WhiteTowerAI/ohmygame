@@ -1,6 +1,6 @@
 // The canvas's table node: a sheet the person edits cell by cell, kept in `.ohmygame/canvas/tables/`. Cells pasted from a
 // spreadsheet fill from the chosen one; a CSV comes in in its place (the engine reads it) and goes out as one.
-import type { CanvasCell, CanvasTable } from "@omg/protocol";
+import { type CanvasCell, type CanvasTable, parseDelimited } from "@omg/protocol";
 import type { NodeProps } from "@xyflow/react";
 import { memo, useContext, useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
@@ -105,7 +105,12 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
   /** Cells copied from a spreadsheet (tab-separated lines), from the chosen cell on; rows and columns added as needed. */
   const paste = (text: string) => {
     if (!local || !spot || spot.row === "head") return false;
-    const grid = text.replace(/\r?\n$/, "").split(/\r?\n/).map((line) => line.split("\t"));
+    let grid: string[][];
+    try {
+      grid = parseDelimited(text.replace(/\r?\n$/, ""), "\t", { rows: 1000, columns: 100, cell: 10_000 });
+    } catch {
+      return false;
+    }
     if (grid.length < 2 && grid[0]!.length < 2) return false;
     const startColumn = local.columns.findIndex((column) => column.id === spot.column);
     const startRow = local.rows.findIndex((row) => row.id === spot.row);
