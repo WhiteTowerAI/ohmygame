@@ -1,0 +1,353 @@
+<!doctype html>
+<!-- The installer's window: the OhMyGame icon, its name, one button. Colours and type are the web UI's
+     (apps/web/src/ui/tokens.css, dark). main.rs serves it, gives it window.SETUP, and answers what it posts on
+     window.ipc. -->
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: Inter; src: url("/inter-500.woff2") format("woff2"); font-weight: 500; }
+  @font-face { font-family: Inter; src: url("/inter-600.woff2") format("woff2"); font-weight: 600; }
+  :root {
+    --app: #141414; --fill: #242424; --hover: #2a2a2a; --border: #303030; --strong: #3b3b3b;
+    --text: #ececec; --text-2: #aeaeae; --text-3: #808080;
+    --accent: #2563eb; --danger: #e57b72;
+    --sans: Inter, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--app); color: var(--text); font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
+  body::before { content: ""; position: fixed; inset: 0; background: radial-gradient(circle, #262626 1px, transparent 1.4px) 0 0 / 20px 20px; mask: radial-gradient(60% 70% at 50% 38%, black, transparent 80%); }
+  button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid rgb(236 236 236 / 60%); outline-offset: 2px; }
+
+  .controls { position: fixed; top: 8px; right: 8px; display: flex; gap: 2px; z-index: 1; }
+  .controls button { width: 30px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--text-3); }
+  .controls button:hover { background: var(--hover); color: var(--text); }
+  .controls button:disabled { opacity: 0.3; pointer-events: none; }
+
+  main { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; padding: 52px 40px 28px; }
+  .icon { flex: none; width: 76px; height: 76px; filter: drop-shadow(0 10px 20px rgb(0 0 0 / 50%)); animation: in 0.6s var(--ease); transition: filter 0.5s, opacity 0.5s; }
+  .icon .lit { transition: fill 0.6s; }
+  body.done .icon .lit { fill: var(--accent); }
+  body.compact .icon { width: 44px; height: 44px; }
+  body.compact h1, body.compact .note:empty { display: none; }
+  .icon, h1 { transition: width 0.3s var(--ease), height 0.3s var(--ease), filter 0.5s, opacity 0.5s; }
+  body.leaving .icon { filter: grayscale(1); opacity: 0.55; }
+  h1 { margin: 18px 0 0; font-size: 21px; font-weight: 600; letter-spacing: -0.01em; animation: in 0.6s var(--ease) 0.05s both; }
+  .note { margin-top: 2px; color: var(--text-3); font-size: 12px; text-align: center; min-height: 18px; }
+  .note.mono { font-family: var(--mono); font-size: 11.5px; }
+  .foot { margin-top: auto; width: 100%; }
+  .view { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; animation: in 0.35s var(--ease); }
+  @keyframes in { from { opacity: 0; transform: translateY(4px); } }
+
+  .primary { min-width: 200px; height: 38px; padding: 0 22px; border-radius: 10px; background: var(--text); color: #141414; font-weight: 600; transition: background 0.15s, transform 0.1s; }
+  .primary:hover { background: #fff; }
+  .primary:active { transform: scale(0.98); }
+  .primary.danger { background: var(--danger); color: #1a0c0b; }
+  .quiet { color: var(--text-3); font-size: 12px; display: flex; gap: 6px; align-items: center; max-width: 100%; }
+  .quiet .path { font: 11.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
+  .link { color: var(--text-2); }
+  .link:hover { color: var(--text); }
+  .pair { display: flex; gap: 8px; }
+  .pair .primary { min-width: 140px; }
+  .ghost { min-width: 100px; height: 38px; border-radius: 10px; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--border); }
+  .ghost:hover { background: var(--fill); color: var(--text); }
+
+  .rail { width: 240px; height: 3px; border-radius: 3px; background: var(--fill); overflow: hidden; }
+  .rail i { display: block; height: 100%; width: calc(var(--done, 0) * 100%); background: var(--accent); border-radius: inherit; transition: width 0.25s linear; }
+  .status { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; margin-bottom: 12px; }
+
+  .form { width: 340px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 8px 0 4px; }
+  .form + .pair { width: 340px; }
+  .form + .pair .ghost { flex: 1; min-width: 0; }
+  .form + .pair .primary { flex: 2; min-width: 0; }
+  .row { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+  .row > span:first-child { width: 56px; color: var(--text-3); font-size: 12px; flex: none; }
+  .segmented { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; padding: 2px; border-radius: 8px; background: var(--fill); }
+  .segmented button { height: 28px; border-radius: 6px; color: var(--text-2); font-size: 12px; }
+  .segmented button.on { background: var(--strong); color: var(--text); }
+  .field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 10px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--border); }
+  .field:focus-within { box-shadow: inset 0 0 0 1px var(--text-3); }
+  .field.bad { box-shadow: inset 0 0 0 1px var(--danger); }
+  .field input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; padding: 0; background: none; font: 11.5px var(--mono); color: var(--text); user-select: text; }
+  .primary:disabled { opacity: 0.4; pointer-events: none; }
+  .field button { font-size: 12px; color: var(--text-2); padding: 3px 8px; border-radius: 6px; }
+  .field button:hover { background: var(--hover); color: var(--text); }
+  .check { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12.5px; }
+  .check:hover { color: var(--text); }
+  .check i { width: 15px; height: 15px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--strong); display: grid; place-items: center; flex: none; }
+  .check.on i { background: var(--accent); box-shadow: none; }
+  .check.on i::after { content: ""; width: 7px; height: 4px; border: solid #fff; border-width: 0 0 1.5px 1.5px; transform: translateY(-1px) rotate(-45deg); }
+  .checks { display: flex; gap: 20px; }
+  .error { display: inline-block; white-space: pre-line; color: var(--danger); max-width: 320px; word-break: break-word; }
+  .hint { min-height: 18px; margin-top: -2px; padding-left: 66px; color: var(--text-3); font-size: 11.5px; display: flex; align-items: center; gap: 6px; }
+  .hint.bad { color: var(--danger); }
+  .shield { flex: none; vertical-align: -2px; margin-right: 6px; }
+  .hint .shield { margin-right: 0; }
+  .running { display: flex; align-items: center; gap: 7px; color: var(--text-2); font-size: 12px; }
+  .running::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #d6ad66; }
+  .quiet code { font: 11.5px var(--mono); color: var(--text-2); padding: 1px 5px; border-radius: 4px; background: var(--fill); }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+  <div class="controls">
+    <button id="minimize" aria-label="Minimize"><svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.25"><path d="M2.5 6h7" /></svg></button>
+    <button id="close" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6" /></svg></button>
+  </div>
+  <main data-drag>
+    <!-- The OhMyGame icon (apps/web/src/brand/brand-logo.tsx); scripts/setup.ts draws setup.ico from it -->
+    <svg class="icon" viewBox="0 0 280 280">
+      <defs><linearGradient id="m" x1="141.5" y1="64.5" x2="140.5" y2="220.25" gradientUnits="userSpaceOnUse"><stop stop-color="#FFFFFF" /><stop offset="0.4423" stop-color="#FCFDFF" /><stop offset="1" stop-color="#EDF1FC" /></linearGradient></defs>
+      <rect width="280" height="280" rx="64" fill="#11151D" />
+      <rect x="0.75" y="0.75" width="278.5" height="278.5" rx="63.25" fill="none" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1.5" />
+      <path fill="url(#m)" d="M94.436 59C103.87 59 113.072 61.9271 120.773 67.377L126.168 71.1953C130.359 74.1608 135.366 75.7529 140.499 75.7529C145.634 75.7529 150.641 74.161 154.831 71.1953L160.227 67.377C167.927 61.9271 177.129 59 186.562 59H193.146C197.491 59 201.88 59.2743 205.975 60.7266C231.589 69.8111 249.208 103.021 247.934 178.353C247.677 193.53 244.125 210.306 230.431 216.854C226.163 218.895 221.16 220.25 215.462 220.25C208.626 220.25 203.196 218.301 199.005 215.555C189.181 209.115 181.982 198.361 171.554 192.954C165.276 189.699 158.308 188 151.238 188H129.761C122.691 188 115.723 189.699 109.446 192.954C99.018 198.361 91.8189 209.113 81.9946 215.555C77.8039 218.301 72.3737 220.25 65.5366 220.25C59.8388 220.25 54.8353 218.895 50.5678 216.854C36.8732 210.306 33.3216 193.53 33.0649 178.353C31.7905 103.022 49.4091 69.8111 75.0229 60.7266C79.1179 59.2743 83.5071 59 87.852 59H94.436Z" />
+      <circle class="lit" cx="94.2234" cy="120.375" r="11.9928" fill="#111318" />
+      <circle cx="94.2234" cy="120.375" r="4.4343" fill="#2B2E34" />
+      <rect class="lit" x="182.758" y="100.219" width="11.892" height="36.7846" rx="5.946" fill="#111318" />
+      <rect class="lit" x="170.312" y="112.665" width="36.784" height="11.892" rx="5.946" fill="#111318" />
+    </svg>
+    <h1>OhMyGame</h1>
+    <div class="note" id="note"></div>
+    <div class="foot" id="foot"></div>
+  </main>
+
+<script>
+  const S = window.SETUP;
+  const ask = (cmd, extra = {}) => window.ipc.postMessage(JSON.stringify({ cmd, ...extra }));
+  const TEXT = {
+    en: {
+      install: "Install", update: "Update to {version}", reinstall: "Reinstall", options: "Options", back: "Back",
+      for: "For", me: "Just me", everyone: "Everyone", location: "Location", browse: "Browse",
+      desktop: "Desktop shortcut", path: "Add omg to PATH", refused: "Installing for everyone needs administrator rights.",
+      installing: "Installing", updating: "Updating", removing: "Uninstalling",
+      open: "Open OhMyGame", done: "Done", installed: "Installed", close: "Close", retry: "Try again",
+      uninstall: "Uninstall", cancel: "Cancel", removeData: "Also delete settings and sign-in", keepsGames: "Your games are kept.", removed: "Uninstalled",
+      notEmpty: "{detail} has other files in it. Choose an empty folder.",
+      inUse: "OhMyGame's files are in use. Close OhMyGame and any terminal running omg, then try again.", io: "{detail}",
+      admin: "Needs admin", needs: "About {size}", free: "{free} free",
+      notFull: "Enter a whole path, like D:\\Games\\OhMyGame", notRoot: "Choose a folder, not a drive itself", noRoom: "Not enough space: needs about {size}, {free} free",
+      running: "OhMyGame is open and will close to update", cli: "Type {omg} in a new terminal to use it",
+      copy: "Copy details", copied: "Copied",
+      replaces: "Uninstalls the older OhMyGame {version} first, keeping your games and settings",
+      electron: "The older OhMyGame {detail} didn't uninstall. Uninstall it in Windows Settings, then try again.",
+    },
+    "zh-CN": {
+      install: "安装", update: "更新到 {version}", reinstall: "重新安装", options: "选项", back: "返回",
+      for: "安装给", me: "仅我", everyone: "所有用户", location: "位置", browse: "浏览",
+      desktop: "桌面快捷方式", path: "将 omg 添加到 PATH", refused: "为所有用户安装需要管理员权限。",
+      installing: "正在安装", updating: "正在更新", removing: "正在卸载",
+      open: "打开 OhMyGame", done: "完成", installed: "已安装", close: "关闭", retry: "重试",
+      uninstall: "卸载", cancel: "取消", removeData: "同时删除设置和登录信息", keepsGames: "你的游戏会保留。", removed: "已卸载",
+      notEmpty: "{detail} 里已有其他文件，请选择一个空文件夹。",
+      inUse: "OhMyGame 的文件正在使用中。\n请关闭 OhMyGame 和运行 omg 的终端后重试。", io: "{detail}",
+      admin: "需要管理员权限", needs: "需要约 {size}", free: "可用 {free}",
+      notFull: "请输入完整路径，如 D:\\Games\\OhMyGame", notRoot: "请选择文件夹，不能直接装在磁盘根目录", noRoom: "空间不足：需要约 {size}，可用 {free}",
+      running: "OhMyGame 正在运行，更新时会关闭它", cli: "在新的终端中输入 {omg} 即可使用",
+      copy: "复制详情", copied: "已复制",
+      replaces: "将先卸载旧版 OhMyGame {version}，游戏和设置会保留",
+      electron: "旧版 OhMyGame {detail} 没能卸载。\n请在 Windows 设置中卸载它后重试。",
+    },
+  };
+  const L = TEXT[S.lang] ?? TEXT.en;
+  const esc = (value) => String(value).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const t = (key, values = {}) => esc(L[key]).replace(/\{(\w+)\}/g, (_, name) => esc(values[name] ?? ""));
+  // As t, with markup of this page's own in the values.
+  const tHtml = (key, values) => esc(L[key]).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? "");
+  const same = (a, b) => a.replace(/\\+$/, "").toLowerCase() === b.replace(/\\+$/, "").toLowerCase();
+  const bytes = (count) => (count >= 1024 ** 3 ? `${(count / 1024 ** 3).toFixed(count < 10 * 1024 ** 3 ? 1 : 0)} GB` : `${Math.round(count / 1024 ** 2)} MB`);
+  const SHIELD = '<svg class="shield" width="12" height="13" viewBox="0 0 14 15"><path d="M7 .8 1.6 2.8v4c0 3.3 2.3 5.9 5.4 6.9 3.1-1 5.4-3.6 5.4-6.9v-4z" fill="#4a7cf0"/><path d="M7 .8v12.9c3.1-1 5.4-3.6 5.4-6.9v-4z" fill="#f2c94c"/></svg>';
+  // Your folder as ~: C:\Users\you\AppData\Local\Programs\OhMyGame reads ~\AppData\Local\Programs\OhMyGame.
+  const home = S.data.replace(/\\\.ohmygame$/i, "");
+  const shown = (dir) => (dir.toLowerCase().startsWith(`${home.toLowerCase()}\\`) ? `~${dir.slice(home.length)}` : dir);
+
+  const installed = S.installed;
+  const state = {
+    scope: S.go?.scope ?? installed?.scope ?? "user",
+    dir: S.go?.dir ?? installed?.dir ?? S.dirs.user,
+    desktop: S.go?.desktop ?? installed?.desktop ?? false,
+    path: S.go?.path ?? installed?.path ?? true,
+    removeData: false,
+    refused: false,
+    // Free bytes where the folder would go, once main.rs has said (setup.space).
+    free: null,
+    job: null,
+  };
+  const foot = document.getElementById("foot");
+  const note = document.getElementById("note");
+  const closeButton = document.getElementById("close");
+  // What's wrong with a folder typed in, if anything: it must be a whole path on a drive or a share
+  // (D:\Games\OhMyGame, \\server\share\OhMyGame), not the drive itself, with no characters Windows refuses.
+  // install.rs checks it again.
+  const problem = (dir) => {
+    if (/^([a-z]:|\\\\[^\\]+\\[^\\]+)\\?$/i.test(dir)) return "notRoot";
+    if (!/^([a-z]:\\|\\\\[^\\]+\\[^\\]+\\)[^\\]/i.test(dir) || /[<>:"|?*]/.test(dir.slice(2))) return "notFull";
+    return null;
+  };
+  const upgrading = () => installed && installed.scope === state.scope && same(installed.dir, state.dir);
+  const asksAdmin = () => state.scope === "machine" && !S.elevated;
+  const action = () => (asksAdmin() ? SHIELD : "") + (!upgrading() ? t("install") : installed.version === S.version ? t("reinstall") : t("update", { version: S.version }));
+
+  function show(noteHtml, html, bind, mono = false, compact = false) {
+    note.innerHTML = noteHtml;
+    note.classList.toggle("mono", mono);
+    document.body.classList.toggle("compact", compact);
+    foot.innerHTML = `<div class="view">${html}</div>`;
+    bind?.();
+  }
+  const on = (id, handler) => (document.getElementById(id).onclick = handler);
+
+  function welcome() {
+    const versions = upgrading() && installed.version !== S.version ? `${esc(installed.version)} → ${esc(S.version)}` : esc(S.version);
+    show(versions, `
+      ${upgrading() && S.running ? `<div class="running">${t("running")}</div>` : ""}
+      ${S.electron ? `<div class="running">${t("replaces", { version: S.electron })}</div>` : ""}
+      <button class="primary" id="go">${action()}</button>
+      <div class="quiet"><span class="path" title="${esc(state.dir)}">&lrm;${esc(shown(state.dir))}&lrm;</span>·<button class="link" id="options">${t("options")}</button></div>
+    `, () => { on("go", start); on("options", options); }, true);
+  }
+
+  // The line under the options: what's wrong with the folder, else whether it fits and whether it asks for rights.
+  function hint() {
+    const line = document.getElementById("hint");
+    const go = document.getElementById("go");
+    if (!line) return;
+    const wrong = problem(state.dir);
+    const room = state.free == null || state.free >= S.size * 1024 * 1024;
+    const size = `${S.size} MB`;
+    document.getElementById("field").classList.toggle("bad", Boolean(wrong) || !room);
+    go.disabled = Boolean(wrong) || !room;
+    line.classList.toggle("bad", Boolean(wrong) || !room);
+    if (wrong) line.innerHTML = t(wrong);
+    else if (!room) line.innerHTML = t("noRoom", { size, free: bytes(state.free) });
+    else line.innerHTML = [asksAdmin() ? `${SHIELD}${t("admin")}` : "", t("needs", { size }), state.free == null ? "" : t("free", { free: bytes(state.free) })].filter(Boolean).join(" · ");
+  }
+  let asking;
+  function askSpace() {
+    clearTimeout(asking);
+    asking = setTimeout(() => !problem(state.dir) && ask("space", { dir: state.dir }), 150);
+  }
+
+  function options() {
+    show(state.refused ? `<span class="error">${t("refused")}</span>` : "", `
+      <div class="form">
+        <div class="row"><span>${t("for")}</span><div class="segmented"><button id="user" class="${state.scope === "user" ? "on" : ""}">${t("me")}</button><button id="machine" class="${state.scope === "machine" ? "on" : ""}">${t("everyone")}</button></div></div>
+        <div class="row"><span>${t("location")}</span><div class="field" id="field"><input id="dir" value="${esc(state.dir)}" spellcheck="false" autocomplete="off" /><button id="browse">${t("browse")}</button></div></div>
+        <div class="hint" id="hint"></div>
+        <div class="row"><span></span><div class="checks"><button class="check ${state.desktop ? "on" : ""}" id="desktop"><i></i>${t("desktop")}</button><button class="check ${state.path ? "on" : ""}" id="path"><i></i>${t("path")}</button></div></div>
+      </div>
+      <div class="pair"><button class="ghost" id="back">${t("back")}</button><button class="primary" id="go">${action()}</button></div>
+    `, () => {
+      const scope = (value) => () => {
+        state.scope = value;
+        state.refused = false;
+        // A default folder follows the choice; one you chose stays.
+        if (Object.values(S.dirs).some((dir) => same(dir, state.dir)) || (installed && same(installed.dir, state.dir))) state.dir = installed?.scope === value ? installed.dir : S.dirs[value];
+        options();
+      };
+      on("user", scope("user"));
+      on("machine", scope("machine"));
+      on("browse", () => ask("browse", { dir: state.dir }));
+      on("desktop", () => document.getElementById("desktop").classList.toggle("on", (state.desktop = !state.desktop)));
+      on("path", () => document.getElementById("path").classList.toggle("on", (state.path = !state.path)));
+      on("back", welcome);
+      on("go", start);
+      const input = document.getElementById("dir");
+      input.scrollLeft = input.scrollWidth;
+      input.oninput = () => {
+        state.dir = input.value.trim();
+        hint();
+        askSpace();
+      };
+      hint();
+      askSpace();
+    }, false, true);
+  }
+
+  function working(kind) {
+    state.job = kind;
+    closeButton.disabled = true;
+    show("", `<div class="status"><span>${t(kind)}</span> <span id="pct">0%</span></div><div class="rail"><i id="bar"></i></div><div style="height:26px"></div>`);
+  }
+
+  function start() {
+    working(upgrading() ? "updating" : "installing");
+    ask("install", { dir: state.dir, scope: state.scope, desktop: state.desktop, path: state.path });
+  }
+
+  function uninstall() {
+    document.body.classList.add("leaving");
+    show(t("keepsGames"), `
+      <button class="check" id="data"><i></i>${t("removeData")}</button>
+      <div class="pair"><button class="ghost" id="cancel">${t("cancel")}</button><button class="primary danger" id="go">${t("uninstall")}</button></div>
+    `, () => {
+      on("data", () => document.getElementById("data").classList.toggle("on", (state.removeData = !state.removeData)));
+      on("cancel", () => ask("close"));
+      on("go", () => { working("removing"); ask("uninstall", { removeData: state.removeData }); });
+    });
+  }
+
+  window.setup = {
+    progress(_step, done) {
+      document.getElementById("bar")?.style.setProperty("--done", done);
+      const pct = document.getElementById("pct");
+      if (pct) pct.textContent = `${Math.round(done * 100)}%`;
+    },
+    finished(failure) {
+      closeButton.disabled = false;
+      setTimeout(() => {
+        if (failure) {
+          return show(`<span class="error">${t(failure.kind, { detail: failure.detail })}</span>`, `
+            <button class="primary" id="retry">${t("retry")}</button>
+            <button class="quiet link" id="copy">${t("copy")}</button>
+          `, () => {
+            on("retry", S.mode === "uninstall" ? uninstall : welcome);
+            // Everything an issue report needs, in English whatever the window's language.
+            on("copy", () => {
+              const details = [`OhMyGame setup ${S.version} (${S.mode}, ${state.scope})`, `Folder: ${state.dir}`, `Failure: ${failure.kind}: ${failure.detail}`, navigator.userAgent].join("\n");
+              const area = Object.assign(document.createElement("textarea"), { value: details });
+              document.body.append(area);
+              area.select();
+              document.execCommand("copy");
+              area.remove();
+              document.getElementById("copy").textContent = L.copied;
+            });
+          });
+        }
+        if (state.job === "removing") return show(t("removed"), `<button class="primary" id="end">${t("close")}</button>`, () => on("end", () => ask("close")));
+        document.body.classList.add("done");
+        show(`${t("installed")} · ${esc(S.version)}`, `
+          <button class="primary" id="open">${t("open")}</button>
+          <div class="quiet">${state.path ? `<span>${tHtml("cli", { omg: "<code>omg</code>" })}</span><span>·</span>` : ""}<button class="link" id="end">${t("done")}</button></div>
+        `, () => { on("open", () => ask("launch", { dir: state.dir })); on("end", () => ask("close")); });
+      }, 300);
+    },
+    browsed(dir) { state.dir = dir; options(); },
+    space(dir, free) {
+      if (dir !== state.dir) return;
+      state.free = free;
+      hint();
+    },
+    refused() { closeButton.disabled = false; state.refused = true; options(); },
+  };
+
+  document.documentElement.lang = S.lang;
+  document.getElementById("minimize").onclick = () => ask("minimize");
+  closeButton.onclick = () => ask("close");
+  // The window moves from its empty space, not from what you click or type in.
+  document.querySelector("[data-drag]").addEventListener("mousedown", (event) => { if (event.button === 0 && !event.target.closest("button, input, .field")) ask("drag"); });
+  addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.target.closest?.("button")) foot.querySelector(".primary")?.click();
+    if (event.key === "Escape" && !closeButton.disabled) ask("close");
+  });
+  addEventListener("contextmenu", (event) => event.preventDefault());
+
+  if (S.mode === "uninstall") uninstall();
+  else if (S.go) start();
+  else welcome();
+  document.fonts.ready.then(() => requestAnimationFrame(() => requestAnimationFrame(() => ask("ready"))));
+</script>
+</body>
+</html>

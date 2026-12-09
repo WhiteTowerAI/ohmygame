@@ -54,7 +54,7 @@ jobs:
           docs='^(docs/|[^/]+\.md$|sdk/[^/]+\.md$|\.github/ISSUE_TEMPLATE/|\.github/[^/]+\.md$)'
           {
             echo "code=$(grep -qvE "$docs" <<<"$changed" && echo true || echo false)"
-            echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign)\.ts$|^packages/engine/package\.json$")"
+            echo "install=$(has "$shared|^apps/desktop/|^apps/setup/|^install\.ps1$|^scripts/(package|installed-shots|sign|setup)\.ts$|^packages/engine/package\.json$")"
             echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
             echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"
             macos=$(has "$shared|^crates/omg/|^apps/desktop/|^install\.sh$|^scripts/(package|sign|desktop|release)\.ts$")
@@ -171,6 +171,49 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) -Uninstall
           if (Test-Path $env:OMG_INSTALL_DIR) { throw "install.ps1 -Uninstall left $env:OMG_INSTALL_DIR" }
+      # The installer a release offers (scripts/setup.ts), from the same package: installed and uninstalled silently,
+      # for the person running it and for everyone (the runner is an administrator).
+      - name: Installer
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path apps/setup/Cargo.toml
+          node scripts/setup.ts --package "$RUNNER_TEMP/package/omg-win32-x64" --out "$RUNNER_TEMP/setup"
+      - name: Install and uninstall with the installer
+        shell: powershell
+        run: |
+          $setup = (Get-ChildItem "$env:RUNNER_TEMP\setup\OhMyGame-*-win-x64-setup.exe").FullName
+          $version = (Get-Content "$env:RUNNER_TEMP\package\omg-win32-x64\lib\omg\VERSION").Trim()
+          $cases = @(
+            @{ Scope = "user"; Dir = "$env:LOCALAPPDATA\Programs\OhMyGame"; Key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OhMyGame"; Path = "User" },
+            @{ Scope = "machine"; Dir = "$env:ProgramFiles\OhMyGame"; Key = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OhMyGame"; Path = "Machine" }
+          )
+          foreach ($case in $cases) {
+            $p = Start-Process $setup -ArgumentList "--silent", "--scope", $case.Scope -PassThru -Wait
+            if ($p.ExitCode) { throw "$($case.Scope): the installer exited with $($p.ExitCode)" }
+            foreach ($file in "bin\omg.exe", "bin\omg-desktop.exe", "uninstall.exe") {
+              if (-not (Test-Path "$($case.Dir)\$file")) { throw "$($case.Scope): no $file in $($case.Dir)" }
+            }
+            $shown = (Get-ItemProperty $case.Key -ErrorAction SilentlyContinue).DisplayVersion
+            if ($shown -ne $version) { throw "$($case.Scope): Apps & features shows '$shown', not $version" }
+            if ([Environment]::GetEnvironmentVariable("Path", $case.Path) -notlike "*$($case.Dir)\bin*") { throw "$($case.Scope): $($case.Dir)\bin isn't on the PATH" }
+            $said = & "$($case.Dir)\bin\omg.exe" --version 2>&1
+            if ($LASTEXITCODE -or "$said" -notmatch [regex]::Escape($version)) { throw "$($case.Scope): omg --version said '$said'" }
+            & "$($case.Dir)\bin\omg.exe" stop 2>&1 | Out-Null
+            $p = Start-Process "$($case.Dir)\uninstall.exe" -ArgumentList "--silent" -PassThru -Wait
+            if ($p.ExitCode) { throw "$($case.Scope): the uninstaller exited with $($p.ExitCode)" }
+            # It finishes from a copy of itself in the temp folder, so the folder goes a moment later.
+            $until = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $until -and ((Test-Path $case.Dir) -or (Test-Path $case.Key))) { Start-Sleep 1 }
+            if (Test-Path $case.Dir) { throw "$($case.Scope): the uninstaller left $($case.Dir)" }
+            if (Test-Path $case.Key) { throw "$($case.Scope): the uninstaller left $($case.Key)" }
+            if ([Environment]::GetEnvironmentVariable("Path", $case.Path) -like "*$($case.Dir)\bin*") { throw "$($case.Scope): the uninstaller left $($case.Dir)\bin on the PATH" }
+            Write-Output "$($case.Scope): installed $version, ran omg, uninstalled"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: omg-windows-x64-setup
+          path: ${{ runner.temp }}/setup
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omg-windows-x64

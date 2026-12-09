@@ -3,9 +3,11 @@
 //
 //   release package --tag v0.2.0 [--out dir]
 //       Checks that the tag names this version of the engine and the CLI, then packages this platform with
-//       `bun run package` (with the desktop app on macOS and Windows) into --out (dist/ by default).
+//       `bun run package` (with the desktop app on macOS and Windows) into --out (dist/ by default), and on Windows
+//       the installer too (scripts/setup.ts): OhMyGame-<version>-win-x64-setup.exe and its .sha256.
 //   release collect <folder> --tag v0.2.0 [--platforms darwin-arm64,linux-x64]
-//       <folder> holds each platform's omg-<os>-<arch>.tar.gz, .tar.gz.sha256 and .version. Checks each archive
+//       <folder> holds each platform's omg-<os>-<arch>.tar.gz, .tar.gz.sha256 and .version, and Windows' installer
+//       with its .sha256 (which `omg update` runs to update an install that installer made). Checks each archive
 //       against its SHA-256 and version, adds install.sh, and writes SHA256SUMS: the folder is then what the
 //       Release holds, and what install.sh and `omg update` download from (OMG_DOWNLOAD_URL can name it to try).
 //
@@ -48,6 +50,14 @@ function collect(folder: string, version: string, platforms: string[]) {
     const built = readFileSync(path.join(folder, `omg-${platform}.version`), "utf8").trim();
     if (built !== version) fail(`${archive} is version ${built}, not ${version}.`);
     sums.push(`${hash}  ${archive}`);
+    if (platform === "win32-x64") {
+      // setupName in packages/engine/src/update/module.ts, which this doesn't import (it needs no install).
+      const setup = `OhMyGame-${version}-win-x64-setup.exe`;
+      if (!existsSync(path.join(folder, setup)) || !existsSync(path.join(folder, `${setup}.sha256`))) fail(`win32-x64 has no ${setup} with its .sha256 in ${folder}.`);
+      const setupHash = sha256(path.join(folder, setup));
+      if (readFileSync(path.join(folder, `${setup}.sha256`), "utf8").split(/\s+/)[0] !== setupHash) fail(`${setup} doesn't match its .sha256.`);
+      sums.push(`${setupHash}  ${setup}`);
+    }
   }
   for (const installer of ["install.sh", "install.ps1"]) {
     copyFileSync(path.join(repo, installer), path.join(folder, installer));
@@ -64,7 +74,10 @@ function collect(folder: string, version: string, platforms: string[]) {
     const version = versionOf(values.tag);
     const args = ["scripts/package.ts", "--version", version, ...(values.out ? ["--out", values.out] : []), ...(process.platform === "darwin" || process.platform === "win32" ? ["--desktop"] : [])];
     const result = spawnSync(process.execPath, args, { cwd: repo, stdio: "inherit" });
-    process.exit(result.status ?? 1);
+    if (result.status !== 0 || process.platform !== "win32") process.exit(result.status ?? 1);
+    const out = path.resolve(values.out ?? path.join(repo, "dist"));
+    const setup = spawnSync(process.execPath, ["scripts/setup.ts", "--package", path.join(out, "omg-win32-x64"), "--out", out], { cwd: repo, stdio: "inherit" });
+    process.exit(setup.status ?? 1);
   } else if (command === "collect" && folder) {
     collect(path.resolve(folder), versionOf(values.tag), values.platforms ? values.platforms.split(",") : PLATFORMS);
   } else {

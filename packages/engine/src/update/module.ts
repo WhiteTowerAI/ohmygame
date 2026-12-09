@@ -6,10 +6,16 @@
 // while a program in it runs (this engine's node.exe, the omg.exe waiting for the answer) but will rename the running
 // file itself, so there a folder that won't move goes a file at a time, and what is still running stays in the old
 // copy until the next update clears it. Running from the source repository there is nothing to replace. Signing the package is the maintainer's (it needs their certificate).
+// An install Windows' installer made (apps/setup; its uninstall.exe is in the folder) is updated by that installer
+// instead, as Zed does it: OhMyGame-<version>-win-x64-setup.exe is downloaded into the temp folder (Program Files
+// isn't writable), checked, and run with --silent once this engine has ended. It keeps the install's registration,
+// shortcuts and uninstaller, asks for an administrator's rights where the install is everyone's, and opens the desktop
+// app again if it was open.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -46,6 +52,22 @@ export function installedVersion(root: string | undefined): string {
 }
 
 export const packageName = () => `omg-${process.platform}-${process.arch === "x64" ? "x64" : process.arch}`;
+
+/** Windows' installer for a version (scripts/setup.ts makes it): what the Release offers Windows. */
+export const setupName = (version: string) => `OhMyGame-${version}-win-x64-setup.exe`;
+/** The installer, in a download's folder. */
+const SETUP = "setup.exe";
+
+/** Whether Windows' installer made the install at `root` (its uninstall.exe is there): then that installer updates it. */
+export function bySetup(root: string): boolean {
+  return process.platform === "win32" && existsSync(path.join(root, "uninstall.exe"));
+}
+
+/** Where a download waits: beside the install, so the swap is a rename on the same disk; for an install Windows'
+ *  installer made, the temp folder, as Program Files isn't writable and the installer does the swap. */
+function downloads(root: string): string {
+  return bySetup(root) ? path.join(os.tmpdir(), "OhMyGame Update") : path.dirname(root);
+}
 
 /** True when `candidate` is a later version than `current`: numbers compared in order; a pre-release (`-…`) comes before its release. */
 export function newer(candidate: string, current: string): boolean {
@@ -166,15 +188,26 @@ export interface Staged {
   folder: string;
 }
 
-/** Downloads and checks the package and unpacks it beside `root`; nothing in `root` changes. */
+/** Downloads and checks the package and unpacks it beside `root` (or, for Windows' installer's installs, downloads and
+ *  checks that installer); nothing in `root` changes. */
 export async function stageUpdate(root: string, source: string, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<Staged> {
   const name = packageName();
+  const parent = downloads(root);
+  await mkdir(parent, { recursive: true });
   // What an earlier update left: on Windows what it couldn't remove while it ran, or a download not put in place.
-  for (const entry of await readdir(path.dirname(root))) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(path.dirname(root), entry), { recursive: true, force: true }).catch(() => {});
-  // Beside the install, so the swap is a rename on the same disk.
-  const folder = await mkdtemp(path.join(path.dirname(root), UPDATE_PREFIX));
+  for (const entry of await readdir(parent)) if (entry.startsWith(UPDATE_PREFIX)) await rm(path.join(parent, entry), { recursive: true, force: true }).catch(() => {});
+  const folder = await mkdtemp(path.join(parent, UPDATE_PREFIX));
   try {
     const version = await readText(source, `${name}.version`, signal);
+    if (bySetup(root)) {
+      const setup = path.join(folder, SETUP);
+      await fetchFile(source, setupName(version), setup, signal, onProgress);
+      const expected = (await readText(source, `${setupName(version)}.sha256`, signal)).split(/\s+/)[0];
+      if ((await sha256(setup)) !== expected) throw new EngineError("failed", "The download is damaged (its SHA-256 doesn't match). Nothing was changed.");
+      signal?.throwIfAborted();
+      await writeFile(path.join(folder, "version"), `${version}\n`);
+      return { version, folder };
+    }
     const archive = path.join(folder, `${name}.tar.gz`);
     await fetchFile(source, `${name}.tar.gz`, archive, signal, onProgress);
     const expected = (await readText(source, `${name}.tar.gz.sha256`, signal)).split(/\s+/)[0];
@@ -197,12 +230,15 @@ export async function stageUpdate(root: string, source: string, signal?: AbortSi
 /** A whole download an earlier engine left beside `root`, to put in place without downloading it again. */
 export function findStaged(root: string): Staged | undefined {
   const name = packageName();
-  for (const entry of readdirSync(path.dirname(root))) {
+  const parent = downloads(root);
+  if (!existsSync(parent)) return undefined;
+  const whole = (folder: string) => (bySetup(root) ? existsSync(path.join(folder, SETUP)) : existsSync(path.join(folder, "unpacked", name, "bin", `omg${EXE}`)));
+  for (const entry of readdirSync(parent)) {
     if (!entry.startsWith(UPDATE_PREFIX)) continue;
-    const folder = path.join(path.dirname(root), entry);
+    const folder = path.join(parent, entry);
     try {
       const version = readFileSync(path.join(folder, "version"), "utf8").trim();
-      if (version && existsSync(path.join(folder, "unpacked", name, "bin", `omg${EXE}`))) return { version, folder };
+      if (version && whole(folder)) return { version, folder };
     } catch {
       // Not a whole download.
     }
@@ -229,6 +265,14 @@ export async function installStaged(root: string, staged: Staged): Promise<strin
     // On Windows the programs still running from the old copy keep it; the next update removes it.
     await rm(staged.folder, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/** Hands a downloaded installer the update of the install at `root`: it waits for this engine to end, then installs
+ *  over it with the choices it was installed with, and opens the desktop app again if that was open. */
+export function startSetup(root: string, staged: Staged): void {
+  const setup = path.join(staged.folder, SETUP);
+  if (!existsSync(setup)) throw new EngineError("failed", "The downloaded update is gone; download it again.");
+  spawn(setup, ["--silent", "--dir", root, "--after", String(process.pid), "--restart-app"], { detached: true, stdio: "ignore", windowsHide: true }).unref();
 }
 
 /** Downloads and checks the package, then puts it in `root`'s place. Nothing in `root` changes until the new package is whole. */
@@ -352,6 +396,18 @@ export function updateEntries(options: {
         }
         options.hold(`OhMyGame is updating to ${latest} and starts again in a moment.`);
         context.progress(`Installing omg ${latest}`);
+        if (bySetup(root)) {
+          try {
+            startSetup(root, staged!);
+          } catch (cause) {
+            options.hold(undefined);
+            throw cause;
+          }
+          offer({ available: undefined, staged: undefined });
+          // The installer starts once this engine has ended, after the answer is on its way.
+          setTimeout(options.stop, 300).unref();
+          return { text: `Updating omg ${current} → ${latest} with OhMyGame's installer; it opens OhMyGame again when it's done.`, data: { current, latest, updated: true } };
+        }
         let version: string;
         try {
           version = await installStaged(root, staged!);

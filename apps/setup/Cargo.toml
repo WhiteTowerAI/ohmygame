@@ -1,0 +1,46 @@
+[package]
+name = "ohmygame-setup"
+version = "0.0.0"
+edition = "2021"
+description = "OhMyGame's Windows installer and uninstaller: one window, the package appended to it (scripts/setup.ts)"
+publish = false
+
+[[bin]]
+name = "ohmygame-setup"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource = "3"
+# Links the Visual C++ runtime in: the installer runs first, on a Windows that may not have vcruntime140.dll.
+static_vcruntime = "3"
+
+[target.'cfg(windows)'.dependencies]
+tao = "0.38"
+wry = { version = "0.58", default-features = false, features = ["devtools"] }
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ruzstd = "0.8"
+tar = { version = "0.4", default-features = false }
+winreg = "0.56"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Dwm",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# Small and quick to start: the installer is downloaded before anything else.
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1
