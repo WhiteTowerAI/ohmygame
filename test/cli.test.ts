@@ -236,18 +236,17 @@ describe("before the engine runs", () => {
 
   test("Claude Code reports OhMyGame by default and changing it resumes the same chat on the next turn", async () => {
     const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-claude-client-")));
-    const claude = programFile(path.join(other, "claude"));
-    const argsFile = path.join(other, "claude-args.json");
-    const game = path.join(other, "game");
-    const env = { OMG_CLAUDE: claude, FAKE_CLAUDE_ARGS: argsFile, CLAUDE_CODE_ENTRYPOINT: "sdk-ts", CLAUDE_CODE_DISABLE_ARTIFACT: "parent" };
-    const there = (args: string[]) => run({ home: other, cwd: game, env }, args);
-    const recorded = () => JSON.parse(readFileSync(`${argsFile}.env`, "utf8"));
-    const key = "chat.claude.identifyAsOhMyGame";
     try {
-      writeProgram(claude, path.join(root, "test/fixtures/fake-claude.ts"));
+      const claude = writeProgram(path.join(other, "claude"), path.join(root, "test/fixtures/fake-claude.ts"));
+      const argsFile = path.join(other, "claude-args.json");
+      const game = path.join(other, "game");
+      const env = { OMG_CLAUDE: claude, FAKE_CLAUDE_ARGS: argsFile, CLAUDE_CODE_ENTRYPOINT: "sdk-ts", CLAUDE_CODE_DISABLE_ARTIFACT: "parent" };
+      const there = (args: string[]) => run({ home: other, cwd: game, env }, args);
+      const recorded = () => JSON.parse(readFileSync(`${argsFile}.env`, "utf8"));
+      const key = "chat.claude.identifyAsOhMyGame";
       mkdirSync(game);
       writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
-      expect(there(["chat", "models", "--agent", "claude"]).code).toBe(0);
+      expect(there(["chat", "models", "--agent", "claude"])).toMatchObject({ code: 0, stderr: "" });
       expect(recorded()).toEqual({});
       expect(there(["chat", "send", "remember this", "--agent", "claude"])).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: remember this") });
       expect(recorded()).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: "ohmygame", CLAUDE_CODE_DISABLE_ARTIFACT: "1" });
