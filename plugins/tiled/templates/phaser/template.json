@@ -1,5 +1,5 @@
 {
   "title": "Phaser + Tiled",
-  "description": "A 2D platformer whose level is a Tiled map (maps/level.tmj): collisions from tile properties, the player and coins placed as objects.",
+  "description": {"en": "A 2D platformer whose level is a Tiled map (maps/level.tmj): collisions from tile properties, the player and coins placed as objects.", "zh-CN": "关卡是 Tiled 地图（maps/level.tmj）的 2D 平台游戏：碰撞来自瓦片属性，玩家和金币以对象摆放。"},
   "vendor": { "vendor/phaser.js": "phaser/dist/phaser.esm.min.js" }
 }

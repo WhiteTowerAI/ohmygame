@@ -3,12 +3,12 @@
 // (project/web.ts) is served from its build, made first when the project changed.
 import { existsSync, type FSWatcher, statSync, watch } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { Type } from "typebox";
 import type { PreviewChangedEvent } from "@omg/protocol";
 import { defineEntry } from "../core/entry.ts";
 import { serveFile } from "../core/files.ts";
+import { listenHttp } from "../core/listen.ts";
 import type { LanAccess } from "../lan/module.ts";
 import type { EngineModule } from "../core/module.ts";
 import { BROWSER_HELP, findBrowser } from "./browser.ts";
@@ -149,11 +149,8 @@ export class Previews {
         ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
       });
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, address, () => resolve());
-    });
-    return { server, url: `http://${address}:${(server.address() as AddressInfo).port}/` };
+    const port = await listenHttp(server, address);
+    return { server, url: `http://${address}:${port}/` };
   }
 
   /** On the network, only paired devices, and only at this address (not another name resolving here). */

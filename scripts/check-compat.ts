@@ -20,7 +20,8 @@ const FROM_RELEASE = /^since the first release, remove from /;
 
 const found = execFileSync("git", ["grep", "-n", "-I", "-E", "(//|#|\\*) compat:", "--", ":!docs", ":!scripts/check-compat.ts", ":!*.md"], { cwd: root, encoding: "utf8" }).trim();
 const problems: string[] = [];
-for (const line of found ? found.split("\n") : []) {
+// A checkout with CRLF line ends (Git for Windows' default) gives its lines with \r.
+for (const line of found ? found.split(/\r?\n/) : []) {
   const [, where, marker] = /^([^:]+:\d+):.*?compat: (.*)$/.exec(line)!;
   const dated = DATED.exec(marker!);
   if (dated) {

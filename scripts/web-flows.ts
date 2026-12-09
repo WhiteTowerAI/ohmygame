@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
 import { launchBrowser, writePicture } from "../packages/engine/src/index.ts";
-import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket, noPluginAgents } from "../test/fakes.ts";
+import { fakeAuth, fakeCloud, fakePluginIndex, fakeSkillsMarket, noPluginAgents, PIXEL } from "../test/fakes.ts";
 
 const [out, ...flags] = process.argv.slice(2);
 if (!out) {
@@ -112,6 +112,16 @@ try {
   await page.click(".sidebar a[href='/projects']");
   await page.waitForSelector(".projects-grid .project-card:has-text('first')");
   step("omg open signs in; Home and Projects list the project");
+
+  // Only controls get tips: an icon button's name shows, a card's time doesn't.
+  const tip = page.locator("[role=tooltip]");
+  await page.locator(".projects-grid .project-card:has-text('first') .project-card-details").hover();
+  await page.waitForTimeout(700);
+  if (await tip.count()) throw new Error(`A project's time shows a tip: ${await tip.innerText()}`);
+  await page.locator(".sidebar button[aria-label=Search]").hover();
+  await tip.waitFor();
+  await page.mouse.move(700, 600);
+  step("Tips: an icon button shows its name; a project's time shows none");
 
   // ZIP or folder is the dialog's only way in now.
   await page.click("button:has-text('New project')");
@@ -380,6 +390,8 @@ try {
   await page.locator(".dock-resizer-left").dblclick();
   step("Chat: dragging its edge resizes it without selecting text; double-click puts the width back");
 
+  // The button names the chat's model before its menu is opened, not the agent.
+  await page.waitForSelector(".model-selector-name:has-text('Fake Small')");
   // The model picker, as OhMyGame's: a card first, every model under All models.
   await page.click("button[aria-label=Model]");
   await page.click(".model-picker-more");
@@ -787,7 +799,7 @@ try {
   step("Chat: a page left open catches up by itself after the network comes back and after the engine restarts, in every tab, nothing twice, what's typed kept");
 
   await page.click("button[aria-label='New conversation']");
-  await page.waitForSelector("text=Say what you want; the agent works in this project.");
+  await page.waitForSelector(".chat-start:has-text('What should we make?')");
   await page.fill(field, "a second chat");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");
@@ -1107,6 +1119,38 @@ try {
   for (let tries = 0; tries < 50 && (await note.locator("textarea").inputValue()) !== "Slimes bounce twice"; tries++) await page.waitForTimeout(100);
   if ((await note.locator("textarea").inputValue()) !== "Slimes bounce twice") throw new Error("The note still shows the undone text");
   step("Canvas: a text node is written in place, saved on leaving it, and Undo takes it back");
+
+  // Right-click, as OhMyGame's: on a node, what can be done with it, where Duplicate puts a copy beside it, which the
+  // desktop shell's Edit › Undo (`omg-edit`) takes off and Redo puts back; on the board, what Add does, Undo and Redo.
+  const nodeCount = () => boardOf().board!.nodes.length;
+  const counted = nodeCount();
+  await note.click({ button: "right", position: { x: 20, y: 10 } });
+  await page.locator("[role=menuitem]:has-text('Delete')").waitFor();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-node-menu.png") });
+  await page.click("[role=menuitem]:has-text('Duplicate')");
+  for (let tries = 0; tries < 50 && nodeCount() !== counted + 1; tries++) await page.waitForTimeout(100);
+  if (nodeCount() !== counted + 1) throw new Error("Duplicate didn't put a copy on the board");
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
+  await page.evaluate(`dispatchEvent(new CustomEvent("omg-edit", { cancelable: true, detail: "undo" }))`);
+  for (let tries = 0; tries < 50 && nodeCount() !== counted; tries++) await page.waitForTimeout(100);
+  if (nodeCount() !== counted) throw new Error("Edit › Undo didn't take the copy off");
+  await page.keyboard.press("ControlOrMeta+Shift+Z");
+  for (let tries = 0; tries < 50 && nodeCount() !== counted + 1; tries++) await page.waitForTimeout(100);
+  if (nodeCount() !== counted + 1) throw new Error("Redo didn't put the copy back");
+  await page.locator(".react-flow__pane").click({ button: "right", position: { x: 400, y: 20 } });
+  await page.locator("[role=menuitem]:has-text('Upload')").waitFor();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-board-menu.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-board-menu-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click("[role=menuitem]:has-text('Undo')");
+  for (let tries = 0; tries < 50 && nodeCount() !== counted; tries++) await page.waitForTimeout(100);
+  if (nodeCount() !== counted) throw new Error("The board menu's Undo didn't take the copy off");
+  await page.waitForFunction(`document.querySelectorAll(".react-flow__node-text").length === 1`);
+  step("Canvas: right-click on a node offers Duplicate, which Edit › Undo takes back and ⇧⌘Z redoes; on the board, Add's nodes, Upload, Undo and Redo (light, dark)");
 
   // Sized by its corner: letting go saves the size, and Undo puts the old one back.
   const noteNode = () => boardOf().board!.nodes.find((node) => node.data.text !== undefined)! as { width?: number; height?: number };
@@ -1814,16 +1858,20 @@ try {
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
-  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }];`);
+  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head></head><body><p id=own></p><p id=other></p><p id=used></p><button id=spend>Spend</button><p id=spent></p><script>
+    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
       let asked = 0; const waiting = new Map();
-      addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply.id); waiting.delete(reply.id); done(reply); });
+      addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply?.id); if (!done) return; waiting.delete(reply.id); done(reply); });
       const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
+      // A picture the plugin drew into the project, read back through the page; a file that isn't there is said.
+      call("notes_dot").then(() => dot.setAttribute("file", "notes/dot.png"));
+      { const id = ++asked; waiting.set(id, (reply) => (nofile.textContent = reply.message)); parent.postMessage({ omg: "file", id, path: "notes/none.png" }, "*"); }
       call("notes_say").then((reply) => (own.textContent = reply.result.text));
       call("project_files").then((reply) => (other.textContent = reply.message));
       call("test_echo", { message: "hi" }).then((reply) => (used.textContent = reply.result ? "used: " + reply.result.text : reply.message));
+      { const id = ++asked; waiting.set(id, (reply) => (later.textContent = reply.message)); parent.postMessage({ omg: "someday", id }, "*"); }
       spend.onclick = () => { const id = ++asked; waiting.set(id, (reply) => (spent.textContent = reply.result ? reply.result.text : reply.message)); parent.postMessage({ omg: "call", id, entry: "test_slow", input: { ms: 1 } }, "*"); };
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
     </script></body></html>`,
@@ -1874,7 +1922,10 @@ try {
   await page.keyboard.press("Escape");
   await page.click("[role=tab]:has-text('Installed')");
   await page.waitForSelector("text=No plugins installed yet");
+  // Add is a menu, as OhMyGame's: Create with AI, or from GitHub or this computer.
   await page.click(".plugins-toolbar button:has-text('Add')");
+  await page.waitForSelector("[role=menuitem]:has-text('Create with AI')");
+  await page.click("[role=menuitem]:has-text('From GitHub or this computer')");
   await page.fill(".ui-dialog input", notes);
   await page.click(".ui-dialog button:has-text('Continue')");
   await page.waitForSelector(".ui-dialog :text('example.com')");
@@ -1921,6 +1972,12 @@ try {
   await panel.locator("#own:has-text('Hello from second')").waitFor();
   await panel.locator("#other:has-text(\"The notes page can only call notes's own entries and those its manifest uses\")").waitFor();
   await panel.locator("#used:has-text('used:')").waitFor();
+  // A request a later OhMyGame may answer gets an error here, so the page doesn't wait for good.
+  await panel.locator("#later:has-text(\"This OhMyGame doesn't answer someday from plugin pages\")").waitFor();
+  // It reads the project's files: OhMyGame's picture shows one, by its path in the project.
+  await panel.locator("#dot img[src^='blob:']").waitFor();
+  await panel.locator("#dot .frame.loaded").waitFor();
+  await panel.locator("#nofile:has-text('There is no file notes/none.png in the project')").waitFor();
   // A used entry that spends: the person says yes over the page first.
   await panel.locator("#spend").click();
   await page.waitForSelector(".ui-dialog :text('notes wants to spend credits')");
@@ -1933,7 +1990,12 @@ try {
   await page.click(".ui-dialog button:has-text('Allow')");
   await panel.locator("#spent:has-text('Done after 1 ms')").waitFor();
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
-  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, and can't call others");
+  // The desktop shell's Edit › Undo (`omg-edit`) undoes typing in the panel's own field.
+  await panel.locator("#note").pressSequentially("abc");
+  await page.evaluate(`dispatchEvent(new CustomEvent("omg-edit", { cancelable: true, detail: "undo" }))`);
+  for (let tries = 0; tries < 20 && (await panel.locator("#note").inputValue()) === "abc"; tries++) await page.waitForTimeout(100);
+  if ((await panel.locator("#note").inputValue()) === "abc") throw new Error("Edit › Undo didn't reach the panel's field");
+  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, can't call others, and shows the project's pictures; Edit › Undo undoes typing in it");
   // Working on a plugin: `omg plugin new` with a panel, linked with `omg plugin dev`; saving its page shows it anew.
   omg(["plugin", "new", "tinter", "--page"]);
   omg(["plugin", "dev", "tinter", "--yes"]);
@@ -2388,7 +2450,21 @@ try {
   await page.locator(".skill-page h1:has-text('juice')").waitFor();
   for (const name of ["juice", "feel"]) if (!existsSync(path.join(hereRoot, ".agents/skills", name, "SKILL.md"))) throw new Error(`The collection didn't put ${name} in ${here}`);
   await page.locator(`.installed-plugin-name:has-text('feel')`).first().waitFor();
-  step("Skills: Discover lists the market's Skills and collections; one installs for every project, a collection (with what it links to) into a project; Installed shows a Skill's SKILL.md and files (dark, light, phone)");
+  // Add is a menu, as OhMyGame's: from GitHub, from this computer, or Make with AI, a chat asking for one in the
+  // project picked.
+  await page.click(".skills-toolbar button:has-text('Add')");
+  await page.click("[role=menuitem]:has-text('From GitHub')");
+  await page.locator(".ui-dialog input[placeholder='https://github.com/owner/repo']").waitFor();
+  await page.keyboard.press("Escape");
+  await page.click(".skills-toolbar button:has-text('Add')");
+  await page.click("[role=menuitem]:has-text('Make with AI')");
+  await page.click(`.plugin-try-project:has-text('${here}')`);
+  await page.locator(".composer-context:has-text('Make a Skill')").waitFor();
+  await page.locator("textarea[aria-label=Message][placeholder='What should the Skill teach the agent?']").waitFor();
+  // A new chat starts on its agent's model chosen last, named before its menu opens.
+  const remembered = String(await page.evaluate(`(() => { const last = JSON.parse(localStorage.getItem("ohmygame:model-recents") ?? "[]").find((entry) => entry.agent === "fake"); const list = JSON.parse(localStorage.getItem("ohmygame:agent-models") ?? "{}")[last?.agent] ?? []; return list.find((model) => model.id === last?.id)?.title ?? ""; })()`));
+  if (!remembered || !(await page.locator(".model-selector-name").innerText()).includes(remembered)) throw new Error(`A new chat didn't start on the agent's model chosen last (${remembered})`);
+  step("Skills: Discover lists the market's Skills and collections; one installs for every project, a collection (with what it links to) into a project; Installed shows a Skill's SKILL.md and files; Add offers GitHub, this computer and Make with AI, which opens a chat asking for one (dark, light, phone)");
 
   await page.goto(back);
   await page.fill(field, "/");

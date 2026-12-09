@@ -28,7 +28,7 @@
   - changed-files:
       - any-glob-to-any-file:
           - "apps/desktop/**"
-          - "scripts/{desktop,package,release}.ts"
+          - "scripts/{desktop,package,release,sign}.ts"
           - "install.{sh,ps1}"
           - ".github/workflows/release.yml"
 
@@ -41,9 +41,11 @@
   - changed-files:
       - any-glob-to-any-file:
           - "packages/engine/src/plugins/**"
+          - "packages/engine/src/skills/**"
           - "plugins/**"
           - "sdk/plugin-ui/**"
           - "docs/plugins.zh-CN.md"
+          - "docs/skills.zh-CN.md"
 
 "area: ui":
   - changed-files:

@@ -17,7 +17,7 @@ import { providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
-import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest } from "./manifest.ts";
+import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
 import { DATA, findProgram } from "./programs.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
@@ -63,7 +63,7 @@ interface Loaded {
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
 
 export function pluginsModule(): EngineModule {
-  return ({ home, catalog, config, log, loading, check, ask, publish }) => {
+  return ({ home, release, catalog, config, log, loading, check, ask, publish }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -124,7 +124,13 @@ export function pluginsModule(): EngineModule {
       const pluginFolder = await realpath(path.join(folder, name));
       const manifest = await readManifest(pluginFolder);
       let state: Loaded = { manifest, entries: [], problems: [] };
-      if (manifest.entries) {
+      // Installed by a newer OhMyGame than this one (it went back a version): its entries may need what this one lacks.
+      const old = tooNew(manifest, release);
+      if (old) {
+        catalog.replaceGroup(`plugin:${name}`, []);
+        state = { ...state, problems: [`${old}, so its entries are off`] };
+      }
+      else if (manifest.entries) {
         const data = dataOf(name);
         await mkdir(data, { recursive: true });
         const runner = new PluginProcesses(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data));
@@ -154,6 +160,12 @@ export function pluginsModule(): EngineModule {
       loaded.get(name)?.process?.stop();
       loaded.delete(name);
       catalog.replaceGroup(`plugin:${name}`, []);
+    };
+
+    /** Refuses a plugin made for a newer OhMyGame than this one. */
+    const runnable = (manifest: Manifest) => {
+      const reason = tooNew(manifest, release);
+      if (reason) throw new EngineError("conflict", `${reason}. Update OhMyGame first.`, { next: "omg update" });
     };
 
     /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
@@ -197,6 +209,7 @@ export function pluginsModule(): EngineModule {
           }
         }
         const manifest = await readManifest(root);
+        runnable(manifest);
         if (recorded.startsWith("market:") && manifest.name !== recorded.split("/")[1])
           throw new EngineError("invalid_input", `${recorded.slice("market:".length)} downloaded as the plugin ${manifest.name}`);
         return { dir, root, manifest, source: recorded, cleanup };
@@ -213,7 +226,7 @@ export function pluginsModule(): EngineModule {
         if (required) throw new EngineError("unavailable", "The plugin index is off (plugins.url)", { next: "omg config set plugins.url <address>" });
         return undefined;
       }
-      const found = (await readIndex(home, url, true).catch((cause: unknown) => (required ? Promise.reject(cause) : undefined)))?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id.toLowerCase());
+      const found = (await readIndex(home, url, release, true).catch((cause: unknown) => (required ? Promise.reject(cause) : undefined)))?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id.toLowerCase());
       if (!found && required) throw new EngineError("not_found", `The plugin index has no ${id}`, { next: "omg plugin market" });
       return found;
     };
@@ -232,10 +245,10 @@ export function pluginsModule(): EngineModule {
     const describe = (manifest: Manifest, source: string, earlier: Installed | undefined) =>
       [
         // A bundled plugin's source is its name; a folder's is a path, a release's owner/repo.
-        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with OhMyGame" : source.startsWith("market:") ? ` from the plugin index (${source.slice("market:".length)}, checked and signed)` : ` from ${source}`}: ${manifest.description}`,
-        `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${about}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
+        `${earlier ? `Replace ${manifest.name} ${earlier.version} with` : "Install"} ${manifest.name} ${manifest.version}${source === manifest.name ? ", which comes with OhMyGame" : source.startsWith("market:") ? ` from the plugin index (${source.slice("market:".length)}, checked and signed)` : ` from ${source}`}: ${wordsIn(manifest.description)}`,
+        `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${wordsIn(about)}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
         ...(manifest.uses?.length ? [`Calls: ${usesOf(manifest).map((each) => (each.command ? `omg ${each.command}` : `${each.name} (not in this engine)`)).join(", ")}`] : []),
-        ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${about})`).join("; ")}, in the project's folder`] : []),
+        ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${wordsIn(about)})`).join("; ")}, in the project's folder`] : []),
         manifest.entries ? "Its code runs on this computer, uses the internet and can read only its own folder and the project it runs in. Install plugins you trust." : "It has no code.",
       ].join("\n");
 
@@ -257,7 +270,7 @@ export function pluginsModule(): EngineModule {
     const indexedVersion = (source: string): string | undefined => {
       const url = indexUrl(config.get("plugins.url").value);
       const id = source.slice("market:".length).toLowerCase();
-      return url ? keptIndex(home, url)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
+      return url ? keptIndex(home, url, release)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
     };
 
     /** Where a plugin's newer version comes from: what comes with OhMyGame, its GitHub repository; a folder can't say. */
@@ -339,8 +352,8 @@ export function pluginsModule(): EngineModule {
       const { secrets, keyHosts, programs, uses } = plan.changes;
       const keys = plan.staged.manifest.secrets;
       return [
-        `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with OhMyGame" : ` from ${plan.source}`}: ${plan.staged.manifest.description}`,
-        ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${keys[key]!.about}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
+        `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with OhMyGame" : ` from ${plan.source}`}: ${wordsIn(plan.staged.manifest.description)}`,
+        ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${wordsIn(keys[key]!.about)}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
         ...Object.entries(keyHosts).map(([key, hosts]) => `${key} is now also sent to ${hosts.join(", ")}`),
         ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
         ...(uses.length ? [`Now calls: ${uses.map((wanted) => { const entry = catalog.get(wanted)?.descriptor; return entry ? `omg ${entry.command.join(" ")}` : wanted; }).join(", ")}`] : []),
@@ -757,6 +770,7 @@ export function pluginsModule(): EngineModule {
             throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
           });
           const manifest = await readManifest(root);
+          runnable(manifest);
           await replaceable(manifest.name, root);
           const earlier = (await readState()).plugins[manifest.name];
           return {
@@ -770,6 +784,7 @@ export function pluginsModule(): EngineModule {
           });
           return exclusive(async () => {
             const manifest = await readManifest(root);
+            runnable(manifest);
             await replaceable(manifest.name, root);
             const taken = nameTaken(manifest.name);
             if (taken) throw new EngineError("conflict", taken);
@@ -871,7 +886,7 @@ export function pluginsModule(): EngineModule {
           const extra = available ? { available } : {};
           const offered = (available ?? []).map((plugin) => {
             const needs = [...Object.keys(plugin.keyNotes), ...plugin.programs.map((program) => `${program.name}${program.found ? "" : " (not found)"}`)];
-            return `  ${plugin.name}  ${plugin.description}${needs.length ? `  needs ${needs.join(", ")}` : ""}`;
+            return `  ${plugin.name}  ${wordsIn(plugin.description)}${needs.length ? `  needs ${needs.join(", ")}` : ""}`;
           });
           const offer = offered.length ? ["", "Come with OhMyGame (omg plugin add <name>):", ...offered] : [];
           if (!plugins.length)
@@ -903,7 +918,7 @@ export function pluginsModule(): EngineModule {
         run: async (input) => {
           const url = indexUrl(config.get("plugins.url").value);
           if (!url) return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
-          const { index, saved, problem } = await readIndex(home, url, input.refresh === true);
+          const { index, saved, problem } = await readIndex(home, url, release, input.refresh === true);
           const state = await readState();
           const installed = new Map(Object.entries(state.plugins).filter(([, each]) => each.source.startsWith("market:")).map(([name, each]) => [each.source.slice("market:".length).toLowerCase(), { name, version: each.version }]));
           const plugins = index.plugins.map(({ release: _release, github: _github, iconFrom: _iconFrom, secrets, uses, ...plugin }) => {
@@ -916,7 +931,7 @@ export function pluginsModule(): EngineModule {
               ...(mine ? { installed: mine.version } : {}),
             };
           });
-          const lines = plugins.map((plugin) => `${plugin.id} ${plugin.version}${plugin.installed ? ` (installed ${plugin.installed})` : ""}  ${plugin.description}`);
+          const lines = plugins.map((plugin) => `${plugin.id} ${plugin.version}${plugin.installed ? ` (installed ${plugin.installed})` : ""}  ${wordsIn(plugin.description)}`);
           const note = saved ? [`The plugin index can't be reached (${problem}); this is the one read before.`] : [];
           return {
             text: [...note, ...(lines.length ? lines : ["The plugin index lists no plugins yet."]), ...(lines.length ? ["", "omg plugin add <owner/name> installs one."] : [])].join("\n"),
@@ -987,7 +1002,7 @@ export function pluginsModule(): EngineModule {
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
           const mine = readKeys()[input.plugin] ?? {};
-          const listed = () => Object.entries(current.manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${about}`);
+          const listed = () => Object.entries(current.manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${wordsIn(about)}`);
           if (input.key === undefined)
             return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(current.manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
           if (!(input.key in current.manifest.secrets))
@@ -1030,7 +1045,7 @@ export function pluginsModule(): EngineModule {
         const missing = programs.filter((each) => !each.found);
         // The fix is the plugin's own words for each program, so a page shows it as written.
         if (missing.length)
-          return { name: `Plugin ${name}`, status: "warn", detail: `${version}; ${missing.map((each) => `${each.program} isn't on this computer`).join(", ")}, so the entries that start it fail`, fix: missing.map((each) => `${each.program}: ${each.spec.about}`).join("; "), code: "plugin.missing", values: { version, programs: missing.map((each) => each.program).join(", ") } };
+          return { name: `Plugin ${name}`, status: "warn", detail: `${version}; ${missing.map((each) => `${each.program} isn't on this computer`).join(", ")}, so the entries that start it fail`, fix: missing.map((each) => `${each.program}: ${wordsIn(each.spec.about)}`).join("; "), code: "plugin.missing", values: { version, programs: missing.map((each) => each.program).join(", ") } };
         if (!programs.length) return { name: `Plugin ${name}`, status: "ok", detail: version, code: "plugin.ok", values: { version } };
         return { name: `Plugin ${name}`, status: "ok", detail: `${version}; ${programs.map((each) => `${each.program} at ${each.found}`).join(", ")}`, code: "plugin.programs", values: { version, programs: programs.map((each) => `${each.program} ${each.found}`).join(", ") } };
       });

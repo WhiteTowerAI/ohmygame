@@ -102,7 +102,8 @@ async function keep(file: string, source: string, size: number): Promise<void> {
 
 /** Notes the project's files and the canvas's, and keeps any content not kept yet: undoing a turn undoes its canvas edits too. */
 export async function snapshot(root: string): Promise<Snapshot> {
-  const files = [...(await projectFiles(root)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/")))];
+  // Every file, not the first MAX_FILES a list shows: a change past them would have no undo.
+  const files = [...(await projectFiles(root, Infinity)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/")))];
   const result: Snapshot = {};
   const missing = new Map<string, { source: string; size: number }>();
   for (const file of files) {

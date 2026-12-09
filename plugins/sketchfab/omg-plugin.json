@@ -2,12 +2,12 @@
   "name": "sketchfab",
   "displayName": "Sketchfab",
   "version": "2.0.0",
-  "description": "Downloadable 3D models from Sketchfab under CC0, CC BY and CC BY-SA, added as GLB",
+  "description": {"en": "Downloadable 3D models from Sketchfab under CC0, CC BY and CC BY-SA, added as GLB", "zh-CN": "Sketchfab 上可下载的 CC0、CC BY 和 CC BY-SA 3D 模型，以 GLB 加入项目"},
   "try": [{"en": "Find a free low-poly tree model and add it to the project.", "zh-CN": "找一个免费的低多边形树模型，加到项目里。"}],
   "icon": "assets/icon.svg",
   "categories": ["3d"],
   "secrets": {
-    "apiToken": { "about": "Sketchfab API token, from sketchfab.com/settings/password (Password & API). Only adding a model needs it; searching doesn't", "hosts": ["api.sketchfab.com"] }
+    "apiToken": { "about": {"en": "Sketchfab API token, from sketchfab.com/settings/password (Password & API). Only adding a model needs it; searching doesn't", "zh-CN": "Sketchfab API 令牌，在 sketchfab.com/settings/password（Password & API）获取。只有添加模型需要，搜索不需要"}, "hosts": ["api.sketchfab.com"] }
   },
   "entries": "./entries.mjs",
   "sources": [

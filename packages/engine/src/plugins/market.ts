@@ -10,7 +10,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { newer } from "../update/module.ts";
-import { ICON_TYPES, MAX_ICON_BYTES, type Secret } from "./manifest.ts";
+import { ICON_TYPES, MAX_ICON_BYTES, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
@@ -43,8 +43,8 @@ export interface IndexedPlugin {
   /** `<owner>/<name>`. */
   id: string;
   name: string;
-  displayName?: string;
-  description: string;
+  displayName?: Words;
+  description: Words;
   categories?: string[];
   /** Its icon, beside the index: `assets/<sha256>.<ext>`; once read, a data: URL of it. */
   icon?: string;
@@ -52,6 +52,8 @@ export interface IndexedPlugin {
   uses?: string[];
   programs?: string[];
   code?: boolean;
+  /** The oldest OhMyGame it runs on, from its manifest. */
+  minAppVersion?: string;
 }
 
 export interface IndexedVersion {
@@ -124,8 +126,8 @@ const https = (value: unknown) => {
 /** The GitHub owner that publishes a publisher's plugins: OhMyGame's own (`ohmygame/…`) come from WhiteTowerAI. */
 const publisherOwner = (publisher: string) => (publisher.toLowerCase() === "ohmygame" ? "whitetowerai" : publisher.toLowerCase());
 
-/** The newest signed version of each plugin, with what can't be trusted left out. */
-function trusted(raw: unknown): PluginIndex {
+/** The newest signed version of each plugin this OhMyGame (`release`, as in tooNew) runs, with what can't be trusted left out. */
+function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
   const index = raw as { schemaVersion?: number; versions?: IndexedVersion[]; repositories?: Record<string, { stars?: number }>; featured?: unknown };
   if (!index || index.schemaVersion !== 3 || !Array.isArray(index.versions)) throw new Error("the plugin index isn't one OhMyGame reads");
   const newest = new Map<string, MarketPlugin>();
@@ -134,9 +136,9 @@ function trusted(raw: unknown): PluginIndex {
     if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id)) continue;
     const [owner, name] = plugin.id.split("/") as [string, string];
     if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== publisherOwner(owner)) continue;
-    if (release.id !== plugin.id || release.version !== version.version || typeof plugin.description !== "string") continue;
+    if (release.id !== plugin.id || release.version !== version.version || !words(plugin.description, 500) || (plugin.displayName !== undefined && !words(plugin.displayName, 60))) continue;
     if (!(release.size > 0 && release.size <= MAX_ARCHIVE_BYTES) || !/^[0-9a-f]{64}$/.test(release.sha256) || !https(release.url)) continue;
-    if (!signed(release)) continue;
+    if (!signed(release) || tooNew(plugin, appRelease)) continue;
     const kept = newest.get(plugin.id);
     if (kept && !newer(version.version, kept.version)) continue;
     newest.set(plugin.id, {
@@ -154,6 +156,8 @@ function trusted(raw: unknown): PluginIndex {
 
 interface Kept {
   url: string;
+  /** The OhMyGame it was read for: another one reads it again, as it lists what that one runs. */
+  release?: string;
   at: number;
   from: string;
   index: PluginIndex;
@@ -161,25 +165,26 @@ interface Kept {
 
 const keptFile = (home: string) => path.join(home, "plugins-index.json");
 
-/** The index as last read, without the network; undefined when none was read from `url`. */
-export function keptIndex(home: string, url: string): { index: PluginIndex; from: string } | undefined {
+/** The index as last read, without the network; undefined when none was read from `url` for this OhMyGame. */
+export function keptIndex(home: string, url: string, release: string | undefined): { index: PluginIndex; from: string } | undefined {
   try {
     const kept = JSON.parse(readFileSync(keptFile(home), "utf8")) as Kept;
-    return kept.url === url ? { index: kept.index, from: kept.from } : undefined;
+    return kept.url === url && kept.release === release ? { index: kept.index, from: kept.from } : undefined;
   } catch {
     return undefined;
   }
 }
 
 /**
- * The index: the kept one while it is fresh, else read again; when that fails, the kept one with `saved` set
- * (`refresh` reads again regardless).
+ * The index for this OhMyGame (`release`, as in tooNew): the kept one while it is fresh, else read again; when that
+ * fails, the kept one with `saved` set (`refresh` reads again regardless).
  */
-export async function readIndex(home: string, url: string, refresh = false): Promise<{ index: PluginIndex; from: string; saved?: boolean; problem?: string }> {
+export async function readIndex(home: string, url: string, release: string | undefined, refresh = false): Promise<{ index: PluginIndex; from: string; saved?: boolean; problem?: string }> {
   let kept: Kept | undefined;
   try {
     kept = JSON.parse(readFileSync(keptFile(home), "utf8")) as Kept;
-    if (kept.url !== url) kept = undefined;
+    // Another OhMyGame's index lists what that one runs: read again, and offline there is none to fall back on.
+    if (kept.url !== url || kept.release !== release) kept = undefined;
   } catch {
     kept = undefined;
   }
@@ -190,9 +195,9 @@ export async function readIndex(home: string, url: string, refresh = false): Pro
     const from = new URL(pointer.latest, url).href;
     const bytes = await read(from, MAX_INDEX_BYTES);
     if (sha256(bytes) !== pointer.sha256) throw new Error("the plugin index isn't the one its address names");
-    const index = trusted(JSON.parse(bytes.toString("utf8")));
+    const index = trusted(JSON.parse(bytes.toString("utf8")), release);
     await withIcons(index, from, kept?.index);
-    writeFileSync(keptFile(home), JSON.stringify({ url, at: Date.now(), from, index } satisfies Kept));
+    writeFileSync(keptFile(home), JSON.stringify({ url, ...(release ? { release } : {}), at: Date.now(), from, index } satisfies Kept));
     return { index, from };
   } catch (cause) {
     const problem = cause instanceof Error ? cause.message : String(cause);

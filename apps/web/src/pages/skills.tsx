@@ -8,13 +8,14 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useM
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
-import { t } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, FileText, MoreHorizontal, Skill as SkillMark, Trash2 } from "../icons.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, FileText, Globe2, Monitor, MoreHorizontal, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, DropdownMenu, Empty, IconButton, Loading, SearchInput, Tabs, useConfirm } from "../ui/index.ts";
 import { AddSkill, type Market, SkillDiscover, type Target } from "./skill-discover.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
+import { TryProject } from "./plugins.tsx";
 
 type Scope = "builtin" | "plugin" | "global" | "project";
 
@@ -50,7 +51,8 @@ const body = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t
 export function Skills() {
   // What was read last shows at once (kept.ts) while it is read again.
   const [listed, setListed] = useState(() => kept<Listed>("skills"));
-  const [plugins, setPlugins] = useState(() => kept<Map<string, string>>("skills:plugins") ?? new Map<string, string>());
+  const [plugins, setPlugins] = useState(() => kept<Map<string, Words>>("skills:plugins") ?? new Map<string, Words>());
+  const pluginName = (name: string) => wordsIn(plugins.get(name) ?? name);
   const [failed, setFailed] = useState<string>();
   const [query, setQuery] = useState("");
   // One named in the address (a chat's "View") opens on Installed.
@@ -65,7 +67,7 @@ export function Skills() {
   const [marketFailed, setMarketFailed] = useState<string>();
   const [projectList, setProjectList] = useState<Project[]>([]);
   const [tab, setTab] = useState<"discover" | "installed">(() => (new URLSearchParams(location.search).get("name") ? "installed" : "discover"));
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<"github" | "computer" | "ai">();
   const local = isLocal();
   const bundledId = useId();
   const { narrow } = useSidebarLayout();
@@ -75,7 +77,7 @@ export function Skills() {
       const [skills, installed] = await Promise.all([engine.run("skill_list", { everywhere: true }), engine.run("plugin_list", {}).catch(() => undefined)]);
       const data = skills.data as { skills: Skill[]; projects?: Listed["projects"] };
       setListed(keep("skills", { skills: data.skills, projects: data.projects ?? [] }));
-      const named = ((installed?.data as { plugins?: { name: string; displayName?: string }[] } | undefined)?.plugins ?? []).map((plugin) => [plugin.name, plugin.displayName ?? plugin.name] as const);
+      const named = ((installed?.data as { plugins?: { name: string; displayName?: Words }[] } | undefined)?.plugins ?? []).map((plugin) => [plugin.name, plugin.displayName ?? plugin.name] as const);
       setPlugins(keep("skills:plugins", new Map(named)));
       setFailed(undefined);
     } catch (cause) {
@@ -96,18 +98,17 @@ export function Skills() {
     listProjects().then((all) => setProjectList(all.filter((project) => !project.missing)), () => undefined);
   }, [load, loadMarket]);
   const installedHere = async (name: string, target: Target) => {
-    setAdding(false);
+    setAdding(undefined);
     await Promise.all([load(), loadMarket()]);
     setTab("installed");
     setChosen({ name, scope: target.scope, ...(target.scope === "project" ? { root: target.root } : {}) });
   };
 
   const words = query.trim().toLowerCase();
-  const matches = (skill: Skill) => !words || `${skill.name} ${skill.description} ${skill.plugin ? (plugins.get(skill.plugin) ?? skill.plugin) : ""}`.toLowerCase().includes(words);
+  const matches = (skill: Skill) => !words || `${skill.name} ${skill.description} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
   const global = (listed?.skills ?? []).filter((skill) => skill.scope === "global" && matches(skill));
   const projects = (listed?.projects ?? []).map((project) => ({ ...project, skills: project.skills.filter(matches) })).filter((project) => project.skills.length);
   const bundled = (listed?.skills ?? []).filter((skill) => (skill.scope === "plugin" || skill.scope === "builtin") && matches(skill));
-  const installedAny = !!listed && (listed.skills.some((skill) => skill.scope === "global") || listed.projects.length > 0);
   // The ones that come with plugins and OhMyGame are folded until opened, or while a search finds some.
   const bundledShown = bundledOpen ?? (!!words && bundled.length > 0);
 
@@ -129,7 +130,7 @@ export function Skills() {
             </span>
           </span>
           <span className="installed-plugin-meta">
-            <span className="discover-row-text">{skill.scope === "plugin" ? (plugins.get(skill.plugin!) ?? skill.plugin) : skill.scope === "builtin" ? "OhMyGame" : skill.description || t("skills.noDescription")}</span>
+            <span className="discover-row-text">{skill.scope === "plugin" ? pluginName(skill.plugin!) : skill.scope === "builtin" ? "OhMyGame" : skill.description || t("skills.noDescription")}</span>
           </span>
         </span>
       </button>
@@ -145,11 +146,10 @@ export function Skills() {
   );
 
   const installed = () => {
-    if (!global.length && !projects.length && !bundled.length) return words ? <Empty fill title={t("skills.noMatch")} /> : <Empty fill title={t("skills.none")} description={t("skills.noneHint")} />;
+    if (!global.length && !projects.length && !bundled.length) return words ? <Empty fill title={t("skills.noMatch")} /> : <Empty fill title={t("skills.none")} />;
     return (
       <div className="installed-plugins" data-compact={narrow || undefined}>
         <aside className="installed-plugin-inventory scroll-on-hover" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>
-          {!installedAny && !words ? <p className="skills-from-plugins-hint">{t("skills.noneHint")}</p> : null}
           {global.length ? group("global", t("skills.everyProject"), global.map((skill) => row(skill))) : null}
           {projects.map((project) => group(project.root, project.name, project.skills.map((skill) => row(skill, project.root))))}
           {bundled.length ? (
@@ -183,7 +183,7 @@ export function Skills() {
                 skill={open.skill}
                 root={open.root}
                 beside={(open.root ? listed?.projects.find((project) => project.root === open.root)?.skills : listed?.skills.filter((each) => each.scope === "global")) ?? []}
-                usedIn={open.skill.scope === "plugin" ? t("skills.withPlugin", { name: plugins.get(open.skill.plugin!) ?? open.skill.plugin! }) : open.skill.scope === "builtin" ? t("skills.withNext") : (projectOf(open.root) ?? t("skills.everyProject"))}
+                usedIn={open.skill.scope === "plugin" ? t("skills.withPlugin", { name: pluginName(open.skill.plugin!) }) : open.skill.scope === "builtin" ? t("skills.withNext") : (projectOf(open.root) ?? t("skills.everyProject"))}
                 onRemoved={async () => {
                   setChosen(undefined);
                   await load();
@@ -222,9 +222,20 @@ export function Skills() {
             <div className="skills-toolbar">
               <SearchInput value={query} onChange={setQuery} placeholder={t("skills.search")} label={t("skills.search")} />
               {local ? (
-                <Button variant="primary" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
-                  {t("skills.add")}
-                </Button>
+                <DropdownMenu
+                  placement="bottom-end"
+                  items={[
+                    { label: t("skills.makeWithAi"), icon: <Sparkles size="sm" />, onSelect: () => setAdding("ai") },
+                    "separator",
+                    { label: t("skills.addFromGitHub"), icon: <Globe2 size="sm" />, onSelect: () => setAdding("github") },
+                    { label: t("skills.addFromComputer"), icon: <Monitor size="sm" />, onSelect: () => setAdding("computer") },
+                  ]}
+                  trigger={(props) => (
+                    <Button {...props} variant="primary" icon={<CirclePlus size="sm" />}>
+                      {t("skills.add")}
+                    </Button>
+                  )}
+                />
               ) : null}
             </div>
           }
@@ -245,7 +256,8 @@ export function Skills() {
           </div>
         )}
       </section>
-      {adding ? <AddSkill projects={projectList} onClose={() => setAdding(false)} onInstalled={(name, target) => void installedHere(name, target)} /> : null}
+      {adding === "github" || adding === "computer" ? <AddSkill from={adding} projects={projectList} onClose={() => setAdding(undefined)} onInstalled={(name, target) => void installedHere(name, target)} /> : null}
+      {adding === "ai" ? <TryProject label={t("skills.makeWithAi")} description={t("skills.makeHint")} query={{ skill: "1" }} onClose={() => setAdding(undefined)} /> : null}
     </PageFrame>
   );
 }
