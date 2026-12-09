@@ -2,7 +2,8 @@
 // page or its cookies. It asks for things with postMessage: `{ omg: "call", id, entry, input }` runs one of this
 // plugin's own entries, or one its manifest "uses", in the project and answers `{ omg: "result", id, result }` or
 // `{ omg: "error", id, message }`. As with host.call, a used entry may change only the project, and the person says
-// yes here first to anything that spends, publishes or asks before it runs. A project's page reads its files with
+// yes here first to anything that spends, publishes or asks before it runs. With `progress: true` the page also gets
+// `{ omg: "progress", id, progress: { message, fraction } }` while it runs. A project's page reads its files with
 // `{ omg: "file", id, path }`, answered `{ omg: "result", id, result: { type, bytes } }`: no more than its entries
 // may (host.project), up to 20 MB, and never the project's chats.
 // Edit › Undo and Redo in the desktop shell reach a focused frame as `{ omg: "edit", command }`, which the script that
@@ -10,6 +11,7 @@
 // The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest, and the language as `<html lang>`. A page that
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
+import type { JobState } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { fileUrl, onNewEvents } from "../engine.ts";
 import { language, t } from "../i18n.ts";
@@ -121,7 +123,7 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
     let live = true;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
-      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown };
+      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown };
       if (!window || event.source !== window || typeof message?.omg !== "string" || message.id === undefined) return;
       // Not to the page loaded after it (a plugin in development saved), whose requests have the same ids again.
       const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => live && window.postMessage({ ...body, id: message.id }, "*", transfer);
@@ -150,6 +152,15 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
       }
       const input = message.input ?? {};
       setCalls((count) => count + 1);
+      // Its progress, for a page that asks: started without waiting, so the job is known at once, then heard each
+      // second while it runs.
+      let told = "";
+      const tell = (job: JobState) => {
+        const progress = JSON.stringify(job.progress ?? {});
+        if (job.progress && progress !== told) answer({ omg: "progress", progress: job.progress });
+        told = progress;
+      };
+      const watch = message.progress === true ? { wait: 0, onProgress: tell } : {};
       try {
         if (used) {
           const descriptor = (await client.catalog()).entries.find((each) => each.name === entry);
@@ -161,12 +172,12 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
           }
         }
         try {
-          answer({ omg: "result", result: await client.run(entry, input) });
+          answer({ omg: "result", result: await client.run(entry, input, watch) });
         } catch (cause) {
           // It asks first (installing does): the person reads what it would do and says yes here.
           if (!(cause instanceof ConfirmRequired)) throw cause;
           if (!(await confirm({ title: t("pluginPage.allowTitle", { plugin }), description: cause.confirm.text, confirmLabel: t("pluginPage.allow") }))) throw new Error("The person said no");
-          answer({ omg: "result", result: await client.run(entry, input, { yes: true }) });
+          answer({ omg: "result", result: await client.run(entry, input, { yes: true, ...watch }) });
         }
       } catch (cause) {
         const failure = cause instanceof Error ? cause.message : String(cause);

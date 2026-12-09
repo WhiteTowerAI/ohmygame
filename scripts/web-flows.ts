@@ -1858,7 +1858,7 @@ try {
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
-  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
+  writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "wave", summary: "Wave, slowly", risk: "read", scope: "global", run: async (_, host) => { host.progress("Waving", 0.5); await new Promise((done) => setTimeout(done, 2500)); return "Waved from the notes plugin"; } }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
     `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
@@ -1893,7 +1893,7 @@ try {
           <omg-input label="Title" value="Level ideas"></omg-input>
           <omg-select label="Sort by" value="new"><option value="new">Newest first</option><option value="old">Oldest first</option></omg-select>
           <omg-switch label="Keep notes in the project" checked></omg-switch>
-          <omg-stack direction="row" wrap><omg-command-button variant="primary" command="notes_hello">Say hello</omg-command-button><omg-button>Cancel</omg-button></omg-stack>
+          <omg-stack direction="row" wrap><omg-command-button variant="primary" command="notes_wave">Wave</omg-command-button><omg-button>Cancel</omg-button></omg-stack>
           <omg-status id="said">Not yet</omg-status>
         </omg-section>
         <omg-section heading="Recent"><omg-empty heading="No notes yet" description="Notes you keep show here."></omg-empty></omg-section>
@@ -2332,18 +2332,20 @@ try {
   await page.waitForURL(/\/settings\/plugin:notes:options$/);
   const kit = page.frameLocator(".plugin-settings-page iframe.plugin-panel");
   await kit.locator("omg-command-button").click();
-  await kit.locator("#said:has-text('Hello from the notes plugin')").waitFor();
+  // What the entry says while it runs shows beside the button.
+  await kit.locator("omg-command-button [part=progress]:has-text('Waving')").waitFor();
+  await kit.locator("#said:has-text('Waved from the notes plugin')").waitFor();
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await kit.locator("omg-empty").waitFor();
     await kit.locator("omg-command-button").click();
-    await kit.locator("#said:has-text('Hello from the notes plugin')").waitFor();
+    await kit.locator("#said:has-text('Waved from the notes plugin')").waitFor();
     await kit.locator("omg-command-button:not([busy])").waitFor();
     await page.screenshot({ path: path.join(out, `plugin-settings-page-${scheme}.png`) });
   }
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto(back);
-  step("Plugins: its pages show where its manifest puts them: a whole page in the sidebar, a Settings section (built from OhMyGame's page components, a command button running its entry), a Home card");
+  step("Plugins: its pages show where its manifest puts them: a whole page in the sidebar, a Settings section (built from OhMyGame's page components, a command button running its entry and showing its progress), a Home card");
 
   // The sidebar as kept: Community hidden from its own menu; in Settings shown again, Notes board dragged to the top
   // and Projects moved down by keyboard. It stays after a reload, and Reset puts the usual order back.

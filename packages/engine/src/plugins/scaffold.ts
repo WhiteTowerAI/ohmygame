@@ -183,7 +183,7 @@ The components (attributes after each name):
   \`omg-divider label\`.
 - Buttons: \`omg-button variant="secondary|primary|ghost|danger" disabled busy\` (one primary per view), and
   \`omg-command-button command input variant quiet concurrent\`: runs the entry \`command\` (its full name,
-  \`<plugin>_<entry>\` with \`-\` as \`_\`) with \`input\` (JSON text, or the \`input\` property) when clicked, busy while it runs,
+  \`<plugin>_<entry>\` with \`-\` as \`_\`) with \`input\` (JSON text, or the \`input\` property) when clicked, busy and showing its progress while it runs,
   its failure shown beside it. Events: \`omg-command-result\` (\`event.detail.result\` is \`{ text, data? }\`),
   \`omg-command-error\` (\`event.detail.error\`), \`omg-command-start\` (cancel it to not run); they bubble.
 - Fields (read \`.value\` or \`.checked\`; \`input\` and \`change\` events): \`omg-input label value type placeholder hint error\`,
@@ -200,7 +200,8 @@ language (\`en\` or \`zh-CN\`).
 
 From a script, call an entry with \`parent.postMessage({ omg: "call", id, entry, input }, "*")\` and listen for the
 \`message\` whose \`data.id\` is that id: \`{ omg: "result", result }\` or \`{ omg: "error", message }\`. A page calls its own
-plugin's entries and those in \`uses\` only. A project's page reads a project file with \`{ omg: "file", id, path }\`:
+plugin's entries and those in \`uses\` only. Add \`progress: true\` to also get \`{ omg: "progress", progress: { message,
+fraction } }\` while it runs (what the entry passes to \`host.progress\`). A project's page reads a project file with \`{ omg: "file", id, path }\`:
 \`{ omg: "result", result: { type, bytes } }\` (an ArrayBuffer, up to 20 MB); \`<omg-image file="<path>">\` shows one.
 
 To try a page: once the plugin is in use (\`omg plugin dev plugin\`), the Plugin panel shows it, reloaded on every
