@@ -49,7 +49,8 @@ status` says when there is one, and the web UI shows an update button beside
 the account.
 On Windows, `install.ps1` does the same in PowerShell: the package goes to
 `%LOCALAPPDATA%\omg`, its `bin` onto your PATH and the desktop app into the
-Start menu as OhMyGame (`-Uninstall` removes them);
+Start menu as OhMyGame (`-Uninstall` removes them). Both first stop the engine
+and anything else running from the install, such as the desktop app in the tray;
 try a local build with `OMG_DOWNLOAD_URL` set to `dist`, and `OMG_INSTALL_DIR`,
 `OMG_START_MENU` and `OMG_KEEP_PATH=1` to keep it apart from your own install.
 

@@ -46,12 +46,16 @@ function Fetch($name, $target) {
   }
 }
 
-# An engine started from the copy being replaced or removed keeps its files open.
-function Stop-Engine {
+# What runs from the copy being replaced or removed keeps its files open: the engine, asked to stop, then whatever
+# still runs from it or from a copy an earlier install couldn't remove (the desktop app in the tray).
+function Stop-Running {
   $omg = Join-Path $Bin "omg.exe"
   # What it says on stderr isn't an error here (Windows PowerShell would stop on it).
   $ErrorActionPreference = "Continue"
   if (Test-Path $omg) { & $omg stop --no-start 2>&1 | Out-Null }
+  $running = @(Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith("$Data\", "OrdinalIgnoreCase") -or $_.Path.StartsWith("$Data.old\", "OrdinalIgnoreCase")) })
+  $running | Stop-Process -Force -ErrorAction SilentlyContinue
+  $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 }
 
 # The user's own PATH (not the machine's), as stored, without expanding what it holds.
@@ -63,11 +67,13 @@ function Get-ShortcutTarget { if (Test-Path $Shortcut) { (New-Object -ComObject 
 
 if ($Uninstall) {
   if (-not (Test-Path $Data)) { Write-Output "omg is not installed in $Data."; exit 0 }
-  Stop-Engine
+  Stop-Running
+  # The files first: when one can't go, the PATH and the shortcut still lead to what is left.
+  Remove-Item -Recurse -Force $Data
+  if (Test-Path "$Data.old") { Remove-Item -Recurse -Force "$Data.old" }
   if (-not $KeepPath -and (Test-OnPath $Bin)) { Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_ -ne $Bin }) -join ";") }
   # Only ours: one the old app put back points at the old app.
   if ((Get-ShortcutTarget) -eq (Join-Path $Bin "omg-desktop.exe")) { Remove-Item -Force $Shortcut }
-  Remove-Item -Recurse -Force $Data
   Write-Output "Removed omg. Your games, and its settings and sign-in in ~\.ohmygame, are still there."
   exit 0
 }
@@ -89,7 +95,7 @@ try {
   & (Join-Path $env:SystemRoot "System32\tar.exe") -xzf $archive -C $work
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work "$name\bin\omg.exe"))) { Fail "The download has no bin\omg.exe. Nothing was changed." }
 
-  Stop-Engine
+  Stop-Running
   New-Item -ItemType Directory -Force (Split-Path $Data) | Out-Null
   if (Test-Path "$Data.old") { Remove-Item -Recurse -Force "$Data.old" }
   if (Test-Path $Data) { Rename-Item $Data "$Data.old" }

@@ -1,11 +1,11 @@
 // install.sh against a small stand-in package in a fake HOME: installing, reinstalling over a running copy,
 // a damaged download, someone else's `omg`, and uninstalling.
-import { execFileSync, spawnSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { TAR } from "../packages/engine/src/update/module.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { type Ran, signMac } from "../scripts/sign.ts";
@@ -153,8 +153,8 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     rmSync(folder, { recursive: true, force: true, maxRetries: 20 });
     mkdirSync(path.join(folder, "bin"), { recursive: true });
     copyFileSync(omg, path.join(folder, "bin", "omg.exe"));
-    // Any program stands in for the desktop app: only its shortcut is checked.
-    copyFileSync(omg, path.join(folder, "bin", "omg-desktop.exe"));
+    // A program that keeps running stands in for the desktop app left in the tray.
+    copyFileSync(path.join(process.env.SystemRoot ?? "C:\Windows", "System32", "PING.EXE"), path.join(folder, "bin", "omg-desktop.exe"));
     const archive = path.join(downloads, `${name}.tar.gz`);
     execFileSync(TAR, ["-czf", archive, "-C", path.join(temp, "build"), name]);
     writeFileSync(`${archive}.sha256`, `${damage ? "0".repeat(64) : createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
@@ -167,6 +167,11 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
       env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: place(), OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame"), OMG_START_MENU: path.join(temp, "Programs") },
     });
 
+  /** The installed desktop app, running until it is stopped. */
+  const startDesktop = () => running.push(spawn(path.join(place(), "bin", "omg-desktop.exe"), ["-n", "120", "127.0.0.1"], { stdio: "ignore" }));
+  const running: ChildProcess[] = [];
+  afterAll(() => running.forEach((each) => each.kill()));
+
   test("installs omg and ohmygame and the desktop app's Start menu shortcut, keeps the install when the download is damaged, and uninstalls", () => {
     pack();
     expect(install()).toMatchObject({ stderr: "", status: 0, stdout: expect.stringMatching(/The desktop app is in the Start menu as OhMyGame\.\s+Installed omg \S+ \(protocol 1\) in /) });
@@ -175,6 +180,14 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     pack(true);
     expect(install()).toMatchObject({ status: 1, stderr: expect.stringContaining("The download is damaged") });
     expect(existsSync(path.join(place(), "bin", "omg.exe"))).toBe(true);
+    // Reinstalling and uninstalling stop the desktop app running from the install, as from the tray.
+    pack();
+    startDesktop();
+    expect(install()).toMatchObject({ stderr: "", status: 0 });
+    startDesktop();
+    expect(install()).toMatchObject({ stderr: "", status: 0 });
+    expect(existsSync(`${place()}.old`)).toBe(false);
+    startDesktop();
     expect(install("-Uninstall")).toMatchObject({ status: 0, stdout: expect.stringContaining("Removed omg.") });
     expect(existsSync(place())).toBe(false);
     expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(false);
