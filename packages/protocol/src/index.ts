@@ -284,9 +284,10 @@ export type ChatItem = { id: string; at: string } & (
    * `canvas`: the canvas board the person had open, and how many of its nodes were selected; the agent was told which.
    * `elements`: what the person picked in the game preview, as the chat names each (`<button> "Start"`); the agent was
    * told where they are. `skill`: the person asked for what the chat worked out to be saved as a Skill. `plan`: sent
-   * in plan mode: the agent plans and changes nothing (`chat_send --plan`).
+   * in plan mode: the agent plans and changes nothing (`chat_send --plan`). `steered`: sent into the turn running
+   * (`chat_send_now`), which carries on.
    */
-  | { kind: "user"; text: string; images?: string[]; files?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; style?: true; document?: string; plan?: true }
+  | { kind: "user"; text: string; images?: string[]; files?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; style?: true; document?: string; plan?: true; steered?: true }
   | { kind: "agent"; text: string }
   /**
    * A step the agent took. `detail`: what it returned, shortened. `files`: the project's pictures, models, sounds and

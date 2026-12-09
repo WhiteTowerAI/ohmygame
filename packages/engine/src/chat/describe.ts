@@ -66,6 +66,7 @@ export function describeItem(item: ChatItem, agent: string, titleOf: (name: stri
     case "plan":
       return `${agent}'s plan:\n${item.text.split("\n").map((line) => `  | ${line}`).join("\n")}`;
     case "todos":
+      if (!item.todos.length) return "  To do: cleared";
       return `  To do (${item.todos.filter((todo) => todo.status === "done").length}/${item.todos.length} done):\n${item.todos.map((todo) => `    [${todo.status === "done" ? "x" : todo.status === "running" ? ">" : " "}] ${todo.text}`).join("\n")}`;
     case "note":
       return `  — ${item.text}`;

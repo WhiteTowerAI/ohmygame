@@ -643,9 +643,9 @@ function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuRow[]; l
   );
 }
 
-/** The running turn's to-do list: the last one since the person's last message. */
+/** The running turn's to-do list: the last one since the person's last message (one sent into the turn is in it). */
 function turnTodos(items: ChatItem[]): ChatTodo[] | undefined {
-  const last = items.findLast((item) => item.kind === "todos" || item.kind === "user");
+  const last = items.findLast((item) => item.kind === "todos" || (item.kind === "user" && !item.steered));
   return last?.kind === "todos" ? last.todos : undefined;
 }
 

@@ -699,7 +699,7 @@ export class Chats {
       const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }).catch(() => false);
       if (steered) {
         this.#flush(chat);
-        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}) });
+        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}), steered: true });
         waiting!.release(turn.whole);
         return { queued: queuedOf(waiting!), steered: true };
       }
@@ -1153,7 +1153,8 @@ export class Chats {
           chat.turn?.progress("Proposed a plan");
         },
         todos: (item, todos) => {
-          if (!live() || !todos.length) return;
+          // An empty list clears one the turn has; it doesn't start one.
+          if (!live() || (!todos.length && !ids.has(item))) return;
           this.#flush(chat);
           const id = ours(item);
           this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "todos", todos });

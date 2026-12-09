@@ -106,7 +106,7 @@ function say(text: string, stream = true): void {
   }
   lastReply = randomUUID();
   // Each request's usage: its prompt (cached or not) and reply, how full the context is.
-  out({ type: "assistant", uuid: lastReply, session_id: session, message: { id, role: "assistant", content: [{ type: "text", text }], usage: { input_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 9_980, output_tokens: 0 } } });
+  out({ type: "assistant", uuid: lastReply, session_id: session, message: { id, model, role: "assistant", content: [{ type: "text", text }], usage: { input_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 9_980, output_tokens: 0 } } });
 }
 
 function tool(name: string, input: Message, result: string, isError = false): void {

@@ -120,17 +120,20 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
 
 /**
  * What the agent is told about the plugins and Skills the message names with `@name`: each plugin's commands, and
- * each Skill to use. A word that names neither is left as written.
+ * each Skill to use. A word that names neither is left as written, and so is one in a quote or in code.
  */
 export function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[]): string {
-  const named = new Set([...text.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
+  const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
+  const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
   if (!named.size) return "";
   const plugins = pluginFolders(home);
   const skills = new Set(listSkills(home, project).filter((skill) => skill.on).map((skill) => skill.name));
   const lines = [...named].flatMap((name) => {
     const commands = plugins.has(name) ? entries.filter((entry) => entry.command[0] === name) : [];
-    if (commands.length) return [`- @${name} is the plugin ${name}; its commands: ${commands.map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`).join("; ")}`];
-    return skills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : [];
+    return [
+      ...(commands.length ? [`- @${name} is the plugin ${name}; its commands: ${commands.map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`).join("; ")}`] : []),
+      ...(skills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : []),
+    ];
   });
   return lines.length ? `\n\n(The person names these with @:\n${lines.join("\n")})` : "";
 }

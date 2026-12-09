@@ -631,6 +631,7 @@ describe.each(AGENTS)("$title", (agent) => {
     const [a, b] = await Promise.all([client.job((turn as { job: JobState }).job.id, 10_000), client.job((queued as { job: JobState }).job.id, 10_000)]);
     const items = "result" in a ? (a.result.data as Turn).items : [];
     expect(texts(items).filter((text) => !text.startsWith("agent:1"))).toEqual(["user:slow please", "user:also this", "agent:You also said: also this"]);
+    expect(items.find((item) => item.kind === "user" && item.text === "also this")).toMatchObject({ steered: true });
     expect("result" in b && texts((b.result.data as Turn).items)).toEqual(texts(items));
   });
 

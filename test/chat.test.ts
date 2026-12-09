@@ -187,6 +187,8 @@ describe("chats", () => {
     expect(said).toMatch(/\n\n\(The person names these with @:\n- @preview is the plugin preview; its commands: `omg preview[^`]*` \(/);
     expect(said).toContain("\n- @level-tips is the Skill level-tips: use it)");
     expect(said.split("(The person names")[1]).not.toMatch(/nobody|example/);
+    // Quoted or in code, it's what was said, not asked for.
+    expect(texts((await send("> try @level-tips\nwhat does `@preview` do?")).items)[1]).not.toContain("(The person names");
   });
 
   test("tool calls show as items, and a question waits for whoever answers first", async () => {

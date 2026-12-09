@@ -362,8 +362,8 @@ class ClaudeSession {
   #stopping = false;
   /** Messages sent, for the to-do list's item: one a turn. */
   #sends = 0;
-  /** The tokens of the last request's prompt and reply: how full the context is. */
-  #used = 0;
+  /** The last request's prompt and reply, in tokens, and its model: how full the context is. */
+  #request: { prompt: number; output: number; model?: string } = { prompt: 0, output: 0 };
   /** This turn's API error was that it isn't signed in. */
   #signedOut = false;
   #requests = 0;
@@ -425,6 +425,8 @@ class ClaudeSession {
       case "stream_event": {
         const event = message.event ?? {};
         if (event.type === "message_start") this.#message = event.message?.id ?? "";
+        // A request's reply as it ends: its whole length, which the message's own usage doesn't have yet.
+        if (event.type === "message_delta" && count(event.usage?.output_tokens)) this.#request.output = count(event.usage.output_tokens);
         if (event.type === "content_block_delta" && event.delta?.type === "text_delta") {
           this.#streamed.add(this.#message);
           this.#sink.text(`${this.#message}:${event.index}`, event.delta.text);
@@ -432,10 +434,10 @@ class ClaudeSession {
         return;
       }
       case "assistant": {
-        // Each request's prompt and reply: the context the next one starts from.
+        // Each request's prompt and reply, on its model: the context the next one starts from.
         const request: Message = message.message?.usage ?? {};
-        const used = count(request.input_tokens) + count(request.cache_read_input_tokens) + count(request.cache_creation_input_tokens) + count(request.output_tokens);
-        if (used) this.#used = used;
+        const prompt = count(request.input_tokens) + count(request.cache_read_input_tokens) + count(request.cache_creation_input_tokens);
+        if (prompt) this.#request = { prompt, output: Math.max(count(request.output_tokens), message.message?.id === this.#message ? this.#request.output : 0), ...(typeof message.message?.model === "string" ? { model: message.message.model } : {}) };
         // An API error comes as a made-up reply and again as the turn's result: said once, there.
         if (message.is_api_error_message) {
           if (message.error === "authentication_failed") this.#signedOut = true;
@@ -480,8 +482,9 @@ class ClaudeSession {
         const stopped = this.#stopping;
         this.#stopping = false;
         // The result's usage adds up the turn's requests.
-        const windows = Object.values((message.modelUsage ?? {}) as Record<string, Message>).map((model) => count(model?.contextWindow));
-        const usage = claudeUsage(message, this.#costBefore, this.#used && Math.max(0, ...windows) ? { used: this.#used, window: Math.max(...windows) } : undefined);
+        // The window of the model that made the last request; the result lists each model the turn used.
+        const window = this.#request.model ? count((message.modelUsage as Record<string, Message> | undefined)?.[this.#request.model]?.contextWindow) : 0;
+        const usage = claudeUsage(message, this.#costBefore, this.#request.prompt && window ? { used: this.#request.prompt + this.#request.output, window } : undefined);
         const total = count(message.total_cost_usd);
         if (total) {
           this.#costBefore = total;
