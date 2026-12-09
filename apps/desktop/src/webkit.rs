@@ -2,7 +2,8 @@
 //! the delegate allows it (so a game can't capture the mouse to turn its camera), and `alert`, `confirm` and `prompt`,
 //! which it drops without a delegate to show them (`confirm` answers false at once). Chrome does both itself, so
 //! WebView2 on Windows and OhMyGame's Electron app need nothing. Every view gets them as it is made: the window's
-//! page, the game's own view and a community game's window.
+//! page, the game's own view and a community game's window. A game's popup (its sign-in) also closes when its page
+//! asks (`window.close()`), which only a popup may: a game's own view would close the app's window.
 
 /// The plugin that gives each new view what it lacks.
 pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
@@ -12,6 +13,12 @@ pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
             let _ = _webview.with_webview(|platform| unsafe { mac::adopt(platform.inner().cast()) });
         })
         .build()
+}
+
+/// A game's popup, which closes when its page asks.
+pub fn popup<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {
+    #[cfg(target_os = "macos")]
+    let _ = _window.with_webview(|platform| mac::popup(platform.inner().cast()));
 }
 
 #[cfg(target_os = "macos")]
@@ -27,6 +34,8 @@ mod mac {
     extern "C" {
         fn object_getClass(object: *const c_void) -> *mut c_void;
         fn class_addMethod(class: *mut c_void, selector: Sel, implementation: *const c_void, types: *const c_char) -> Bool;
+        fn objc_setAssociatedObject(object: *mut AnyObject, key: *const c_void, value: *mut AnyObject, policy: usize);
+        fn objc_getAssociatedObject(object: *mut AnyObject, key: *const c_void) -> *mut AnyObject;
     }
 
     #[repr(C)]
@@ -37,6 +46,17 @@ mod mac {
 
     unsafe impl Encode for Size {
         const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    /// The mark a popup's view carries (it goes with the view, so a later view at the same address has none).
+    static POPUP: u8 = 0;
+
+    pub fn popup(view: *mut AnyObject) {
+        unsafe {
+            let yes: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: Bool::YES];
+            // OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            objc_setAssociatedObject(view, (&raw const POPUP).cast(), yes, 1);
+        }
     }
 
     /// NSAlertFirstButtonReturn: the first button (OK) was pressed.
@@ -54,12 +74,25 @@ mod mac {
         class_addMethod(class, sel!(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:), alert as *const c_void, c"v@:@@@@?".as_ptr());
         class_addMethod(class, sel!(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:), confirm as *const c_void, c"v@:@@@@?".as_ptr());
         class_addMethod(class, sel!(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:), prompt as *const c_void, c"v@:@@@@@?".as_ptr());
+        class_addMethod(class, sel!(webViewDidClose:), close as *const c_void, c"v@:@".as_ptr());
         let _: () = msg_send![view, setUIDelegate: delegate];
     }
 
     /// As a browser: the page asked from a click or a key, which WebKit has checked; Escape gives the pointer back.
     extern "C" fn pointer_lock(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, done: &Block<dyn Fn(Bool)>) {
         done.call((Bool::YES,));
+    }
+
+    /// The page asked to close its window: a popup's closes; any other page's request does nothing.
+    extern "C" fn close(_this: *mut AnyObject, _: Sel, view: *mut AnyObject) {
+        unsafe {
+            if !objc_getAssociatedObject(view, (&raw const POPUP).cast()).is_null() {
+                let window: *mut AnyObject = msg_send![view, window];
+                if !window.is_null() {
+                    let _: () = msg_send![window, close];
+                }
+            }
+        }
     }
 
     extern "C" fn alert(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, _frame: *mut AnyObject, done: &Block<dyn Fn()>) {
