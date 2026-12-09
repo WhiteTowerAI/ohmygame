@@ -46,7 +46,7 @@ export function GamePanel({ title, preview, empty, reloads, error, onRetry, fram
       <div className="coding-workspace-preview-panel">
         <div className="viewer-stage viewer-stage-fit">
           <div className="preview-frame-wrap">
-            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad" />)}
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad; clipboard-write" />)}
           </div>
         </div>
         {picking ? (
