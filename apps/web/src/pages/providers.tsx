@@ -5,7 +5,7 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
 import { CirclePlus, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
@@ -46,9 +46,9 @@ interface Listed {
 
 interface Plugin {
   name: string;
-  displayName?: string;
+  displayName?: Words;
   keys: Record<string, boolean>;
-  keyNotes: Record<string, string>;
+  keyNotes: Record<string, Words>;
 }
 
 export function Providers() {
@@ -96,7 +96,7 @@ export function Providers() {
   const rest = (providers ?? []).filter((provider) => !added.includes(provider) && shown !== "added" && matches(provider));
   // Keys installed plugins need besides their provider's (a second region's key, a plugin from elsewhere).
   const shared = new Set((providers ?? []).flatMap((provider) => (provider.plugin && provider.pluginKey ? [`${provider.plugin}.${provider.pluginKey}`] : [])));
-  const pluginKeys = shown !== "all" && shown !== "added" ? [] : plugins.flatMap((plugin) => Object.entries(plugin.keys).filter(([key]) => !shared.has(`${plugin.name}.${key}`) && found(`${plugin.displayName ?? plugin.name} ${key}`)).map(([key, set]) => ({ plugin, key, set })));
+  const pluginKeys = shown !== "all" && shown !== "added" ? [] : plugins.flatMap((plugin) => Object.entries(plugin.keys).filter(([key]) => !shared.has(`${plugin.name}.${key}`) && found(`${wordsIn(plugin.displayName ?? plugin.name)} ${key}`)).map(([key, set]) => ({ plugin, key, set })));
   const tabs = [
     { value: "all" as const, label: t("settings.providerFilter.all") },
     ...(added.length ? [{ value: "added" as const, label: `${t("settings.providerFilter.added")} ${added.length}` }] : []),
@@ -198,7 +198,7 @@ export function Providers() {
           {pluginKeys.length ? (
             <Group title={t("settings.pluginKeys")} description={t("settings.pluginKeysHint")}>
               {pluginKeys.map(({ plugin, key, set }) => (
-                <Row key={`${plugin.name}.${key}`} title={`${plugin.displayName ?? plugin.name} · ${key}`} description={plugin.keyNotes[key]}>
+                <Row key={`${plugin.name}.${key}`} title={`${wordsIn(plugin.displayName ?? plugin.name)} · ${key}`} description={plugin.keyNotes[key] && wordsIn(plugin.keyNotes[key])}>
                   <KeyControl plugin={plugin.name} name={key} set={set} local={local} onChanged={load} />
                 </Row>
               ))}

@@ -104,5 +104,7 @@ fix has `status: in-progress` and `flag: blocked`. Remove the flag when resolved
 - Progress, priority, and additional labels are maintainer decisions. Opening a
   PR does not automatically accept or schedule a linked issue.
 
-The workflow reads GitHub metadata and the base branch's configuration. It does
-not check out or execute code from a PR.
+PRs from branches of this repository are labeled automatically. A PR from a fork
+gets a read-only token, so the workflow skips it and a maintainer labels it. The
+workflow reads GitHub metadata only; it does not check out or execute code from
+a PR.

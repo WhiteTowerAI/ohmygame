@@ -723,7 +723,7 @@ function Comments({ game, onCount }: { game: Game; onCount: (count: number) => v
               <div className="community-comment-main">
                 <div className="community-comment-head">
                   <strong>{comment.author}</strong>
-                  <time dateTime={comment.createdAt} title={new Date(comment.createdAt).toLocaleString(language())}>
+                  <time dateTime={comment.createdAt}>
                     {commentTime(comment.createdAt)}
                   </time>
                   {user && user.id === comment.authorId ? (

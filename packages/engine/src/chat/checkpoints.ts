@@ -8,10 +8,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
+import { replaceFile } from "../core/stored.ts";
 import { filesUnder, projectFiles } from "../project/contents.ts";
 import { CANVAS_FOLDER } from "../canvas/store.ts";
 
@@ -68,7 +69,7 @@ async function writeAtomic(file: string, body: Uint8Array): Promise<void> {
   const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     await writeFile(temporary, body);
-    await rename(temporary, file);
+    await replaceFile(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -93,7 +94,7 @@ async function keep(file: string, source: string, size: number): Promise<void> {
   const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     if (!(size >= CLONE_FROM_BYTES && (await clone(source, temporary)))) await copyFile(source, temporary);
-    await rename(temporary, file);
+    await replaceFile(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -101,7 +102,8 @@ async function keep(file: string, source: string, size: number): Promise<void> {
 
 /** Notes the project's files and the canvas's, and keeps any content not kept yet: undoing a turn undoes its canvas edits too. */
 export async function snapshot(root: string): Promise<Snapshot> {
-  const files = [...(await projectFiles(root)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/")))];
+  // Every file, not the first MAX_FILES a list shows: a change past them would have no undo.
+  const files = [...(await projectFiles(root, Infinity)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/")))];
   const result: Snapshot = {};
   const missing = new Map<string, { source: string; size: number }>();
   for (const file of files) {

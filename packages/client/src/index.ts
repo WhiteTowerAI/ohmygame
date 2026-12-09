@@ -110,7 +110,10 @@ export class EngineClient {
     return this.#request("POST", `/v1/jobs/${encodeURIComponent(id)}/cancel`, {});
   }
 
-  /** Calls an entry and waits for its result, however long the job takes; `wait` only shapes the first request. */
+  /**
+   * Calls an entry and waits for its result, however long the job takes; `wait` only shapes the first request.
+   * `onProgress` hears the job while it runs, every second.
+   */
   async run(entry: string, input: unknown = {}, options: CallOptions & { onProgress?: (job: JobState) => void } = {}): Promise<CallResult> {
     let response = await this.call(entry, input, options);
     for (;;) {
@@ -118,7 +121,7 @@ export class EngineClient {
       if ("error" in response) throw new EngineCallError(response.error);
       if ("confirm" in response) throw new ConfirmRequired(response.confirm);
       options.onProgress?.(response.job);
-      response = await this.job(response.job.id, 30_000, options.signal);
+      response = await this.job(response.job.id, options.onProgress ? 1_000 : 30_000, options.signal);
     }
   }
 

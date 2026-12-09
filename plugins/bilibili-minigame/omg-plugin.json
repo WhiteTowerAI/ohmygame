@@ -1,8 +1,8 @@
 {
   "name": "bilibili-minigame",
-  "displayName": "Bilibili Mini Games",
-  "version": "2.0.0",
-  "description": "Upload Bilibili mini games with Bilibili's own command line (bili-sgame-cli): a development version with a link to test it, playable ads too, from the project or an engine's mini-game build",
+  "displayName": {"en": "Bilibili Mini Games", "zh-CN": "B 站小游戏"},
+  "version": "0.1.0",
+  "description": {"en": "Upload Bilibili mini games with Bilibili's own command line (bili-sgame-cli): a development version with a link to test it, playable ads too, from the project or an engine's mini-game build", "zh-CN": "用 B 站官方命令行（bili-sgame-cli）上传 B 站小游戏：从项目或引擎的小游戏构建上传开发版，附测试链接，也支持试玩广告"},
   "try": [
     {
       "en": "Upload this mini game to Bilibili and give me the test link.",
@@ -16,13 +16,13 @@
   ],
   "programs": {
     "node": {
-      "about": "The Node that runs OhMyGame, which runs bili-sgame-cli: so it works when no Node of yours is on the app's PATH",
+      "about": {"en": "The Node that runs OhMyGame, which runs bili-sgame-cli: so it works when no Node of yours is on the app's PATH", "zh-CN": "运行 OhMyGame 的 Node，用来运行 bili-sgame-cli：这样应用的 PATH 上没有你自己的 Node 也能用"},
       "find": [
         "@node"
       ]
     },
     "bili": {
-      "about": "Bilibili's mini game command line: npm install -g bili-sgame-cli, then sign in once in a terminal with bili-sgame-cli login",
+      "about": {"en": "Bilibili's mini game command line: npm install -g bili-sgame-cli, then sign in once in a terminal with bili-sgame-cli login", "zh-CN": "B 站小游戏命令行：npm install -g bili-sgame-cli，然后在终端运行一次 bili-sgame-cli login 登录"},
       "find": [
         "/opt/homebrew/lib/node_modules/bili-sgame-cli/index.js",
         "/usr/local/lib/node_modules/bili-sgame-cli/index.js",

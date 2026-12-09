@@ -129,7 +129,8 @@ and Windows for every PR, plus the SDK's checks. macOS runners often queue for
 long, so a PR runs macOS only when it touches what differs there (the CLI, the
 desktop shell, packaging, or a line naming `darwin` or `process.platform`);
 every push to `dev` runs macOS. The Windows package, the desktop shell, and the
-speed targets run when a PR changes what they cover. Docs-only changes skip CI.
+speed targets run when a PR changes what they cover. A docs-only PR runs no
+checks; `CI result` passes when every job it waits for passed or was skipped.
 A new push to a PR cancels its older run. Pushes to `dev` also run Ubuntu and
 the Windows package; pushes to `main` run everything. Actions are pinned to commit SHAs, which Dependabot raises.
 

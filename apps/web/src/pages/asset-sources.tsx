@@ -4,11 +4,10 @@
 // its license asks. The person's click on Add is the yes an agent's add waits for.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { engine, onNewEvents, projectClient } from "../engine.ts";
-import { language, t } from "../i18n.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
 import { Check, ExternalLink, Plus, Spinner } from "../icons.ts";
 import { Alert, Button, Empty, MediaTile, SearchInput, Sheet, Skeleton, Tabs } from "../ui/index.ts";
 
-type Words = string | Record<string, string>;
 type Media = "image" | "video" | "audio" | "3d";
 
 export interface AssetSource {
@@ -34,8 +33,6 @@ interface Item {
   url?: string;
 }
 
-/** A name in the page's language, else in English. */
-export const wordsIn = (value: Words) => (typeof value === "string" ? value : (value[language()] ?? value.en ?? ""));
 const category = (media: Media) => (media === "3d" ? "model" : media);
 /** Small pictures (pixel art) stay sharp when shown large. */
 const pixelArt = (item: Item) => item.media === "image" && !!item.width && !!item.height && item.width <= 64 && item.height <= 64;
@@ -162,9 +159,9 @@ export function SourceBrowser({ root, source, onShow }: { root: string; source: 
           ))}
         </div>
       ) : phase === "error" ? (
-        <Empty title={t("assetSources.sourceFailed", { title: wordsIn(source.title) })} description={error} action={<Button size="sm" onClick={load}>{t("common.retry")}</Button>} />
+        <Empty fill title={t("assetSources.sourceFailed", { title: wordsIn(source.title) })} description={error} action={<Button size="sm" onClick={load}>{t("common.retry")}</Button>} />
       ) : !items.length ? (
-        <Empty title={t("assetSources.sourceEmpty")} />
+        <Empty fill title={t("assetSources.sourceEmpty")} />
       ) : (
         <>
           <div className="library-tiles">

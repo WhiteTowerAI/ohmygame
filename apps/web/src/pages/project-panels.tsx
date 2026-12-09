@@ -11,6 +11,7 @@ import { Button, CategoryMark, ContextMenu, Empty, MediaTile, SearchInput, Tabs,
 import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
 import { size } from "./project-code.tsx";
+import { GameIcon } from "../game-icon.tsx";
 
 export function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, picking, onMaker }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; onMaker?: () => void }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
@@ -27,7 +28,7 @@ export function GamePanel({ title, preview, empty, reloads, error, onRetry, fram
               action={onMaker ? <Button onClick={onMaker}>{t("game.makerOpen")}</Button> : <Button onClick={() => navigate("/plugins")}>{t("game.makerPlugins")}</Button>}
             />
           ) : (
-            <Empty fill title={t("game.emptyTitle")} description={t("game.emptyDescription")} />
+            <Empty fill art={<GameIcon name="controller" tone="neutral" size={40} />} title={t("game.emptyTitle")} />
           )}
         </div>
       </section>
@@ -83,7 +84,7 @@ export function PlaytestPanel({ root, playtest, error, playing, onPlaytest }: { 
     </Button>
   );
   if (!playtest)
-    return <Empty fill title={playing ? t("playtest.playing") : t("playtest.none")} description={error ?? t("playtest.noneHint")} tone={error ? "error" : undefined} action={playing ? undefined : button} />;
+    return <Empty fill title={playing ? t("playtest.playing") : t("playtest.none")} description={error} tone={error ? "error" : undefined} action={playing ? undefined : button} />;
   const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => line.startsWith("error"))];
   const status = playtest.incomplete
     ? { text: t("playtest.incomplete"), tone: "" }
@@ -201,10 +202,10 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
     return tabRow ? (
       <div className="assets scroll-on-hover">
         {tabRow}
-        <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />
+        <Empty fill title={t("assets.none")} />
       </div>
     ) : (
-      <Empty fill title={t("assets.none")} description={t("assets.noneHint")} />
+      <Empty fill title={t("assets.none")} />
     );
   // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
   const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));

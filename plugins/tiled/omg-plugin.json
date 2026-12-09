@@ -1,14 +1,14 @@
 {
   "name": "tiled",
   "displayName": "Tiled",
-  "version": "2.0.0",
-  "description": "Levels made in Tiled: a Phaser template that plays a Tiled map, and the export of .tmx maps to the JSON games load",
+  "version": "0.1.0",
+  "description": {"en": "Levels made in Tiled: a Phaser template that plays a Tiled map, and the export of .tmx maps to the JSON games load", "zh-CN": "用 Tiled 做关卡：一个播放 Tiled 地图的 Phaser 模板，并把 .tmx 地图导出成游戏可加载的 JSON"},
   "try": [{"en": "Make the first level as a Tiled map and have the game load it.", "zh-CN": "用 Tiled 做第一关的地图，让游戏读它。"}],
   "icon": "assets/icon.svg",
   "categories": ["design"],
   "programs": {
     "tiled": {
-      "about": "Tiled 1.8 or later, from mapeditor.org",
+      "about": {"en": "Tiled 1.8 or later, from mapeditor.org", "zh-CN": "Tiled 1.8 或更新版本，从 mapeditor.org 下载"},
       "find": [
         "tiled",
         "/Applications/Tiled.app/Contents/MacOS/Tiled",

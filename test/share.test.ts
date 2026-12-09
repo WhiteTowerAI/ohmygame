@@ -1,12 +1,12 @@
 // Packing a game to share: which files go, building first, the zip itself, and `omg share publish --dry-run`.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
-import { fakeCloud, FAKE_USER, type FakeCloud } from "./fakes.ts";
+import { fakeCloud, FAKE_USER, type FakeCloud, linkIfAllowed } from "./fakes.ts";
 import { buildGame, gameContents, previewModule, projectModule, shareModule, startEngine, writePicture, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { gameService } from "../packages/engine/src/share/sdk.ts";
 
@@ -36,7 +36,7 @@ describe("what shares", () => {
     for (const file of ["index.html", "game.js", "assets/ship.png", "levels/AGENTS.md"]) write(file, "x");
     for (const file of ["ohmygame.json", "AGENTS.md", "CLAUDE.md", ".ohmygame/media/generated/boss.png", ".ohmygame/playtests/a/1.png", ".git/HEAD", ".env", "node_modules/lib/index.js", "assets/.DS_Store"]) write(file, "x");
     writeFileSync(path.join(home, "secret.txt"), "secret");
-    symlinkSync(path.join(home, "secret.txt"), path.join(game, "leak.txt"));
+    linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "leak.txt"));
     const contents = await gameContents(game);
     expect(contents.source).toBe("files");
     expect(contents.files.map((file) => file.path)).toEqual(["assets/ship.png", "game.js", "index.html", "levels/AGENTS.md"]);
