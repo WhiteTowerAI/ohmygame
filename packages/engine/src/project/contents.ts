@@ -7,6 +7,8 @@ import { readAssets, readJobs } from "../canvas/store.ts";
 /** Not the game's own files: tools, history, the engine's work and caches (`.godot` is Godot's import cache). */
 const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "dist", ".vite", ".godot"]);
 export const MAX_FILES = 5000;
+/** Media OhMyGame generated or brought in (canvas imports, asset sources), kept out of the game's folders. */
+export const MEDIA_FOLDER = ".ohmygame/media";
 
 export interface ProjectFile {
   /** Relative to the project, with forward slashes. */
@@ -99,7 +101,7 @@ export const assetKind = (file: string): AssetKind | undefined => KINDS[path.ext
 
 export interface ProjectAsset extends ProjectFile {
   kind: AssetKind;
-  /** In the game's folders; otherwise generated and kept in .ohmygame/media/. */
+  /** In the game's folders; otherwise generated and kept in MEDIA_FOLDER. */
   inGame: boolean;
   /** How it came, as the canvas recorded it (.ohmygame/assets.json): made by a model, uploaded, or from an asset source. */
   origin?: "generated" | "uploaded" | "source";
@@ -114,7 +116,7 @@ export interface ProjectAsset extends ProjectFile {
 export async function projectAssets(root: string): Promise<ProjectAsset[]> {
   const [game, media, recorded, jobs] = await Promise.all([
     projectFiles(root),
-    walk(root, ".ohmygame/media", MAX_FILES, (name) => name === ".DS_Store"),
+    walk(root, MEDIA_FOLDER, MAX_FILES, (name) => name === ".DS_Store"),
     // A record this version can't read says nothing about the files, which are listed anyway.
     readAssets(root).catch(() => ({})),
     readJobs(root),

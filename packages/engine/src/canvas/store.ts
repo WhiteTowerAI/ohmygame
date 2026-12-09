@@ -76,7 +76,9 @@ export const CANVAS_FOLDER = path.join(".ohmygame", "canvas");
 
 const indexFile = (root: string) => path.join(root, CANVAS_FOLDER, "index.json");
 const boardFile = (root: string, id: string) => path.join(root, CANVAS_FOLDER, "boards", `${id}.json`);
-const assetsFile = (root: string) => path.join(root, ".ohmygame", "assets.json");
+/** The asset registry: the project's media the canvas knows, by id. */
+export const ASSETS_FILE = path.join(".ohmygame", "assets.json");
+const assetsFile = (root: string) => path.join(root, ASSETS_FILE);
 const jobsFolder = (root: string) => path.join(root, ".ohmygame", "jobs");
 
 export async function readIndex(root: string): Promise<CanvasIndex | undefined> {
