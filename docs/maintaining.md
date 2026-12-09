@@ -18,8 +18,10 @@ branch.
 
 GitHub's default branch is still `main`, so new PRs may suggest it: check
 that ordinary PRs target `dev`. Setting the default branch to `dev`, and rules
-on both branches (a PR, a review, the CI checks, no deletion or force push),
-are repository settings an administrator makes.
+on both branches (a PR, a review, the `CI result` check, no deletion or force
+push), are repository settings an administrator makes. Require `CI result`
+rather than the jobs it waits for: their names change with what a PR touches,
+and a docs-only PR skips them.
 
 ## Issue triage and starter tasks
 
@@ -54,14 +56,13 @@ After merging, close fully resolved issues or explain what remains.
 
 Dependabot opens PRs into `dev` on the 1st and 15th of each month from
 [dependabot.yml](../.github/dependabot.yml), for the root workspace, `sdk/`,
-and GitHub Actions. GitHub reads that file from the default branch, so a
+the Rust crates (`crates/omg`, `apps/desktop`), and GitHub Actions. GitHub reads that file from the default branch, so a
 change to it takes effect once it reaches `main`. Pi
 (`@earendil-works/pi-coding-agent`) and `typebox` move together: the engine
 drives Pi over its RPC, so run the chat tests on a Pi update.
 
-Dependabot does not open security updates for Bun, and covers no Cargo
-crates (`crates/omg`, `apps/desktop`). Run `bun audit` and raise the package
-by hand; raise crates by hand too.
+Dependabot does not open security updates for Bun. Run `bun audit` and raise
+the package by hand.
 
 ## Release preparation
 
