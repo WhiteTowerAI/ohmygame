@@ -391,11 +391,15 @@ export class AgentProcess {
   async close(kill = true): Promise<void> {
     this.#closing = true;
     this.child.stdin!.end();
-    const timer = setTimeout(() => void killProgram(this.child, "SIGKILL"), STOP_GRACE_MS);
+    let forced: Promise<void> | undefined;
+    const timer = setTimeout(() => {
+      forced = killProgram(this.child, "SIGKILL");
+    }, STOP_GRACE_MS);
     const killing = kill ? killProgram(this.child) : undefined;
     await this.exited;
-    await killing;
     clearTimeout(timer);
+    // On Windows the process-tree stop can outlive the agent's wrapper.
+    await Promise.all([killing, forced]);
   }
 
   #failPending(reason: string): void {
