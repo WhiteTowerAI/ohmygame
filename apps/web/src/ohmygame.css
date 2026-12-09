@@ -6504,14 +6504,6 @@ button {
   flex: 1 0 auto;
   padding: 18px var(--chat-inset) 24px;
 }
-.timeline:has(> .chat-start) {
-  display: flex;
-  flex-direction: column;
-}
-.chat-start {
-  display: flex;
-  flex: 1;
-}
 /*  styles/timeline.css  */
 .user-input {
   display: flex;

@@ -6,7 +6,7 @@ import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { t } from "../i18n.ts";
-import { DangerCircle, Film, FolderOpen, Image, Running, Spinner, X } from "../icons.ts";
+import { DangerCircle, Film, FolderOpen, Image, Running, Search, Spinner, X } from "../icons.ts";
 import { publishProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, useToast } from "../ui/index.ts";
 import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
@@ -248,10 +248,10 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
     return tabRow ? (
       <div className="assets scroll-on-hover">
         {tabRow}
-        <Empty fill title={t("assets.none")} />
+        <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} />
       </div>
     ) : (
-      <Empty fill title={t("assets.none")} />
+      <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} />
     );
   // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
   const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
@@ -324,7 +324,7 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
       ))}
       {group(t("assets.inGame"), true)}
       {group(t("assets.generated"), false)}
-      {assets.length > 0 && !shown.length && <Empty title={t("assets.noMatch")} />}
+      {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
       {dialog}
     </div>
   );

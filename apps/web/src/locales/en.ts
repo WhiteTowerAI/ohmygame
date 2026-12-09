@@ -1020,7 +1020,6 @@ export default {
     signedOutHint: "Run this in a terminal, then send. Or choose another agent or one of OhMyGame's models.",
     installGuide: "Install guide",
     checkAgain: "Check again",
-    startTitle: "What should we make?",
     followUp: "Add a follow-up",
     change: "Ask for a change",
     message: "Message",

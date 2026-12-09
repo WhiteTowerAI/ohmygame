@@ -9,7 +9,8 @@ import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, FileText, Globe2, Monitor, MoreHorizontal, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, FileText, Globe2, Monitor, MoreHorizontal, Search, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
+import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, DropdownMenu, Empty, IconButton, Loading, SearchInput, Tabs, useConfirm } from "../ui/index.ts";
@@ -146,7 +147,7 @@ export function Skills() {
   );
 
   const installed = () => {
-    if (!global.length && !projects.length && !bundled.length) return words ? <Empty fill title={t("skills.noMatch")} /> : <Empty fill title={t("skills.none")} />;
+    if (!global.length && !projects.length && !bundled.length) return words ? <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} /> : <Empty fill art={<GameIcon name="book" tone="neutral" size={40} />} title={t("skills.none")} />;
     return (
       <div className="installed-plugins" data-compact={narrow || undefined}>
         <aside className="installed-plugin-inventory scroll-on-hover" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>

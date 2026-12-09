@@ -11,7 +11,7 @@ import { inShell, shellInvoke } from "../appearance.ts";
 import { engine } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ExternalLink, Eye, Gamepad2, Heart, Maximize, MessageCircle, Play, Search, Spinner, Trash2, TriangleAlert } from "../icons.ts";
+import { ArrowLeft, ExternalLink, Eye, Gamepad2, Heart, Maximize, MessageCircle, Play, Search, Spinner, Trash2 } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { follow, PageFrame } from "../shell.tsx";
 import { Badge, Button, Empty, FilterChips, IconButton, SearchInput, Select, Skeleton, Textarea } from "../ui/index.ts";
@@ -253,7 +253,7 @@ function GridSkeleton({ count: cards }: { count: number }) {
 function State({ children, tone, art, icon, action }: { children: ReactNode; tone?: "error"; art?: ReactNode; icon?: ReactNode; action?: ReactNode }) {
   return (
     <div className="community-state">
-      <Empty fill tone={tone} art={art} icon={tone === "error" ? <TriangleAlert size="md" /> : icon} title={children} action={action} />
+      <Empty fill tone={tone} art={art} icon={icon} title={children} action={action} />
     </div>
   );
 }

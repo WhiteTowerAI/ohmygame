@@ -510,13 +510,7 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
       >
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
           {pick.button}
-          {!items.length ? (
-            <div className="chat-start">
-              <Empty fill title={t("chat.startTitle")} />
-            </div>
-          ) : (
-            <Thread state={state} onOpenFile={onOpenFile} />
-          )}
+          {items.length ? <Thread state={state} onOpenFile={onOpenFile} /> : null}
           {failed && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
         <div

@@ -904,7 +904,7 @@ try {
   step("Chat: scrolled up, Back to latest goes back to the end");
 
   await page.click("button[aria-label='New conversation']");
-  await page.waitForSelector(".chat-start:has-text('What should we make?')");
+  await page.waitForSelector(".agent-pane .user-message", { state: "detached" });
   await page.fill(field, "a second chat");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");

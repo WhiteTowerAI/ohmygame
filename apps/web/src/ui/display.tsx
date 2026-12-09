@@ -246,7 +246,7 @@ export function Empty({
 }) {
   return (
     <div className={`ui-empty${fill ? " is-fill" : ""}${tone ? ` is-${tone}` : ""}`} role={tone === "error" ? "alert" : undefined}>
-      {art ?? (icon ? <span className="ui-empty-icon" aria-hidden="true">{icon}</span> : null)}
+      {art ?? (icon || tone === "error" ? <span className="ui-empty-icon" aria-hidden="true">{icon ?? <TriangleAlert size="md" />}</span> : null)}
       <strong className="ui-empty-title">{title}</strong>
       {description ? <div className="ui-empty-description">{description}</div> : null}
       {action ? <div className="ui-empty-actions">{action}</div> : null}

@@ -1021,7 +1021,6 @@ const zhCN: typeof en = {
     signedOutHint: "在终端里运行这条命令登录，再发送。或者换一个 Agent，或用 OhMyGame 的模型。",
     installGuide: "安装说明",
     checkAgain: "重新检查",
-    startTitle: "想做点什么？",
     followUp: "继续补充",
     change: "说说想改什么",
     message: "消息",
