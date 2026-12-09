@@ -1149,6 +1149,9 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/^Chat [a-z0-9]+ with Fake agent \(idle\): use a tool\nYou \[1\]: use a tool\n/);
     // A tool's item says what it did for a page to word in its own language.
     expect(JSON.parse(run({ home, cwd: game }, ["chat", "show", "--json"]).stdout).result.data.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Ran omg status", step: { action: "command", target: "omg status" } }));
+    // A step that names a picture in the project, as an entry that made one does, lists it for a page to show.
+    expect(run({ home, cwd: game }, ["chat", "send", "draw a dot"])).toMatchObject({ code: 0 });
+    expect(JSON.parse(run({ home, cwd: game }, ["chat", "show", "--json"]).stdout).result.data.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Used OhMyGame: gen_image", status: "done", files: [".ohmygame/media/dot.png"] }));
     expect(run({ home, cwd: game }, ["chat", "answer", "7", "yes"])).toMatchObject({ code: 1, stderr: expect.stringContaining("has no question 7") });
     // The agent's questions with choices wait in the chat; --answers gives each question's picks or own words.
     const choosing = runAsync({ home, cwd: game }, ["chat", "send", "choose for me"]);

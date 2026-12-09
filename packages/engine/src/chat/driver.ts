@@ -23,7 +23,10 @@ export interface DriverSink {
   mark?(mark: string): void;
   /** More text for the agent's reply `item` (an id the driver picks, unique in the chat). */
   text(item: string, delta: string): void;
-  /** A tool call started or changed; `title` is one line a person reads, `step` the same for a page to word. */
+  /**
+   * A tool call started or changed; `title` is one line a person reads, `step` the same for a page to word. `detail`:
+   * what it returned, whole: the engine shortens it, and finds the project's files it names.
+   */
   tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
   /** Optional: the plan a turn in plan mode proposes (Markdown), as an item of its own (`item` as for `text`). */
   plan?(item: string, text: string): void;

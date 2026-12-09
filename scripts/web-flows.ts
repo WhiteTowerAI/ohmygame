@@ -458,16 +458,34 @@ try {
   await page.screenshot({ path: path.join(out, "chat-question.png") });
   await page.click(".approval-card button:has-text('Always allow')");
   await page.waitForSelector("text=Got always.");
-  // As OhMyGame's: the turn's work folds under how long it took, its steps under what they did together.
+  // As OhMyGame's: the turn's work folds under how long it took; a lone step stands on its own, several fold under what they did together.
   const turn = page.locator(".agent-turn").last();
   await turn.locator(".work-summary:has-text('Worked for')").click();
   await turn.locator(".timeline-event:has-text('Always allowed: notes.txt')").waitFor();
-  await turn.locator(".tool-group-summary:has-text('Checked OhMyGame')").click();
   await turn.locator(".tool-activity-details > summary:has-text('Checked OhMyGame')").click();
   await turn.locator(".tool-shell-command:has-text('omg status')").waitFor();
   await turn.locator("pre:has-text('engine running')").waitFor();
+  await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "chat-steps.png") });
   step("Chat: a question waits as a card above the composer and is answered there; a turn's work folds, its steps open for their output");
+
+  // What a step made shows under the turn with its work folded; the step's details say the entry and what it returned.
+  await page.fill(field, "run a tool, then draw a dot");
+  await page.press(field, "Enter");
+  const drew = page.locator(".agent-turn").last();
+  await drew.locator(".tool-artifact-tile img[alt='dot.png']").waitFor();
+  await page.waitForFunction(`[...document.querySelectorAll(".tool-artifact-tile img[alt='dot.png']")].at(-1)?.naturalWidth > 0`);
+  await drew.locator(".work-summary:has-text('Worked for')").click();
+  await drew.locator(".tool-group-summary").click();
+  await drew.locator(".tool-activity-details > summary").last().click();
+  await drew.locator(".tool-detail-label:has-text('ohmygame · gen_image')").waitFor();
+  await drew.locator("pre:has-text('Made a picture: a dot')").waitFor();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `chat-made-${scheme}.png`) });
+  }
+  step("Chat: a picture a step made shows under its turn; the step's details name the entry and what it returned (dark, light)");
 
   {
     // The agent's questions with choices: one at a time, an own answer, several picks; Submit sends them all.
@@ -704,12 +722,69 @@ try {
   if (await page.locator(".user-message:has-text('queued two')").count()) throw new Error("A removed message was sent");
   step("Chat: messages sent while the agent works wait above the composer; one is removed, Send now stops the turn and sends the other");
 
+  // Quiet before it does anything, the turn says the agent is thinking; quiet again after a reply, a line says it.
+  await page.fill(field, "ponder");
+  await page.press(field, "Enter");
+  await page.waitForSelector(".work-summary-active [role=status]:has-text('Thinking') .activity-shimmer-highlight");
+  await page.waitForSelector(".active-work-items :text('Let me think.')");
+  await page.waitForSelector(".active-work-items .thinking-activity[role=status]:has-text('Thinking')");
+  if (!(await page.locator(".work-summary-active:has-text('Working for')").count())) throw new Error("Once the agent wrote, the summary didn't say how long it has worked");
+  await page.locator(".active-work-items .thinking-activity").scrollIntoViewIfNeeded();
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `chat-thinking-${scheme}.png`) });
+  }
+  await page.click("button[aria-label=Stop]");
+  await page.waitForSelector(".thinking-activity", { state: "detached" });
+  // The latest answer keeps Copy and Branch in sight; earlier ones show them on hover.
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(300);
+  const opacities = (await page.evaluate(`[...document.querySelectorAll(".assistant-response button[aria-label='Copy response']")].map((button) => getComputedStyle(button).opacity)`)) as string[];
+  if (opacities.length < 2 || opacities.at(-1) !== "1" || opacities.slice(0, -1).some((opacity) => opacity !== "0")) throw new Error(`Copy shows on the latest answer only: ${JSON.stringify(opacities)}`);
+  step("Chat: while the agent is quiet, Thinking shimmers at the top of the turn, and under what it wrote once it goes quiet again; the latest answer keeps Copy and Branch in sight (dark, light)");
+
   await page.fill(field, "slow please");
   await page.press(field, "Enter");
   await page.click("button[aria-label=Stop]", { timeout: 5000 });
-  await page.waitForSelector("text=Stopped.");
+  await page.locator(".agent-turn").last().locator(".work-summary-stopped:has-text('Stopped after')").waitFor();
   await page.waitForSelector("button[aria-label=Send]");
   step("Chat: Stop ends a turn");
+
+  {
+    // A turn that ends on an error is a card: what happened, Retry, the agent's words behind Details.
+    await page.fill(field, "crash");
+    await page.press(field, "Enter");
+    const failed = page.locator(".agent-error-card:has-text('The agent stopped on an error')").last();
+    await failed.locator(".agent-error-preview:has-text('The fake agent crashed.')").waitFor();
+    await failed.locator("button:has-text('Try again')").waitFor();
+    await failed.locator("button:has-text('Details')").click();
+    await failed.locator(".agent-error-rows dd:has-text('The fake agent crashed.')").waitFor();
+    await page.screenshot({ path: path.join(out, "chat-error.png") });
+    // At a usage limit it says when it resets and offers to go on then, as /later limit does.
+    await page.fill(field, "exhausted");
+    await page.press(field, "Enter");
+    const limited = page.locator(".agent-error-card:has-text('Usage limit reached')").last();
+    await limited.locator(".agent-error-text:has-text('It resets at')").waitFor();
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "chat-limit-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await limited.locator("button:has-text('Continue when it resets')").click();
+    await limited.locator("button:has-text('Continues when it resets'):disabled").waitFor();
+    const resumes = page.locator(".message-queue[aria-label='Scheduled messages'] .message-queue-row:has-text('Continue where you left off.')");
+    await resumes.waitFor();
+    await resumes.hover();
+    await resumes.locator("button[aria-label='Remove scheduled message']").click();
+    await resumes.waitFor({ state: "detached" });
+    // Stopped before it did anything, the turn says just that.
+    await page.fill(field, "ponder");
+    await page.press(field, "Enter");
+    await page.waitForSelector(".work-summary-active [role=status]:has-text('Thinking')");
+    await page.click("button[aria-label=Stop]");
+    await page.locator(".agent-turn").last().locator(".stopped-work-note:has-text('Stopped before work began')").waitFor();
+  }
+  step("Chat: a turn that ends on an error is a card with Try again and the agent's words behind Details; at a usage limit it offers to continue when it resets (dark, light); stopped before work it says so");
 
   const todo = path.join(work, "second", "notes", "todo.txt");
   await page.fill(field, "write notes/todo.txt buy milk");
@@ -2145,8 +2220,9 @@ try {
       await page.screenshot({ path: path.join(out, "agent-setup-failed.png") });
       throw new Error(`No sign-in notice; the chat says: ${(await page.locator(".dock-area-left").innerText()).slice(-600)}`, { cause });
     });
-    const notes = await page.locator(".dock-area-left .timeline-event-wrap").allInnerTexts();
-    if (notes.filter((note) => note.includes("isn't signed in")).length !== 1 || (await page.locator(".dock-area-left :text('Please run /login')").count())) throw new Error(`The signed-out turn said: ${notes.join(" | ")}`);
+    // The turn ends on one card saying so, which points at the notice above the box; not Claude Code's own words.
+    const notes = await page.locator(".dock-area-left .agent-error-card").allInnerTexts();
+    if (notes.filter((note) => note.includes("The agent isn't signed in")).length !== 1 || (await page.locator(".dock-area-left :text('Please run /login')").count())) throw new Error(`The signed-out turn said: ${notes.join(" | ")}`);
     await box.fill("hello again");
     if (await sendButton.isEnabled()) throw new Error("Signed-out Claude Code can still send");
     for (const scheme of ["light", "dark"] as const) {

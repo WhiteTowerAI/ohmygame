@@ -282,7 +282,11 @@ export type ChatItem = { id: string; at: string } & (
    */
   | { kind: "user"; text: string; images?: string[]; files?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; style?: true; document?: string; plan?: true }
   | { kind: "agent"; text: string }
-  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep }
+  /**
+   * A step the agent took. `detail`: what it returned, shortened. `files`: the project's pictures, models, sounds and
+   * videos it named once done (what an entry made, a picture the agent read), project-relative, at most 8.
+   */
+  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[] }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
   | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
   /**
@@ -294,8 +298,12 @@ export type ChatItem = { id: string; at: string } & (
   | { kind: "plan"; text: string }
   /** A Skill a turn asked to save one wrote in the project's .agents/skills, after it; `updated`: it was there before. */
   | { kind: "skill"; name: string; description: string; updated: boolean }
-  /** Said by the engine: stopped, the agent quit, an error. */
-  | { kind: "note"; text: string }
+  /**
+   * Said by the engine: stopped, the agent quit, an error. `about` says which, for a page to word and offer what fits:
+   * `stopped` (the person stopped the turn), `error`, `limit` (at a usage limit; `resets`: when it can go on) or
+   * `signedOut`. Absent in chats from before it was said.
+   */
+  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut"; resets?: string }
   /**
    * The project files a turn changed, after it (at most 200 listed; `count` is all). `chat_undo` with this item's id
    * puts them back and sets `undone`; `chat_redo` puts the turn's versions again. `kept`: files edited since that the

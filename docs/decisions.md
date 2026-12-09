@@ -132,6 +132,12 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 提问卡、计划模式、思考强度、额度都用 Agent 自己的（Claude Code 的 `AskUserQuestion`、`set_permission_mode`；Codex 的 `requestUserInput`、`collaborationMode`；Pi 的 `set_thinking_level`）。模式和档位记在对话上，变了才发，回到默认就交还 Agent。登录状态问 Agent 自己（`claude auth status`、`codex login status`），不读凭据文件。附件放在对话自己的文件夹，告诉 Agent 路径。Claude Code 一轮的费用是会话累计多出来的那部分，不知道之前是多少就不写。
 
+### 对话照旧版显示思考、产出、错误和停止；产出的文件由引擎从步骤的返回里找（2026-12-09）
+
+维护者要的，照旧版的时间线：Agent 还没动作或安静下来时显示「思考中」（旧版也不显示推理原文，只说在想）；步骤产出的图片、模型、声音、视频在这一轮下面显示成方块，轮次折起来也看得见；步骤按种类展开（命令和输出、文件、网页、搜索词、条目名和返回）；出错的一轮是卡片，说明怎么回事、能重试，用量到上限说何时重置、能到时继续（同 `/later limit`），Agent 的原话在「详情」里；开始工作前就停的只说这一句。
+
+产出的文件不靠各家 Agent 或各个条目报：引擎在步骤做完时，从它的目标和返回的文字里找项目里存在的媒体文件（绝对路径、`~/` 或项目相对路径），记在步骤上（`files`，最多 8 个）。OhMyGame 自己的条目返回时本来就列出文件，Claude Code 读图片也一样。所以各驱动把步骤的返回整段交给引擎，由引擎一处截到 2,000 字（原来各驱动 300 或 4,000 字，截掉了末尾的文件）。引擎的说明（`note`）带上 `about`（`stopped`、`error`、`limit`、`signedOut`），页面按它用自己的语言说，不去认英文原文；之前的对话没有它，照原文显示。
+
 ### `/` 菜单只列在对话里真能跑的命令；「立即发送」能插话时插话（2026-12-05）
 
 从 Agent 自己的程序问，不发模型请求：Claude Code 只给项目命令、Skill 和 `/compact`、`/context`、`/usage`；Codex 把 `/<skill>` 作为 Skill 输入；Pi 用 `get_commands`，去掉要它终端对话框的。项目的 `.agents/skills` 用 `--skill` 交给 Pi（不去信任整个项目，那会跑项目的 `.pi` 扩展）。排队的消息「立即发送」时，Agent 支持 `steer` 就插进当前这一轮，否则停下再发。

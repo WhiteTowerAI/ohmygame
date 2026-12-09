@@ -247,7 +247,8 @@ describe("on the canvas", () => {
     const batch = client().run("canvas_gen", { nodes: ["first", "second"] });
     // Once first is generating, the batch has the board it began with.
     const jobs = path.join(game, ".ohmygame/jobs");
-    while (!(existsSync(jobs) && readdirSync(jobs).some((name) => readFileSync(path.join(jobs, name), "utf8").includes('"running"')))) await new Promise((resolve) => setTimeout(resolve, 10));
+    // Only the job files: a write goes through a .tmp file that is renamed away, maybe between listing and reading it.
+    while (!(existsSync(jobs) && readdirSync(jobs).some((name) => name.endsWith(".json") && readFileSync(path.join(jobs, name), "utf8").includes('"running"')))) await new Promise((resolve) => setTimeout(resolve, 10));
     await client().run("canvas_edit", { edits: [{ op: "update", id: "second", data: { model: { provider: "pics", id: "paint" } } }] });
     expect((await batch).text.split("\n")).toEqual(["first: .ohmygame/media/plugins/pics/drawing.png", "second: skipped: its model changed while the batch ran; run it again"]);
     // Nodes that read each other can't run.
