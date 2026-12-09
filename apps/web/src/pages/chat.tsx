@@ -460,6 +460,7 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
   // Scrolled up from the end: Back to latest shows, `lift` above the question and composer at the bottom.
   const [behind, setBehind] = useState(false);
   const [lift, setLift] = useState(0);
+  const measure = useRef(() => {});
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
   useLayoutEffect(() => {
@@ -470,13 +471,15 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
   useEffect(() => {
     const element = body.current;
     if (!element) return;
-    const measure = () => {
-      const top = element.contains(input) ? input.firstElementChild?.getBoundingClientRect().top : undefined;
-      setLift(top === undefined ? 0 : Math.max(0, element.getBoundingClientRect().bottom - top));
+    measure.current = () => {
+      // What stays at the bottom as the chat scrolls: the question card and the composer, not a notice above them.
+      const stuck = element.contains(input) ? [...input.children].filter((child) => getComputedStyle(child).position === "sticky") : [];
+      const top = Math.min(...stuck.map((child) => child.getBoundingClientRect().top));
+      setLift(stuck.length ? Math.max(0, element.getBoundingClientRect().bottom - top) : 0);
     };
     const sizes = new ResizeObserver(() => {
       if (following.current) element.scrollTop = element.scrollHeight;
-      measure();
+      measure.current();
     });
     const watch = () => {
       sizes.disconnect();
@@ -502,6 +505,7 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
           const element = event.currentTarget;
           following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
           setBehind(!following.current);
+          if (!following.current) measure.current();
         }}
       >
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>

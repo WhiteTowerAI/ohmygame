@@ -371,8 +371,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     game.listen((said) => {
       const data = said as { ohmygame?: string; pick?: unknown } | null;
       if (!data || typeof data !== "object") return;
-      if (data.ohmygame === "bridge") setPickable(true);
-      if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string") {
+      // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
+      if (data.ohmygame === "bridge") {
+        setPickable(true);
+        setGameError(undefined);
+      }
+      if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
         const { message, where } = data as { message: string; where?: unknown };
         setGameError((shown) => shown ?? `${message}${typeof where === "string" && !message.includes(where) ? `\n    at ${where}` : ""}`);
       }

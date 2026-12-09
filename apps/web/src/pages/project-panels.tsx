@@ -1,6 +1,7 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { copyText } from "../clipboard.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
@@ -90,12 +91,7 @@ function GameError({ error, onFix, onClose }: { error: string; onFix: () => void
       <Button
         size="sm"
         variant="ghost"
-        onClick={() =>
-          void navigator.clipboard.writeText(error).then(
-            () => toast({ title: t("game.copied") }),
-            () => {},
-          )
-        }
+        onClick={() => void copyText(error).then((copied) => copied && toast({ title: t("game.copied") }))}
       >
         {t("game.copyError")}
       </Button>

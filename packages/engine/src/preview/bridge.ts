@@ -143,11 +143,12 @@ export const BRIDGE = `(() => {
   // The game's own errors as the person plays it, for the page to show: what was thrown, the first few.
   let errors = 0;
   const failed = (what, where) => {
-    if (!what || errors++ >= 5) return;
-    tell({ type: "game-error", message: String(what).slice(0, 4000), ...(where ? { where } : {}) });
+    const message = String(what ?? "").trim() || "Uncaught (in promise) " + String(what);
+    if (errors++ >= 5) return;
+    tell({ type: "game-error", message: message.slice(0, 4000), ...(where ? { where } : {}) });
   };
   window.addEventListener("error", (event) => failed((event.error && event.error.stack) || event.message, event.filename ? event.filename.replace(location.origin, "") + ":" + event.lineno : undefined));
-  window.addEventListener("unhandledrejection", (event) => failed(event.reason && (event.reason.stack || event.reason.message || event.reason)));
+  window.addEventListener("unhandledrejection", (event) => failed(event.reason && typeof event.reason === "object" ? event.reason.stack || event.reason.message || event.reason : event.reason));
   if (host) window.addEventListener("omg-host", (event) => asked(event.detail));
   else window.addEventListener("message", (event) => event.source === window.parent && asked(event.data));
   tell({ type: "bridge" });
