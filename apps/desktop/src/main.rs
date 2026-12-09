@@ -198,6 +198,7 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 /// Shows the main window, making it (and starting the engine) when there is none.
 fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
+        game_view::window_shown(&window.as_ref().window(), true);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -237,6 +238,7 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let _ = hidden.hide();
+            game_view::window_shown(&hidden.as_ref().window(), false);
         }
     });
     Ok(())
@@ -597,7 +599,13 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
 }
 
 fn main() {
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Opening it again brings back the shell already running on ~/.ohmygame (from the tray too), not a second window
+    // and tray icon. One given its own OMG_HOME (`bun run dev`, the smoke check) runs beside it.
+    if std::env::var_os("OMG_HOME").is_none_or(|home| home.is_empty()) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)));
+    }
+    let app = builder
         .menu(app_menu)
         .on_menu_event(on_app_menu)
         .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, community_window])
