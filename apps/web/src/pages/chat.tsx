@@ -416,7 +416,7 @@ export function ChatActions({ state }: { state: ChatState }) {
  * `input` holds the question and the composer (ChatInput), rendered elsewhere so they keep what is typed as they
  * move between this panel and the floating bar; `floating` says they are in the bar now.
  */
-export function ChatPane({ state, input, floating, start, onOpenFile }: { state: ChatState; input: HTMLElement; floating: boolean; start?: string; onOpenFile?: (file: string) => void }) {
+export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatState; input: HTMLElement; floating: boolean; onOpenFile?: (file: string) => void }) {
   const { chats, agents, items, failed } = state;
   const body = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -439,7 +439,7 @@ export function ChatPane({ state, input, floating, start, onOpenFile }: { state:
         <div className="timeline" aria-live="polite">
           {!items.length ? (
             <div className="chat-start">
-              <Empty fill title={t("chat.startTitle")} description={start ?? t("chat.start.other")} />
+              <Empty fill title={t("chat.startTitle")} />
             </div>
           ) : (
             <Thread state={state} onOpenFile={onOpenFile} />

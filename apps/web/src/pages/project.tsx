@@ -42,7 +42,7 @@ import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
-import { isKind, kindPlaceholder, kindStart, openNewGame } from "./new-game.tsx";
+import { isKind, kindPlaceholder, openNewGame } from "./new-game.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
@@ -420,7 +420,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
     plugin: () => <PluginBuilder client={client} root={project.root} />,
-    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={chatKind && kindStart(chatKind)} onOpenFile={openFile} />,
+    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
     ),

@@ -529,7 +529,6 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
           {empty && (
             <div className="canvas-flow-empty" role="note">
               <strong>{t(data.boards.length ? "canvas.emptyBoard" : "canvas.noCanvas")}</strong>
-              <span>{t(phone ? "canvas.emptyHintPhone" : "canvas.emptyHint")}</span>
             </div>
           )}
           {offerBatch && (

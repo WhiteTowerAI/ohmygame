@@ -16,6 +16,7 @@ import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
 
 import { type Check, checkTitle } from "./settings-agents.tsx";
+import { GameIcon } from "../game-icon.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
@@ -120,7 +121,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
         {!projects ? (
           <Loading />
         ) : projects.length === 0 ? (
-          <Empty title={t("projects.empty")} />
+          <Empty art={<GameIcon name="controller" tone="neutral" size={40} />} title={t("projects.empty")} />
         ) : shown!.length === 0 ? (
           <Empty title={t("projects.noMatch", { query: query.trim() })} />
         ) : layout === "grid" ? (

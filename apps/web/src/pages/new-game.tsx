@@ -32,8 +32,6 @@ export const kindName = (kind: Kind) => t(`projectType.${WORDS[kind]}`);
 export const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}`);
 /** What the chat's box asks for in a project just made of this kind. */
 export const kindPlaceholder = (kind: Kind) => t(`newGame.placeholder.${WORDS[kind]}`);
-/** What an empty chat says in a project of this kind, as OhMyGame's. */
-export const kindStart = (kind: Kind) => t(`chat.start.${WORDS[kind]}`);
 export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin";
 
 const OPEN_EVENT = "ohmygame:new-game";
