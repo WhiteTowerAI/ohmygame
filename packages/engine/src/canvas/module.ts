@@ -333,7 +333,7 @@ class CanvasWatch {
       // The whole project, filtered: the canvas folder may not exist yet, and `.ohmygame/jobs` lives elsewhere.
       // OhMyGame writes `<file>.<uuid>.tmp` and renames it, which reports the file itself.
       const edited = editedSince(root);
-      watcher = watch(root, { recursive: true }, (_event, name) => name && CANVAS_FILES.test(name) && !name.endsWith(".tmp") && edited(name) && this.#changed(root, name));
+      watcher = watch(root, { recursive: true }, (event, name) => name && CANVAS_FILES.test(name) && !name.endsWith(".tmp") && edited(event, name) && this.#changed(root, name));
     } catch (cause) {
       this.#log(`canvas: can't watch ${root}: ${cause instanceof Error ? cause.message : String(cause)}`);
       return;

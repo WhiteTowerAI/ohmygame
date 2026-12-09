@@ -392,9 +392,11 @@ export function pluginsModule(): EngineModule {
           publish("plugin.changed", { name, version: loaded.get(name)?.manifest.version ?? "", problems: [problem] });
         });
       const edited = editedSince(root);
-      const watcher = watch(root, { recursive: true }, (_event, file) => {
-        const parts = String(file ?? "").split(/[\\/]/);
-        if (!file || parts.some((part) => part.startsWith(".") || part === "node_modules") || !edited(file)) return;
+      const watcher = watch(root, { recursive: true }, (event, file) => {
+        if (file) {
+          const parts = file.split(/[\\/]/);
+          if (parts.some((part) => part.startsWith(".") || part === "node_modules") || !edited(event, file)) return;
+        }
         clearTimeout(timer);
         timer = setTimeout(() => void reload(), 200);
       });

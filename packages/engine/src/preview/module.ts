@@ -105,9 +105,9 @@ export class Previews {
     if (this.#watchers.has(root)) return;
     try {
       const state: { watcher: FSWatcher; timer?: NodeJS.Timeout; files: Set<string> } = { watcher: undefined as unknown as FSWatcher, files: new Set() };
-      const edited = editedSince(root);
-      state.watcher = watch(root, { recursive: true }, (_event, name) => {
-        if (!name || NOT_THE_GAME.test(name) || !edited(name)) return;
+      const edited = editedSince(root, { filesOnly: true });
+      state.watcher = watch(root, { recursive: true }, (event, name) => {
+        if (!name || NOT_THE_GAME.test(name) || !edited(event, name)) return;
         state.files.add(name.split("\\").join("/"));
         clearTimeout(state.timer);
         state.timer = setTimeout(() => {
