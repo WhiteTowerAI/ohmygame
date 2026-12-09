@@ -197,9 +197,11 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 
 /// Shows the main window, making it (and starting the engine) when there is none.
 fn show(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN) {
+    // A window with a game child is no longer a WebviewWindow in Tauri's lookup.
+    if let Some(window) = app.get_window(MAIN) {
         let _ = window.show();
         let _ = window.unminimize();
+        game_view::sync_window_views(&window);
         let _ = window.set_focus();
         return;
     }
@@ -218,7 +220,14 @@ fn show(app: &AppHandle) {
 
 fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()> {
     let (url, engine) = match address {
-        Ok(url) => (WebviewUrl::External(url.clone()), Some(url)),
+        Ok(mut url) => {
+            if cfg!(windows) && smoke() && std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some() {
+                url.set_path("/v1/health");
+                url.set_query(None);
+                url.set_fragment(None);
+            }
+            (WebviewUrl::External(url.clone()), Some(url))
+        }
         Err(error) => {
             let mut page = Url::parse("tauri://localhost/index.html").expect("a URL");
             page.query_pairs_mut().append_pair("error", &error);
@@ -237,6 +246,7 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let _ = hidden.hide();
+            game_view::sync_window_views(&hidden.as_ref().window());
         }
     });
     Ok(())
@@ -250,6 +260,8 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let opener = app.clone();
     // The page's own drags (the sidebar's order, panels, files from Finder) are WebKit's and WebView2's: Tauri's
     // handler takes every drag for its file-drop event, which nothing here listens to, and the page sees none.
+    #[cfg(windows)]
+    let tray_started = std::sync::atomic::AtomicBool::new(false);
     let builder = new_window(app, label, url)
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
@@ -326,7 +338,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 NewWindowResponse::Deny
             }
         })
-        .on_page_load(|window, payload| {
+        .on_page_load(move |window, payload| {
             // A page loading anew starts without a game: the one the last page placed goes.
             if matches!(payload.event(), PageLoadEvent::Started) {
                 game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
@@ -336,9 +348,28 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 let _ = window.eval("document.documentElement.dataset.shell = 'desktop'; dispatchEvent(new Event('omg-shell'));");
             }
             if smoke() && matches!(payload.event(), PageLoadEvent::Finished) {
+                #[cfg(windows)]
+                let tray = if std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some() {
+                    // A stable page leaves the smoke check as the only caller placing a game view.
+                    if window.label() != MAIN || payload.url().path() != "/v1/health" || !loopback(payload.url()) || tray_started.swap(true, Ordering::Relaxed) {
+                        return;
+                    }
+                    Some((window.as_ref().clone(), payload.url().clone()))
+                } else {
+                    None
+                };
                 println!("loaded {}", payload.url());
                 let app = window.app_handle().clone();
                 std::thread::spawn(move || {
+                    #[cfg(windows)]
+                    if let Some((page, address)) = tray {
+                        if let Err(cause) = game_view::smoke_tray(page, address) {
+                            eprintln!("Desktop tray smoke check failed: {cause}");
+                            app.exit(1);
+                            return;
+                        }
+                        println!("checked game view in the tray");
+                    }
                     // OMG_DESKTOP_SMOKE_HOLD: milliseconds more on screen, for a screenshot.
                     let hold = std::env::var("OMG_DESKTOP_SMOKE_HOLD").ok().and_then(|ms| ms.parse().ok()).unwrap_or(500);
                     std::thread::sleep(Duration::from_millis(hold));
@@ -604,7 +635,13 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
 }
 
 fn main() {
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Opening it again brings back the shell already running on ~/.ohmygame (from the tray too), not a second window
+    // and tray icon. One given its own OMG_HOME (`bun run dev`, the smoke check) runs beside it.
+    if std::env::var_os("OMG_HOME").is_none_or(|home| home.is_empty()) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)));
+    }
+    let app = builder
         .menu(app_menu)
         .on_menu_event(on_app_menu)
         .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, community_window])

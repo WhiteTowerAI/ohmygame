@@ -18,8 +18,15 @@ use tauri::{LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
 
 pub const GAME: &str = "game-";
 
-/// What each view shows: its address and the page's reload count, so a new count reloads it.
-static SHOWING: Mutex<Option<HashMap<String, (String, u32)>>> = Mutex::new(None);
+/// What a view shows: its address, the page's reload count (a new count reloads it), and whether the page shows it.
+struct Shown {
+    url: String,
+    reload: u32,
+    visible: bool,
+}
+
+/// Each view's, by its label.
+static SHOWING: Mutex<Option<HashMap<String, Shown>>> = Mutex::new(None);
 
 /// The bridge's way to the page (packages/engine/src/preview/bridge.ts): a recording's piece goes as base64.
 const HOST: &str = r#"(() => {
@@ -38,7 +45,7 @@ const HOST: &str = r#"(() => {
   };
 })();"#;
 
-fn showing<T>(change: impl FnOnce(&mut HashMap<String, (String, u32)>) -> T) -> T {
+fn showing<T>(change: impl FnOnce(&mut HashMap<String, Shown>) -> T) -> T {
     let mut lock = SHOWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     change(lock.get_or_insert_with(HashMap::new))
 }
@@ -70,10 +77,10 @@ pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, wi
     let size = LogicalSize::new(width.max(1.0) * scale, height.max(1.0) * scale);
     let view = match webview.app_handle().get_webview(&label) {
         Some(view) => {
-            let before = showing(|map| map.insert(label.clone(), (url.clone(), reload)));
+            let before = showing(|map| map.insert(label.clone(), Shown { url: url.clone(), reload, visible }));
             match before {
-                Some((shown, _)) if shown != url => view.navigate(address).map_err(|cause| cause.to_string())?,
-                Some((_, count)) if count != reload => view.reload().map_err(|cause| cause.to_string())?,
+                Some(shown) if shown.url != url => view.navigate(address).map_err(|cause| cause.to_string())?,
+                Some(shown) if shown.reload != reload => view.reload().map_err(|cause| cause.to_string())?,
                 _ => {}
             }
             view.set_position(position).map_err(|cause| cause.to_string())?;
@@ -83,13 +90,54 @@ pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, wi
         None if !visible => return Ok(()),
         None => {
             let view = webview.window().add_child(builder(&label, address), position, size).map_err(|cause| cause.to_string())?;
-            showing(|map| map.insert(label.clone(), (url, reload)));
+            showing(|map| map.insert(label.clone(), Shown { url, reload, visible }));
             #[cfg(target_os = "macos")]
             mac::remember(&view);
             view
         }
     };
-    if visible { view.show() } else { view.hide() }.map_err(|cause| cause.to_string())
+    set_visible(&view, visible).map_err(|cause| cause.to_string())
+}
+
+/// WebView2 keeps rendering when the native window hides unless its view is hidden as well.
+fn set_visible(view: &Webview, wanted: bool) -> tauri::Result<()> {
+    if wanted && view.window().is_visible()? { view.show() } else { view.hide() }
+}
+
+pub fn sync_window_views(window: &tauri::Window) {
+    for view in window.webviews() {
+        let wanted = !view.label().starts_with(GAME) || showing(|map| map.get(view.label()).is_some_and(|each| each.visible));
+        let _ = set_visible(&view, wanted);
+    }
+}
+
+/// The Windows desktop smoke check exercises the controller the game uses for rendering, off the UI thread.
+#[cfg(windows)]
+pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
+    let url = address.join("/v1/health").map_err(|cause| cause.to_string())?.to_string();
+    let place = || game_place(page.clone(), url.clone(), 0, 0., 0., 1., 1., true);
+    let error = |cause: tauri::Error| cause.to_string();
+    place()?;
+    let view = page.app_handle().get_webview(&label_for(&page)?).ok_or("The shell did not create a game view.")?;
+    let check = |phase, expected| {
+        let (send, receive) = std::sync::mpsc::channel();
+        view.with_webview(move |platform| {
+            let mut visible = Default::default();
+            let answer = unsafe { platform.controller().IsVisible(&mut visible) }.map(|()| visible.as_bool());
+            let _ = send.send(answer.map_err(|cause| cause.to_string()));
+        }).map_err(error)?;
+        let visible = receive.recv_timeout(std::time::Duration::from_secs(5)).map_err(|cause| cause.to_string())??;
+        if visible != expected { return Err(format!("The game view had the wrong visibility {phase}.")); }
+        Ok(())
+    };
+    check("before closing", true)?;
+    page.window().close().map_err(error)?;
+    // A late placement from the page must not show the view while the window is in the tray.
+    place()?;
+    check("in the tray", false)?;
+    crate::show(page.app_handle());
+    check("after restoring", true)?;
+    game_remove(page)
 }
 
 fn builder(label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
