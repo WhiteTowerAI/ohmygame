@@ -1,11 +1,12 @@
 // The Claude Code and Codex drivers (M6 tasks 3 and 4) against test/fixtures/fake-claude.ts and fake-codex.ts,
 // which speak what Claude Code 2.1.336 and codex-cli 0.172.0 spoke; and paid calls an agent
 // makes from a chat waiting for the person there.
-import { execFile, execFileSync } from "node:child_process";
+import { ChildProcess, execFile, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { PassThrough } from "node:stream";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
@@ -14,6 +15,8 @@ import { CLAUDE_SIGNED_OUT, claudeLimits, describeTool, toolStep } from "../pack
 import { codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
+import { AgentProcess } from "../packages/engine/src/chat/driver.ts";
+import * as processes from "../packages/engine/src/core/process.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
 
@@ -731,6 +734,32 @@ describe.each(AGENTS)("$title", (agent) => {
 });
 
 // Pi (M25 task 4) is the real one that comes with Next, talking to a fake model (test/fakes.ts `fakeModel`).
+test("closing a stuck agent waits for the forced process-tree stop after the wrapper exits", async () => {
+  const child = Object.assign(new ChildProcess(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  const agent = new AgentProcess(child, { title: "Agent", notRun: (error) => error.message, record: () => {}, exited: () => {} });
+  let finish!: () => void;
+  const stopping = new Promise<void>((resolve) => (finish = resolve));
+  const kill = vi.spyOn(processes, "killProgram").mockImplementation(() => {
+    child.emit("exit", null, "SIGKILL");
+    return stopping;
+  });
+
+  vi.useFakeTimers();
+  try {
+    let closed = false;
+    const closing = agent.close(false).then(() => (closed = true));
+    await vi.runOnlyPendingTimersAsync();
+    expect(kill).toHaveBeenCalledWith(child, "SIGKILL");
+    expect(closed).toBe(false);
+    finish();
+    await closing;
+  } finally {
+    finish();
+    vi.useRealTimers();
+    kill.mockRestore();
+  }
+});
+
 describe("Pi", () => {
   let model: FakeModel;
 

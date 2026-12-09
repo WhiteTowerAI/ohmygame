@@ -106,6 +106,8 @@ export class Chat {
   updatedAt: string;
   status: ChatStatus = "off";
   agent?: { session: DriverSession; ids: Map<string, string> };
+  /** Sessions still closing after a replacement or a change to the account. */
+  readonly endingAgents = new Set<Promise<void>>();
   turn?: Turn;
   /** Noting what the last turn changed; the next turn waits for it. */
   settling?: Promise<unknown>;
@@ -1210,22 +1212,30 @@ export class Chats {
     chat.restart = false;
     clearTimeout(chat.idle);
     this.#status(chat, "off");
-    if (agent) void agent.session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+    if (agent) this.#endAgent(chat, agent.session);
+  }
+
+  #endAgent(chat: Chat, session: DriverSession): void {
+    const closing = session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+    chat.endingAgents.add(closing);
+    void closing.then(() => chat.endingAgents.delete(closing));
   }
 
   async #closeAgent(chat: Chat): Promise<void> {
     clearTimeout(chat.idle);
     const agent = chat.agent;
-    if (!agent) return;
-    if (chat.turn) this.stop(chat);
-    this.#flush(chat);
-    chat.agent = undefined;
-    chat.turn?.done("The agent was stopped.");
-    this.#status(chat, "off");
-    await agent.session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+    if (agent) {
+      if (chat.turn) this.stop(chat);
+      this.#flush(chat);
+      chat.agent = undefined;
+      chat.turn?.done("The agent was stopped.");
+      this.#status(chat, "off");
+      this.#endAgent(chat, agent.session);
+    }
+    await Promise.all(chat.endingAgents);
     // Its copies of the Skills go with it; the next start makes them again. Not when a message has started the next
     // process meanwhile (a restart for changed settings): the folder is that one's now.
-    if (!chat.agent) rmSync(stagingFolder(this.#context.home, chat.meta.id), { recursive: true, force: true });
+    if (agent && !chat.agent) rmSync(stagingFolder(this.#context.home, chat.meta.id), { recursive: true, force: true });
   }
 
   /** Saves the agent's replies still being written, so the record has them before anything after them. */

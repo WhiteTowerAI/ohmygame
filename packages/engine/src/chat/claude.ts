@@ -213,11 +213,12 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
   return new Promise((resolve, reject) => {
     const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
+    let done = false;
     const finish = (error?: Error, answer?: Message) => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
-      void killProgram(child);
-      if (error) reject(error);
-      else resolve(answer!);
+      void killProgram(child).finally(() => (error ? reject(error) : resolve(answer!)));
     };
     let listed: Message | undefined;
     const timer = setTimeout(() => (listed ? finish(undefined, listed) : finish(new Error("Claude Code didn't list its models in time."))), MODELS_TIMEOUT_MS);
