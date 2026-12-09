@@ -40,7 +40,7 @@ type Schema = { type?: string | string[]; enum?: unknown[]; description?: string
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
-export function PluginBuilder({ client }: { client: Client }) {
+export function PluginBuilder({ client, root }: { client: Client; root: string }) {
   const [plugin, setPlugin] = useState<ProjectPlugin | null>();
   const [commands, setCommands] = useState<EntryDescriptor[]>([]);
   const [busy, setBusy] = useState<"check" | "use">();
@@ -162,7 +162,7 @@ export function PluginBuilder({ client }: { client: Client }) {
                 <h2>{t("pluginBuilder.pages")}</h2>
                 {pages.length > 1 ? <Tabs label={t("pluginBuilder.pages")} value={shownPage!.id} tabs={pages.map((each) => ({ value: each.id, label: each.title ? wordsIn(each.title) : title }))} onChange={setPage} /> : null}
                 <div className="plugin-builder-page">
-                  <PluginPanel key={shownPage!.id} client={client} plugin={plugin.name} page={shownPage!.id} />
+                  <PluginPanel key={shownPage!.id} client={client} root={root} plugin={plugin.name} page={shownPage!.id} />
                 </div>
               </section>
             ) : null}

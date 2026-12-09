@@ -103,7 +103,8 @@ export function projectModule(): EngineModule {
       response.writeHead(200, { "content-type": "image/webp", "cache-control": "max-age=86400" });
       response.end(bytes);
     });
-    // GET /v1/files?root=<project>&path=<file>: files of known projects, for <img> and the like.
+    // GET /v1/files?root=<project>&path=<file>: files of known projects, for <img> and the like; with for=plugin, as a
+    // plugin's page reads them, none of the chats' pictures either.
     route("files", async (url, response) => {
       const root = url.searchParams.get("root") ?? "";
       const file = url.searchParams.get("path") ?? "";
@@ -113,7 +114,7 @@ export function projectModule(): EngineModule {
         response.end("Not a known project");
         return;
       }
-      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: true });
+      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: url.searchParams.get("for") !== "plugin" });
     });
     /** The game's files as `omg share publish` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */
     const exportWeb = async (root: string, out: string, context: CallContext) => {

@@ -71,7 +71,7 @@ const MAX_FILE_BYTES = 20 * 1024 * 1024;
 async function projectFile(root: string | undefined, file: unknown): Promise<{ type: string; bytes: ArrayBuffer }> {
   if (!root) throw new Error("Only a page in a project can read the project's files");
   if (typeof file !== "string" || !file) throw new Error("Say which file to read: its path in the project");
-  const response = await fetch(fileUrl(root, file));
+  const response = await fetch(`${fileUrl(root, file)}&for=plugin`);
   if (!response.ok) throw new Error(`There is no file ${file} in the project`);
   const tooBig = () => new Error(`${file} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB, more than a page may read`);
   if (Number(response.headers.get("content-length")) > MAX_FILE_BYTES) {
@@ -116,11 +116,13 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
 
   useEffect(() => {
     if (!page) return;
+    let live = true;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
       const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown };
       if (!window || event.source !== window || typeof message?.omg !== "string" || message.id === undefined) return;
-      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => window.postMessage({ ...body, id: message.id }, "*", transfer);
+      // Not to the page loaded after it (a plugin in development saved), whose requests have the same ids again.
+      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => live && window.postMessage({ ...body, id: message.id }, "*", transfer);
       if (message.omg === "file") {
         setCalls((count) => count + 1);
         try {
@@ -174,7 +176,10 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
       }
     };
     addEventListener("message", listen);
-    return () => removeEventListener("message", listen);
+    return () => {
+      live = false;
+      removeEventListener("message", listen);
+    };
   }, [client, root, page, plugin, confirm]);
 
   if (failed) return <Empty fill tone="error" title={t("plugins.panelFailed")} description={failed} />;
