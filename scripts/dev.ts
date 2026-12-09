@@ -9,7 +9,9 @@ import { mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { killProgram } from "../packages/engine/src/core/process.ts";
 import { openBrowser } from "../packages/engine/src/core/web.ts";
 import { PRODUCTION_CLOUD } from "../packages/engine/src/share/sdk.ts";
 
@@ -43,25 +45,35 @@ run("cargo", ["build", "-q", "--manifest-path", path.join(repo, "crates/omg/Carg
 // The engine runs the source as it was when it started: a new one for this run.
 const stopEngine = () => spawnSync(omg, ["stop", "--no-start"], { env, stdio: "ignore" });
 stopEngine();
+const children: ChildProcess[] = [];
+let stopped: Promise<never> | undefined;
+/** Stops what this run started, with everything they started, and the engine; exits with `code`. */
+const stop = (code = 0): Promise<never> =>
+  (stopped ??= (async () => {
+    await Promise.all(children.map((child) => killProgram(child)));
+    stopEngine();
+    process.exit(code);
+  })());
+process.on("SIGINT", () => void stop());
+process.on("SIGTERM", () => void stop());
 const signIn = new URL((JSON.parse(run(omg, ["open", "--no-browser", "--json"])) as { result: { data: { url: string } } }).result.data.url);
 say(`Engine on ${signIn.origin}, home ${home}`);
 
 const port = await freePort();
 const page = `http://127.0.0.1:${port}`;
-const children: ChildProcess[] = [];
 const vite = spawn(process.execPath, [path.join(repo, "apps/web/node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
   cwd: path.join(repo, "apps/web"),
   env: { ...env, OMG_ENGINE_URL: signIn.origin },
-  stdio: ["ignore", "pipe", "inherit"],
+  stdio: ["ignore", "inherit", "inherit"],
 });
 children.push(vite);
-await new Promise<void>((resolve, reject) => {
-  vite.once("exit", (code) => reject(new Error(`The web UI's dev server stopped (${code})`)));
-  vite.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
-    process.stdout.write(chunk);
-    if (chunk.includes(page)) resolve();
-  });
+// When it stops, so does the rest: before it is ready (the checkout's already in use, say) or after.
+vite.once("exit", (code) => {
+  if (!stopped) say(`The web UI's dev server stopped (${code}).`);
+  void stop(1);
 });
+// Ready once it answers (what it prints is colored, and may come in pieces).
+while (!(await fetch(page).then(() => true, () => false))) await delay(100);
 
 if (values.desktop) {
   say("Building and starting the desktop shell");
@@ -71,21 +83,10 @@ if (values.desktop) {
     stdio: "inherit",
   });
   children.push(shell);
-  shell.once("exit", () => stop());
+  shell.once("exit", () => void stop());
 } else {
   const url = `${page}/login${signIn.hash}`;
   // OMG_NO_BROWSER=1, as for `omg open`: only printed.
   if (process.env.OMG_NO_BROWSER === "1" || !openBrowser(url)) say(`Open ${url}`);
 }
 say("Ctrl-C stops the dev server and the engine.");
-
-let stopping = false;
-function stop(): void {
-  if (stopping) return;
-  stopping = true;
-  for (const child of children) if (child.exitCode === null) child.kill();
-  stopEngine();
-  process.exit(0);
-}
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
