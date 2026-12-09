@@ -2,7 +2,7 @@
 // which speak what Claude Code 2.1.336 and codex-cli 0.172.0 spoke; and paid calls an agent
 // makes from a chat waiting for the person there.
 import { execFile, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
@@ -274,8 +274,12 @@ describe.each(AGENTS)("$title", (agent) => {
     const served = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: user?.kind === "user" ? user.images![0]! : "" })}`, { headers: { authorization: `Bearer ${engine.token}` } });
     expect(served.status).toBe(200);
     expect(served.headers.get("content-type")).toBe("image/png");
-    const record = (await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: `.ohmygame/chats/${sent.chat.id}.jsonl` })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status;
-    expect(record).toBe(404);
+    // Nor the record, by another case or a link; nor, for a plugin's page, the pictures.
+    const status = async (file: string, more: Record<string, string> = {}) => (await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: file, ...more })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status;
+    symlinkSync(path.join(project, `.ohmygame/chats/${sent.chat.id}.jsonl`), path.join(project, "record.txt"));
+    for (const file of [`.ohmygame/chats/${sent.chat.id}.jsonl`, `.OHMYGAME/CHATS/${sent.chat.id}.jsonl`, "record.txt"]) expect(await status(file), file).toBe(404);
+    expect(await status(user?.kind === "user" ? user.images![0]! : "", { for: "plugin" })).toBe(404);
+    rmSync(path.join(project, "record.txt"));
 
     // Other files: copied in by their own names (a second of one numbered); the agent is told where they are.
     const doc = path.join(temp, "design.html");

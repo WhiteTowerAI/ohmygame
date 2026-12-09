@@ -240,6 +240,10 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 名字、说明、密钥和程序的说明、页面标题、模板的标题和说明，和 `try`、素材来源一样，可以是 `{"en": …, "zh-CN": …}`，必须有 `en`。不另放语言文件：字少，跟着清单走，市场索引照抄就能在装之前显示。网页按当前语言挑，换语言立刻变；引擎的文字和 Agent 看到的只用英文，`--json` 原样给出。随包的和市场的官方插件都带中文。见[插件](plugins.zh-CN.md#omg-pluginjson)。
 
+### 项目里的页面能读项目文件，不另外声明（2026-12-09）
+
+页面的条目在 `host.project` 下本来就能读整个项目，所以页面读文件不多给插件权限，旧版的 `project.files` 声明不要了。只读、出不了项目、读不到对话、最大 20 MB；字节传进页面，地址在页面自己那边建（框架没有源，读不了外面的 blob 地址）。`<omg-image file>` 靠它显示项目里的图。
+
 ### 插件发布到作者自己的 GitHub 仓库，不发 npm（2026-12-05）
 
 `omg plugin publish` 建仓库、加 topic、发 `v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一版本不重发。作者工具是条目（`omg plugin new|check|dev|publish`）；插件项目打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。页面组件用 npm 上的 `@ohmygame/plugin-ui`。
