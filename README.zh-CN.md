@@ -45,7 +45,7 @@ Intel Mac、Linux，或者只要 `omg` 命令行，在终端里安装（Mac 上�
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
 ```
 
-Windows 上在 PowerShell 里运行 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`。用过旧版 OhMyGame？它的最后一次更新会把项目和设置搬过来，旧版的数据原样不动；对话留在旧版，每段都能复制成文字，贴进新的对话。
+Windows 版是一个安装器：可以只为自己或为所有用户安装，并选择安装位置、是否创建桌面快捷方式、是否把 `omg` 添加到 PATH。它会替换旧版 OhMyGame，应用内更新也通过它装回原处，卸载在"设置 › 应用"里进行。用过旧版 OhMyGame？它的最后一次更新会把项目和设置搬过来，旧版的数据原样不动；对话留在旧版，每段都能复制成文字，贴进新的对话。
 
 OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或者选择你已经在用的编程 Agent：见[首次运行](https://ohmygame.ai/docs/first-run/)。
 

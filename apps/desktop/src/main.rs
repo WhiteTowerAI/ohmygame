@@ -2,7 +2,7 @@
 //! keeps an icon in the menu bar. Everything else belongs to the engine; the shell holds only what the OS gives.
 //!
 //! `omg` is found from `OMG_BIN`, the package this app sits in, `~/.local/bin` (where install.sh links it; apps
-//! started from Finder don't get the shell's PATH) or `%LOCALAPPDATA%\omg\bin` (install.ps1's), or the PATH. With `OMG_DESKTOP_SMOKE=1` the shell prints the
+//! started from Finder don't get the shell's PATH) or `%LOCALAPPDATA%\omg\bin` (where the old install.ps1 put it), or the PATH. With `OMG_DESKTOP_SMOKE=1` the shell prints the
 //! first page it finishes loading and quits (`OMG_DESKTOP_SMOKE_HOLD` milliseconds later): `bun run check:desktop` uses it. `OMG_DESKTOP_DEV_URL` opens the web UI's
 //! dev server instead of the engine's page (see `sign_in_address`).
 

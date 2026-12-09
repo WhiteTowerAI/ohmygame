@@ -52,19 +52,15 @@ chat or generation is running, and the engine starts again with it
 (`--download` only fetches it). An installed engine looks once a day; `omg
 status` says when there is one, and the web UI shows an update button beside
 the account.
-On Windows, `install.ps1` does the same in PowerShell: the package goes to
-`%LOCALAPPDATA%\omg`, its `bin` onto your PATH and the desktop app into the
-Start menu as OhMyGame (`-Uninstall` removes them). Both first stop the engine
-and anything else running from the install, such as the desktop app in the tray;
-try a local build with `OMG_DOWNLOAD_URL` set to `dist`, and `OMG_INSTALL_DIR`,
-`OMG_START_MENU` and `OMG_KEEP_PATH=1` to keep it apart from your own install.
-
-Windows also has an installer, `OhMyGame-<version>-win-x64-setup.exe` (`apps/setup`,
+Windows installs with an installer, `OhMyGame-<version>-win-x64-setup.exe` (`apps/setup`,
 built by `node scripts/setup.ts` from a `bun run package --desktop` package). It
 installs for you (`%LOCALAPPDATA%\Programs\OhMyGame`) or, as an administrator,
 for everyone (`Program Files`), registers in Windows' installed apps with an
-`uninstall.exe`, and can add the Start menu, desktop and PATH entries. It replaces
-an `install.ps1` install and the Electron builds (0.0.0-beta.5 and before).
+`uninstall.exe`, and can add the Start menu, desktop and PATH entries. Like
+`install.sh`, it first stops the engine and anything else running from the
+install, such as the desktop app in the tray. It replaces an install by the
+former `install.ps1` (`%LOCALAPPDATA%\omg`) and the Electron builds
+(0.0.0-beta.5 and before).
 `--silent` installs without a window (`--scope user|machine`, `--dir`,
 `--desktop 0|1`, `--path 0|1`); `uninstall.exe --silent [--remove-data]`
 removes it. `omg update` updates an install it made by downloading the new

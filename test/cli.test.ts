@@ -1622,7 +1622,7 @@ describe("installed as `bun run package` lays it out", () => {
     cpSync(path.join(root, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });
     mkdirSync(path.join(engine, "templates/phaser/vendor"), { recursive: true });
     copyFileSync(path.join(root, "packages/engine/node_modules/phaser/dist/phaser.esm.min.js"), path.join(engine, "templates/phaser/vendor/phaser.js"));
-    // As install.sh lays it out, bin/omg linked from elsewhere; install.ps1 puts bin itself on the PATH.
+    // As install.sh lays it out, bin/omg linked from elsewhere; Windows' installer puts bin itself on the PATH.
     const windows = process.platform === "win32";
     const exe = windows ? ".exe" : "";
     copyFileSync(binary, path.join(installed, `bin/omg${exe}`));

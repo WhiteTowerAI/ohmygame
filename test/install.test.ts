@@ -1,12 +1,11 @@
 // install.sh against a small stand-in package in a fake HOME: installing, reinstalling over a running copy,
 // a damaged download, someone else's `omg`, and uninstalling.
-import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { TAR } from "../packages/engine/src/core/process.ts";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { type Ran, signMac } from "../scripts/sign.ts";
 
@@ -58,7 +57,7 @@ beforeEach(() => {
 
 afterEach(() => rmSync(temp, { recursive: true, force: true, maxRetries: 20 }));
 
-// Windows has install.ps1.
+// Windows has its installer (apps/setup), checked in CI.
 describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (which) => {
   beforeEach(() => {
     shell = which;
@@ -142,72 +141,16 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
   });
 });
 
-describe.runIf(process.platform === "win32")("install.ps1", () => {
-  const omg = path.resolve(import.meta.dirname, "../crates/omg/target/debug/omg.exe");
-  const place = () => path.join(temp, "omg");
-  beforeAll(() => execFileSync("cargo", ["build", "-q", "--manifest-path", path.resolve(import.meta.dirname, "../crates/omg/Cargo.toml")], { stdio: "inherit" }), 300_000);
-
-  /** The package as `bun run package` makes it on Windows, with the real omg.exe. */
-  function pack(damage = false) {
-    const folder = path.join(temp, "build", name);
-    rmSync(folder, { recursive: true, force: true, maxRetries: 20 });
-    mkdirSync(path.join(folder, "bin"), { recursive: true });
-    copyFileSync(omg, path.join(folder, "bin", "omg.exe"));
-    // A program that keeps running stands in for the desktop app left in the tray.
-    copyFileSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "PING.EXE"), path.join(folder, "bin", "omg-desktop.exe"));
-    const archive = path.join(downloads, `${name}.tar.gz`);
-    execFileSync(TAR, ["-czf", archive, "-C", path.join(temp, "build"), name]);
-    writeFileSync(`${archive}.sha256`, `${damage ? "0".repeat(64) : createHash("sha256").update(readFileSync(archive)).digest("hex")}  ${name}.tar.gz\n`);
-  }
-
-  // From a folder, into the temp folder, with the user's PATH left alone.
-  const install = (...args: string[]) =>
-    spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.resolve(import.meta.dirname, "../install.ps1"), ...args], {
-      cwd: temp,
-      encoding: "utf8",
-      env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: "./omg/", OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame"), OMG_START_MENU: path.join(temp, "Programs") },
-    });
-
-  /** The installed desktop app, running until it is stopped. */
-  const startDesktop = (folder = place()) => running.push(spawn(path.join(folder, "bin", "omg-desktop.exe"), ["-n", "120", "127.0.0.1"], { stdio: "ignore" }));
-  const running: ChildProcess[] = [];
-  afterAll(() => running.forEach((each) => each.kill()));
-
-  test("installs omg and ohmygame and the desktop app's Start menu shortcut, keeps the install when the download is damaged, and uninstalls", () => {
-    pack();
-    expect(install()).toMatchObject({ stderr: "", status: 0, stdout: expect.stringMatching(/The desktop app is in the Start menu as OhMyGame\.\s+Installed omg \S+ \(protocol 1\) in /) });
-    expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(true);
-    expect(spawnSync(`"${path.join(place(), "bin", "ohmygame.cmd")}" --version`, { shell: true, encoding: "utf8" }).stdout).toMatch(/^omg \S+ \(protocol 1\)/);
-    pack(true);
-    expect(install()).toMatchObject({ status: 1, stderr: expect.stringContaining("The download is damaged") });
-    expect(existsSync(path.join(place(), "bin", "omg.exe"))).toBe(true);
-    // Reinstalling and uninstalling stop the desktop app running from the install, as from the tray.
-    pack();
-    startDesktop();
-    expect(install()).toMatchObject({ stderr: "", status: 0 });
-    startDesktop();
-    expect(install()).toMatchObject({ stderr: "", status: 0 });
-    const old = `${place()}.old`;
-    expect(existsSync(old)).toBe(false);
-    // A failed swap can leave only the backup, with the desktop app still running from it.
-    renameSync(place(), old);
-    startDesktop(old);
-    expect(install("-Uninstall")).toMatchObject({ status: 0, stdout: expect.stringContaining("Removed omg.") });
-    expect(existsSync(old)).toBe(false);
-    expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(false);
-  }, 120_000);
-});
-
 describe.skipIf(process.platform === "win32")("scripts/release.ts collect, what the Release workflow puts on a Release", () => {
   const release = (...args: string[]) => spawnSync(process.execPath, [path.resolve(import.meta.dirname, "../scripts/release.ts"), "collect", downloads, ...args], { encoding: "utf8" });
   const tag = `v${ENGINE_VERSION}`;
   const platform = name.replace(/^omg-/, "");
 
-  test("checks each package, adds the install scripts and SHA256SUMS, and install.sh installs from the result", () => {
+  test("checks each package, adds install.sh and SHA256SUMS, and install.sh installs from the result", () => {
     makePackage(ENGINE_VERSION);
-    expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 0, stdout: `${downloads}: 1 package of ${ENGINE_VERSION}, install.sh, install.ps1 and SHA256SUMS\n` });
+    expect(release("--tag", tag, "--platforms", platform)).toMatchObject({ status: 0, stdout: `${downloads}: 1 package of ${ENGINE_VERSION}, install.sh and SHA256SUMS\n` });
     const sums = readFileSync(path.join(downloads, "SHA256SUMS"), "utf8").trim().split("\n");
-    expect(sums.map((line) => line.split("  ")[1])).toEqual([`${name}.tar.gz`, "install.sh", "install.ps1"]);
+    expect(sums.map((line) => line.split("  ")[1])).toEqual([`${name}.tar.gz`, "install.sh"]);
     expect(sums[0]).toBe(readFileSync(path.join(downloads, `${name}.tar.gz.sha256`), "utf8").trim());
     shell = "sh";
     expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed omg ${ENGINE_VERSION} (protocol 1)`) });

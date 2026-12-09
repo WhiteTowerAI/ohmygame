@@ -6,7 +6,7 @@ name: CI
 #                 for darwin or process.platform); the Windows package and the desktop shell only when what
 #                 builds them changed, the speed targets only when the CLI or protocol did
 #   push to dev   check on Ubuntu and macOS (every change gets a macOS run after it merges), the SDK and the
-#                 Windows package (the one to hand out): the pull request ran the rest
+#                 Windows installer (the one to hand out): the pull request ran the rest
 #   push to main  everything
 # A pull request that changes docs alone runs only `changes` and `result`. `result` ("CI result") is the one check a
 # branch rule can require: it passes when every job it needs passed or was skipped.
@@ -54,7 +54,7 @@ jobs:
           docs='^(docs/|[^/]+\.md$|sdk/[^/]+\.md$|\.github/ISSUE_TEMPLATE/|\.github/[^/]+\.md$)'
           {
             echo "code=$(grep -qvE "$docs" <<<"$changed" && echo true || echo false)"
-            echo "install=$(has "$shared|^apps/desktop/|^apps/setup/|^install\.ps1$|^scripts/(package|installed-shots|sign|setup)\.ts$|^packages/engine/package\.json$")"
+            echo "install=$(has "$shared|^apps/desktop/|^apps/setup/|^scripts/(package|installed-shots|sign|setup)\.ts$|^packages/engine/package\.json$")"
             echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
             echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"
             macos=$(has "$shared|^crates/omg/|^apps/desktop/|^install\.sh$|^scripts/(package|sign|desktop|release)\.ts$")
@@ -116,8 +116,10 @@ jobs:
           RUNS: "20"
           BENCH_SLACK: "2"
 
-  # What a person on Windows does: the package from this commit (with the desktop shell, as a release has it), installed with install.ps1 in Windows PowerShell (what
-  # `irm … | iex` runs in), then `omg doctor`, a game and the web UI (scripts/installed-shots.ts), then uninstalled.
+  # What a person on Windows does: the installer a release offers (scripts/setup.ts), from this commit's package with the
+  # desktop shell, installed silently for the person running it, then `omg doctor`, a game and the web UI
+  # (scripts/installed-shots.ts), then uninstalled; and installed and uninstalled for everyone (the runner is an
+  # administrator).
   install-windows:
     needs: changes
     if: needs.changes.outputs.install == 'true'
@@ -150,29 +152,6 @@ jobs:
           OMG_DEFAULT_AUTH_URL: ${{ vars.OMG_DEFAULT_AUTH_URL || vars.VITE_SUPABASE_URL }}
           OMG_DEFAULT_AUTH_KEY: ${{ vars.OMG_DEFAULT_AUTH_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
           OMG_DEFAULT_CLOUD_URL: ${{ vars.OMG_DEFAULT_CLOUD_URL || 'https://cloud.ohmygame.ai' }}
-      # The package to hand to someone trying OhMyGame on Windows: unzip, double-click install.cmd.
-      - name: Package to hand out
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/hand-out"
-          cp "$RUNNER_TEMP"/package/omg-win32-x64.tar.gz "$RUNNER_TEMP"/package/omg-win32-x64.tar.gz.sha256 install.ps1 "$RUNNER_TEMP/hand-out/"
-          printf '@powershell -NoProfile -ExecutionPolicy Bypass -File "%%~dp0install.ps1"\r\n@pause\r\n' > "$RUNNER_TEMP/hand-out/install.cmd"
-      - name: Install, use, uninstall
-        shell: powershell
-        env:
-          OMG_KEEP_PATH: "1"
-        run: |
-          $env:OMG_INSTALL_DIR = "$env:RUNNER_TEMP\omg"
-          $env:OMG_HOME = "$env:RUNNER_TEMP\omg-home"
-          # As someone does with the hand-out: install.ps1 finds the package beside it.
-          & "$env:RUNNER_TEMP\hand-out\install.ps1"
-          if (-not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg.exe") -or -not (Test-Path "$env:OMG_INSTALL_DIR\bin\omg-desktop.exe")) { throw "install.ps1 installed no omg.exe or omg-desktop.exe" }
-          node scripts/installed-shots.ts "$env:OMG_INSTALL_DIR\bin\omg.exe" "$env:RUNNER_TEMP\shots"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & ([scriptblock]::Create((Get-Content -Raw .\install.ps1))) -Uninstall
-          if (Test-Path $env:OMG_INSTALL_DIR) { throw "install.ps1 -Uninstall left $env:OMG_INSTALL_DIR" }
-      # The installer a release offers (scripts/setup.ts), from the same package: installed and uninstalled silently,
-      # for the person running it and for everyone (the runner is an administrator).
       - name: Installer
         shell: bash
         run: |
@@ -181,6 +160,7 @@ jobs:
       - name: Install and uninstall with the installer
         shell: powershell
         run: |
+          $env:OMG_HOME = "$env:RUNNER_TEMP\omg-home"
           $setup = (Get-ChildItem "$env:RUNNER_TEMP\setup\OhMyGame-*-win-x64-setup.exe").FullName
           $version = (Get-Content "$env:RUNNER_TEMP\package\omg-win32-x64\lib\omg\VERSION").Trim()
           $cases = @(
@@ -198,6 +178,10 @@ jobs:
             if ([Environment]::GetEnvironmentVariable("Path", $case.Path) -notlike "*$($case.Dir)\bin*") { throw "$($case.Scope): $($case.Dir)\bin isn't on the PATH" }
             $said = & "$($case.Dir)\bin\omg.exe" --version 2>&1
             if ($LASTEXITCODE -or "$said" -notmatch [regex]::Escape($version)) { throw "$($case.Scope): omg --version said '$said'" }
+            if ($case.Scope -eq "user") {
+              node scripts/installed-shots.ts "$($case.Dir)\bin\omg.exe" "$env:RUNNER_TEMP\shots"
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
             & "$($case.Dir)\bin\omg.exe" stop 2>&1 | Out-Null
             $p = Start-Process "$($case.Dir)\uninstall.exe" -ArgumentList "--silent" -PassThru -Wait
             if ($p.ExitCode) { throw "$($case.Scope): the uninstaller exited with $($p.ExitCode)" }
@@ -213,11 +197,6 @@ jobs:
         with:
           name: omg-windows-x64-setup
           path: ${{ runner.temp }}/setup
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: omg-windows-x64
-          path: ${{ runner.temp }}/hand-out
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

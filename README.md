@@ -51,8 +51,10 @@ opens OhMyGame in the browser with `omg open`:
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
 ```
 
-On Windows, in PowerShell:
-`irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`.
+On Windows, the download is an installer: install for just you or for
+everyone, and choose the folder, a desktop shortcut, and whether to add `omg`
+to the PATH. It replaces an earlier OhMyGame, the app's updates run it again in
+the same place, and Settings › Apps removes it.
 Coming from an earlier OhMyGame? Its last update brings your projects and
 settings over and leaves its own data as it was; chats stay there, and each can
 be copied as text into a new chat.

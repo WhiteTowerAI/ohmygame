@@ -59,12 +59,11 @@ function collect(folder: string, version: string, platforms: string[]) {
       sums.push(`${setupHash}  ${setup}`);
     }
   }
-  for (const installer of ["install.sh", "install.ps1"]) {
-    copyFileSync(path.join(repo, installer), path.join(folder, installer));
-    sums.push(`${sha256(path.join(folder, installer))}  ${installer}`);
-  }
+  // Windows installs with OhMyGame-<version>-win-x64-setup.exe; install.sh is for macOS and Linux.
+  copyFileSync(path.join(repo, "install.sh"), path.join(folder, "install.sh"));
+  sums.push(`${sha256(path.join(folder, "install.sh"))}  install.sh`);
   writeFileSync(path.join(folder, "SHA256SUMS"), `${sums.join("\n")}\n`);
-  process.stdout.write(`${folder}: ${platforms.length} package${platforms.length === 1 ? "" : "s"} of ${version}, install.sh, install.ps1 and SHA256SUMS\n`);
+  process.stdout.write(`${folder}: ${platforms.length} package${platforms.length === 1 ? "" : "s"} of ${version}, install.sh and SHA256SUMS\n`);
 }
 
 {

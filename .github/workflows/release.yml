@@ -2,10 +2,10 @@ name: Release
 
 # A tag like v0.2.0 (the version in packages/engine/src/core/version.ts and crates/omg/Cargo.toml) packages omg for each
 # platform (and Windows' installer, OhMyGame-<version>-win-x64-setup.exe), puts the packages, the installer,
-# install.sh, install.ps1 and SHA256SUMS on a draft Release, and copies them to the
+# install.sh and SHA256SUMS on a draft Release, and copies them to the
 # mirror's folder for that version (R2, updates.ohmygame.ai/desktop/omg/v<version>/). Publishing the Release is the
 # maintainer's step; when a Release that isn't a pre-release is published, its files become the mirror's latest/,
-# which install.sh, install.ps1 and `omg update` read first (GitHub's latest Release after it). The same steps on
+# which install.sh and `omg update` read first (GitHub's latest Release after it). The same steps on
 # one computer: scripts/release.ts.
 #
 # With these repository secrets the macOS packages are signed with the team's Developer ID and notarized

@@ -1,6 +1,6 @@
 // `node scripts/installed-shots.ts <omg> <out-folder>`: tries an installed omg as a person would, in a temp folder:
 // `omg doctor`, a new game played once, then the web UI signed in, Home and the game's page, in light and dark, as
-// screenshots in <out-folder>. Fails when a page is blank or reports an error. CI runs it on Windows after install.ps1
+// screenshots in <out-folder>. Fails when a page is blank or reports an error. CI runs it on Windows after the installer
 // (.github/workflows/ci.yml); the engine's data goes to OMG_HOME, which the caller sets, and the engine is stopped after.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";

@@ -333,6 +333,7 @@ fn register(options: &Options, version: &str) -> io::Result<()> {
 }
 
 /// install.ps1's install, which this one replaces: its folder, its PATH entry and its Start menu shortcut.
+// compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Moves installs from install.ps1, which releases no longer offer.
 fn retire_script_install(options: &Options) {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
     let old = PathBuf::from(local).join("omg");

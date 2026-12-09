@@ -129,7 +129,7 @@ if (process.platform === "darwin") for (const line of signMac(root, existsSync(a
 
 step("Packing");
 const archive = path.join(out, `${name}.tar.gz`);
-// No AppleDouble files from macOS's tar. On Windows its own tar, which install.ps1 unpacks with too.
+// No AppleDouble files from macOS's tar. On Windows its own tar, which `omg update` unpacks with too.
 const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 run(tar, ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
 // install.sh checks the download against this.
@@ -214,7 +214,7 @@ async function smoke() {
   mkdirSync(path.join(temp, "games"));
   mkdirSync(home);
   const windows = process.platform === "win32";
-  // As install.sh makes it, through a symlink; install.ps1 puts bin itself on the PATH.
+  // As install.sh makes it, through a symlink; Windows' installer puts bin itself on the PATH.
   const omgPath = windows ? path.join(root, "bin/omg.exe") : path.join(temp, "bin/omg");
   if (!windows) symlinkSync(path.join(root, "bin/omg"), omgPath);
   const system = process.env.SystemRoot ?? "C:\\Windows";
