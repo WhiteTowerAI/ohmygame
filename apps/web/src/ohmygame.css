@@ -2058,6 +2058,8 @@
   .plugins-rail-item[data-within="true"] {
     background: var(--color-selected);
   }
+  /* a row has the groups only, and no room for what the search left empty */
+  .plugins-rail-sections,
   .plugins-rail-item:disabled {
     display: none;
   }

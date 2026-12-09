@@ -1596,7 +1596,7 @@ a.project-row-open {
 }
 
 .provider-models + .provider-models {
-  margin-top: var(--space-4);
+  margin-top: var(--space-2);
 }
 
 .provider-models-head {
@@ -1605,7 +1605,6 @@ a.project-row-open {
   justify-content: space-between;
   gap: var(--space-3);
   min-height: 28px;
-  padding: 0 var(--space-1);
 }
 
 .provider-models-head h3 {
