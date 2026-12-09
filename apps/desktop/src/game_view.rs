@@ -95,6 +95,8 @@ pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, wi
 fn builder(label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         .initialization_script(HOST)
+        // A game's drags are its own, as the window's (page_window).
+        .disable_drag_drop_handler()
         // As the window's frames: this computer's pages stay, anything else opens in the browser.
         .on_navigation(|url| {
             let stays = crate::loopback(url) || matches!(url.scheme(), "about" | "blob" | "data");

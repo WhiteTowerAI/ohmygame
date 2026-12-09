@@ -137,6 +137,9 @@ export interface FakeCloud {
   others: { id: string; title: string; author: string; views: number; likes: number; cover?: Buffer }[];
   /** The others' games FAKE_USER likes (`PUT /v1/community/games/:id/like`), which add one to their likes. */
   liked: Set<string>;
+  /** Comments on the others' games, newest first, by game; pages of `commentPage` (20 as the cloud's). FAKE_USER's are theirs to delete. */
+  comments: Map<string, { id: string; body: string; createdAt: string; author: { id: string; displayName: string } }[]>;
+  commentPage: number;
   /** Set: listing is refused with this message, as the cloud may refuse a game. */
   refuseListing?: string;
   /**
@@ -252,7 +255,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     publishedAt: new Date(Date.UTC(2026, 11, 1) - index * 86_400_000).toISOString(),
     firstListedAt: new Date(Date.UTC(2026, 10, 1) - index * 86_400_000).toISOString(),
     author: { id: `author-${index}`, displayName: game.author },
-    ...(metrics ? { stats: { viewCount: game.views, likeCount: game.likes + (fake.liked.has(game.id) ? 1 : 0), ...(signedIn ? { liked: fake.liked.has(game.id) } : {}) } } : {}),
+    ...(metrics ? { stats: { viewCount: game.views, likeCount: game.likes + (fake.liked.has(game.id) ? 1 : 0), commentCount: fake.comments.get(game.id)?.length ?? 0, ...(signedIn ? { liked: fake.liked.has(game.id) } : {}) } } : {}),
   });
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://cloud");
@@ -267,7 +270,46 @@ export async function fakeCloud(): Promise<FakeCloud> {
         .filter((game) => game.listed && game.deployments.length)
         .map((game) => ({ id: game.id, title: game.title, description: game.description ?? "", deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
       const others = fake.others.map((game, index) => other(game, index, url.searchParams.get("metrics") === "true", !!request.headers.authorization));
-      return json(200, [...mine, ...others].slice(0, Number(url.searchParams.get("limit") ?? 50)));
+      // All of them unless a limit is asked for, as the cloud's.
+      return json(200, [...mine, ...others].slice(0, Number(url.searchParams.get("limit")) || undefined));
+    }
+    // A maker's page: their listed games (each of the others' makers is author-<index>).
+    const author = /^\/v1\/community\/authors\/([\w-]+)$/.exec(url.pathname);
+    if (request.method === "GET" && author) {
+      const games = fake.others.flatMap((game, index) => (`author-${index}` === author[1] ? [{ ...other(game, index, true, !!request.headers.authorization), listingStatus: "listed", updatedAt: "2026-12-01T00:00:00.000Z" }] : []));
+      if (!games.length) return json(404, { error: { code: "not_found", message: "Creator has no public games" } });
+      return json(200, { author: games[0]!.author, totalLikes: games.reduce((sum, game) => sum + game.stats!.likeCount, 0), games });
+    }
+    // Comments: anyone reads them, a page at a time (the cursor is where the last ended); signed in, FAKE_USER writes
+    // them and deletes their own.
+    const comments = /^\/v1\/community\/games\/([\w-]+)\/comments$/.exec(url.pathname);
+    if (comments) {
+      if (!fake.others.some((game) => game.id === comments[1])) return json(404, { error: { code: "not_found", message: "Community game not found" } });
+      const list = fake.comments.get(comments[1]!) ?? [];
+      if (request.method === "GET") {
+        const from = Number(url.searchParams.get("cursor") ?? 0);
+        const next = from + fake.commentPage;
+        return json(200, { comments: list.slice(from, next), ...(next < list.length ? { nextCursor: String(next) } : {}) });
+      }
+      if (request.method === "POST") {
+        if (!request.headers.authorization) return json(401, { error: { code: "authentication_required", message: "Sign in to comment." } });
+        const comment = { id: `comment-${list.length + 1}-${Date.now()}`, body: (JSON.parse(received.toString()) as { body: string }).body, createdAt: new Date().toISOString(), author: { id: FAKE_USER.id, displayName: FAKE_USER.name } };
+        fake.comments.set(comments[1]!, [comment, ...list]);
+        return json(201, { comment, commentCount: list.length + 1 });
+      }
+    }
+    const deleting = /^\/v1\/community\/comments\/([\w-]+)$/.exec(url.pathname);
+    if (request.method === "DELETE" && deleting) {
+      if (!request.headers.authorization) return json(401, { error: { code: "authentication_required", message: "Sign in." } });
+      for (const [game, list] of fake.comments) {
+        const own = list.find((comment) => comment.id === deleting[1] && comment.author.id === FAKE_USER.id);
+        if (own) {
+          fake.comments.set(game, list.filter((comment) => comment !== own));
+          response.writeHead(204);
+          return response.end();
+        }
+      }
+      return json(404, { error: { code: "not_found", message: "Comment not found" } });
     }
     const communityGame = /^\/v1\/community\/games\/([\w-]+)(\/like)?$/.exec(url.pathname);
     if (communityGame) {
@@ -441,7 +483,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     }
     json(404, { error: { code: "not_found", message: "No route" } });
   });
-  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], liked: new Set(), relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, free3d: { remaining: 20, jobs: [] }, usage: { balance: 4.5, logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] }, close: closing(server) };
+  const fake: FakeCloud = { url: await listen(server), seen: [], games: new Map(), others: [], liked: new Set(), comments: new Map(), commentPage: 20, relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] }, free3d: { remaining: 20, jobs: [] }, usage: { balance: 4.5, logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] }, close: closing(server) };
   return fake;
 }
 

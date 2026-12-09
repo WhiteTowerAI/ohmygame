@@ -16,7 +16,7 @@ import type { EngineModule } from "../core/module.ts";
 import { chosenCover, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { ensureWebBuild, webBuildOf } from "../project/web.ts";
-import { Cloud, CloudError, type CloudGame, type CommunityGame, type MyGame } from "./cloud.ts";
+import { Cloud, CloudError, type CloudComment, type CloudGame, type CloudProfile, type CommunityGame, type MyGame } from "./cloud.ts";
 import { COVER_PATH, coverWebp, shareCover } from "./cover.ts";
 import { buildGame, formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
@@ -224,10 +224,19 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
 
     const myGames = async (signal: AbortSignal | undefined): Promise<MyGame[]> => {
       try {
-        return await cloud.myGames(signal);
+        return (await cloud.myProfile(signal)).games;
       } catch (cause) {
         throw cloudFailure(cause);
       }
+    };
+
+    /** A comment's text as it would be posted; throws when it can't be, or nobody is signed in to post it. */
+    const commentText = (text: string) => {
+      if (!account.user()) throw new EngineError("auth_required", "Commenting needs you signed in to OhMyGame.", { next: "omg account login" });
+      const trimmed = text.trim();
+      if (!trimmed) throw new EngineError("invalid_input", "The comment is empty.");
+      if ([...trimmed].length > COMMENT_MAX) throw new EngineError("invalid_input", `A comment is at most ${COMMENT_MAX} characters; this one has ${[...trimmed].length}.`);
+      return trimmed;
     };
 
     /** The game `unshare` takes down: named by its id from anywhere, else this project's. */
@@ -361,13 +370,13 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         name: "community",
         command: ["community"],
         summary: "List the games people have published to OhMyGame's community, or show one",
-        description: "The newest listed games in OhMyGame's community, with who made them, their views and likes, and the link to play each; with a game's id, that game. Anyone can look; signed in, each says whether you like it.",
+        description: "Every listed game in OhMyGame's community, newest first, with who made them, their views and likes, and the link to play each; with a game's id, that game. Anyone can look; signed in, each says whether you like it.",
         risk: "read",
         scope: "global",
         positional: ["id"],
         input: Type.Object({
           id: Type.Optional(Type.String({ minLength: 1, description: "One game's id, to show only it" })),
-          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "How many games, at most 50 (24 when left out)" })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Only the newest this many, at most 50; all of them when left out" })),
         }),
         async run(input, context) {
           if (input.id) {
@@ -377,12 +386,12 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
             } catch (cause) {
               throw cause instanceof CloudError && cause.status === 404 ? new EngineError("not_found", `The community has no game ${input.id}.`, { next: "omg community" }) : cloudFailure(cause);
             }
-            const counts = game.views === undefined ? "" : `\n${game.views} views, ${game.likes} likes${game.liked ? " (you like it)" : ""}`;
+            const counts = game.views === undefined ? "" : `\n${game.views} views, ${game.likes} likes${game.liked ? " (you like it)" : ""}${game.comments === undefined ? "" : `, ${game.comments} comment${game.comments === 1 ? "" : "s"}`}`;
             return { text: `${game.title}  by ${game.author}${counts}${game.description ? `\n${game.description}` : ""}\n${game.url}`, data: { game } };
           }
           let listed: Awaited<ReturnType<Cloud["community"]>>;
           try {
-            listed = await cloud.community(input.limit ?? 24, context.signal);
+            listed = await cloud.community(input.limit, context.signal);
           } catch (cause) {
             throw cloudFailure(cause);
           }
@@ -415,9 +424,122 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
           return { text: `${liked ? "You like it" : "Took your like back"}: ${stats.likeCount} like${stats.likeCount === 1 ? "" : "s"}.`, data: { id: input.id, liked, likes: stats.likeCount, views: stats.viewCount } };
         },
       }),
+      defineEntry({
+        name: "community_creator",
+        command: ["creator"],
+        summary: "List one maker's games in OhMyGame's community, or yours",
+        description: "A maker's listed games, newest first, with the likes they have in all; their id is in `omg community --json` (authorId). Without one, the games you shared, listed or not, which needs you signed in.",
+        risk: "read",
+        scope: "global",
+        positional: ["id"],
+        input: Type.Object({ id: Type.Optional(Type.String({ minLength: 1, description: "The maker's id; yours when left out" })) }),
+        async run(input, context) {
+          const mine = !input.id || input.id === account.user()?.id;
+          if (mine && !account.user()) throw new EngineError("auth_required", "Your games need you signed in to OhMyGame.", { next: "omg account login" });
+          let profile: CloudProfile;
+          try {
+            profile = mine ? await cloud.myProfile(context.signal) : await cloud.author(input.id!, context.signal);
+          } catch (cause) {
+            throw cause instanceof CloudError && cause.status === 404 ? new EngineError("not_found", `No one with the id ${input.id} has a game in the community.`, { next: "omg community" }) : cloudFailure(cause);
+          }
+          const games = profile.games
+            .map((game) => ({ ...communityGame({ ...game, author: profile.author, publishedAt: game.publishedAt ?? game.updatedAt }), ...(mine ? { listed: game.listingStatus === "listed" } : {}) }))
+            .sort((a, b) => (b.firstListedAt ?? b.publishedAt).localeCompare(a.firstListedAt ?? a.publishedAt));
+          const name = profile.author.displayName || (mine ? "You" : input.id!);
+          const text = [
+            `${name}: ${games.length} game${games.length === 1 ? "" : "s"}, ${profile.totalLikes} like${profile.totalLikes === 1 ? "" : "s"}`,
+            ...games.map((game) => `${game.id}  ${game.title}${"listed" in game && !game.listed ? "  (not listed)" : ""}  ${game.url}`),
+          ].join("\n");
+          return { text, data: { author: { id: profile.author.id, name: profile.author.displayName, ...(profile.author.avatarUrl ? { avatarUrl: profile.author.avatarUrl } : {}) }, likes: profile.totalLikes, mine, games } };
+        },
+      }),
+      defineEntry({
+        name: "community_comment_list",
+        command: ["comment", "list"],
+        summary: "Read the comments on a game in OhMyGame's community, newest first",
+        description: "Twenty at a time; `--cursor` with the nextCursor an answer gave reads the older ones. Anyone can read them.",
+        risk: "read",
+        scope: "global",
+        positional: ["id"],
+        input: Type.Object({
+          id: Type.String({ minLength: 1, description: "The game's id" }),
+          cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Where the last page ended (nextCursor)" })),
+        }),
+        async run(input, context) {
+          let page: Awaited<ReturnType<Cloud["comments"]>>;
+          try {
+            page = await cloud.comments(input.id, input.cursor, context.signal);
+          } catch (cause) {
+            throw cause instanceof CloudError && cause.status === 404 ? new EngineError("not_found", `The community has no game ${input.id}.`, { next: "omg community" }) : cloudFailure(cause);
+          }
+          const comments = page.comments.map(comment);
+          const text = comments.length
+            ? `${comments.map((each) => `${each.author} (${each.createdAt}, ${each.id}):\n  ${each.body.replaceAll("\n", "\n  ")}`).join("\n")}${page.nextCursor ? `\nOlder: omg comment list ${input.id} --cursor ${page.nextCursor}` : ""}`
+            : "No comments yet.";
+          return { text, data: { comments, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "community_comment_add",
+        command: ["comment", "add"],
+        agents: false,
+        summary: "Comment on a game in OhMyGame's community",
+        description: `Plain text, at most ${COMMENT_MAX} characters, shown with your name to everyone; it needs you signed in. Without --yes it shows what would be posted.`,
+        risk: "public",
+        scope: "global",
+        positional: ["id", "text"],
+        input: Type.Object({
+          id: Type.String({ minLength: 1, description: "The game's id" }),
+          text: Type.String({ minLength: 1, maxLength: COMMENT_MAX * 2, description: `The comment, at most ${COMMENT_MAX} characters` }),
+        }),
+        preview: async (input) => {
+          const text = commentText(input.text);
+          return { text: `Posts this comment on ${input.id} for everyone to read, under your name:\n${text}`, data: { id: input.id, text } };
+        },
+        async run(input, context) {
+          const text = commentText(input.text);
+          let added: Awaited<ReturnType<Cloud["addComment"]>>;
+          try {
+            added = await cloud.addComment(input.id, text, context.signal);
+          } catch (cause) {
+            if (cause instanceof CloudError && cause.status === 404) throw new EngineError("not_found", `The community has no game ${input.id}.`, { next: "omg community" });
+            if (cause instanceof CloudError && cause.status === 429) throw new EngineError("unavailable", "Too many comments: try again in a while.", { retryable: true });
+            throw cloudFailure(cause);
+          }
+          return { text: `Commented (${added.commentCount} comment${added.commentCount === 1 ? "" : "s"} now).`, data: { comment: comment(added.comment), comments: added.commentCount } };
+        },
+      }),
+      defineEntry({
+        name: "community_comment_remove",
+        command: ["comment", "remove"],
+        agents: false,
+        summary: "Delete one of your comments in OhMyGame's community",
+        description: "Its id is in `omg comment list <game>`. Only your own; it needs you signed in.",
+        risk: "write",
+        scope: "global",
+        positional: ["id"],
+        input: Type.Object({ id: Type.String({ minLength: 1, description: "The comment's id" }) }),
+        async run(input, context) {
+          if (!account.user()) throw new EngineError("auth_required", "Deleting a comment needs you signed in to OhMyGame.", { next: "omg account login" });
+          try {
+            await cloud.deleteComment(input.id, context.signal);
+          } catch (cause) {
+            throw cause instanceof CloudError && cause.status === 404 ? new EngineError("not_found", `You have no comment ${input.id}.`) : cloudFailure(cause);
+          }
+          return { text: "Deleted the comment.", data: { id: input.id } };
+        },
+      }),
     );
     return { stop: async () => {} };
   };
+}
+
+/** The cloud's limit on a comment, in characters (COMMUNITY_COMMENT_MAX_LENGTH). */
+const COMMENT_MAX = 500;
+
+/** A comment as `omg comment list` gives it. */
+function comment(each: CloudComment) {
+  return { id: each.id, body: each.body, createdAt: each.createdAt, author: each.author.displayName, authorId: each.author.id, ...(each.author.avatarUrl ? { avatarUrl: each.author.avatarUrl } : {}) };
 }
 
 /** A community game as `omg community` gives it: its page, maker, counts and, signed in, whether it is liked. */
@@ -426,6 +548,7 @@ function communityGame(game: CommunityGame) {
     id: game.id,
     title: game.title,
     author: game.author?.displayName ?? "",
+    authorId: game.author?.id ?? "",
     url: game.pageUrl ?? game.playUrl,
     /** The bare game, to play it in a page of one's own. */
     playUrl: game.playUrl,
@@ -433,6 +556,7 @@ function communityGame(game: CommunityGame) {
     ...(game.author?.avatarUrl ? { avatarUrl: game.author.avatarUrl } : {}),
     ...(game.stats ? { views: game.stats.viewCount, likes: game.stats.likeCount } : {}),
     ...(game.stats?.liked ? { liked: true } : {}),
+    ...(game.stats?.commentCount !== undefined ? { comments: game.stats.commentCount } : {}),
     publishedAt: game.publishedAt,
     // The page filters by when a game was first listed and finds it by its description, as OhMyGame's does.
     ...(game.firstListedAt ? { firstListedAt: game.firstListedAt } : {}),

@@ -117,11 +117,28 @@ describe("before the engine runs", () => {
       // What the page filters and searches by.
       expect(JSON.parse((await runAsync({ home: other, env }, ["community", "--json"])).stdout).result.data.games[0]).toMatchObject({ firstListedAt: "2026-11-01T00:00:00.000Z", description: "Slime Hop, a game by Sam" });
       // One game's page, and liking it as the account signed in: once, and taken back.
-      expect(await runAsync({ home: other, env }, ["community", "game-42"])).toMatchObject({ code: 0, stdout: "Slime Hop  by Sam\n12 views, 3 likes\nSlime Hop, a game by Sam\nhttps://ohmygame.example/g/game-42" });
+      expect(await runAsync({ home: other, env }, ["community", "game-42"])).toMatchObject({ code: 0, stdout: "Slime Hop  by Sam\n12 views, 3 likes, 0 comments\nSlime Hop, a game by Sam\nhttps://ohmygame.example/g/game-42" });
       expect(await runAsync({ home: other, env }, ["like", "game-42"])).toMatchObject({ code: 0, stdout: "You like it: 4 likes." });
       expect(JSON.parse((await runAsync({ home: other, env }, ["community", "--json"])).stdout).result.data.games[0]).toMatchObject({ likes: 4, liked: true });
       expect(await runAsync({ home: other, env }, ["like", "game-42", "--off"])).toMatchObject({ code: 0, stdout: "Took your like back: 3 likes." });
       expect(await runAsync({ home: other, env }, ["community", "game-0"])).toMatchObject({ stderr: expect.stringContaining("The community has no game game-0.") });
+      // Its maker's page, and the account's own.
+      expect(await runAsync({ home: other, env }, ["creator", "author-0"])).toMatchObject({ code: 0, stdout: "Sam: 1 game, 3 likes\ngame-42  Slime Hop  https://ohmygame.example/g/game-42" });
+      expect(await runAsync({ home: other, env }, ["creator"])).toMatchObject({ code: 0, stdout: "Pat Example: 0 games, 0 likes" });
+      // Comments: written as the account, read a page at a time, and deleted again.
+      cloud.commentPage = 1;
+      // Public: without --yes it only says what it would post.
+      expect(await runAsync({ home: other, env }, ["comment", "add", "game-42", "First!"])).toMatchObject({ code: 7, stdout: "Posts this comment on game-42 for everyone to read, under your name:\nFirst!" });
+      expect(cloud.comments.size).toBe(0);
+      expect(await runAsync({ home: other, env }, ["comment", "add", "game-42", "First!", "--yes"])).toMatchObject({ code: 0, stdout: "Commented (1 comment now)." });
+      expect(await runAsync({ home: other, env }, ["comment", "add", "game-42", "  Nice jumps\nand slimes  ", "--yes"])).toMatchObject({ code: 0, stdout: "Commented (2 comments now)." });
+      expect(await runAsync({ home: other, env }, ["comment", "add", "game-42", "x".repeat(501), "--yes"])).toMatchObject({ code: 2, stderr: expect.stringContaining("at most 500 characters; this one has 501") });
+      const page = JSON.parse((await runAsync({ home: other, env }, ["comment", "list", "game-42", "--json"])).stdout).result.data;
+      expect(page).toMatchObject({ comments: [{ body: "Nice jumps\nand slimes", author: FAKE_USER.name, authorId: FAKE_USER.id }], nextCursor: "1" });
+      expect(await runAsync({ home: other, env }, ["comment", "list", "game-42", "--cursor", "1"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Pat Example \(.+\):\n  First!$/) });
+      expect(await runAsync({ home: other, env }, ["comment", "remove", page.comments[0].id])).toMatchObject({ code: 0, stdout: "Deleted the comment." });
+      expect(await runAsync({ home: other, env }, ["comment", "remove", page.comments[0].id])).toMatchObject({ stderr: expect.stringContaining(`You have no comment ${page.comments[0].id}.`) });
+      expect(await runAsync({ home: other, env }, ["community", "game-42"])).toMatchObject({ stdout: expect.stringContaining("12 views, 3 likes, 1 comment\n") });
       // omg share publish puts a game in the community, and says its link once.
       const moon = path.join(other, "moon");
       mkdirSync(moon);

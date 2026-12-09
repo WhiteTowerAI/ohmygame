@@ -910,8 +910,7 @@ a.settings-nav-item {
   font-size: var(--text-sm);
 }
 
-.agent-install-head a,
-.settings-agent-guide {
+.agent-install-head a {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -2502,4 +2501,31 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 
 .is-sidebar-collapsed .sidebar-update-percent {
   font-size: 10px;
+}
+
+/* Home › templates, while the first read runs: the cards' shapes. */
+.example-card-skeleton {
+  gap: var(--space-2);
+}
+.example-card-skeleton > .ui-skeleton:first-child {
+  aspect-ratio: 16 / 9;
+}
+
+/* Skills › Discover and Plugins, while the first read runs: the cards' shapes. */
+.skills-card-skeleton {
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.skills-card-skeleton > .ui-skeleton:first-child {
+  aspect-ratio: 3 / 2;
+}
+.plugin-card-skeleton {
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+.plugin-card-skeleton > .plugin-card-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
 }

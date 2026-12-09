@@ -16,6 +16,9 @@ import {
   Box,
   Camera,
   Cat,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   CloudSun,
   Compass,
   Crown,
@@ -32,6 +35,7 @@ import {
   Palette,
   PanelToggle,
   Search,
+  SlidersHorizontal,
   Planet,
   Rocket,
   Star,
@@ -41,11 +45,16 @@ import {
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
 import { UpdatePill } from "./update.tsx";
-import { IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
+import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
 
 const NARROW = "(max-width: 720px)";
 const COLLAPSED_KEY = "ohmygame:sidebar-collapsed";
 const WIDTH_KEY = "ohmygame:sidebar-width";
+// Quick access, as OhMyGame's: its heading folds it, its menu picks how many projects it lists.
+const QUICK_FOLDED_KEY = "ohmygame:quick-access-folded";
+const QUICK_COUNT_KEY = "ohmygame:quick-access-count";
+const QUICK_COUNTS = [5, 8, 12] as const;
+const DEFAULT_QUICK_COUNT = 8;
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 360;
 const DEFAULT_WIDTH = 232;
@@ -70,6 +79,21 @@ export function useSidebarLayout(): { collapsed: boolean; narrow: boolean; width
   const chosen = useSyncExternalStore(subscribeLayout, () => localStorage.getItem(COLLAPSED_KEY) === "1");
   const width = useSyncExternalStore(subscribeLayout, () => dragged ?? clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH));
   return { collapsed: chosen || narrow, narrow, width };
+}
+
+/** Whether Quick access is folded, and how many projects it lists (0: all). */
+function useQuickAccess(): { folded: boolean; count: number } {
+  const folded = useSyncExternalStore(subscribeLayout, () => localStorage.getItem(QUICK_FOLDED_KEY) === "1");
+  const count = useSyncExternalStore(subscribeLayout, () => {
+    const kept = Number(localStorage.getItem(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
+    return kept === 0 || QUICK_COUNTS.includes(kept as (typeof QUICK_COUNTS)[number]) ? kept : DEFAULT_QUICK_COUNT;
+  });
+  return { folded, count };
+}
+
+function keepQuickAccess(key: string, value: string): void {
+  localStorage.setItem(key, value);
+  for (const listener of preferenceListeners) listener();
 }
 
 function setWidth(width: number, keep = true): void {
@@ -187,6 +211,17 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
   // Plugin projects are listed in Plugins › Mine.
   const quick = list?.filter((project) => !project.missing && !project.plugin) ?? [];
   const mac = macWindow();
+  const { folded, count } = useQuickAccess();
+  const fold = () => keepQuickAccess(QUICK_FOLDED_KEY, folded ? "0" : "1");
+  const countMenu: MenuEntry[] = [
+    { heading: t("sidebar.quickAccessShown") },
+    ...[...QUICK_COUNTS, 0].map((each): MenuEntry => ({
+      label: each ? t("sidebar.quickAccessCount", { count: each }) : t("sidebar.quickAccessAll", { count: quick.length }),
+      checked: count === each,
+      radio: true,
+      onSelect: () => keepQuickAccess(QUICK_COUNT_KEY, String(each)),
+    })),
+  ];
   return (
     <div className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `${width}px` } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
@@ -230,25 +265,44 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         ) : null}
         <SidebarEntries active={active} />
         {quick.length ? (
-          <div className="sidebar-group sidebar-recent">
-            {collapsed ? null : (
+          <div className={`sidebar-group sidebar-recent${folded ? " is-folded" : ""}`}>
+            {/* The heading folds the list; collapsed, a bare chevron does the same above the icons. */}
+            {collapsed ? (
+              <IconButton size="sm" className="sidebar-recent-fold" label={folded ? t("sidebar.showQuickAccess") : t("sidebar.hideQuickAccess")} aria-expanded={!folded} onClick={fold}>
+                {folded ? <ChevronDown size="sm" /> : <ChevronUp size="sm" />}
+              </IconButton>
+            ) : (
               <div className="sidebar-label-row">
-                <span className="sidebar-label">{t("sidebar.quickAccess")}</span>
+                <button type="button" className="sidebar-label sidebar-label-fold" aria-expanded={!folded} onClick={fold}>
+                  {t("sidebar.quickAccess")}
+                  <ChevronRight size="xs" className="sidebar-label-caret" />
+                </button>
+                <DropdownMenu
+                  placement="bottom-end"
+                  items={countMenu}
+                  trigger={(props) => (
+                    <IconButton {...props} size="sm" className="sidebar-project-menu" label={t("sidebar.quickAccessMenu")}>
+                      <SlidersHorizontal size="md" />
+                    </IconButton>
+                  )}
+                />
               </div>
             )}
-            <div className="sidebar-project-list">
-              {quick
-                .slice(0, 8)
-                .map((project) =>
-                  collapsed ? (
-                    <a key={project.root} href={projectPath(project)} className="sidebar-app" aria-label={project.name} title={project.name} onClick={(event) => follow(event, projectPath(project))}>
-                      <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
-                    </a>
-                  ) : (
-                    <SidebarItem key={project.root} icon={<ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />} label={project.name} href={projectPath(project)} />
-                  ),
-                )}
-            </div>
+            {folded ? null : (
+              <div className="sidebar-project-list">
+                {quick
+                  .slice(0, count || undefined)
+                  .map((project) =>
+                    collapsed ? (
+                      <a key={project.root} href={projectPath(project)} className="sidebar-app" aria-label={project.name} title={project.name} onClick={(event) => follow(event, projectPath(project))}>
+                        <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
+                      </a>
+                    ) : (
+                      <SidebarItem key={project.root} icon={<ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />} label={project.name} href={projectPath(project)} />
+                    ),
+                  )}
+              </div>
+            )}
           </div>
         ) : null}
         <span className="sidebar-spacer" />

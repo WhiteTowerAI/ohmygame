@@ -5,6 +5,7 @@
 // SKILL.md and files beside the list. Removing is for this computer, as plugins' is. A plugin's Skills go with the
 // plugin, so they're managed on the plugins page.
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
@@ -47,8 +48,9 @@ const same = (skill: Skill, root: string | undefined, chosen: Chosen | undefined
 const body = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
 
 export function Skills() {
-  const [listed, setListed] = useState<Listed>();
-  const [plugins, setPlugins] = useState<Map<string, string>>(new Map());
+  // What was read last shows at once (kept.ts) while it is read again.
+  const [listed, setListed] = useState(() => kept<Listed>("skills"));
+  const [plugins, setPlugins] = useState(() => kept<Map<string, string>>("skills:plugins") ?? new Map<string, string>());
   const [failed, setFailed] = useState<string>();
   const [query, setQuery] = useState("");
   // One named in the address (a chat's "View") opens on Installed.
@@ -59,7 +61,7 @@ export function Skills() {
     return name && scope ? { name, scope, ...(asked.get("root") ? { root: asked.get("root")! } : {}) } : undefined;
   });
   const [bundledOpen, setBundledOpen] = useState<boolean>();
-  const [market, setMarket] = useState<Market>();
+  const [market, setMarket] = useState(() => kept<Market>("skills:market"));
   const [marketFailed, setMarketFailed] = useState<string>();
   const [projectList, setProjectList] = useState<Project[]>([]);
   const [tab, setTab] = useState<"discover" | "installed">(() => (new URLSearchParams(location.search).get("name") ? "installed" : "discover"));
@@ -72,9 +74,9 @@ export function Skills() {
     try {
       const [skills, installed] = await Promise.all([engine.run("skill_list", { everywhere: true }), engine.run("plugin_list", {}).catch(() => undefined)]);
       const data = skills.data as { skills: Skill[]; projects?: Listed["projects"] };
-      setListed({ skills: data.skills, projects: data.projects ?? [] });
+      setListed(keep("skills", { skills: data.skills, projects: data.projects ?? [] }));
       const named = ((installed?.data as { plugins?: { name: string; displayName?: string }[] } | undefined)?.plugins ?? []).map((plugin) => [plugin.name, plugin.displayName ?? plugin.name] as const);
-      setPlugins(new Map(named));
+      setPlugins(keep("skills:plugins", new Map(named)));
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
@@ -83,7 +85,7 @@ export function Skills() {
   const loadMarket = useCallback(async (refresh = false) => {
     setMarketFailed(undefined);
     try {
-      setMarket((await engine.run("skill_market", refresh ? { refresh: true } : {})).data as Market);
+      setMarket(keep("skills:market", (await engine.run("skill_market", refresh ? { refresh: true } : {})).data as Market));
     } catch (cause) {
       setMarketFailed(failure(cause));
     }

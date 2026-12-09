@@ -30,15 +30,25 @@ export interface CloudDeployment {
 }
 
 /** One of the account's shared games, as `GET /v1/me/games` lists it (the cloud's ManagedCommunityGame). */
-export interface MyGame {
-  id: string;
-  title: string;
-  playUrl: string;
-  pageUrl?: string;
-  coverUrl?: string;
+export interface MyGame extends Omit<CommunityGame, "publishedAt" | "author"> {
   listingStatus: "listed" | "unlisted";
   publishedAt?: string;
   updatedAt: string;
+}
+
+/** A maker's games and the likes they have in all, as `GET /v1/community/authors/:id` and `GET /v1/me/games` give them. */
+export interface CloudProfile {
+  author: { id: string; displayName: string; avatarUrl?: string };
+  games: MyGame[];
+  totalLikes: number;
+}
+
+/** A comment on a listed game: plain text, as its writer was named when they wrote it. */
+export interface CloudComment {
+  id: string;
+  body: string;
+  createdAt: string;
+  author: { id: string; displayName: string; avatarUrl?: string };
 }
 
 /** A game listed in OhMyGame's community, as `GET /v1/community/games` gives it (the cloud's PublishCommunityGame). */
@@ -54,7 +64,7 @@ export interface CommunityGame {
   firstListedAt?: string;
   author: { id: string; displayName: string; avatarUrl?: string };
   /** `liked`: whether the account signed in likes it, when one is. */
-  stats?: { viewCount: number; likeCount: number; liked?: boolean };
+  stats?: { viewCount: number; likeCount: number; liked?: boolean; commentCount?: number };
 }
 
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -77,9 +87,28 @@ export class Cloud {
     return url;
   }
 
-  /** The community's games, newest listed first, with their views and likes; anyone may look, signed in or not. */
-  community(limit: number, signal?: AbortSignal): Promise<CommunityGame[]> {
-    return this.#request(`/v1/community/games?metrics=true&limit=${limit}`, { signal, anonymous: true });
+  /** The community's games, newest listed first (all of them without a limit), with their counts; anyone may look. */
+  community(limit: number | undefined, signal?: AbortSignal): Promise<CommunityGame[]> {
+    return this.#request(`/v1/community/games?metrics=true${limit ? `&limit=${limit}` : ""}`, { signal, anonymous: true });
+  }
+
+  /** A maker's listed games. */
+  author(id: string, signal?: AbortSignal): Promise<CloudProfile> {
+    return this.#request(`/v1/community/authors/${encodeURIComponent(id)}`, { signal, anonymous: true });
+  }
+
+  /** A listed game's comments, newest first, a page at a time: `nextCursor` reads the older ones. */
+  comments(gameId: string, cursor: string | undefined, signal?: AbortSignal): Promise<{ comments: CloudComment[]; nextCursor?: string }> {
+    return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/comments${cursor ? `?${new URLSearchParams({ cursor })}` : ""}`, { signal, anonymous: true });
+  }
+
+  addComment(gameId: string, body: string, signal?: AbortSignal): Promise<{ comment: CloudComment; commentCount: number }> {
+    return this.#request(`/v1/community/games/${encodeURIComponent(gameId)}/comments`, { method: "POST", json: { body }, signal });
+  }
+
+  /** The account's own comment; anyone else's answers 404, as a missing one does. */
+  async deleteComment(id: string, signal?: AbortSignal): Promise<void> {
+    await this.#request(`/v1/community/comments/${encodeURIComponent(id)}`, { method: "DELETE", signal });
   }
 
   /** One listed game, as the community has it. */
@@ -111,10 +140,10 @@ export class Cloud {
     }
   }
 
-  /** Every game this account has shared, listed or not. */
-  async myGames(signal?: AbortSignal): Promise<MyGame[]> {
-    const profile = await this.#request<{ games?: MyGame[] } | undefined>("/v1/me/games", { signal });
-    return profile?.games ?? [];
+  /** The account as a maker: every game it has shared, listed or not. */
+  async myProfile(signal?: AbortSignal): Promise<CloudProfile> {
+    const profile = await this.#request<Partial<CloudProfile> | undefined>("/v1/me/games", { signal });
+    return { author: profile?.author ?? { id: this.ready().user.id, displayName: "" }, games: profile?.games ?? [], totalLikes: profile?.totalLikes ?? 0 };
   }
 
   createGame(title: string, description: string, signal?: AbortSignal): Promise<CloudGame> {
