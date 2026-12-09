@@ -19,6 +19,7 @@ import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHo
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startProject } from "./new-game.tsx";
+import { ProviderDetail } from "./providers.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Skeleton, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 
@@ -55,6 +56,12 @@ interface Installed {
   update?: string;
   /** Linked from a folder with `omg plugin dev`: this person is making it. */
   dev?: boolean;
+  /** Part of OhMyGame (an agent, a company's models): installed from the start, and nothing removes it. */
+  builtIn?: true;
+  /** What it makes for `omg gen`: a model service. */
+  provides?: string[];
+  /** The agents it adds to chats. */
+  agents?: string[];
   try?: Words[];
 }
 
@@ -143,31 +150,63 @@ interface Preview {
 }
 
 /** One card on Discover: installed or not. */
-type Listed = { name: string; title: string; icon?: string; description: string; categories?: string[]; keys: number; installed?: Installed; available?: Available };
+type Listed = Facts & { name: string; title: string; icon?: string; description: string; installed?: Installed; available?: Available };
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 /** The name people read: the manifest's displayName, else the command's word. */
 const titleOf = (plugin: { name: string; displayName?: Words }) => (plugin.displayName ? wordsIn(plugin.displayName) : plugin.name);
 const needsKey = (plugin: Installed) => Object.values(plugin.keys).some((set) => !set);
 
-/** OhMyGame's Discover groups, in its order. */
+/**
+ * Discover's groups, as OhMyGame's (plugin-discover.tsx): what a plugin is (an engine, an agent, a model service, or a
+ * tool), then inside a group what it is for. A model service is in Gateways when it is one and under each kind it
+ * makes; a tool under each category it names. The sections are general on purpose, not today's plugins.
+ */
 const GROUPS = [
-  { id: "engine", categories: ["engine"] },
-  { id: "models", categories: ["gateway"] },
-  { id: "create", categories: ["art", "3d", "audio", "video", "design", "story", "templates"] },
-  { id: "ship", categories: ["testing", "publishing", "online"] },
-  { id: "connect", categories: ["agent", "workflow", "integration"] },
-  { id: "more", categories: [] },
-] as const;
+  { id: "engine", sections: [] },
+  { id: "agents", sections: [] },
+  { id: "models", sections: ["gateway", "image", "video", "audio", "3d"] },
+  { id: "create", sections: ["art", "3d", "audio", "video", "design", "story", "templates"] },
+  { id: "ship", sections: ["testing", "publishing", "online"] },
+  { id: "connect", sections: ["workflow", "integration"] },
+  { id: "more", sections: ["theme", "learning"] },
+] as const satisfies readonly { id: string; sections: readonly string[] }[];
 type Group = (typeof GROUPS)[number]["id"];
+/** All, a group, or one of its sections (`<group>:<section>`). */
+type Shelf = "all" | Group | `${Group}:${string}`;
 
-/** A plugin's group, as OhMyGame's discoverGroupOf: an engine, a model service (one with keys), or a tool by its category. */
-function groupOf(plugin: { categories?: string[]; keys: number }): Group {
+/** What places a plugin on Discover. */
+interface Facts {
+  categories?: string[];
+  keys: number;
+  provides?: string[];
+  agents?: string[];
+}
+
+const KINDS = ["image", "video", "audio", "3d"];
+const toolGroup = (categories: string[]) => GROUPS.find((group) => group.id !== "models" && (group.sections as readonly string[]).some((section) => categories.includes(section)))?.id;
+
+/** A plugin's group: one that says it is an engine, one that adds agents, one that makes media, or a tool by its category. */
+function groupOf(plugin: Facts): Group {
   const categories = plugin.categories ?? [];
   if (categories.includes("engine")) return "engine";
-  if (categories.includes("gateway") || (plugin.keys && !GROUPS.some((group) => group.id !== "models" && group.categories.some((category) => categories.includes(category))))) return "models";
-  return GROUPS.find((group) => group.categories.some((category) => categories.includes(category)))?.id ?? "more";
+  if (plugin.agents?.length || categories.includes("agent")) return "agents";
+  if (plugin.provides?.length || categories.includes("gateway")) return "models";
+  // One in the index says neither what it makes nor what it is for, only that it takes a key: a model service.
+  if (plugin.keys && !toolGroup(categories)) return "models";
+  return toolGroup(categories) ?? "more";
 }
+
+/** The sections of its group a plugin is in; a model service in the index makes the kinds its categories name. */
+function sectionsOf(plugin: Facts, group: Group): string[] {
+  const categories = plugin.categories ?? [];
+  if (group !== "models") return (GROUPS.find((each) => each.id === group)!.sections as readonly string[]).filter((section) => categories.includes(section));
+  const kinds = plugin.provides?.length ? plugin.provides : categories.map((category) => (category === "art" ? "image" : category)).filter((kind) => KINDS.includes(kind));
+  return [...(categories.includes("gateway") ? ["gateway"] : []), ...KINDS.filter((kind) => kinds.includes(kind))];
+}
+
+const groupLabel = (group: Group) => t(`plugins.groups.${group}`);
+const sectionLabel = (group: Group, section: string) => (group === "models" && section !== "gateway" ? t(`settings.providerKinds.${section}`) : t(`plugins.categories.${section}`));
 
 /** Discover's All shows this many of a group, and the group the rest. */
 const SHELF = 8;
@@ -191,7 +230,6 @@ export function PluginTile({ name, icon, large = false }: { name: string; icon?:
   );
 }
 
-const categoryLabel = (category: string) => t(`plugins.categories.${category}`);
 
 type Tab = "discover" | "installed" | "mine";
 
@@ -204,7 +242,7 @@ export function Plugins({ selected }: { selected?: string }) {
   const [adding, setAdding] = useState(false);
   const [tab, setTab] = useState<Tab>(selected ? "installed" : "discover");
   const projects = useProjects();
-  const [shelf, setShelf] = useState<"all" | Group>("all");
+  const [shelf, setShelf] = useState<Shelf>("all");
   const [query, setQuery] = useState("");
   const [viewing, setViewing] = useState<Available>();
   const [updatingAll, setUpdatingAll] = useState(false);
@@ -220,8 +258,7 @@ export function Plugins({ selected }: { selected?: string }) {
       const names = new Set(data.plugins.map((plugin) => plugin.name));
       const indexed = ((market?.data as { plugins?: Indexed[] } | undefined)?.plugins ?? []).filter((plugin) => !names.has(plugin.name)).map(fromIndex);
       setPlugins(keep("plugins", data.plugins));
-      // The agents that come with OhMyGame work without adding their plugins: Settings › Agents has them.
-      setAvailable(keep("plugins:available", [...(data.available ?? []).filter((plugin) => !plugin.categories?.includes("agent")), ...indexed]));
+      setAvailable(keep("plugins:available", [...(data.available ?? []), ...indexed]));
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
@@ -240,7 +277,7 @@ export function Plugins({ selected }: { selected?: string }) {
   const matches = (plugin: { name: string; displayName?: Words; title?: string; description?: Words }) => !words || `${plugin.name} ${plugin.title ?? ""} ${every(plugin.displayName)} ${every(plugin.description)}`.toLowerCase().includes(words);
   const updates = (plugins ?? []).filter((plugin) => plugin.update);
   const listed: Listed[] = [
-    ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description ? wordsIn(plugin.description) : "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, installed: plugin })),
+    ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description ? wordsIn(plugin.description) : "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, provides: plugin.provides, agents: plugin.agents, installed: plugin })),
     ...available.map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: wordsIn(plugin.description), categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length, available: plugin })),
   ].sort((left, right) => left.title.localeCompare(right.title));
 
@@ -255,38 +292,72 @@ export function Plugins({ selected }: { selected?: string }) {
     setUpdatingAll(false);
   };
 
-  // Discover: All has a few of each group and the way into the rest; a group has all of it.
+  // Discover, as OhMyGame's: All has a few of each group and the way into the rest; a group lists its sections, and the
+  // side list opens the picked group to them.
   const discover = () => {
     const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row));
-    const inGroup = (group: Group) => shown.filter((plugin) => groupOf(plugin) === group);
-    const present = GROUPS.filter((group) => listed.some((plugin) => groupOf(plugin) === group.id));
-    const sections = present.filter((group) => shelf === "all" || shelf === group.id).filter((group) => inGroup(group.id).length);
+    const inGroup = (group: Group, rows = shown) => rows.filter((plugin) => groupOf(plugin) === group);
+    const inSection = (group: Group, section: string, rows = shown) => inGroup(group, rows).filter((plugin) => sectionsOf(plugin, group).includes(section));
+    // The side list leaves out what nothing is in; a search greys what it left empty.
+    const present = GROUPS.filter((group) => inGroup(group.id, listed).length);
+    const sectionsHere = (group: Group) => (GROUPS.find((each) => each.id === group)!.sections as readonly string[]).filter((section) => inSection(group, section, listed).length);
+    const [picked, pickedSection] = shelf.split(":") as [Shelf, string | undefined];
+    const count = (id: Shelf) => {
+      if (id === "all") return shown.length;
+      const [group, section] = id.split(":") as [Group, string | undefined];
+      return (section ? inSection(group, section) : inGroup(group)).length;
+    };
     const open = (plugin: Listed) => (plugin.installed ? navigate(`/plugins/${encodeURIComponent(plugin.name)}`) : setViewing(plugin.available));
+    const item = (id: Shelf, label: string, nested = false, within = false) => (
+      <button key={id} type="button" className="plugins-rail-item" data-nested={nested || undefined} data-within={within || undefined} disabled={!count(id)} aria-current={id === shelf ? "true" : undefined} onClick={() => setShelf(id)}>
+        <span className="plugins-rail-label">{label}</span>
+        <span className="plugins-rail-count">{count(id)}</span>
+      </button>
+    );
+    // What the main column shows: a few of each group for All, a group's sections, or one section.
+    const blocks: { id: string; title: string; plugins: Listed[]; more?: Shelf }[] =
+      picked === "all"
+        ? present.map((group) => ({ id: group.id, title: groupLabel(group.id), plugins: inGroup(group.id), more: group.id }))
+        : pickedSection
+          ? [{ id: shelf, title: sectionLabel(picked as Group, pickedSection), plugins: inSection(picked as Group, pickedSection) }]
+          : sectionsHere(picked as Group).length > 1
+            ? [
+                ...sectionsHere(picked as Group).map((section) => ({ id: `${picked}:${section}`, title: sectionLabel(picked as Group, section), plugins: inSection(picked as Group, section) })),
+                // What names none of the group's sections.
+                { id: `${picked}:`, title: t("plugins.groups.more"), plugins: inGroup(picked as Group).filter((plugin) => !sectionsOf(plugin, picked as Group).length) },
+              ]
+            : [{ id: picked, title: groupLabel(picked as Group), plugins: inGroup(picked as Group) }];
+    const sections = blocks.filter((block) => block.plugins.length);
     return (
       <div className="plugins-browse">
         <nav className="plugins-rail" aria-label={t("plugins.categoriesLabel")}>
-          {[{ id: "all" as const }, ...present].map(({ id }) => {
-            const count = id === "all" ? shown.length : inGroup(id).length;
+          {item("all", t("plugins.groups.all"))}
+          {present.map((group) => {
+            const own = sectionsHere(group.id);
+            const opened = own.length > 1 && picked === group.id;
             return (
-              <button key={id} type="button" className="plugins-rail-item" disabled={!count} aria-current={id === shelf ? "true" : undefined} onClick={() => setShelf(id)}>
-                <span className="plugins-rail-label">{t(`plugins.groups.${id}`)}</span>
-                <span className="plugins-rail-count">{count}</span>
-              </button>
+              <Fragment key={group.id}>
+                {item(group.id, groupLabel(group.id), false, opened && shelf !== group.id)}
+                {opened ? (
+                  <div className="plugins-rail-sections" role="group" aria-label={groupLabel(group.id)}>
+                    {own.map((section) => item(`${group.id}:${section}`, sectionLabel(group.id, section), true))}
+                  </div>
+                ) : null}
+              </Fragment>
             );
           })}
         </nav>
         <div className="plugins-browse-main">
           {sections.length ? (
-            sections.map((group) => {
-              const all = inGroup(group.id);
-              const cards = shelf === "all" && !words ? all.slice(0, SHELF) : all;
+            sections.map((block) => {
+              const cards = picked === "all" && !words ? block.plugins.slice(0, SHELF) : block.plugins;
               return (
-                <section key={group.id} className="plugins-section" aria-label={t(`plugins.groups.${group.id}`)}>
+                <section key={block.id} className="plugins-section" aria-label={block.title}>
                   <div className="plugins-section-head">
-                    <h2>{t(`plugins.groups.${group.id}`)}</h2>
-                    {cards.length < all.length ? (
-                      <Button variant="ghost" size="sm" onClick={() => setShelf(group.id)}>
-                        {t("plugins.showAll", { count: all.length })}
+                    <h2>{block.title}</h2>
+                    {block.more && cards.length < block.plugins.length ? (
+                      <Button variant="ghost" size="sm" onClick={() => setShelf(block.more!)}>
+                        {t("plugins.showAll", { count: block.plugins.length })}
                       </Button>
                     ) : null}
                   </div>
@@ -327,7 +398,7 @@ export function Plugins({ selected }: { selected?: string }) {
       ...GROUPS.map((group) => ({
         id: group.id,
         title: t(`plugins.groups.${group.id}`),
-        plugins: shown.filter((plugin) => !plugin.update && groupOf({ categories: plugin.categories, keys: Object.keys(plugin.keys).length }) === group.id),
+        plugins: shown.filter((plugin) => !plugin.update && groupOf({ ...plugin, keys: Object.keys(plugin.keys).length }) === group.id),
       })),
     ].filter((group) => group.plugins.length);
     return (
@@ -537,7 +608,7 @@ export function Plugins({ selected }: { selected?: string }) {
 }
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
-function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { name: string; title: Words }[]; ui?: boolean }) {
+function AddsList({ entries, templates, ui, agents }: { entries: Entry[]; templates?: { name: string; title: Words }[]; ui?: boolean; agents?: string }) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
@@ -571,6 +642,19 @@ function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { 
       : []),
     ...(templates?.length ? [[t("plugins.addsTemplate"), templates.map((template) => <div key={template.name}>{wordsIn(template.title)}</div>)] as [string, ReactNode]] : []),
     ...(ui ? [[t("plugins.addsPanel"), <div key="panel">{t("plugins.panelHint")}</div>] as [string, ReactNode]] : []),
+    ...(agents
+      ? [
+          [
+            t("plugins.addsAgent"),
+            <div key="agent" className="plugin-agent">
+              <span>{t("plugins.agentHint", { name: agents })}</span>
+              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/agents")}>
+                {t("plugins.agentOpen")}
+              </Button>
+            </div>,
+          ] as [string, ReactNode],
+        ]
+      : []),
   ];
   if (!rows.length) return null;
   return (
@@ -628,9 +712,11 @@ export function AsksList({ code, programs, uses }: { code: boolean; programs: st
 }
 
 /** The side card: where it's from, what it's for, its version. */
-function Information({ source, repository, name, categories, version, keys }: { source: string; repository?: string; name: string; categories?: string[]; version: string; keys: number }) {
-  const group = groupOf({ categories, keys });
-  const shown = categories?.length ? categories.map(categoryLabel) : group === "models" ? [t("plugins.modelsCategory")] : [];
+function Information({ source, repository, name, facts, version }: { source: string; repository?: string; name: string; facts: Facts; version: string }) {
+  const group = groupOf(facts);
+  const sections = sectionsOf(facts, group);
+  // Where Discover lists it: its group, and the sections in it.
+  const shown = [groupLabel(group), ...sections.map((section) => sectionLabel(group, section))];
   return (
     <aside className="plugin-side" aria-label={t("plugins.information")}>
       <h2>{t("plugins.information")}</h2>
@@ -667,6 +753,9 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
   const keys = Object.keys(plugin.keys);
+  // A model service is set up as a provider: its Settings are the provider's page, the same as Settings › Providers.
+  const service = Boolean(plugin.provides?.length);
+  const settings = keys.length > 0 || service;
   // A key it can't work without opens Settings, as OhMyGame opens a plugin that needs setting up.
   const [tab, setTab] = useState<"about" | "settings">(needsKey(plugin) ? "settings" : "about");
   const [trying, setTrying] = useState<string>();
@@ -735,7 +824,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
                 {t("plugins.tryNow")}
               </Button>
             ) : null}
-            <DropdownMenu
+            {plugin.builtIn ? null : <DropdownMenu
               placement="bottom-end"
               items={[{ label: t("plugins.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }]}
               trigger={(props) => (
@@ -743,7 +832,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
                   <MoreHorizontal size="md" />
                 </IconButton>
               )}
-            />
+            />}
           </div>
         ) : null}
       </header>
@@ -757,7 +846,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
       ) : null}
       <div className="plugin-layout">
         <div className="plugin-main">
-          {keys.length ? (
+          {settings ? (
             <Tabs<"about" | "settings">
               variant="pills"
               label={plugin.name}
@@ -771,10 +860,14 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
             <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
-            <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} />
+            <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} />
           </div>
-          {keys.length ? (
+          {service ? (
+            <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
+              <ProviderDetail plugin={plugin.name} embedded onChanged={onChanged} />
+            </div>
+          ) : keys.length ? (
             <div className="plugin-tab plugin-settings" role="tabpanel" aria-label={t("plugins.settings")} hidden={tab !== "settings"}>
               <section className="plugins-section">
                 <h2>{t("plugins.keys")}</h2>
@@ -786,7 +879,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
             </div>
           ) : null}
         </div>
-        <Information source={plugin.source} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={keys.length} />
+        <Information source={plugin.source} name={plugin.name} facts={{ ...plugin, keys: keys.length }} version={plugin.version} />
       </div>
       {trying ? <TryProject label={t("plugins.tryName", { name: titleOf(plugin) })} description={t("plugins.promptAdded")} words={trying} query={{ try: trying }} onClose={() => setTrying(undefined)} /> : null}
       {confirmDialog}
@@ -929,7 +1022,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
             ) : null}
             <p className="plugins-note">{t("plugins.codeWarning")}</p>
           </div>
-          <Information source={plugin.source ?? plugin.name} repository={plugin.repository} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={Object.keys(plugin.keyNotes).length} />
+          <Information source={plugin.source ?? plugin.name} repository={plugin.repository} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} />
         </div>
       </div>
     </ModalPanel>

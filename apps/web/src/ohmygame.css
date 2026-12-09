@@ -2004,6 +2004,14 @@
   color: var(--color-text);
   font-weight: var(--weight-medium);
 }
+.plugins-rail-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 var(--space-1) var(--space-3);
+  padding-inline-start: var(--space-2);
+  border-inline-start: 1px solid var(--color-border);
+}
 .plugins-rail-item[data-nested="true"] {
   min-height: 28px;
   font-size: var(--text-sm);
@@ -3255,6 +3263,47 @@
   margin: 0;
   font-size: var(--text-title);
   font-weight: var(--weight-semibold);
+}
+/* A page one step into a section (a provider): the way back, its mark, name and actions. */
+.settings-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.settings-detail-title {
+  flex: 1;
+  min-width: 0;
+}
+.settings-detail-title h1 {
+  margin: 0;
+  font-size: var(--text-title);
+  font-weight: var(--weight-semibold);
+}
+.settings-detail-title p {
+  margin-top: 2px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+.settings-detail-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+.settings-detail-mark .settings-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+}
+.settings-detail-mark .settings-mark img {
+  width: 32px;
+  height: 32px;
+}
+.settings-body .settings-provider-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  width: 100%;
 }
 .settings-body :is(h2, h3, h4, p) {
   margin: 0;

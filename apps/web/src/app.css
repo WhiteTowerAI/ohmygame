@@ -1545,7 +1545,7 @@ a.project-row-open {
   }
 }
 
-/* Settings → Providers: the key dialog, a field and where to get a key. */
+/* Settings → Providers: the custom provider dialog, a field and where to get a key. */
 .provider-key-form {
   display: grid;
   gap: var(--space-2);
@@ -1560,6 +1560,76 @@ a.project-row-open {
 
 .provider-key-link:hover {
   text-decoration: underline;
+}
+
+.provider-key-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A model service's plugin page shows its provider's page as Settings shows it: Settings' size of text and spacing. */
+.plugin-settings .settings-provider-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  font-size: var(--text-md);
+}
+
+.plugin-settings .settings-provider-detail :is(h2, h3, p) {
+  margin: 0;
+}
+
+/* A plugin's agent on its page: what it is, and the way to its Settings. */
+.plugin-agent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* A provider's models, a kind at a time: its name and count, a search once there are many, then a card of rows. */
+.provider-models {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.provider-models + .provider-models {
+  margin-top: var(--space-4);
+}
+
+.provider-models-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 28px;
+  padding: 0 var(--space-1);
+}
+
+.provider-models-head h3 {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--color-text-secondary);
+}
+
+.provider-models-head .ui-input {
+  max-width: 220px;
+}
+
+.provider-models-more {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.provider-models-more:hover {
+  color: var(--color-text);
 }
 
 /* OhMyGame's rows put a description before the kinds; these have none, so the first kind has no dot. */

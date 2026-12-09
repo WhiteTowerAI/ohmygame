@@ -3,10 +3,11 @@
 // key is first given. A company with both (OpenAI: Pi's chats and GPT Image) keeps one key for the two.
 import path from "node:path";
 import { Type } from "typebox";
-import { defineEntry } from "../core/entry.ts";
+import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
 import { bundledPlugins } from "../plugins/bundled.ts";
+import { type Words, wordsIn } from "../plugins/manifest.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, refuseUnreadable, stringsOf } from "../core/stored.ts";
 import { CUSTOM_APIS, type CustomProvider, customId, imageEntry, isImageApi, keyVariable, listModels, OHMYGAME_PROVIDER, piProvider, readCustom, readPiModels, saveCustom } from "./custom.ts";
@@ -34,7 +35,7 @@ export const PROVIDERS: ProviderSpec[] = [
   { id: "openrouter", title: "OpenRouter", kinds: ["language", "image", "video"], keyUrl: "https://openrouter.ai/settings/keys", pi: { provider: "openrouter", env: "OPENROUTER_API_KEY" }, plugin: { name: "openrouter", secret: "apiKey", kinds: ["image", "video"] } },
   { id: "deepseek", title: "DeepSeek", kinds: ["language"], keyUrl: "https://platform.deepseek.com/api_keys", pi: { provider: "deepseek", env: "DEEPSEEK_API_KEY" } },
   { id: "fal", title: "fal", kinds: ["image", "video", "audio", "3d"], keyUrl: "https://fal.ai/dashboard/keys", plugin: { name: "fal", secret: "apiKey", kinds: ["image", "video", "audio", "3d"] } },
-  { id: "volcengine", title: "Volcengine Ark", kinds: ["image", "video"], keyUrl: "https://console.volcengine.com/ark", plugin: { name: "volcengine", secret: "apiKey", kinds: ["image", "video"] } },
+  { id: "volcengine", title: "Volcengine Ark", kinds: ["image", "video", "audio"], keyUrl: "https://console.volcengine.com/ark", plugin: { name: "volcengine", secret: "apiKey", kinds: ["image", "video", "audio"] } },
   { id: "minimax", title: "MiniMax", kinds: ["language", "video"], keyUrl: "https://platform.minimax.io", pi: { provider: "minimax", env: "MINIMAX_API_KEY" }, plugin: { name: "minimax", secret: "apiKey", kinds: ["video"] } },
   { id: "elevenlabs", title: "ElevenLabs", kinds: ["audio"], keyUrl: "https://elevenlabs.io/app/settings/api-keys", plugin: { name: "elevenlabs", secret: "apiKey", kinds: ["audio"] } },
   { id: "fish-audio", title: "Fish Audio", kinds: ["audio"], keyUrl: "https://fish.audio/app/api-keys", plugin: { name: "fish-audio", secret: "apiKey", kinds: ["audio"] } },
@@ -139,24 +140,44 @@ interface Listed {
   kinds: ProviderKind[];
   keyUrl?: string;
   set: boolean;
+  /** Pi's provider, whose models (`<pi>/<model>`) are this one's language models. */
+  pi?: string;
   plugin?: string;
   pluginKey?: string;
+  /** Added by an installed plugin that makes media, not one of OhMyGame's: its name in the plugin's own words. */
+  displayName?: Words;
   custom?: { url: string; api: string; models: string[] };
+}
+
+/** An installed plugin as `plugin list` lists it, for the model services plugins add. */
+interface InstalledPlugin {
+  name: string;
+  displayName?: Words;
+  provides?: ProviderKind[];
+  keys: Record<string, boolean>;
 }
 
 export function providersModule(): EngineModule {
   return ({ home, catalog, log, account }) => {
     const keys = providerKeys(home);
-    const listed = async (): Promise<Listed[]> => {
+    const listed = async (context: CallContext): Promise<Listed[]> => {
       const bundled = new Set((await bundledPlugins()).map((plugin) => plugin.manifest.name));
       const set = keys.read();
+      const installed = ((await catalog.get("plugin_list")?.run({}, context))?.data as { plugins?: InstalledPlugin[] } | undefined)?.plugins ?? [];
+      const taken = new Set([...PROVIDERS.map((provider) => provider.id), ...PROVIDERS.flatMap((provider) => (provider.plugin ? [provider.plugin.name] : []))]);
+      // Installed plugins that make media, besides OhMyGame's own: each is a provider of its own, its key the plugin's.
+      const added = installed.flatMap((plugin): Listed[] => {
+        if (!plugin.provides?.length || taken.has(plugin.name)) return [];
+        const secrets = Object.keys(plugin.keys);
+        return [{ id: plugin.name, title: plugin.displayName ? wordsIn(plugin.displayName) : plugin.name, ...(plugin.displayName ? { displayName: plugin.displayName } : {}), kinds: PROVIDER_KINDS.filter((kind) => plugin.provides!.includes(kind)), set: secrets.every((key) => plugin.keys[key]), plugin: plugin.name, ...(secrets.length === 1 ? { pluginKey: secrets[0] } : {}) }];
+      });
       // A media part whose plugin doesn't come with this Next is left out.
       return PROVIDERS.flatMap((provider): Listed[] => {
         const plugin = provider.plugin && bundled.has(provider.plugin.name) ? provider.plugin : undefined;
         const kinds = provider.kinds.filter((kind) => (kind === "language" ? provider.pi : plugin?.kinds.includes(kind)));
         if (!kinds.length) return [];
-        return [{ id: provider.id, title: provider.title, kinds, keyUrl: provider.keyUrl, set: Boolean(set[provider.id]), ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}) }];
-      }).concat(readCustom(home).map((provider) => ({ id: provider.id, title: provider.name, kinds: [isImageApi(provider.api) ? "image" : "language"], set: Boolean(set[provider.id]), custom: { url: provider.url, api: provider.api, models: provider.models } })));
+        return [{ id: provider.id, title: provider.title, kinds, keyUrl: provider.keyUrl, set: Boolean(set[provider.id]), ...(provider.pi ? { pi: provider.pi.provider } : {}), ...(plugin ? { plugin: plugin.name, pluginKey: plugin.secret } : {}) }];
+      }).concat(added, readCustom(home).map((provider) => ({ id: provider.id, title: provider.name, kinds: [isImageApi(provider.api) ? "image" : "language"], set: Boolean(set[provider.id]), custom: { url: provider.url, api: provider.api, models: provider.models } })));
     };
     // Each custom image provider is an entry of its own (`<id> image`).
     const images = () => {
@@ -174,8 +195,8 @@ export function providersModule(): EngineModule {
         risk: "read",
         scope: "global",
         input: Type.Object({}),
-        run: async () => {
-          const providers = await listed();
+        run: async (_input, context) => {
+          const providers = await listed(context);
           const width = Math.max(...providers.map((provider) => provider.id.length));
           const text = providers.map((provider) => `${provider.id.padEnd(width)}  ${provider.set ? "set    " : "not set"}  ${provider.title}${provider.custom ? ` (added: ${provider.custom.url})` : ""}: ${provider.kinds.join(", ")}`).join("\n");
           // OhMyGame's own models, paid from the account: no key, only signing in (gateway.ts keeps Pi's provider).
@@ -198,10 +219,16 @@ export function providersModule(): EngineModule {
           value: Type.Optional(Type.String({ description: "The key; an empty one clears it" })),
         }),
         run: async (input, context) => {
-          const provider = (await listed()).find((each) => each.id === input.provider);
+          const provider = (await listed(context)).find((each) => each.id === input.provider);
           if (!provider) throw new EngineError("invalid_input", `No provider ${input.provider}`, { next: "omg provider list" });
           if (input.value === undefined) return { text: `${provider.title}'s key is ${provider.set ? "set" : "not set"}`, data: { set: provider.set } };
           const value = input.value.trim();
+          // One a plugin adds keeps its key with the plugin's.
+          if (provider.plugin && !PROVIDERS.some((each) => each.id === provider.id)) {
+            if (!provider.pluginKey) throw new EngineError("invalid_input", `${provider.title} keeps more than one key; set each with omg plugin config ${provider.plugin} <key> <value>`, { next: `omg plugin config ${provider.plugin}` });
+            const result = await catalog.get("plugin_config")!.run({ plugin: provider.plugin, key: provider.pluginKey, value }, context);
+            return { text: result.text, data: { set: Boolean(value) } };
+          }
           keys.set(provider.id, value);
           const lines = [`${value ? "Set" : "Cleared"} ${provider.title}'s key (kept in ${keys.keptIn})`];
           let installed: string | undefined;
