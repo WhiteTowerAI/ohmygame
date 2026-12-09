@@ -1,7 +1,7 @@
 {
   "name": "unreal",
   "displayName": {"en": "Unreal Engine", "zh-CN": "虚幻引擎"},
-  "version": "2.0.0",
+  "version": "0.1.0",
   "description": {"en": "Work on Unreal Engine projects: the engine version a project needs, Blueprint and C++ builds without a window, the Editor, and connecting agents to the Editor's MCP server", "zh-CN": "开发虚幻引擎项目：找到项目需要的引擎版本，无窗口构建蓝图和 C++，打开 Editor，并把智能体连到 Editor 的 MCP 服务器"},
   "try": [{"en": "Build this Unreal project without opening the Editor and tell me what fails.", "zh-CN": "不开编辑器构建这个虚幻项目，告诉我哪里出错。"}],
   "icon": "assets/icon.svg",
