@@ -186,11 +186,11 @@ describe("installing", () => {
     mkdirSync(path.join(home, "pictured/assets"));
     writeFileSync(path.join(home, "pictured/assets/icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
     await client().run("plugin_add", { source: path.join(home, "pictured") }, { yes: true });
-    const listed = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; icon?: string }[]; available: { name: string; icon?: string }[] };
+    const listed = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; icon?: string; builtIn?: true }[] };
     expect(listed.plugins.find((plugin) => plugin.name === "pictured")?.icon).toBe(`data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`);
     // The plugins that come with OhMyGame have OhMyGame's icons.
-    expect(listed.available.find((plugin) => plugin.name === "fal")?.icon).toMatch(/^data:image\/svg\+xml;base64,/);
-    expect(listed.available.every((plugin) => plugin.icon?.startsWith("data:image/"))).toBe(true);
+    expect(listed.plugins.find((plugin) => plugin.name === "fal")?.icon).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(listed.plugins.filter((plugin) => plugin.builtIn).every((plugin) => plugin.icon?.startsWith("data:image/"))).toBe(true);
     writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "../icon.svg" });
     await expect(client().run("plugin_add", { source: path.join(home, "unpictured") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"icon"') } });
     writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "icon.gif" });
@@ -383,7 +383,7 @@ describe("providers", () => {
     const begin = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] }));
     await begin();
     const openai = async () => ((await client().run("providers")).data as { providers: { id: string }[] }).providers.find((provider) => provider.id === "openai");
-    expect(await openai()).toEqual({ id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", set: false, plugin: "openai", pluginKey: "apiKey" });
+    expect(await openai()).toEqual({ id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", set: false, pi: "openai", plugin: "openai", pluginKey: "apiKey" });
 
     const set = await client().run("provider_key", { provider: "openai", value: " sk-test " });
     expect(set.text).toBe("Set OpenAI's key (kept in a file only you can read)\nInstalled the openai plugin for image");

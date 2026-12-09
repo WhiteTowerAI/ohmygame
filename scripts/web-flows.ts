@@ -1991,12 +1991,33 @@ try {
     await page.screenshot({ path: path.join(out, `plugins-icons-${scheme}.png`) });
   }
   await page.emulateMedia({ colorScheme: "light" });
+  // AI models opens to what they make; Image has the ones that make pictures, and nothing that only makes sound.
+  // The group lists each once: fal under Gateways only.
+  await page.click(".plugins-rail-item:has-text('AI models')");
+  await page.waitForSelector(".plugins-section[aria-label='Model gateways'] .plugin-card-name:text-is('fal')");
+  if ((await page.locator(".plugin-card-name:text-is('fal')").count()) !== 1) throw new Error("AI models lists fal more than once");
+  await page.click(".plugins-rail-sections .plugins-rail-item:has-text('Image')");
+  await page.waitForSelector(".plugins-section[aria-label=Image] .plugin-card:has-text('OpenAI')");
+  if (await page.isVisible(".plugin-card:has-text('ElevenLabs')")) throw new Error("Image lists ElevenLabs");
+  // A kind lists the gateways too, after the companies' own.
+  const names = await page.locator(".plugins-section[aria-label=Image] .plugin-card-name").allTextContents();
+  if (names.indexOf("fal") < names.indexOf("OpenAI")) throw new Error(`Image lists a gateway first: ${names.join(", ")}`);
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugins-models-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click(".plugins-rail-item:has-text('All')");
   await page.click(".plugin-card:has-text('Godot')");
   await page.waitForSelector(".discover-dialog :text('Run these programs')");
   await page.screenshot({ path: path.join(out, "plugins-discover.png") });
   await page.keyboard.press("Escape");
+  // Installed starts with what is part of OhMyGame: the agents and the model services, which nothing removes.
   await page.click("[role=tab]:has-text('Installed')");
-  await page.waitForSelector("text=No plugins installed yet");
+  await page.click(".installed-plugin-row:has-text('OpenCode')");
+  await page.waitForSelector(".plugin-store-adds :text('OpenCode in chats.')");
+  if (await page.isVisible(".plugin-head-actions button[aria-label^='More actions']")) throw new Error("OpenCode, part of OhMyGame, can be removed");
   // Add is a menu, as OhMyGame's: Create with AI, or from GitHub or this computer.
   await page.click(".plugins-toolbar button:has-text('Add')");
   await page.waitForSelector("[role=menuitem]:has-text('Create with AI')");
@@ -2639,24 +2660,37 @@ try {
   await page.waitForSelector(".settings-provider-row:has-text('Meshy')");
   if (await page.isVisible(".settings-provider-row:has-text('DeepSeek')")) throw new Error("The 3D filter still shows DeepSeek");
   await page.click("[role=tab]:has-text('All')");
+  // Connect opens the provider's page: its key, its models once the key is set, and the way back.
   await page.click("button[aria-label='Connect DeepSeek']");
-  await page.fill(".ui-dialog input[type=password]", "sk-flow-123");
+  await page.waitForURL("**/settings/providers/deepseek");
+  await page.waitForSelector(".settings-detail-head h1:has-text('DeepSeek')");
+  await page.waitForSelector(".provider-models[aria-label=Language] :text('once the key is set')");
+  await page.fill(".settings-provider-detail input[type=password]", "sk-flow-123");
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "providers-key.png") });
-  await page.click(".ui-dialog button:has-text('Save')");
-  await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('DeepSeek')");
+  await page.click(".settings-provider-detail button:has-text('Save')");
+  await page.waitForSelector(".settings-provider-detail .settings-key-state:text-is('set')");
   if (!/^deepseek\s+set\b/m.test(omg(["provider", "list"]))) throw new Error("The DeepSeek key wasn't kept");
   if ((await page.content()).includes("sk-flow-123")) throw new Error("The page shows the key");
+  for (const scheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `provider-page-${scheme}.png`), fullPage: true });
+  }
   const settingsSize = page.viewportSize()!;
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "providers-phone.png") });
   await page.setViewportSize(settingsSize);
+  await page.click(".settings-detail-head button[aria-label=Providers]");
+  await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('DeepSeek')");
   await page.click("button[aria-label='Manage DeepSeek']");
-  await page.click(".ui-dialog button:has-text('Remove key')");
-  await page.waitForSelector("button[aria-label='Connect DeepSeek']");
+  await page.click(".settings-provider-detail button:has-text('Clear')");
+  await page.waitForSelector(".settings-provider-detail input[type=password]");
   if (!/^deepseek\s+not set\b/m.test(omg(["provider", "list"]))) throw new Error("The DeepSeek key wasn't removed");
-  step("Settings → Providers: filtered by kind; a key connects one, which moves to Added, and is removed again (dark, light, phone)");
+  await page.click(".settings-detail-head button[aria-label=Providers]");
+  await page.waitForSelector("button[aria-label='Connect DeepSeek']");
+  step("Settings → Providers: filtered by kind; Connect opens the provider's page, where its key is set, which moves it to Added, and cleared (dark, light, phone)");
 
   {
     // Agents: only the ones here, then where more come from; one not installed isn't listed.
@@ -2673,15 +2707,15 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "agents-phone.png"), fullPage: true });
     await page.setViewportSize(size);
-    // The agents that come with Next aren't plugins to add.
+    // The agents that come with Next are plugins too: Discover lists them under Agents, as part of OhMyGame.
     await page.click("section[aria-label='On this computer'] .settings-row:has-text('More agents') button:has-text('Plugins')");
-    await page.waitForSelector(".plugin-card");
-    if (await page.isVisible(".plugin-card:has-text('Antigravity CLI')")) throw new Error("Discover lists Antigravity CLI's plugin");
+    await page.click(".plugins-rail-item:has-text('Agents')");
+    await page.waitForSelector(".plugins-section[aria-label=Agents] .plugin-card:has-text('Antigravity CLI')");
     await page.goBack();
     await page.click(".settings-nav-item:has-text('Providers')");
     await page.waitForSelector(".settings-catalogue");
   }
-  step("Settings → Agents: only the agents here, then Plugins for more, where the bundled ones aren't listed (dark, light, phone)");
+  step("Settings → Agents: only the agents here, then Plugins for more, where Discover lists the ones that come with Next under Agents (dark, light, phone)");
   // A custom provider: a model on this computer, which needs no key, named with its models.
   await page.click(".settings-catalogue-head button:has-text('Custom')");
   await page.fill(".ui-dialog input >> nth=0", "Local Llama");
@@ -2697,8 +2731,9 @@ try {
   await page.waitForSelector("section[aria-label=Added] .settings-provider-row:has-text('Local Llama'):has-text('Custom')");
   if (!/^local-llama\s+not set\s+Local Llama \(added: http:\/\/127\.0\.0\.1:11434\/v1\): language$/m.test(omg(["provider", "list"]))) throw new Error(`omg provider list doesn't list Local Llama:\n${omg(["provider", "list"])}`);
   await page.click("button[aria-label='Manage Local Llama']");
-  await page.waitForSelector(".ui-dialog :text('llama-4, qwen-4')");
-  await page.click(".ui-dialog button:has-text('Remove provider')");
+  await page.waitForSelector(".settings-provider-detail :text('http://127.0.0.1:11434/v1')");
+  await page.waitForSelector(".provider-models[aria-label=Language] :text('llama-4')");
+  await page.click(".settings-provider-detail button:has-text('Remove provider')");
   await page.waitForSelector(".settings-provider-row:has-text('Local Llama')", { state: "detached" });
   step("Settings → Providers: Custom adds a provider by its address and models, listed under Added, and removes it (dark, light)");
 

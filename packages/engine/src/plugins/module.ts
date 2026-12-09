@@ -13,7 +13,7 @@ import type { Check, EngineModule } from "../core/module.ts";
 import { chosenPlugin, findProject, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { skillsOf } from "../skills/library.ts";
-import { providerKeys, sharedProvider } from "../providers/module.ts";
+import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
@@ -59,6 +59,12 @@ interface Loaded {
   entries: string[];
   problems: string[];
 }
+
+/**
+ * The plugins that come with OhMyGame as part of it: one that adds agents, or one Settings › Providers names as a
+ * company's models. They count as installed from the start (`plugin list --all`), and nothing removes them.
+ */
+const comesInstalled = (manifest: Manifest) => Boolean(manifest.agents?.length) || PROVIDERS.some((provider) => provider.plugin?.name === manifest.name);
 
 /** A plugin's pages as the web UI places them, without their files. */
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
@@ -812,10 +818,10 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_list",
         command: ["plugin", "list"],
-        summary: "List installed plugins, their entries and which keys are set; --all adds the ones that come with OhMyGame",
+        summary: "List installed plugins, their entries and which keys are set; --all adds the ones that come with OhMyGame (its agents and model services as installed)",
         risk: "read",
         scope: "global",
-        input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with OhMyGame and aren't installed" })) }),
+        input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with OhMyGame: the agents and model services, part of it, as installed (builtIn), the others as available" })) }),
         run: async (input) => {
           const state = await readState();
           const setKeys = readKeys();
@@ -836,8 +842,12 @@ export function pluginsModule(): EngineModule {
               }),
             ),
           );
-          const plugins = Object.entries(state.plugins).map(([name, installed]) => {
+          // What it makes for `omg gen`, from the entries it loaded.
+          const madeBy = (entries: string[]) => [...new Set(entries.flatMap((entry) => { const made = catalog.get(entry)?.descriptor.provides; return made && made !== "assets" ? [made] : []; }))];
+          const agentsOf = (manifest: Manifest | undefined) => (manifest?.agents?.length ? { agents: manifest.agents.map((agent) => agent.id) } : {});
+          const installedRows = Object.entries(state.plugins).map(([name, installed]) => {
             const current = loaded.get(name);
+            const provides = madeBy(current?.entries ?? []);
             const icon = icons.get(name);
             // A newer version that comes with this version of OhMyGame, or in the plugin index as last read.
             const offered = installed.source === name ? (shipped.get(name) ?? indexedVersion(`market:ohmygame/${name}`)) : installed.source.startsWith("market:") ? indexedVersion(installed.source) : undefined;
@@ -857,6 +867,8 @@ export function pluginsModule(): EngineModule {
               }))(current?.manifest, installed.source === name ? shippedManifests.get(name) : undefined),
               ...(icon ? { icon } : {}),
               entries: current?.entries ?? [],
+              ...(provides.length ? { provides } : {}),
+              ...agentsOf(current?.manifest),
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               skills: skillsOf(path.join(folder, name), current?.manifest.skills),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
@@ -865,11 +877,45 @@ export function pluginsModule(): EngineModule {
               problems: current?.problems ?? ["Not loaded"],
             };
           });
+          // The agents and model services that come with OhMyGame, as installed: an agent works without adding it, and
+          // a model service's plugin is installed with its key (Settings › Providers), so it loads nothing before.
+          const providerSet = shared.read();
+          const builtIns = await Promise.all(
+            (input.all ? bundled : [])
+              .filter(({ manifest }) => !state.plugins[manifest.name] && comesInstalled(manifest))
+              .map(async ({ folder: shippedFolder, manifest }) => {
+              const made = PROVIDERS.find((provider) => provider.plugin?.name === manifest.name)?.plugin?.kinds ?? [];
+              const icon = await iconOf(shippedFolder, manifest);
+              return {
+                name: manifest.name,
+                version: manifest.version,
+                source: manifest.name,
+                builtIn: true as const,
+                description: manifest.description,
+                programs: Object.keys(manifest.programs),
+                ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
+                ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
+                ...(manifest.categories ? { categories: manifest.categories } : {}),
+                ...(manifest.try ? { try: manifest.try } : {}),
+                ...(icon ? { icon } : {}),
+                entries: [],
+                ...(made.length ? { provides: made } : {}),
+                ...agentsOf(manifest),
+                templates: (await templatesOf(shippedFolder, manifest)).map(({ name, title }) => ({ name, title })),
+                skills: skillsOf(shippedFolder, manifest.skills),
+                keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[manifest.name]?.[key] || providerSet[sharedProvider(manifest.name, key)?.id ?? ""])])),
+                ...keyFacts(manifest),
+                uses: usesOf(manifest),
+                problems: [] as string[],
+              };
+            }),
+          );
+          const plugins = [...installedRows, ...builtIns];
           // What comes with OhMyGame and isn't installed: what each does and what it needs before it's any use.
           const available = input.all
             ? await Promise.all(
               bundled
-                .filter(({ manifest }) => !state.plugins[manifest.name])
+                .filter(({ manifest }) => !state.plugins[manifest.name] && !comesInstalled(manifest))
                 .map(async ({ folder, manifest }) => ({
                   name: manifest.name,
                   ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
@@ -898,8 +944,9 @@ export function pluginsModule(): EngineModule {
               text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with OhMyGame; omg plugin add <name | folder | owner/repo> installs one.", ...offer].join("\n"),
               data: { plugins, ...extra },
             };
-          const lines = plugins.map((plugin) => {
-            const unset = Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
+          const unsetOf = (plugin: { keys: Record<string, boolean> }) => Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
+          const lines = installedRows.map((plugin) => {
+            const unset = unsetOf(plugin);
             return [
               `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
@@ -907,7 +954,8 @@ export function pluginsModule(): EngineModule {
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
-          return { text: [...lines, ...offer].join("\n"), data: { plugins, ...extra } };
+          const ready = builtIns.map((plugin) => `  ${plugin.name} ${plugin.version}${unsetOf(plugin).length ? `  needs ${unsetOf(plugin).join(", ")} (omg provider key)` : ""}`);
+          return { text: [...lines, ...(ready.length ? [...(lines.length ? [""] : []), "Part of OhMyGame:", ...ready] : []), ...offer].join("\n"), data: { plugins, ...extra } };
         },
       }),
       defineEntry({

@@ -104,6 +104,10 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 `providers.ts` 列出设置里能填的公司；key 和登录一样存，Pi 经环境变量拿，不写进它的文件；插件读服务商的 key 代替自己的机密，所以 `omg plugin config openai apiKey` 和 `omg provider key openai` 改的是同一个。key 一变，Pi 的进程重开（进程留着启动时的环境）。自定义服务商存在 `<home>/providers.json`：语言模型的写进 Pi 的 `models.json`（key 用 `$OMG_PROVIDER_KEY_<ID>`），图片的是引擎自己的一个条目，调 OpenAI 兼容的 `/images/generations`。
 
+### 随包的插件算装好的；设置只列已装插件添加的服务商；服务商有自己的页（2026-12-09）
+
+维护者定的（#1526）：插件页要列出所有插件，设置里的服务商和 Agent 是已装插件添加的东西。随包的 Agent 和模型服务插件是 OhMyGame 的一部分：`omg plugin list --all` 把没装的也列成已装（`builtIn`），不复制进 `<home>`、不能移除、跟应用的版本走；模型服务的入口照旧等填了 key 才装、才加载，免得没 key 也列出模型。别的已装插件只要有条目 `provides` 图片、视频、音频或 3D，就是服务商列表里的一行，key 存在插件自己的机密里；没装的第三方插件不进设置，以前的「插件密钥」组去掉，别的密钥在插件自己的页里填。插件页照旧版的 Discover 分组（引擎与平台、Agent、AI 模型、创作工具……），选中的组展开小分类（AI 模型：网关和它们做的四种媒体）。服务商的页照旧版：key、按种类列的模型（媒体的能设默认）、出媒体的插件；模型服务插件的「设置」就是同一页。以后把随包的移到市场：服务商插件填 key 时已经真装了，Agent 插件要在升级时给用过的人装上。
+
 ### 订阅走引擎上的网关，接云端的中转；Agent 拿不到中转的 key（2026-12-06）
 
 云端的中转（`api.ohmygame.ai`）用账号令牌换出 key。引擎在本机开 `/gateway/v1/*`，认引擎自己的令牌，转发时换上中转的 key；Pi、Claude Code、Codex 都指向网关，只在用额度时给，不改人自己的配置。终端里用 `omg claude`、`omg codex` 启动（引擎端口每次不同，不能写进它们的配置）。Claude Code 所有档位的默认模型都设成选的那个：中转未必有它自己挑的子任务模型。额度用完，网关把 403 改写成一句去充值，三个 Agent 都原样说出来。
