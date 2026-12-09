@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { onEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
+import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
 import { CopyCommand } from "./parts.tsx";
 import { openSignIn } from "./account.tsx";
 import { Alert, Button, Empty, IconButton } from "../ui/index.ts";
@@ -457,6 +457,9 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
   const { chats, agents, items, failed } = state;
   const body = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  // Scrolled up from the end: Back to latest shows, `lift` above the question and composer at the bottom.
+  const [behind, setBehind] = useState(false);
+  const [lift, setLift] = useState(0);
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
   useLayoutEffect(() => {
@@ -467,8 +470,13 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
   useEffect(() => {
     const element = body.current;
     if (!element) return;
+    const measure = () => {
+      const top = element.contains(input) ? input.firstElementChild?.getBoundingClientRect().top : undefined;
+      setLift(top === undefined ? 0 : Math.max(0, element.getBoundingClientRect().bottom - top));
+    };
     const sizes = new ResizeObserver(() => {
       if (following.current) element.scrollTop = element.scrollHeight;
+      measure();
     });
     const watch = () => {
       sizes.disconnect();
@@ -493,6 +501,7 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
         onScroll={(event) => {
           const element = event.currentTarget;
           following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+          setBehind(!following.current);
         }}
       >
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
@@ -513,6 +522,17 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
           }}
         />
       </div>
+      {behind && items.length ? (
+        <Button
+          size="sm"
+          className="chat-latest"
+          style={{ bottom: lift + 12 }}
+          icon={<ArrowDown size="sm" />}
+          onClick={() => body.current?.scrollTo({ top: body.current.scrollHeight, behavior: "smooth" })}
+        >
+          {t("chat.latest")}
+        </Button>
+      ) : null}
     </section>
   );
 }

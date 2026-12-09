@@ -294,6 +294,28 @@ try {
   }
 
   {
+    // The game's uncaught error shows under it, the first line in the row; a size from More shows the game at that size.
+    const game = await (await page.locator(".dock-area-center iframe.preview-frame").elementHandle())!.contentFrame();
+    await game!.evaluate(`setTimeout(() => { throw new Error("Boom at level 2"); })`);
+    await page.waitForSelector(".dock-area-center .game-error:has-text('Boom at level 2')");
+    await page.waitForSelector(".dock-area-center .game-error button:has-text('Ask the agent to fix')");
+    await page.click(".dock-area-center button[aria-label='More game actions']");
+    await page.getByText("Phone · 375 × 667").click();
+    await page.waitForFunction(`document.querySelector(".dock-area-center iframe.preview-frame")?.getBoundingClientRect().width === 375`);
+    await page.waitForSelector(".ui-toast", { state: "detached", timeout: 20_000 });
+    await page.screenshot({ path: path.join(out, "game-error.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "game-error-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.click(".dock-area-center .game-error button[aria-label='Close']");
+    await page.click(".dock-area-center button[aria-label='More game actions']");
+    await page.getByText("Fit the panel").click();
+    await page.waitForFunction(`document.querySelector(".dock-area-center iframe.preview-frame").getBoundingClientRect().width > 375 && !document.querySelector(".game-error")`);
+    step("Game: an error the game throws shows under it with Ask the agent to fix; More › Size shows it at a phone's size and back (light, dark)");
+  }
+
+  {
     // The desktop shell on macOS (native-game.tsx): the game is the shell's own view over the panel, not a frame. A
     // stand-in shell here records what the page asks of it and answers a still; the bridge's messages come as omg-game.
     const shell = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -872,6 +894,14 @@ try {
   await page.fill(field, "");
   await other.close();
   step("Chat: a page left open catches up by itself after the network comes back and after the engine restarts, in every tab, nothing twice, what's typed kept");
+
+  // Scrolled up, Back to latest shows over the composer and goes back to the end.
+  await page.locator(".agent-body").evaluate((body) => body.scrollTo({ top: 0 }));
+  await page.waitForSelector(".agent-pane > .chat-latest:has-text('Back to latest')");
+  await page.screenshot({ path: path.join(out, "chat-latest.png") });
+  await page.click(".agent-pane > .chat-latest");
+  await page.waitForFunction(`(() => { const body = document.querySelector(".agent-body"); return body.scrollHeight - body.scrollTop - body.clientHeight < 40 && !document.querySelector(".chat-latest"); })()`);
+  step("Chat: scrolled up, Back to latest goes back to the end");
 
   await page.click("button[aria-label='New conversation']");
   await page.waitForSelector(".chat-start:has-text('What should we make?')");

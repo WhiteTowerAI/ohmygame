@@ -1,6 +1,7 @@
 // The script the preview puts in each page of the game the project has (not a plugin's build, nor a playtest), for the
 // web UI showing it: as OhMyGame's preview bridge (preview-proxy.ts), the next click picks an element for the chat
-// when asked, instead of reaching the game, and goes to the page that asked by postMessage. And it records the game
+// when asked, instead of reaching the game, and goes to the page that asked by postMessage. The game's uncaught
+// errors go there too. And it records the game
 // while the person plays, when asked: the largest canvas and the game's Web Audio, a
 // piece each second to the page, which saves them. In the desktop shell the game is a view of its own, not a frame
 // (apps/desktop/src/game_view.rs): the shell gives it __omgHost to tell the page, and passes the page's asks as omg-host.
@@ -139,6 +140,14 @@ export const BRIDGE = `(() => {
       else if (recorder && recorder.state !== "inactive") recorder.stop();
     }
   };
+  // The game's own errors as the person plays it, for the page to show: what was thrown, the first few.
+  let errors = 0;
+  const failed = (what, where) => {
+    if (!what || errors++ >= 5) return;
+    tell({ type: "game-error", message: String(what).slice(0, 4000), ...(where ? { where } : {}) });
+  };
+  window.addEventListener("error", (event) => failed((event.error && event.error.stack) || event.message, event.filename ? event.filename.replace(location.origin, "") + ":" + event.lineno : undefined));
+  window.addEventListener("unhandledrejection", (event) => failed(event.reason && (event.reason.stack || event.reason.message || event.reason)));
   if (host) window.addEventListener("omg-host", (event) => asked(event.detail));
   else window.addEventListener("message", (event) => event.source === window.parent && asked(event.data));
   tell({ type: "bridge" });

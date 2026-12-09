@@ -5,15 +5,20 @@ import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { t } from "../i18n.ts";
-import { Film, FolderOpen, Image, Running, Spinner } from "../icons.ts";
+import { DangerCircle, Film, FolderOpen, Image, Running, Spinner, X } from "../icons.ts";
 import { publishProjects } from "../shell.tsx";
-import { Button, CategoryMark, ContextMenu, Empty, MediaTile, SearchInput, Tabs, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, useToast } from "../ui/index.ts";
 import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
 import { size } from "./project-code.tsx";
 import { GameIcon } from "../game-icon.tsx";
 
-export function GamePanel({ title, preview, empty, reloads, error, onRetry, frame, picking, onMaker }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; error?: string; onRetry: () => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; onMaker?: () => void }) {
+/** Sizes to try the game at, as a tablet or a phone sees it, in CSS pixels; "fit" fills the panel. */
+export const GAME_SIZES = { fit: undefined, tablet: [768, 1024], mobile: [375, 667], landscape: [667, 375] } as const;
+export type GameSize = keyof typeof GAME_SIZES;
+
+/** `error`: the preview didn't start; `crash`: the game's first error since it loaded. Both can go to the chat's agent to fix (`onFix`). */
+export function GamePanel({ title, preview, empty, reloads, size = "fit", error, onRetry, crash, onCrashClose, onFix, frame, picking, onMaker }: { title: string; preview?: string; empty: false | "empty" | "taptap-maker"; reloads: number; size?: GameSize; error?: string; onRetry: () => void; crash?: string; onCrashClose: () => void; onFix: (what: "start" | "crash", error: string) => void; frame: RefObject<HTMLIFrameElement | null>; picking: boolean; onMaker?: () => void }) {
   // As OhMyGame's empty preview: where the game will be, and how to get one. A TapTap Maker game runs in Maker's own
   // window, from the TapTap Maker plugin's panel; without the plugin, the Plugins page adds it.
   if (empty && !error)
@@ -37,7 +42,18 @@ export function GamePanel({ title, preview, empty, reloads, error, onRetry, fram
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
-          <Empty fill title={t("game.notRunning")} description={error} tone="error" action={<Button onClick={onRetry}>{t("common.retry")}</Button>} />
+          <Empty
+            fill
+            title={t("game.notRunning")}
+            description={error}
+            tone="error"
+            action={
+              <>
+                <Button onClick={onRetry}>{t("common.retry")}</Button>
+                <Button onClick={() => onFix("start", error)}>{t("game.fix")}</Button>
+              </>
+            }
+          />
         </div>
       </section>
     );
@@ -45,7 +61,8 @@ export function GamePanel({ title, preview, empty, reloads, error, onRetry, fram
     <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
       <div className="coding-workspace-preview-panel">
         <div className="viewer-stage viewer-stage-fit">
-          <div className="preview-frame-wrap">
+          {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
+          <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>
             {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad; clipboard-write" />)}
           </div>
         </div>
@@ -54,8 +71,41 @@ export function GamePanel({ title, preview, empty, reloads, error, onRetry, fram
             {t("game.pickHint")}
           </span>
         ) : null}
+        {crash ? <GameError error={crash} onFix={() => onFix("crash", crash)} onClose={onCrashClose} /> : null}
       </div>
     </section>
+  );
+}
+
+/** The game's error, under it (the desktop's game view would cover anything over it): the first line, copy, fix. */
+function GameError({ error, onFix, onClose }: { error: string; onFix: () => void; onClose: () => void }) {
+  const toast = useToast();
+  return (
+    <div className="game-error" role="alert">
+      <DangerCircle size="sm" aria-hidden="true" />
+      <span className="game-error-text" title={error}>
+        {t("game.crashed")}
+        <code>{error.split("\n")[0]}</code>
+      </span>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() =>
+          void navigator.clipboard.writeText(error).then(
+            () => toast({ title: t("game.copied") }),
+            () => {},
+          )
+        }
+      >
+        {t("game.copyError")}
+      </Button>
+      <Button size="sm" onClick={onFix}>
+        {t("game.fix")}
+      </Button>
+      <IconButton size="sm" label={t("common.close")} onClick={onClose}>
+        <X size="sm" />
+      </IconButton>
+    </div>
   );
 }
 

@@ -214,6 +214,10 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 顺序：`OMG_BROWSER`、已下载的 Playwright 无头壳，再找装了的 Chrome、Chromium、Edge、Brave；都没有就说装 Chrome 或 Edge。每次自己起浏览器、跑完关掉，截图留最近 10 次。macOS 上用 `--use-angle=metal`：软件渲染时一个 three.js 场景 2.6 帧对 63 帧。步骤是一个有序列表，浏览器起之前就解析好。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio），要带 HTML 的用 `omg play --record`。
 
+### 预览：游戏的错误显示在它下面，尺寸是真实大小；导入的项目不再确认一次（2026-12-09）
+
+预览注入的桥把游戏没接住的错误（`error`、`unhandledrejection`，每次加载最多 5 条）发给页面，第一条显示在游戏下面，可以复制，也可以交给 Agent 修；没启动起来的游戏同样可以交给 Agent。游戏「更多」里选平板或手机时，游戏框就是那个 CSS 大小（放不下就小一些），不缩放：游戏要拿到真实的宽高，桌面壳的游戏视图也跟着框走。旧版把从 ZIP 或别的文件夹导入的项目先挡住、确认后才跑；新版不做，下载时人已经认过风险。
+
 ### 主设计文档用旧版的字段，只在变了时告诉 Agent 路径（2026-12-06）
 
 主设计文档是画布 `index.json` 的 `mainDocumentId`。Agent 只在它新给这个对话、换了或改了时，在下一条消息里收到路径，不带全文；要全文的人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 看图定，引擎不分析图片。
