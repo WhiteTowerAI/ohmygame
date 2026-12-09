@@ -2529,3 +2529,15 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   flex-direction: column;
   gap: var(--space-2);
 }
+
+/* Settings › Agent: the sign-in command under its row, and each usage window on a row. */
+.settings-agent-command {
+  padding: 0 var(--space-4) var(--space-3);
+}
+.agent-usage-row .settings-row-control {
+  gap: var(--space-3);
+}
+.agent-usage-row .agent-usage-meter {
+  width: 120px;
+  height: 4px;
+}

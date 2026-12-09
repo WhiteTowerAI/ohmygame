@@ -41,6 +41,7 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
     plans: true,
     ...(spec.install ? { install: spec.install } : {}),
     installed: () => isFound(program()),
+    program,
     version: () => programVersion(program(), ["--version"]),
     async models(start) {
       return (await listed(program(), args, title, start)).models;

@@ -3316,10 +3316,21 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "settings-agents-usage-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await codexRow.locator("button:has-text('Make default')").click();
-    await codexRow.locator("text=Default").waitFor();
+    // Its page: Make default, its windows with their resets, and whether pickers show it.
+    await codexRow.click();
+    await page.waitForURL(/\/settings\/agents\/codex$/);
+    await page.click(".settings-detail-head button:has-text('Make default')");
+    await page.locator(".settings-detail-head >> text=Default").waitFor();
     if (omg(["config", "get", "chat.agent"]) !== "codex") throw new Error("Make default didn't set chat.agent");
     omg(["config", "unset", "chat.agent", "--yes"]);
+    await page.locator(".agent-usage-row").first().waitFor();
+    await page.click("[role=switch][aria-label='Show in pickers']");
+    await page.locator("[role=switch][aria-label='Show in pickers'][aria-checked=false]").waitFor();
+    if (omg(["config", "get", "chat.hidden"]) !== "codex") throw new Error("Show in pickers didn't set chat.hidden");
+    omg(["config", "unset", "chat.hidden", "--yes"]);
+    await page.screenshot({ path: path.join(out, "settings-agent-page.png") });
+    await page.click(".settings-detail-head button[aria-label='Agents']");
+    await page.waitForURL(/\/settings\/agents$/);
     // My instructions: saved as chat.instructions, which every agent gets.
     const mine = page.locator(".settings-group[aria-label='My instructions']");
     await mine.locator("textarea").fill("Reply in haiku.");
@@ -3337,7 +3348,7 @@ try {
     await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["config", "unset", "chat.instructions", "--yes"]);
-    step("Settings: Agents shows each agent's version and its subscription's windows; Make default picks the one new chats use; My instructions are saved for every agent (light, dark, phone)");
+    step("Settings: Agents shows each agent's version and its subscription's windows; its page makes it the default for new chats and hides it from pickers; My instructions are saved for every agent (light, dark, phone)");
   }
 
   if (flags.includes("--lan")) {

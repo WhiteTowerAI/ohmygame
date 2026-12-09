@@ -151,6 +151,8 @@ export interface AgentDriver {
   limits?(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<AgentLimit[]>;
   /** Whether its program is on this computer; asked each time, so installing one needs no restart. Absent: always. */
   installed?(): boolean;
+  /** Where its program is (`OMG_<AGENT>`, else found on the PATH): one a person can point elsewhere in Settings. */
+  program?(): string;
   /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
   install?: AgentInstall;
   /** The installed version as the program says it (`--version`); undefined when it can't tell. */

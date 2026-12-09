@@ -31,16 +31,16 @@ import { Account } from "./settings-account.tsx";
 
 export const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
-/** One setting: what it is on the left, its control on the right (OhMyGame's SettingsRow), maybe after a mark. */
-export function Row({ title, description, icon, compact = false, className = "", children }: { title: ReactNode; description?: ReactNode; icon?: ReactNode; compact?: boolean; className?: string; children?: ReactNode }) {
+/** One setting: what it is on the left, its control on the right (OhMyGame's SettingsRow), maybe after a mark; `onClick` opens a page. */
+export function Row({ title, description, icon, compact = false, className = "", onClick, children }: { title: ReactNode; description?: ReactNode; icon?: ReactNode; compact?: boolean; className?: string; onClick?: () => void; children?: ReactNode }) {
   return (
-    <div className={`settings-row${compact ? " is-compact" : ""}${className ? ` ${className}` : ""}`}>
+    <div className={`settings-row${compact ? " is-compact" : ""}${onClick ? " is-link" : ""}${className ? ` ${className}` : ""}`} onClick={onClick}>
       {icon ? <span className="settings-row-icon">{icon}</span> : null}
       <div className="settings-row-text">
         <strong>{title}</strong>
         {description ? <span>{description}</span> : null}
       </div>
-      {children ? <div className="settings-row-control">{children}</div> : null}
+      {children ? <div className="settings-row-control" onClick={onClick ? (event) => event.stopPropagation() : undefined}>{children}</div> : null}
     </div>
   );
 }
@@ -94,7 +94,7 @@ export function rememberOutsideSettings(path: string): void {
 }
 
 /** `section` absent: General, or on a phone the list of sections. */
-export function Settings({ section }: { section?: SettingsSection | PluginSection }) {
+export function Settings({ section, detail }: { section?: SettingsSection | PluginSection; detail?: string }) {
   const { narrow } = useSidebarLayout();
   const shown = section ?? (narrow ? undefined : "general");
   // Plugins' settings pages, after the app's own sections.
@@ -147,17 +147,20 @@ export function Settings({ section }: { section?: SettingsSection | PluginSectio
             {/* In the desktop shell, the page's top edge drags the window, as OhMyGame's. */}
             {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
             <div className="settings-body">
-              <header className="settings-head">
-                {narrow ? (
-                  <IconButton label={t("settings.title")} onClick={() => navigate("/settings")}>
-                    <ChevronLeft size="md" />
-                  </IconButton>
-                ) : null}
-                <h1>{isPluginSection(shown) ? (pluginShown?.title ?? "") : t(`settings.nav.${shown}`)}</h1>
-              </header>
+              {/* A page one step in has its own head, with the way back. */}
+              {detail ? null : (
+                <header className="settings-head">
+                  {narrow ? (
+                    <IconButton label={t("settings.title")} onClick={() => navigate("/settings")}>
+                      <ChevronLeft size="md" />
+                    </IconButton>
+                  ) : null}
+                  <h1>{isPluginSection(shown) ? (pluginShown?.title ?? "") : t(`settings.nav.${shown}`)}</h1>
+                </header>
+              )}
               {shown === "general" ? <General /> : null}
               {shown === "appearance" ? <Appearance /> : null}
-              {shown === "agents" ? <Agents /> : null}
+              {shown === "agents" ? <Agents detail={detail} /> : null}
               {shown === "providers" ? <Providers /> : null}
               {shown === "search" ? <WebSearch /> : null}
               {shown === "mcp" ? <McpConnections /> : null}

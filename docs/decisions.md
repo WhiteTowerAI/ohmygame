@@ -90,7 +90,7 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 维护者定的顺序：Pi 随引擎就有，排第一；Antigravity CLI 是推荐的下一个，Gemini CLI 不再列。没选默认的时候，新对话先用装好并登录了的别的 Agent：Pi 要有模型的密钥或登录了 OhMyGame 才能答，人自己装的 Agent 多半更合适。
 
-设置 › Agent 只列这台电脑上装了的，最后一行指去插件（12-09 维护者觉得没装的一排安装命令太重）。没装的怎么装，对话里没有 Agent 时会说，`omg chat agents` 也列着。
+设置 › Agent 只列这台电脑上装了的，最后一行指去插件（12-09 维护者觉得没装的一排安装命令太重）。没装的怎么装，对话里没有 Agent 时会说，`omg chat agents` 也列着。每个 Agent 点进去一页：登录、额度、在选择器里显示（`chat.hidden`）、程序位置（`omg chat program`）。「自动」、到时间选推荐答案（`chat.answerAfter`，只认选项里写的「(Recommended)」）、额度重置后继续（`chat.autoContinue`）从通用搬到这里。旧版的权限模式、多账号、内置指令查看不搬（2026-12-09）。
 
 ### 每个 Agent 是一个 `AgentDriver`：必有的核心加可选的能力（2026-12-04）
 
@@ -308,7 +308,7 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 ### 桌面壳只通过 `omg` 找引擎，只放系统给的东西（2026-12-04）
 
-壳跑 `omg open --no-browser` 拿到登录好的地址并显示它，里面没有引擎代码，只有几百行。关窗口是隐藏；退出后引擎留着给 Agent 和手机用，闲了自己停。别的东西（游戏预览、分享链接）去默认浏览器。旧版 preload 的 98 个方法里留在壳里的只有 23 个（起引擎、窗口、菜单、托盘、选文件夹、通知、自己的更新）。
+壳跑 `omg open --no-browser` 拿到登录好的地址并显示它，里面没有引擎代码，只有几百行。关窗口是隐藏；退出后引擎留着给 Agent 和手机用，闲了自己停。别的东西（游戏预览、分享链接）去默认浏览器。旧版 preload 的 98 个方法里留在壳里的只有 23 个（起引擎、窗口、菜单、托盘、选文件夹、通知、自己的更新）。只有桌面能做的放壳里，不进引擎，网页和手机没有就给一条命令去复制：比如开终端登录 Agent（2026-12-09）。
 
 拖放交给 WebView 自己（`disable_drag_drop_handler`）：Tauri 的文件拖放处理会接走所有拖动，macOS 上页面里一个拖动事件也收不到（侧栏排序、面板、从 Finder 拖文件都不灵），而壳并不用它的拖放事件。（2026-12-09）
 

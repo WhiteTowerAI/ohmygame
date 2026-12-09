@@ -288,8 +288,10 @@ export type ChatItem = { id: string; at: string } & (
   /**
    * The agent asks the person one or more questions with choices and waits; answer with `chat_answer` (`answers`, or
    * `skip`). Once answered it has `answers`, or `skipped` when the person skipped them or the turn ended first.
+   * `answerAt`: when each question's recommended option is picked by itself (the chat.answerAfter setting); `auto`:
+   * it was.
    */
-  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true }
+  | { kind: "questions"; questions: ChatQuestion[]; answers?: ChatQuestionAnswers; skipped?: true; answerAt?: string; auto?: true }
   /** The plan the agent proposed in plan mode (Markdown), for the person to read and then have it carried out. */
   | { kind: "plan"; text: string }
   /** A Skill a turn asked to save one wrote in the project's .agents/skills, after it; `updated`: it was there before. */

@@ -1,5 +1,5 @@
 // The routes: /login (from `omg open`), /pair (from `omg device pair`), / (home), /projects, /p/<project>, /community[/<game> | /creators/<maker>],
-// /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (a plugin's section is
+// /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (/settings/agents/<name> an agent's page; a plugin's section is
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
@@ -70,7 +70,7 @@ export function App() {
   if (signedIn === false) return <SignedOut />;
   const project = /^\/p\/([^/]+)\/?$/.exec(path);
   const plugins = /^\/plugins(?:\/([^/]+))?\/?$/.exec(path);
-  const settings = /^\/settings(?:\/([^/]+))?\/?$/.exec(path);
+  const settings = /^\/settings(?:\/([^/]+)(?:\/([^/]+))?)?\/?$/.exec(path);
   const communityGame = /^\/community\/([^/]+)\/?$/.exec(path);
   const communityCreator = /^\/community\/creators\/([^/]+)\/?$/.exec(path);
   const pluginPage = /^\/plugin\/([^/]+)\/([^/]+)\/?$/.exec(path);
@@ -92,7 +92,7 @@ export function App() {
       ) : path === "/projects" ? (
         <Projects paid={paid} />
       ) : settings ? (
-        <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} />
+        <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} detail={settings[2] ? decodeURIComponent(settings[2]) : undefined} />
       ) : path === "/community" ? (
         <Community />
       ) : communityCreator ? (

@@ -207,6 +207,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     plans: true,
     install: CODEX_INSTALL,
     installed: () => Boolean(options.command) || isFound(codexPath()),
+    program: () => options.command?.[0] ?? codexPath(),
     version() {
       const [program, ...first] = options.command ?? [codexPath()];
       return programVersion(program!, [...first, "--version"]);

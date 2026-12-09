@@ -33,6 +33,8 @@ interface Agent {
   plans?: boolean;
   /** What it needs before its own models answer: signing in to its program, or a language model's key (Pi). */
   needs?: "signIn" | "key";
+  /** Left out of the pickers (Settings › Agent, chat.hidden); a chat already on it keeps it. */
+  hidden?: boolean;
 }
 
 export type ChatState = ReturnType<typeof useChat>;
@@ -207,7 +209,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
 
   // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Every
   // ready agent's models are offered, so choosing one chooses its agent; in a chat, its own agent's come first.
-  const listedAgents = useMemo(() => (chat ? [...agents.filter((candidate) => candidate.name === chat.agent), ...ready.filter((candidate) => candidate.name !== chat.agent)] : ready), [chat, agents, ready]);
+  const listedAgents = useMemo(() => (chat ? [...agents.filter((candidate) => candidate.name === chat.agent), ...ready.filter((candidate) => candidate.name !== chat.agent && !candidate.hidden)] : ready.filter((candidate) => !candidate.hidden)), [chat, agents, ready]);
   const loadModels = useCallback(() => {
     if (!agent) return;
     client.run("chat_limits", { agent }).then(
@@ -360,6 +362,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
           return false;
         },
       ),
+    /** The person started answering: the recommended answers don't go in by themselves. */
+    holdQuestions: (item: string) => void client.run("chat_answer", { question: item, chat: current, hold: true }).catch(() => {}),
     /** Undoes or redoes a turn's file changes; the item changes through the event stream. */
     undo: (item: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite") =>
       client.run(`chat_${direction}`, { item, chat: current, ...(conflicts ? { conflicts } : {}) }).then((result) => result.data as { changed: string[]; kept: string[] }),
@@ -473,7 +477,7 @@ export function ChatInput({ state, placeholder, focus, picks, asks }: { state: C
   const needs = agent?.needs === "key" || (agent?.needs === "signIn" && !state.model?.startsWith("ohmygame/")) ? agent.needs : undefined;
   return (
     <>
-      {waiting ? <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} /> : asking ? <Questions key={asking.id} item={asking} onAnswer={state.answerQuestions} /> : null}
+      {waiting ? <Question item={waiting} agentTitle={agentTitle} onAnswer={state.answer} /> : asking ? <Questions key={asking.id} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
       {agent && needs ? <AgentSetup agent={agent} needs={needs} /> : null}
       <Composer state={state} busy={busy} blocked={Boolean(needs)} placeholder={items.length ? undefined : placeholder} focus={focus} picks={picks} asks={asks} />
     </>

@@ -273,6 +273,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     plans: true,
     install: CLAUDE_INSTALL,
     installed: () => Boolean(options.command) || isFound(claudePath()),
+    program: () => options.command?.[0] ?? claudePath(),
     version() {
       const [program, ...first] = options.command ?? [claudePath()];
       return programVersion(program!, [...first, "--version"]);
