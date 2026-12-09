@@ -981,7 +981,7 @@ describe("with the engine", () => {
       // Nothing outside the project, through .. or a symlink, nor in what OhMyGame and Git keep.
       expect(there(game, "file", "new", "../out.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("../out.js isn't in the project.") });
       mkdirSync(path.join(filesHome, "outside"));
-      symlinkSync(path.join(filesHome, "outside"), path.join(game, "away"));
+      symlinkSync(path.join(filesHome, "outside"), path.join(game, "away"), "junction");
       expect(there(game, "file", "new", "away/x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining("away/x.js isn't in the project.") });
       expect(existsSync(path.join(filesHome, "outside/x.js"))).toBe(false);
       expect(there(game, "file", "new", ".ohmygame/x.js")).toMatchObject({ code: 2, stderr: expect.stringContaining(".ohmygame is kept by OhMyGame and Git") });
@@ -1551,7 +1551,7 @@ describe("installed as `bun run package` lays it out", () => {
     mkdirSync(path.join(installed, "bin"));
     mkdirSync(path.join(home, "link"));
     execFileSync("bun", ["build", path.join(root, "packages/engine/src/main.ts"), "--target=node", "--format=esm", "--external", "playwright-core", "--outfile", path.join(engine, "main.mjs")], { stdio: "ignore" });
-    symlinkSync(realpathSync(path.join(root, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"));
+    symlinkSync(realpathSync(path.join(root, "packages/engine/node_modules/playwright-core")), path.join(engine, "node_modules/playwright-core"), "junction");
     writeFileSync(path.join(engine, "defaults.json"), JSON.stringify({ "cloud.url": "https://cloud.example.test", "projects.folder": "/ignored" }));
     // The built-in templates with their libraries in them, and no node_modules to take Phaser from.
     cpSync(path.join(root, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true });

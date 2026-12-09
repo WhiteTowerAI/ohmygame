@@ -1,7 +1,7 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
-import { fakePluginIndex, type FakePluginIndex, programFile, writeProgram } from "./fakes.ts";
+import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR } from "../packages/engine/src/update/module.ts";
 import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -236,7 +236,7 @@ describe("installing", () => {
     mkdirSync(path.join(folder, "starts/godot-2d"), { recursive: true });
     writeFileSync(path.join(folder, "starts/godot-2d/template.json"), JSON.stringify({ title: "Godot 2D", description: { en: "A Godot project", "zh-CN": "一个 Godot 项目" } }));
     writeFileSync(path.join(folder, "starts/godot-2d/project.godot"), "config_version=5\n");
-    symlinkSync(path.join(home, "plugins.json"), path.join(folder, "starts/godot-2d/elsewhere"));
+    linkIfAllowed(path.join(home, "plugins.json"), path.join(folder, "starts/godot-2d/elsewhere"));
     mkdirSync(path.join(folder, "starts/no-manifest"));
     const preview = (await client().run("plugin_add", { source: folder }).catch((cause: unknown) => cause)) as ConfirmRequired;
     expect(preview.confirm.text).toContain("Templates: kit/godot-2d (omg new <folder> --template <name>)");
@@ -496,11 +496,11 @@ describe("running", () => {
   test("a run in a project reads and writes its folder with node:fs; nothing outside it, and not from outside the project", async () => {
     writeFileSync(path.join(game, "note.txt"), "from the project");
     writeFileSync(path.join(home, "private.txt"), "private");
-    symlinkSync(path.join(home, "private.txt"), path.join(game, "link.txt"));
+    const linked = linkIfAllowed(path.join(home, "private.txt"), path.join(game, "link.txt"));
     const files = await client().run("demo_files", { outside: path.join(home, "private.txt") });
     expect(readFileSync(path.join(game, "made", "by-plugin.txt"), "utf8")).toBe("from the project and back");
     // Node follows a link already in the project out of it (its documented limit); a plugin can't make one.
-    expect(files.data).toEqual({ readOutside: "ERR_ACCESS_DENIED", writeOutside: "ERR_ACCESS_DENIED", throughLink: "private", makeLink: "ERR_ACCESS_DENIED" });
+    expect(files.data).toEqual({ readOutside: "ERR_ACCESS_DENIED", writeOutside: "ERR_ACCESS_DENIED", throughLink: linked ? "private" : "ENOENT", makeLink: "ERR_ACCESS_DENIED" });
     expect(existsSync(path.join(home, "private.txt.new"))).toBe(false);
     // The project's process may read it; the process for runs outside projects may not.
     expect((await client().run("demo_peek", { file: path.join(game, "note.txt") })).text).toBe("from the project");

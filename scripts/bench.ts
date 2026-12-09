@@ -9,7 +9,7 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "..");
 const runs = Number(process.env.RUNS ?? 40);
 execFileSync("cargo", ["build", "-q", "--release", "--manifest-path", path.join(root, "crates/omg/Cargo.toml")], { stdio: "inherit" });
-const binary = path.join(root, "crates/omg/target/release/omg");
+const binary = path.join(root, `crates/omg/target/release/omg${process.platform === "win32" ? ".exe" : ""}`);
 const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-h3-")));
 const env = { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1" };
 
