@@ -28,3 +28,22 @@ export async function listenHttp(server: Server, host: string, port = 0): Promis
   }
   throw new Error("No free port that browsers will open.");
 }
+
+/** The engine's port in the usual home (~/.ohmygame) the first time it starts, when that's free. */
+export const DEFAULT_PORT = 4399;
+
+/**
+ * Listens on the port `remembered` names or, the first time, on `first` (any free one when that's taken), and says
+ * whether to remember it. The page keeps its choices for its address, so the port should stay: one taken only for
+ * this run (the remembered one is in use) isn't remembered, and the next start tries the remembered one again.
+ */
+export async function listenSteadily(server: Server, host: string, remembered?: number, first = 0): Promise<{ port: number; keep: boolean }> {
+  const known = rememberedHttpPort(remembered);
+  const wanted = known || rememberedHttpPort(first);
+  try {
+    return { port: await listenHttp(server, host, wanted), keep: true };
+  } catch (cause) {
+    if (!wanted || !["EADDRINUSE", "EACCES"].includes((cause as NodeJS.ErrnoException).code ?? "")) throw cause;
+    return { port: await listenHttp(server, host), keep: !known };
+  }
+}
