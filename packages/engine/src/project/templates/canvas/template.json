@@ -1,4 +1,4 @@
 {
   "title": "Canvas 2D",
-  "description": "A 2D game drawn with the browser's canvas, no library: the lightest start."
+  "description": {"en": "A 2D game drawn with the browser's canvas, no library: the lightest start.", "zh-CN": "用浏览器 canvas 绘制的 2D 游戏，不用库：最轻的起点。"}
 }

@@ -29,6 +29,28 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
 
+  # The CLI and the desktop shell, each with its own lockfile.
+  - package-ecosystem: cargo
+    directories:
+      - /crates/omg
+      - /apps/desktop
+    target-branch: dev
+    schedule:
+      interval: cron
+      cronjob: "0 6 1,15 * *"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(deps)
+    labels:
+      - "type: chore"
+    groups:
+      # Tauri's crates are released together.
+      tauri:
+        patterns: ["tauri", "tauri-*"]
+      minor-and-patch:
+        update-types: [minor, patch]
+
   - package-ecosystem: github-actions
     directories:
       - /

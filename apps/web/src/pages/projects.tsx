@@ -16,6 +16,7 @@ import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
 
 import { type Check, checkTitle } from "./settings-agents.tsx";
+import { GameIcon } from "../game-icon.tsx";
 
 export function Projects({ paid }: { paid: Set<string> }) {
   const projects = useProjects();
@@ -120,9 +121,9 @@ export function Projects({ paid }: { paid: Set<string> }) {
         {!projects ? (
           <Loading />
         ) : projects.length === 0 ? (
-          <Empty title={t("projects.empty")} />
+          <Empty fill art={<GameIcon name="controller" tone="neutral" size={40} />} title={t("projects.empty")} />
         ) : shown!.length === 0 ? (
-          <Empty title={t("projects.noMatch", { query: query.trim() })} />
+          <Empty fill title={t("projects.noMatch", { query: query.trim() })} />
         ) : layout === "grid" ? (
           <div className="projects-grid">
             {shown!.map((project) => (
@@ -170,7 +171,7 @@ export function ProjectCard({ project }: { project: Project }) {
               {project.name}
             </span>
           </span>
-          <span className="project-card-details" title={project.missing ? project.root : new Date(project.lastUsedAt).toLocaleString(language())}>
+          <span className="project-card-details">
             <span className="project-card-time">{project.missing ? t("projects.missing") : ago(project.lastUsedAt)}</span>
           </span>
         </span>
@@ -239,7 +240,7 @@ function ProjectRow({ project }: { project: Project }) {
           {project.name}
         </span>
       </span>
-      <span className="project-row-time" title={project.missing ? project.root : new Date(project.lastUsedAt).toLocaleString(language())}>
+      <span className="project-row-time">
         {project.missing ? t("projects.missing") : ago(project.lastUsedAt)}
       </span>
     </>

@@ -6,6 +6,7 @@ import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
 import { MAX_ARCHIVE_BYTES } from "./market.ts";
+import { readTemplate } from "../project/templates.ts";
 import { pluginFiles } from "./scaffold.ts";
 
 export async function folderProblems(root: string, manifest: Manifest): Promise<{ problems: string[]; files: string[]; bytes: number }> {
@@ -23,7 +24,13 @@ export async function folderProblems(root: string, manifest: Manifest): Promise<
     if (!named) continue;
     const items = await readdir(path.join(root, named), { withFileTypes: true }).catch(() => undefined);
     if (!items) problems.push(`"${field}" names ${named}, which isn't a folder`);
-    else for (const item of items) if (item.isDirectory() && !item.name.startsWith(".") && missing(path.join(named, item.name, marker))) problems.push(`${named}/${item.name} has no ${marker}`);
+    else
+      for (const item of items) {
+        if (!item.isDirectory() || item.name.startsWith(".")) continue;
+        if (missing(path.join(named, item.name, marker))) problems.push(`${named}/${item.name} has no ${marker}`);
+        else if (field === "templates" && !(await readTemplate(path.join(root, named, item.name), item.name)))
+          problems.push(`${named}/${item.name}/template.json needs "title" (up to 60 characters) and may have "description" (up to 500), each text or language → text with "en"`);
+      }
   }
   const { files, bytes } = await pluginFiles(root);
   if (bytes > MAX_ARCHIVE_BYTES) problems.push(`Its files come to ${Math.round(bytes / 1024 / 1024)} MB; a plugin can be at most ${MAX_ARCHIVE_BYTES / 1024 / 1024} MB`);

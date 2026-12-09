@@ -17,7 +17,9 @@
 ```
 
 - `name`：小写字母和数字，词之间用 `-`。它是命令的第一个词（`omg elevenlabs speak`），不能和引擎的命令重名。
+- `minAppVersion`：它要的最低 OhMyGame 版本，比如 `"0.1.0"`。用了某个版本才有的能力（`host` 的新参数、页面的新请求、清单的新字段）就写上那个版本。更旧的 OhMyGame 不装它，说先更新（`omg update`），插件页「发现」也不列这个版本（列它能装的最新一个）；装好以后 OhMyGame 退回了旧版本，它的条目停用，插件页说明原因。从源码跑的引擎比哪个发行版都新，都能装。不写就是哪个版本都能装。
 - `displayName`：给人看的名字，比如 `ElevenLabs`，插件页用它；没有就用 `name`。
+- 给人看的字（`displayName`、`description`、`secrets` 和 `programs` 的 `about`、页面的 `title`、`try`、素材来源和模板的 `title`、`description`）是一句英文，或语言 → 文字：`{"en": "Pixel Sprites", "zh-CN": "像素精灵"}`，必须有 `en`。界面按当前语言显示，没有的语言显示英文；命令行和 Agent 看到英文，`--json` 带全部语言。
 - `icon`：插件的图标，插件文件夹里的一个 `.svg`、`.png` 或 `.webp`（不超过 64 KB），插件页、面板的标签和「+」菜单都用；没有就用名字的第一个字。单色的标志放在白底上，深色浅色都看得见。
 - `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg provider list`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
@@ -29,7 +31,7 @@
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share publish` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
 - `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
-- `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字，和素材来源的 `title` 一样是一句英文或 `{"en": …, "zh-CN": …}`（没有的语言显示英文）。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
+- `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
 - `agents`：插件带来的 Agent（M38），最多 5 个，每个 `{ "id", "title", "driver", "command", "args", "install": { "command", "url", "signIn" } }`。`driver` 现在插件只用 `acp`：`command` 是说 ACP 的程序的名字（在 PATH 里找，不带路径，`OMG_<ID>` 能指到别处），`args` 是让它走 ACP 的参数（比如 `["--acp"]`）；`install` 是官方的安装命令、说明安装的 https 页面、装好后怎么登录。对话、`omg chat agents`、设置 › Agent 里和自带的 Agent 一样列出来，没装时给 `install`。`claude`、`codex`、`pi` 是引擎自己的，插件写同样的 id 不算。随包的 `antigravity-cli`、`opencode` 就是这样的插件，不用装插件，装了程序就能用。分类写 `agent`。
 - 别的字段不认识就忽略，新插件在旧引擎上也能装。
 
@@ -81,7 +83,8 @@ export default [
 let asked = 0;
 const waiting = new Map();
 addEventListener("message", (event) => {
-  const reply = event.data; // { omg: "result", id, result } 或 { omg: "error", id, message }
+  // { omg: "result", id, result } 或 { omg: "error", id, message }；别的消息（以后会加）不是回答，跳过
+  const reply = event.data;
   const done = waiting.get(reply?.id);
   if (!done) return;
   waiting.delete(reply.id);
@@ -97,11 +100,17 @@ const call = (entry, input = {}) =>
 // call("palette_make", { color: "#336699" })
 ```
 
+要看进度的调用加上 `progress: true`（`{ omg: "call", id, entry, input, progress: true }`），跑的时候还会收到 `{ omg: "progress", id, progress: { message, fraction } }`（条目的 `host.progress`），最后照样是 `result` 或 `error`；不加的只收到结果。
+
+项目里的页面（`place: "project"`）读项目的文件：`parent.postMessage({ omg: "file", id, path: "assets/hero.png" }, "*")`，回 `{ omg: "result", id, result: { type, bytes } }`（`bytes` 是 `ArrayBuffer`，`type` 是 MIME 类型），给 `<img>` 用就 `URL.createObjectURL(new Blob([bytes], { type }))`。只读，路径相对项目、出不了项目，读不到对话，最大 20 MB；能读的和它的条目在 `host.project` 下能读的一样，所以不另外声明。别处的页面没有项目，回错误。
+
+带 `id` 的别的请求（以后的 OhMyGame 才认的）回 `{ omg: "error", id, message }`，页面不会一直等；要用新请求的插件写 `minAppVersion`。
+
 界面的语言写在 `<html lang>` 上（`en` 或 `zh-CN`），页面自己的文字按它选；换语言时页面重新加载。页面的颜色、字体、圆角作为 CSS 变量放进 `<head>` 开头，亮暗切换时页面重新加载，所以用变量就跟着页面变：`--color-surface`（底）、`--color-surface-raised`、`--color-fill`、`--color-hover`、`--color-selected`、`--color-border`、`--color-border-strong`、`--color-text`、`--color-text-secondary`、`--color-text-tertiary`、`--color-ink` 和 `--color-on-ink`（主按钮）、`--color-accent`、`--color-focus`、`--color-success`、`--color-danger`、`--font-sans`、`--font-mono`、`--text-xs`、`--text-sm`、`--text-md`、`--radius-sm`、`--radius-md`、`--radius-lg`。
 
 ### OhMyGame 的组件
 
-不想自己写样式，就用 OhMyGame 的页面组件（npm 上的 [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) 2.39.0，和 OhMyGame 的插件页面同一套）：在 `<head>` 里写上和 OhMyGame 一样的两行，网页把这两个地址换成内联的样式和组件（只有写了的页面才加载，组件约 100 KB）。样式跟着上面的颜色变量和深浅色；它放在一个 CSS layer 里，页面自己写的样式盖过它。
+不想自己写样式，就用 OhMyGame 的页面组件（源码在 [`sdk/plugin-ui`](../sdk/plugin-ui/)，应用打包的就是这份；npm 上的 [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) 从 0.1.0 起给编辑器用：组件的类型和上面消息的类型，2.x 是旧版应用的）：在 `<head>` 里写上和 OhMyGame 一样的两行，网页把这两个地址换成内联的样式和组件（只有写了的页面才加载，组件约 100 KB）。样式跟着上面的颜色变量和深浅色；它放在一个 CSS layer 里，页面自己写的样式盖过它。
 
 ```html
 <!doctype html>
@@ -124,9 +133,10 @@ const call = (entry, input = {}) =>
 ```
 
 - 组件的名字、属性和例子见包里的 `ui/1/custom-elements.json`（编辑器能用它补全）和 `ui/1/index.d.ts`：布局（`omg-page`、`omg-section`、`omg-stack`、`omg-grid`、`omg-card`、`omg-list`）、表单（`omg-input`、`omg-textarea`、`omg-select`、`omg-switch`、`omg-checkbox`、`omg-slider`……）、按钮、状态、空状态、表格、标签页、弹出层。
-- `<omg-command-button command="<条目>">` 点了就跑那个条目（本插件的或 `uses` 里的，规则同上），结果在 `omg-command-result` 事件的 `detail.result` 里。
+- `<omg-command-button command="<条目>">` 点了就跑那个条目（本插件的或 `uses` 里的，规则同上），旁边显示它的进度，结果在 `omg-command-result` 事件的 `detail.result` 里。
 - 页面脚本不能用 `src` 引别的文件（页面没有源），自己的脚本写在页面里。
-- 旧版的桥（`connect()`、`host.request` 读项目文件、进度）现在没有：用到它的组件（`omg-image` 读项目文件）会显示出错。
+- `<omg-image file="<路径>">` 显示项目里的图片（读法同上，只在项目里的页面）。
+- 旧版的桥（`connect()`、`host.request`）现在没有：组件只用上面这几种请求。
 
 试页面：`omg plugin ui <插件> --page <id>` 打印它的 HTML（不写 `--page` 是第一个）；`omg plugin shot <插件>` 在无头浏览器里用 OhMyGame 的组件和颜色把它画出来，存深浅两张 PNG（在项目里跑存进项目的 `.ohmygame/shots/`，页面的调用也在这个项目里跑；否则在引擎目录的 `shots/`），并列出页面上的脚本错误和失败的调用，`--width`（默认 480）、`--height`、`--appearance`、`--language`、`--out`，Agent 写完页面能自己看；`omg open` 打开网页去看它放的地方。条目先用命令行试。
 
@@ -177,9 +187,9 @@ const call = (entry, input = {}) =>
 一份签过名的索引（index v3，`WhiteTowerAI/ohmygame-plugins` 每半小时生成），列出 GitHub 上带 `ohmygame-plugin` topic 的公开仓库里通过检查的 Release，包镜像在索引旁边。
 
 - 设置 `plugins.url`（环境变量 `OMG_PLUGINS_URL`）是索引的指针文件，默认是 `https://plugins.ohmygame.ai/plugins/v3/index.json`，写 `off` 关掉（测试里关着，用 `test/fakes.ts` 的假索引）。
-- 指针 `{latest, sha256}` 指向按摘要命名的索引（`schemaVersion: 3`），`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`，钥匙是插件市场的 `ohmygame-market-1`。验不过的版本不列；每个 id 只列最新的签过名的版本。id 是 `<仓库主人小写>/<名字>`，`ohmygame/…` 只能来自 WhiteTowerAI 的仓库。
+- 指针 `{latest, sha256}` 指向按摘要命名的索引（`schemaVersion: 3`），`versions` 里每个版本带签名记录 `{id, version, url, size, sha256, key, signature}`，签的是 `ohmygame-plugin-release:1\n<id>\n<version>\n<sha256>`，钥匙是插件市场的 `ohmygame-market-1`。验不过的版本不列；每个 id 只列这个 OhMyGame 能装的（看 `minAppVersion`）最新的签过名的版本。id 是 `<仓库主人小写>/<名字>`，`ohmygame/…` 只能来自 WhiteTowerAI 的仓库。
 - 索引任务不跑插件的代码，只做 `check.ts` 里的检查（清单、清单里写的文件、大小）；装的时候和 `omg plugin check` 再查一遍要这个引擎才知道的（名字、`uses`、条目）。
-- `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame/plugins-index.json`，半小时内不重读；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
+- `omg plugin market [--refresh]`：列出索引里的插件（版本、说明、要的密钥和主机、调用的条目、装没装）。读过的索引存在 `~/.ohmygame/plugins-index.json`，半小时内不重读（换了 OhMyGame 版本就重读）；读不到就用存的，并说明。图标在读索引时一起取来存进去（只取索引同一主机上的，不超过 64 KB），页面不用再连别的主机。
 - `omg plugin add <owner/name>`：索引里有这个 id 就从索引装（没有才当 GitHub 仓库，`owner/repo@tag` 总是 GitHub）。下载顺序看 `plugins.download`：`auto`（默认，中国大陆的时区先镜像，别处先 GitHub）、`mirror`、`github`；一处失败换另一处，核对大小和 sha256 都对才装，清单的 `name` 要和 id 的名字一样。`plugins.json` 记来源 `market:<id>`；`omg plugin update` 从索引取新版本。
 - 索引来的和别处来的同名插件不互相替换（设置和密钥属于一个来源）：先 `omg plugin remove <name>`。
 - 插件页「发现」把索引里没装的插件和自带的一起按组列出；点开看它的仓库、要的密钥和主机、调用的条目，再装。
@@ -189,7 +199,7 @@ const call = (entry, input = {}) =>
 每个插件只放一处（2026-12-07 定的）：
 
 - **随包**（这个仓库的 `plugins/`）：设置 › 服务商列的模型商（openai、gemini、openrouter、fal、volcengine、minimax、elevenlabs、fish-audio、meshy、tripo、hyper3d）和设置 › Agent 推荐的 Agent（antigravity-cli、opencode、codebuddy-code、command-code）。填了密钥、装了程序就能用，离线也行，跟着应用发版。
-- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、小游戏平台（wechat-minigame、douyin-minigame、bilibili-minigame、xiaohongshu）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。新版的从 2.0.0 起，标签不和旧版的撞。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>-v<版本>`。
+- **市场**（id `ohmygame/<名字>`）：引擎和工具（godot、unity、unreal、cocos-creator、blender、aseprite、tiled、taptap-maker）、小游戏平台（wechat-minigame、douyin-minigame、bilibili-minigame、xiaohongshu）、素材来源（pixel-sprites、sketchfab），和以后写的。改了不用等应用发版。版本从 0.1.0 起；它们在 `ohmygame-plugins` 的标签是 `<名字>@<版本>`，旧版插件的是 `<名字>-v<版本>`，两个索引各读各的，版本号不相干。源码也在这个仓库的 `plugins/`（测试、截图、点一遍都用它），由 `plugins/market.json` 列出：引擎不把它们当随包的，安装包不带；`ohmygame-plugins` 的发布任务从这里打包，版本号变了就发 Release `<名字>@<版本>`。
 
 ### 换掉旧版的插件仓库
 

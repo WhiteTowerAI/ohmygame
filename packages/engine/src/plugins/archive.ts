@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { TAR } from "../core/process.ts";
 import { netFetch } from "../core/network.ts";
 import { MANIFEST } from "./manifest.ts";
 
@@ -34,7 +35,7 @@ export async function unpack(bytes: Buffer, dir: string, label: string): Promise
   await writeFile(archive, bytes);
   const out = path.join(dir, "extracted");
   await mkdir(out);
-  const result = spawnSync("tar", ["-xzf", archive, "-C", out], { encoding: "utf8", windowsHide: true });
+  const result = spawnSync(TAR, ["-xzf", archive, "-C", out], { encoding: "utf8", windowsHide: true });
   if (result.status !== 0) throw new EngineError("invalid_input", `The plugin's archive didn't unpack: ${result.stderr.trim()}`);
   if (existsSync(path.join(out, MANIFEST))) return out;
   const top = await readdir(out, { withFileTypes: true });

@@ -8,7 +8,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
 import { defineEntry } from "../core/entry.ts";
-import { applyEdits, openSpot, RESIZABLE, sourceIds, type Edit } from "./edit.ts";
+import { applyEdits, openSpot, RESIZABLE, reverseEdits, sourceIds, type Edit, type Previous } from "./edit.ts";
 import { type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, ensureIndex, mainDocument, MAX_BOARDS, readAssets, readBoard, readDocument, readIndex, readJobs, readTable, registerAsset, setMainDocument, withCanvasLock, writeBoard, writeDocuments } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../core/errors.ts";
@@ -17,6 +17,7 @@ import { projectRoot } from "../project/module.ts";
 import { UPLOADS } from "../core/server.ts";
 import { unzip } from "../core/zip.ts";
 import { relativePath } from "../core/relative.ts";
+import { editedSince } from "../core/watch.ts";
 
 const SETTLE_MS = 100;
 const MAX_WATCHED = 20;
@@ -250,13 +251,14 @@ async function summarize(root: string, input: { board?: string; nodes?: string[]
 }
 
 const EDITS_HELP = [
-  "Change a board with a list of edits, applied together: all of them or, when one fails, none. Makes the canvas when there is none. Says the ids of the nodes it added. Edits don't generate: `omg canvas gen <node>` does.",
+  "Change a board with a list of edits, applied together: all of them or, when one fails, none. Makes the canvas when there is none. Says the ids of the nodes it added; with --json, also the edits that undo it (data.undo, none when nothing changed), which give back the ones that redo it. Edits don't generate: `omg canvas gen <node>` does.",
   "- add: a node of a type (text, image, video, audio, model-3d, animate-3d, asset, file, document, table, group, plugin) with the data fields you set; the rest get their defaults, and one without a position goes beside the others. text: data.text. image, video, audio, model-3d: data.prompt, data.model {provider, id} (as `omg models` names it, split at the first /) and data.params (aspectRatio, resolution; duration for video). asset and file: path, a project file. document: title and markdown. table: title, columns and rows as the table edit takes them. group: title.",
   "- update: title, description, position, width/height (text, document, table and group only), parentId, or data as a JSON Merge Patch (objects merge, null removes a key, lists are replaced).",
   "- remove: a node, with what other nodes read from it; what was in a removed group stays.",
   "- document: id (a document node), title and/or markdown: renames the document or replaces its Markdown (.ohmygame/canvas/documents/<id>.md).",
   "- table: id (a table node) and any of title, columns, rows (.ohmygame/canvas/tables/<id>.json). columns: titles, or {id, title, type: text|number|boolean} (an id keeps that column and its cells). rows: lists of cells in column order, or {id, cells by column id}; they replace all the rows. `omg canvas read --nodes <id>` shows a table's cells; `--json` on canvas board gives its ids.",
   "- group: ids and a name; a new group sized around them. connect / disconnect: from and to: node `to` reads node `from`, as its prompt text, a reference picture or a source model.",
+  "- restore: what data.undo holds (whole nodes, ids to remove, the nodes' order, lines, documents and tables as they were); send it back as it came.",
 ].join("\n");
 
 const MEDIA_TYPES: Record<string, string> = { ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".gif": "image", ".mp4": "video", ".webm": "video", ".mov": "video", ".mp3": "audio", ".wav": "audio", ".ogg": "audio", ".m4a": "audio", ".glb": "model", ".gltf": "model", ".fbx": "model", ".obj": "model" };
@@ -330,7 +332,8 @@ class CanvasWatch {
     try {
       // The whole project, filtered: the canvas folder may not exist yet, and `.ohmygame/jobs` lives elsewhere.
       // OhMyGame writes `<file>.<uuid>.tmp` and renames it, which reports the file itself.
-      watcher = watch(root, { recursive: true }, (_event, name) => name && CANVAS_FILES.test(name) && !name.endsWith(".tmp") && this.#changed(root, name));
+      const edited = editedSince(root);
+      watcher = watch(root, { recursive: true }, (event, name) => name && CANVAS_FILES.test(name) && !name.endsWith(".tmp") && edited(event, name) && this.#changed(root, name));
     } catch (cause) {
       this.#log(`canvas: can't watch ${root}: ${cause instanceof Error ? cause.message : String(cause)}`);
       return;
@@ -409,7 +412,7 @@ export function canvasModule(): EngineModule {
         scope: "project",
         input: Type.Object({
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The board to change; the first when left out" })),
-          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect", "document", "table"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 200, description: "The edits, as JSON" }),
+          edits: Type.Array(Type.Object({ op: Type.Union(["add", "update", "remove", "group", "connect", "disconnect", "document", "table", "restore"].map((op) => Type.Literal(op))) }, { additionalProperties: true }), { minItems: 1, maxItems: 1000, description: "The edits, as JSON" }),
         }),
         async run(input, call) {
           const root = await projectRoot(call.cwd ?? process.cwd());
@@ -423,13 +426,31 @@ export function canvasModule(): EngineModule {
             const assetId = await registerAsset(root, { name: path.basename(full), path: relative.split(path.sep).join("/"), origin: "workspace" });
             return { assetId, mediaType };
           };
-          const { boardId, added, board } = await withCanvasLock(root, async () => {
+          const { boardId, added, board, undo } = await withCanvasLock(root, async () => {
             const index = await ensureIndex(root);
             const boardId = chooseBoard(index, input.board);
-            const prepared = await applyEdits(await readBoard(root, boardId), input.edits as Edit[], media, (id) => readTable(root, id));
+            const before = await readBoard(root, boardId);
+            const prepared = await applyEdits(before, input.edits as Edit[], media, (id) => readTable(root, id));
+            // What the change rewrites, as it is now, to set it back.
+            const previous: Previous = { documents: [], tables: [] };
+            const changed = new Map<string, { title: boolean; markdown: boolean }>();
+            for (const change of prepared.documents) {
+              const seen = changed.get(change.id);
+              changed.set(change.id, { title: Boolean(seen?.title) || change.title !== undefined, markdown: Boolean(seen?.markdown) || change.markdown !== undefined });
+            }
+            for (const [id, fields] of changed) {
+              const known = index.documents.find((document) => document.id === id);
+              if (!known) continue;
+              const markdown = fields.markdown ? await readDocument(root, id) : undefined;
+              previous.documents.push({ id, ...(fields.title ? { title: known.title } : {}), ...(markdown !== undefined ? { markdown } : {}) });
+            }
+            for (const table of prepared.tables) {
+              const was = await readTable(root, table.id);
+              if (was) previous.tables.push(was);
+            }
             await writeDocuments(root, index, prepared.documents, prepared.tables);
             await writeBoard(root, boardId, prepared.board);
-            return { boardId, added: prepared.added, board: prepared.board };
+            return { boardId, added: prepared.added, board: prepared.board, undo: reverseEdits(before, prepared.board, previous) };
           }).catch((cause: unknown) => {
             if (cause instanceof EngineError && cause.code === "invalid_input") throw new EngineError("invalid_input", `No edit was applied: ${cause.message}. Fix that edit and send the whole list again.`);
             throw cause;
@@ -438,7 +459,7 @@ export function canvasModule(): EngineModule {
           const nodes = new Map(board.nodes.map((node) => [node.id as string, node]));
           const count = input.edits.length;
           const lines = [`Board ${boardId}: ${count} edit${count === 1 ? "" : "s"} applied.`, ...added.map((id) => `Added ${id} (${String(nodes.get(id)?.type)}${nodes.get(id)?.title ? ` "${String(nodes.get(id)!.title)}"` : ""})`)];
-          return { text: lines.join("\n"), data: { board: boardId, added } };
+          return { text: lines.join("\n"), data: { board: boardId, added, undo } };
         },
       }),
       defineEntry({

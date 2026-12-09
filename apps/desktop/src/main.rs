@@ -525,8 +525,10 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         say("Edit", "编辑"),
         true,
         &[
-            &PredefinedMenuItem::undo(app, Some(say("Undo", "撤销")))?,
-            &PredefinedMenuItem::redo(app, Some(say("Redo", "重做")))?,
+            // The page's own undo first (the canvas's), then the text field's: the predefined items' native undo
+            // took the keys before the page saw them.
+            &item("undo", "Undo", "撤销", "CmdOrCtrl+Z")?,
+            &item("redo", "Redo", "重做", "Shift+CmdOrCtrl+Z")?,
             &separator()?,
             &PredefinedMenuItem::cut(app, Some(say("Cut", "剪切")))?,
             &PredefinedMenuItem::copy(app, Some(say("Copy", "拷贝")))?,
@@ -561,7 +563,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(app, &[&application, &file, &edit, &view, &window])
 }
 
-/// What the View menu does, to the window in front (or the main one).
+/// What the Edit and View menus' own items do, to the window in front (or the main one).
 fn on_app_menu(app: &AppHandle, event: MenuEvent) {
     let windows = app.webview_windows();
     let Some(window) = windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)) else {
@@ -588,6 +590,11 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
             }
         }
         "quit" => app.exit(0),
+        // `omg-edit` lets the page undo its own changes; one it doesn't take is the focused text field's.
+        "undo" | "redo" => {
+            let command = event.id().as_ref();
+            let _ = window.eval(format!("(() => {{ if (dispatchEvent(new CustomEvent('omg-edit', {{ cancelable: true, detail: '{command}' }}))) document.execCommand('{command}'); }})()"));
+        }
         "fullscreen" => {
             let _ = window.set_fullscreen(!window.is_fullscreen().unwrap_or(false));
         }

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -9,6 +9,7 @@ import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
+import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { fakeProxy } from "./fakes.ts";
 
 let home: string;
@@ -304,5 +305,34 @@ describe("network.proxy", () => {
     } finally {
       await proxy.close();
     }
+  });
+});
+
+describe("file watching", () => {
+  test("a notification for a file read but not edited (NTFS last access) isn't an edit; edits, new files and removals are", async () => {
+    const file = path.join(home, "index.html");
+    writeFileSync(file, "<p>1</p>");
+    mkdirSync(path.join(home, "src"));
+    await new Promise((settled) => setTimeout(settled, 200));
+    const edited = editedSince(home, { filterAccess: true });
+    readFileSync(file);
+    expect(edited("change", "index.html")).toBe(false);
+    expect(edited("change", "src")).toBe(false);
+    expect(edited("rename", "src")).toBe(true);
+    expect(editedSince(home, { filesOnly: true })("rename", "src")).toBe(false);
+    expect(editedSince(home, { filterAccess: false })("change", "index.html")).toBe(true);
+
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(file, future, future);
+    expect(edited("change", "index.html")).toBe(true);
+    expect(edited("change", "index.html")).toBe(false);
+    writeFileSync(file, "<p>2</p>");
+    expect(edited("change", "index.html")).toBe(true);
+    expect(edited("change", "index.html")).toBe(false);
+    expect(edited("rename", "index.html")).toBe(true);
+    writeFileSync(path.join(home, "src", "main.js"), "");
+    expect(edited("rename", path.join("src", "main.js"))).toBe(true);
+    rmSync(file);
+    expect(edited("rename", "index.html")).toBe(true);
   });
 });
