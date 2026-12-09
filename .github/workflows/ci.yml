@@ -8,12 +8,13 @@ name: CI
 #   push to dev   check on Ubuntu and macOS (every change gets a macOS run after it merges), the SDK and the
 #                 Windows package (the one to hand out): the pull request ran the rest
 #   push to main  everything
+# A pull request that changes docs alone runs only `changes` and `result`. `result` ("CI result") is the one check a
+# branch rule can require: it passes when every job it needs passed or was skipped.
 on:
   push:
     branches: [main, dev]
     paths-ignore: ["docs/**", "*.md", "sdk/*.md", ".github/ISSUE_TEMPLATE/**", ".github/*.md"]
   pull_request:
-    paths-ignore: ["docs/**", "*.md", "sdk/*.md", ".github/ISSUE_TEMPLATE/**", ".github/*.md"]
 
 permissions:
   contents: read
@@ -27,7 +28,9 @@ jobs:
   # Which of the slower jobs this event needs.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
+      code: ${{ steps.what.outputs.code }}
       install: ${{ steps.what.outputs.install }}
       desktop: ${{ steps.what.outputs.desktop }}
       bench: ${{ steps.what.outputs.bench }}
@@ -40,7 +43,7 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             main=$([ "$GITHUB_REF" = refs/heads/main ] && echo true || echo false)
-            printf 'install=true\ndesktop=%s\nbench=%s\n' "$main" "$main" >> "$GITHUB_OUTPUT"
+            printf 'code=true\ninstall=true\ndesktop=%s\nbench=%s\n' "$main" "$main" >> "$GITHUB_OUTPUT"
             if [ "$main" = true ]; then echo 'os=["ubuntu-latest", "macos-latest", "windows-latest"]'; else echo 'os=["ubuntu-latest", "macos-latest"]'; fi >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -48,7 +51,9 @@ jobs:
           changed=$(git diff --name-only HEAD^1 HEAD)
           has() { grep -qE "$1" <<<"$changed" && echo true || echo false; }
           shared='^(package\.json|bun\.lock|\.github/workflows/ci\.yml)$'
+          docs='^(docs/|[^/]+\.md$|sdk/[^/]+\.md$|\.github/ISSUE_TEMPLATE/|\.github/[^/]+\.md$)'
           {
+            echo "code=$(grep -qvE "$docs" <<<"$changed" && echo true || echo false)"
             echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign)\.ts$|^packages/engine/package\.json$")"
             echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
             echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"
@@ -59,7 +64,10 @@ jobs:
 
   # The SDK packages in sdk/, their own workspace.
   sdk:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -73,11 +81,13 @@ jobs:
 
   check:
     needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.changes.outputs.os) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       # Windows' Git would turn the files' line ends into CRLF, and the tests compare them byte for byte.
       - run: git config --global core.autocrlf false
@@ -112,6 +122,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.install == 'true'
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,6 +188,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -209,3 +221,18 @@ jobs:
           name: desktop-windows
           path: ${{ runner.temp }}/desktop
           if-no-files-found: ignore
+
+  # The one check to require: fails when a job it needs failed or was cancelled, passes when they passed or were
+  # skipped (a docs-only pull request, a Windows job its change doesn't touch).
+  result:
+    name: CI result
+    if: always()
+    needs: [changes, sdk, check, install-windows, desktop-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::A job failed or was cancelled: ${{ join(needs.*.result, ', ') }}"
+          exit 1
+      - run: echo "Every job passed or was skipped."

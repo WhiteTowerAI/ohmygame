@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { EngineRunningError, startEngine } from "./engine.ts";
+import { DEFAULT_PORT } from "./core/listen.ts";
 import { claudeDriver } from "./chat/claude.ts";
 import { codexDriver } from "./chat/codex.ts";
 import { piDriver } from "./chat/pi.ts";
@@ -43,17 +44,27 @@ const idleMinutes = Number(values["idle-timeout"] ?? 0);
 
 // No top-level await: a CommonJS bundle (Node's single executables) must be able to run this.
 async function main(): Promise<void> {
+  const managed = process.send !== undefined;
   const testEntries = process.env.OMG_TEST_ENTRIES === "1";
   try {
     const engine = await startEngine({
       home,
       port: values.port ? Number(values.port) : "last",
+      // Everyone's engine on the same address, which the page keeps its choices for; test and dev homes pick their own.
+      ...(path.resolve(home) === path.join(os.homedir(), ".ohmygame") ? { firstPort: DEFAULT_PORT } : {}),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
       modules: [projectModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), pi: piDriver(), claude: claudeDriver(), codex: codexDriver() }, more: pluginAgents })],
     });
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => void engine.close());
+    if (managed) {
+      if (!process.connected) void engine.close();
+      else {
+        process.once("disconnect", () => void engine.close());
+        process.send?.(engine.url, (error) => { if (error) void engine.close(); });
+      }
+    }
     await engine.closed;
     // Stopped for an update: the new package's omg starts its engine as this one ran (home, port, idle timeout), now
     // that this one has let go of the home. Its log goes where the CLI's autostart puts it.

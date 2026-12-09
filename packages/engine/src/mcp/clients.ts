@@ -3,7 +3,7 @@
 // they gave (`clientInfo.name`), when they last called and how many times. `mcp.server` off refuses their calls; a
 // chat's own agents, which use `omg mcp` too, carry their chat and are neither refused nor listed.
 // Kept in <home>/mcp-clients.json.
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -11,7 +11,7 @@ import type { Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { builtinSkill } from "../skills/library.ts";
-import { readStored } from "../core/stored.ts";
+import { readStored, replaceFile } from "../core/stored.ts";
 
 const FILE = "mcp-clients.json";
 const VERSION = 1;
@@ -70,7 +70,7 @@ export class McpClients {
     this.#writing = this.#writing.then(async () => {
       await mkdir(path.dirname(this.#file), { recursive: true });
       await writeFile(`${this.#file}.tmp`, text);
-      await rename(`${this.#file}.tmp`, this.#file);
+      await replaceFile(`${this.#file}.tmp`, this.#file);
     }, () => undefined);
   }
 }

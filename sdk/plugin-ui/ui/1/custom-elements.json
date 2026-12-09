@@ -3021,7 +3021,7 @@
             },
             {
               "name": "file",
-              "description": "A picture in the project, by its path there, in place of `src`; the plugin needs the `project.files` capability. Set it again to show the file as it is now.",
+              "description": "A picture in the project, by its path there, in place of `src`; on a page in a project. Set it again to show the file as it is now.",
               "type": {
                 "text": "string"
               }
@@ -3305,7 +3305,7 @@
             },
             {
               "name": "file",
-              "description": "A project image; requires project.files and takes precedence over src.",
+              "description": "A project image, on a page in a project; takes precedence over src.",
               "type": {
                 "text": "string"
               }

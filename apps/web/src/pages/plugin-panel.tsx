@@ -2,12 +2,18 @@
 // page or its cookies. It asks for things with postMessage: `{ omg: "call", id, entry, input }` runs one of this
 // plugin's own entries, or one its manifest "uses", in the project and answers `{ omg: "result", id, result }` or
 // `{ omg: "error", id, message }`. As with host.call, a used entry may change only the project, and the person says
-// yes here first to anything that spends, publishes or asks before it runs.
+// yes here first to anything that spends, publishes or asks before it runs. With `progress: true` the page also gets
+// `{ omg: "progress", id, progress: { message, fraction } }` while it runs. A project's page reads its files with
+// `{ omg: "file", id, path }`, answered `{ omg: "result", id, result: { type, bytes } }`: no more than its entries
+// may (host.project), up to 20 MB, and never the project's chats.
+// Edit › Undo and Redo in the desktop shell reach a focused frame as `{ omg: "edit", command }`, which the script that
+// goes in with the tokens carries out in it.
 // The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest, and the language as `<html lang>`. A page that
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
+import type { JobState } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
-import { onNewEvents } from "../engine.ts";
+import { fileUrl, onNewEvents } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Empty, Loading, useConfirm } from "../ui/index.ts";
 
@@ -44,7 +50,7 @@ function tokens(): string {
   const style = getComputedStyle(document.documentElement);
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
   const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
-  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}"</script><style>:root{${values}color-scheme:${appearance}}</style>`;
+  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}";addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})</script><style>:root{${values}color-scheme:${appearance}}</style>`;
 }
 
 /**
@@ -63,8 +69,26 @@ async function withKit(html: string): Promise<string> {
 /** The tokens at the top of the head, so a doctype stays first. */
 const withTokens = (html: string) => (/<head(\s[^>]*)?>/i.test(html) ? html.replace(/<head(\s[^>]*)?>/i, (head) => head + tokens()) : tokens() + html);
 
-/** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. */
-export function PluginPanel({ client, plugin, page: pageId }: { client: EngineClient; plugin: string; page?: string }) {
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+/** A file of the project at `root` for its page, as the type and bytes it has. */
+async function projectFile(root: string | undefined, file: unknown): Promise<{ type: string; bytes: ArrayBuffer }> {
+  if (!root) throw new Error("Only a page in a project can read the project's files");
+  if (typeof file !== "string" || !file) throw new Error("Say which file to read: its path in the project");
+  const response = await fetch(`${fileUrl(root, file)}&for=plugin`);
+  if (!response.ok) throw new Error(`There is no file ${file} in the project`);
+  const tooBig = () => new Error(`${file} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB, more than a page may read`);
+  if (Number(response.headers.get("content-length")) > MAX_FILE_BYTES) {
+    void response.body?.cancel();
+    throw tooBig();
+  }
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > MAX_FILE_BYTES) throw tooBig();
+  return { type: response.headers.get("content-type") ?? "application/octet-stream", bytes };
+}
+
+/** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
+export function PluginPanel({ client, root, plugin, page: pageId }: { client: EngineClient; root?: string; plugin: string; page?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [page, setPage] = useState<{ html: string; entries: string[]; uses?: string[] }>();
   const [confirm, confirmDialog] = useConfirm();
@@ -96,11 +120,29 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
 
   useEffect(() => {
     if (!page) return;
+    let live = true;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
-      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown };
-      if (!window || event.source !== window || message?.omg !== "call") return;
-      const answer = (body: Record<string, unknown>) => window.postMessage({ ...body, id: message.id }, "*");
+      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown };
+      if (!window || event.source !== window || typeof message?.omg !== "string" || message.id === undefined) return;
+      // Not to the page loaded after it (a plugin in development saved), whose requests have the same ids again.
+      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => live && window.postMessage({ ...body, id: message.id }, "*", transfer);
+      if (message.omg === "file") {
+        setCalls((count) => count + 1);
+        try {
+          const file = await projectFile(root, message.path);
+          answer({ omg: "result", result: file }, [file.bytes]);
+        } catch (cause) {
+          const failure = cause instanceof Error ? cause.message : String(cause);
+          console.error(`${plugin} page: reading ${String(message.path)} failed: ${failure}`);
+          answer({ omg: "error", message: failure });
+        } finally {
+          setCalls((count) => count - 1);
+        }
+        return;
+      }
+      // One a later OhMyGame answers: refused, so the page doesn't wait for good (docs/compatibility.zh-CN.md).
+      if (message.omg !== "call") return answer({ omg: "error", message: `This OhMyGame doesn't answer ${message.omg} from plugin pages; a newer one may` });
       const entry = message.entry;
       const used = typeof entry === "string" && (page.uses ?? []).includes(entry);
       if (typeof entry !== "string" || (!page.entries.includes(entry) && !used)) {
@@ -110,6 +152,15 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
       }
       const input = message.input ?? {};
       setCalls((count) => count + 1);
+      // Its progress, for a page that asks: started without waiting, so the job is known at once, then heard each
+      // second while it runs.
+      let told = "";
+      const tell = (job: JobState) => {
+        const progress = JSON.stringify(job.progress ?? {});
+        if (job.progress && progress !== told) answer({ omg: "progress", progress: job.progress });
+        told = progress;
+      };
+      const watch = message.progress === true ? { wait: 0, onProgress: tell } : {};
       try {
         if (used) {
           const descriptor = (await client.catalog()).entries.find((each) => each.name === entry);
@@ -121,12 +172,12 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
           }
         }
         try {
-          answer({ omg: "result", result: await client.run(entry, input) });
+          answer({ omg: "result", result: await client.run(entry, input, watch) });
         } catch (cause) {
           // It asks first (installing does): the person reads what it would do and says yes here.
           if (!(cause instanceof ConfirmRequired)) throw cause;
           if (!(await confirm({ title: t("pluginPage.allowTitle", { plugin }), description: cause.confirm.text, confirmLabel: t("pluginPage.allow") }))) throw new Error("The person said no");
-          answer({ omg: "result", result: await client.run(entry, input, { yes: true }) });
+          answer({ omg: "result", result: await client.run(entry, input, { yes: true, ...watch }) });
         }
       } catch (cause) {
         const failure = cause instanceof Error ? cause.message : String(cause);
@@ -138,8 +189,23 @@ export function PluginPanel({ client, plugin, page: pageId }: { client: EngineCl
       }
     };
     addEventListener("message", listen);
-    return () => removeEventListener("message", listen);
-  }, [client, page, plugin, confirm]);
+    return () => {
+      live = false;
+      removeEventListener("message", listen);
+    };
+  }, [client, root, page, plugin, confirm]);
+
+  // The desktop shell's Edit › Undo and Redo (`omg-edit`) while the panel has focus: its own text fields', in the frame.
+  useEffect(() => {
+    const edit = (event: Event) => {
+      const command = (event as CustomEvent<string>).detail;
+      if (!frame.current || document.activeElement !== frame.current) return;
+      event.preventDefault();
+      frame.current.contentWindow?.postMessage({ omg: "edit", command }, "*");
+    };
+    addEventListener("omg-edit", edit);
+    return () => removeEventListener("omg-edit", edit);
+  }, []);
 
   if (failed) return <Empty fill tone="error" title={t("plugins.panelFailed")} description={failed} />;
   if (!page) return <Loading />;

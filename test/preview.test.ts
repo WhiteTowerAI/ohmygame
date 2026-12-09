@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { EngineEvent, PreviewChangedEvent } from "../packages/protocol/src/index.ts";
 import { previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
-import { fakeExamples } from "./fakes.ts";
+import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
 let home: string;
 let game: string;
@@ -34,7 +34,6 @@ beforeEach(async () => {
   writeFileSync(path.join(game, "index.html"), "<h1>hi</h1>");
   writeFileSync(path.join(game, "src", "main.js"), "console.log(1)");
   writeFileSync(path.join(home, "secret.txt"), "secret");
-  symlinkSync(path.join(home, "secret.txt"), path.join(game, "leak.txt"));
   engine = await startEngine({ home, modules: [projectModule(), previewModule()] });
 });
 
@@ -52,7 +51,7 @@ describe("preview", () => {
     expect(await get(url, "/src/main.js")).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
     expect((await get(url, "/../secret.txt")).status).toBe(404);
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
-    expect((await get(url, "/leak.txt")).status).toBe(404);
+    if (linkIfAllowed(path.join(home, "secret.txt"), path.join(game, "leak.txt"))) expect((await get(url, "/leak.txt")).status).toBe(404);
     expect((await get(url, "/missing.png")).status).toBe(404);
   });
 

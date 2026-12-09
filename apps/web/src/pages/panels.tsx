@@ -168,8 +168,9 @@ function readLayout(key: string): Layout | undefined {
 /** Whether this project has kept a layout of its own. */
 export const hasOwnLayout = (project: string) => readLayout(`${LATEST_KEY}:${project}`) !== undefined;
 
-export function loadLayout(project: string, fallback: Layout): Layout {
-  const own = readLayout(`${LATEST_KEY}:${project}`);
+/** `made`: the project was just made, so a layout kept for an earlier project in its folder doesn't count. */
+export function loadLayout(project: string, fallback: Layout, made = false): Layout {
+  const own = made ? undefined : readLayout(`${LATEST_KEY}:${project}`);
   if (own) return own;
   const latest = readLayout(LATEST_KEY);
   // A plugin project's layout isn't a game's, nor a game's a plugin project's: without its Plugin panel it is
@@ -369,7 +370,7 @@ export function Dock({
     const toolbar = active && byId.get(active)?.toolbar;
     return (
       <section key={area} className={`${AREA_CLASS[area]}${target?.area === area && !target.before ? " is-drop" : ""}`} style={{ gridArea: area, display: has(area) || phone ? undefined : "none" }}>
-        <div className={`dock-tabs${ids.length === 1 ? " is-single" : ""}`} onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
+        <div className={`dock-tabs${ids.length === 1 ? " is-single" : ""}`} data-tips-above onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
           <div className="dock-tab-list" role="tablist" aria-label={phone ? undefined : t("panels.areaPanels", { area: areaLabel(area) })}>
             {ids.map((id) => {
               const panel = byId.get(id)!;
@@ -450,7 +451,7 @@ export function Dock({
               {mounted.current.has(id) ? <PanelMount node={nodeOf(id)} parking={parking} /> : null}
             </div>
           ))}
-          {ids.length ? null : <Empty title={t("panels.empty")} />}
+          {ids.length ? null : <Empty fill title={t("panels.empty")} />}
           {!phone && area === (max ?? "center") ? overlay : null}
         </div>
         {area === "center" || phone || max ? null : (

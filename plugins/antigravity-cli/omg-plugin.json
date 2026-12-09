@@ -2,7 +2,7 @@
   "name": "antigravity-cli",
   "displayName": "Antigravity CLI",
   "version": "0.1.0",
-  "description": "Google's Antigravity CLI (agy) as a coding agent in chats, with your own Google account",
+  "description": {"en": "Google's Antigravity CLI (agy) as a coding agent in chats, with your own Google account", "zh-CN": "在对话里用 Google 的 Antigravity CLI（agy）做编程智能体，使用你自己的 Google 账号"},
   "icon": "assets/icon.svg",
   "categories": [
     "agent"

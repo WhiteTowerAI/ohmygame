@@ -117,7 +117,7 @@ export function sourceEntries(options: { catalog: Catalog; loaded: () => Loaded[
         .map((source) => ({
           id: `${plugin}:${source.id}`,
           plugin,
-          pluginName: manifest.displayName ?? plugin,
+          pluginName: manifest.displayName ? wordsIn(manifest.displayName) : plugin,
           title: source.title,
           ...(source.description ? { description: source.description } : {}),
           media: source.media,

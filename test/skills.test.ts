@@ -2,7 +2,7 @@
 // GitHub (skills/library.ts, install.ts, market.ts, module.ts).
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -10,6 +10,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { githubModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { TAR } from "../packages/engine/src/core/process.ts";
+import { linkIfAllowed } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
 let temp: string;
@@ -168,7 +170,7 @@ describe("installing", () => {
     await writeZip(source, [{ path: "pixel/SKILL.md", bytes: readFileSync(path.join(source, "pixel/SKILL.md")).length }], path.join(temp, "pixel.zip"));
     await add({ source: path.join(temp, "pixel.zip") });
     expect(existsSync(path.join(home, "skills/pixel/SKILL.md"))).toBe(true);
-    symlinkSync("/etc/hosts", path.join(source, "pixel/hosts"));
+    if (!linkIfAllowed("/etc/hosts", path.join(source, "pixel/hosts"))) return;
     await expect(add({ source, replace: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("link") } });
   });
 
@@ -228,7 +230,7 @@ describe("installing", () => {
     const repo = path.join(temp, "repo/acme-skills-abc123");
     skill(path.join(repo, "skills"), "dash", "name: dash\ndescription: Dashes");
     skill(path.join(repo, "skills"), "jump", "name: jump\ndescription: Jumps");
-    execFileSync("tar", ["-czf", path.join(temp, "repo.tar.gz"), "-C", path.join(temp, "repo"), "acme-skills-abc123"]);
+    execFileSync(TAR, ["-czf", path.join(temp, "repo.tar.gz"), "-C", path.join(temp, "repo"), "acme-skills-abc123"]);
     const tarball = readFileSync(path.join(temp, "repo.tar.gz"));
     const routes: Record<string, { body: Buffer | string }> = { "/repos/acme/skills/tarball/main": { body: tarball }, "/repos/acme/skills/tarball/v2": { body: tarball } };
     const origin = await serve(routes);

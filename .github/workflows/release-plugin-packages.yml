@@ -20,6 +20,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
@@ -47,4 +48,5 @@ jobs:
             echo "$name@$version is on npm already"
             exit 0
           fi
-          npm publish --provenance --access public $DRY_RUN
+          # latest even when an older line has higher numbers (2.x was the earlier app's).
+          npm publish --provenance --access public --tag latest $DRY_RUN

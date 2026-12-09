@@ -39,7 +39,7 @@
 
 過去のビルドとリリースノートは [Releases](https://github.com/WhiteTowerAI/ohmygame/releases) にあります。Windows 版はまだコード署名されていないため、初回インストール時に SmartScreen の警告が出ることがあります。
 
-Intel Mac や Linux、または `omg` コマンドだけを使う場合は、ターミナルからインストールします（Linux では `omg open` でブラウザに OhMyGame を開きます）：
+Intel Mac や Linux、または `omg` コマンドだけを使う場合は、ターミナルからインストールします（Mac ではアプリも `~/Applications` に入り、Linux では `omg open` でブラウザに OhMyGame を開きます）：
 
 ```bash
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
@@ -54,10 +54,18 @@ OhMyGame にはモデルが同梱されていません。初回起動時に、�
 - **ゲーム作りはエージェントに任せる。** エージェントが企画書を書き、コードを書き、ライブプレビューでゲームを動かし、実際にプレイして、問題があれば修正を試みます。
 - **すべてのアセットを 1 つのキャンバスに。** 画像、動画、3D モデル、アニメーション、ボイス、効果音、音楽を AI で生成し、1 つのキャンバスで整理して、そのままゲームで使えます。
 - **リンクとして公開。** 誰でもブラウザでプレイでき、[コミュニティ](https://ohmygame.ai/community/)にも掲載されます。マルチプレイヤーゲームのルーム、プレイヤーのサインイン、セーブデータ、リーダーボードも一緒に公開されます。
-- **プラグインで拡張。** プラグインは、エージェントに新しいスキルやツールを与え、アプリにパネル、エージェント、モデルプロバイダーを追加できます。プリインストールされたプラグインは Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled、TapTap Maker に対応しています。[自分で作る](https://ohmygame.ai/docs/plugins/make/)こともできます。
+- **プラグインで拡張。** プラグインは、エージェントに新しいスキルやツールを与え、アプリにパネル、エージェント、モデルプロバイダーを追加できます。公式プラグインは Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled、TapTap Maker に対応していて、**Plugins** ページの **Discover** か `omg plugin add godot` で追加できます。[自分で作る](https://ohmygame.ai/docs/plugins/make/)こともできます。
 - **Skill を追加。** Skill は、ピクセルアートの画風や打撃感など、エージェントに一種類の仕事を教えます。**Skills** ページの **Discover** から、または GitHub、フォルダー、ZIP から、すべてのプロジェクト用または一つのプロジェクト用にインストールできます。うまくいった会話を Skill として保存し、[自分の Skill を公開](https://ohmygame.ai/docs/skills/publish/)することもできます。
-- **自分のエージェントを使う。** OhMyGame は内蔵の Pi エージェントに自分のモデルプロバイダーのキーを設定して動かすことも、Claude Code、Codex、Antigravity、OpenCode で動かすこともできます。実行ごとのクレジットはかかりません。逆方向にも使えます：MCP 経由で、自分のエージェントから OhMyGame のキャンバス、メディア生成、プレイテストを利用できます。[モデル](https://ohmygame.ai/docs/models/) · [エージェント](docs/engine.md#the-protocol)
+- **自分のエージェントを使う。** OhMyGame は内蔵の Pi エージェントに自分のモデルプロバイダーのキーを設定して動かすことも、Claude Code、Codex、Antigravity、OpenCode で動かすこともできます。実行ごとのクレジットはかかりません。逆方向にも使えます：自分のエージェントから OhMyGame のキャンバス、メディア生成、プレイテストを利用できます。Claude Code と Codex は `omg setup`、ほかのエージェントは `omg mcp` でつなぎます。[モデル](https://ohmygame.ai/docs/models/) · [エージェント](docs/engine.md#chats-and-agents)
 - **どこからでも使える。** すべてはローカルの 1 つのエンジンが動かし、デスクトップアプリ、ブラウザ、`omg` コマンド、同じ Wi-Fi のスマートフォンが対等な入り口になります。あなたにできることは、エージェントにもできます。
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/engine-dark.ja.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/engine-light.ja.svg" />
+    <img alt="OhMyGame の構成：コンピューター上の 1 つのエンジンに、デスクトップアプリ、ブラウザ、omg コマンド、スマートフォン、自分のエージェントがつながり、エンジンがコーディングエージェント、プラグイン、Skill、ゲーム SDK を動かす" src="docs/assets/engine-light.ja.svg" width="100%" />
+  </picture>
+</p>
 
 ## 作れるもの
 
@@ -82,7 +90,7 @@ OhMyGame にはモデルが同梱されていません。初回起動時に、�
 
 OhMyGame の使い方ガイドは **[ohmygame.ai/docs](https://ohmygame.ai/docs/)** にあります：[インストール](https://ohmygame.ai/docs/install/)、[初回起動](https://ohmygame.ai/docs/first-run/)、[モデル](https://ohmygame.ai/docs/models/)、[Skill](https://ohmygame.ai/docs/skills/)、[プラグイン](https://ohmygame.ai/docs/plugins/)。
 
-技術リファレンスはこのリポジトリの [`docs/`](docs/) にあります。たとえば[エンジン](docs/engine.md)（実行、パッケージング、エージェント、プロトコル。英語）、[決定事項](docs/decisions.md)、[プラグイン仕様](docs/plugins.zh-CN.md)（中国語）などです。
+技術リファレンスはこのリポジトリの [`docs/`](docs/) にあります。たとえば[エンジン](docs/engine.md)（実行、パッケージング、エージェント、プロトコル。英語）、[決定事項](docs/decisions.md)、[ゲーム SDK](sdk/README.md)（英語）、[プラグイン仕様](docs/plugins.zh-CN.md)と [Skill](docs/skills.zh-CN.md)（中国語）などです。
 
 ## ソースからビルド
 
@@ -96,7 +104,7 @@ bun run dev            # CLI をビルドし、エンジンを起動して、ホ
 bun run check          # 型チェック、lint、テスト
 ```
 
-パッケージング、デスクトップアプリ、リリースは[エンジン](docs/engine.md)を、このリポジトリでの作業方法は [AGENTS.md](AGENTS.md) を参照してください。
+パッケージング、デスクトップアプリ、リリースは[エンジン](docs/engine.md)を、このリポジトリでの作業方法は [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
 
 ## プライバシー
 
@@ -104,7 +112,7 @@ bun run check          # 型チェック、lint、テスト
 
 ## コントリビュート
 
-Issue とプルリクエストを歓迎します。`dev` からブランチを切り、PR も `dev` に向けてください。`main` はリリース用です。[AGENTS.md](AGENTS.md) を読み、[`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) の Issue から始めてみてください。セキュリティ上の問題は [SECURITY.md](SECURITY.md) に従って非公開で報告してください。
+Issue とプルリクエストを歓迎します。`dev` からブランチを切り、PR も `dev` に向けてください。`main` はリリース用です。[CONTRIBUTING.md](CONTRIBUTING.md) を読み、[`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue) や [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) の Issue から始めてみてください。セキュリティ上の問題は [SECURITY.md](SECURITY.md) に従って非公開で報告してください。
 
 ## コミュニティ
 
