@@ -10,7 +10,8 @@ import { claudeDriver, codexDriver, flagName, piDriver, writePicture, writeZip }
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
-import { ENDPOINT_FILE, type Catalog, type Endpoint } from "../packages/protocol/src/index.ts";
+import { ENDPOINT_FILE, type Catalog, type Endpoint, type PluginEventData } from "../packages/protocol/src/index.ts";
+import { EngineClient } from "../packages/client/src/index.ts";
 import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, programFile, writeProgram } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -1606,19 +1607,18 @@ describe("with the engine", () => {
     }
   });
 
-  test("a plugin's page loads its own files, keeps values, says what it shows for agents (omg panels), and its entries hear jobs finish", async () => {
+  test("a plugin's page loads its own files, keeps values, says what it shows for agents (omg panels), calls what its plugin may and hears jobs finish", async () => {
     const pagesHome = path.join(home, "pages-home");
     const plugin = path.join(pagesHome, "board");
     const game = path.join(pagesHome, "game");
     mkdirSync(path.join(plugin, "ui"), { recursive: true });
     mkdirSync(game);
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    const manifest = { name: "board", displayName: "Board", version: "0.1.0", description: "A board", entries: "entries.mjs", pages: [{ id: "frames", place: "project", file: "./ui/frames.html", title: "Frames" }], on: { "job.finished": "seen" } };
+    const manifest = { name: "board", displayName: "Board", version: "0.1.0", description: "A board", entries: "entries.mjs", uses: ["test_slow", "test_publish"], pages: [{ id: "frames", place: "project", file: "./ui/frames.html", title: "Frames" }] };
     writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
     writeFileSync(path.join(plugin, "ui", "frames.html"), '<script type="module" src="lib.js"></script>');
     writeFileSync(path.join(plugin, "ui", "lib.js"), "export const frames = 4;\n");
     writeFileSync(path.join(plugin, ".env"), "KEY=1\n");
-    // "seen" keeps what it heard in the store, which the plugin's pages read too.
     writeFileSync(
       path.join(plugin, "entries.mjs"),
       `import fs from "node:fs";
@@ -1626,13 +1626,6 @@ describe("with the engine", () => {
       export default [
         { name: "draw", summary: "Draw", risk: "write", scope: "project", run: async (_input, host) => (fs.writeFileSync(path.join(host.project, "frame.png"), "png"), { text: "drew", files: [path.join(host.project, "frame.png")] }) },
         { name: "charge", summary: "Spends", risk: "paid", scope: "project", run: async () => "spent" },
-        { name: "seen", summary: "Hears", risk: "write", scope: "project", input: { type: "object", properties: { event: { type: "string" }, data: { type: "object" } } },
-          run: async (input, host) => {
-            const file = path.join(host.data, "store.json");
-            const store = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
-            fs.writeFileSync(file, JSON.stringify({ ...store, heard: [...(store.heard ?? []), input] }));
-            return "seen";
-          } },
       ];\n`,
     );
     const there = (...args: string[]) => run({ home: pagesHome, cwd: game }, args);
@@ -1659,27 +1652,36 @@ describe("with the engine", () => {
       expect(run({ home: pagesHome }, ["panels"]).stdout).toBe("No plugin page is open here, or none says what it shows.");
       expect(there("panel", "state", "--plugin", "board", "--page", "frames", "--instance", "a", "--closed").code).toBe(0);
       expect(there("panels").stdout).toBe("No plugin page is open here, or none says what it shows.");
-      // Its "on" entry hears a job that changed the project finish, with the files it made; not one that only read, nor its own.
-      expect(there("board", "draw")).toMatchObject({ code: 0, stdout: "drew\nframe.png" });
+      // Its page's calls (PAGE_HEADER) keep to what the plugin may call: its own entries, its buttons spending as they
+      // say; what it uses that spends or publishes once the person says yes on the page.
+      const { token } = JSON.parse(readFileSync(path.join(pagesHome, "run/endpoint.json"), "utf8")) as { token: string };
+      const client = new EngineClient({ url, token, cwd: game });
+      const page = { page: "board/frames" };
+      expect(await client.call("board_charge", {}, page)).toMatchObject({ ok: true, result: { text: "spent" } });
+      expect(await client.call("project_rename", { name: "other" }, page)).toMatchObject({ ok: false, error: { message: `The board page: project_rename isn't in the plugin's "uses" (test_slow, test_publish)` } });
+      expect(await client.call("test_slow", { ms: 0 }, page)).toMatchObject({ ok: false, confirm: { text: "Board wants to spend credits: omg test slow", data: { plugin: "board", why: "paid", command: "omg test slow" } } });
+      expect(await client.call("test_slow", { ms: 0 }, { ...page, yes: true })).toMatchObject({ ok: true, result: { text: "Done after 0 ms" } });
+      expect(await client.call("test_publish", { title: "Cat" }, page)).toMatchObject({ ok: false, confirm: { data: { why: "public", detail: "Would publish “Cat” publicly." } } });
+      expect(await client.call("board_draw", {}, { page: "board/nope" })).toMatchObject({ ok: false, error: { code: "not_found", message: "No plugin page board/nope" } });
+      // Pages hear a job that changed the project finish, as plugin.event with the files it made; not one that only read.
       expect(there("project", "assets").code).toBe(0);
-      let heard: unknown[] = [];
-      for (let tries = 0; tries < 100 && !heard.length; tries++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        heard = (JSON.parse(there("plugin", "store", "board", "heard", "--json").stdout).result.data.value as unknown[] | null) ?? [];
+      expect(there("board", "draw")).toMatchObject({ code: 0, stdout: "drew\nframe.png" });
+      const heard: PluginEventData[] = [];
+      const listening = new AbortController();
+      for await (const event of client.events({ signal: listening.signal, stallMs: 20_000 })) {
+        if (event.type !== "plugin.event") continue;
+        heard.push(event.data as PluginEventData);
+        if ((event.data as PluginEventData).data.entry === "board_draw") break;
       }
-      expect(heard).toEqual([{ event: "job.finished", data: { entry: "board_draw", status: "succeeded", files: ["frame.png"] } }]);
-      expect(there("jobs").stdout).toContain("board_seen");
-      // One that would spend can't hear: no one is there to say yes.
-      writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify({ ...manifest, on: { "job.finished": "charge", "chat.finished": "gone" } }));
-      const checked = there("plugin", "check", plugin);
-      expect(checked.stderr).toContain('"on" runs charge on job.finished, but it spends, and no one is there to say yes');
-      expect(checked.stderr).toContain(`"on" runs gone on chat.finished, which isn't one of its entries`);
+      listening.abort();
+      expect(heard.map((event) => event.data.entry)).toEqual(["board_charge", "board_draw"]);
+      expect(heard[1]).toEqual({ event: "job.finished", project: realpathSync(game), data: { entry: "board_draw", status: "succeeded", files: ["frame.png"] } });
     } finally {
       there("stop", "--no-start");
     }
   });
 
-  test("a plugin uses the person's AI once they let it, keeps its panel's chats apart and tells their agent of the panel, gives agents its MCP server, and runs a program where the person points", () => {
+  test("a plugin uses the person's AI once they let it, keeps its panel's chats apart and tells their agent of the panel, and runs a program where the person points", async () => {
     const aiHome = path.join(home, "ai-home");
     const plugin = path.join(aiHome, "helper");
     const game = path.join(aiHome, "game");
@@ -1688,7 +1690,7 @@ describe("with the engine", () => {
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
     writeFileSync(
       path.join(plugin, "omg-plugin.json"),
-      JSON.stringify({ name: "helper", displayName: "Helper", version: "0.1.0", description: "Ideas", entries: "entries.mjs", uses: ["ai_answer"], programs: { tool: { about: "a tool", find: ["omg-test-nothere"] }, node: { about: "Node", find: ["@node"] } }, mcp: [{ name: "helper-tools", program: "node", args: ["./mcp.mjs"] }] }),
+      JSON.stringify({ name: "helper", displayName: "Helper", version: "0.1.0", description: "Ideas", entries: "entries.mjs", uses: ["ai_answer", "chat_start", "chats"], programs: { tool: { about: "a tool", find: ["omg-test-nothere"] }, node: { about: "Node", find: ["@node"] } }, pages: [{ id: "board", place: "project", file: "./board.html" }] }),
     );
     writeFileSync(
       path.join(plugin, "entries.mjs"),
@@ -1698,9 +1700,13 @@ describe("with the engine", () => {
         { name: "keep", summary: "Keep the page's notes", risk: "write", scope: "project", agents: false, run: async () => "kept" },
       ];\n`,
     );
+    writeFileSync(path.join(plugin, "board.html"), "<p>board</p>");
     const there = (...args: string[]) => run({ home: aiHome, cwd: game }, args);
     try {
       expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
+      const endpoint = JSON.parse(readFileSync(path.join(aiHome, "run/endpoint.json"), "utf8")) as { url: string; token: string };
+      const client = new EngineClient({ ...endpoint, cwd: game });
+      const page = { page: "helper/board" };
       // The person's agent answers once, with nothing kept.
       expect(there("ai", "answer", "hello")).toMatchObject({ code: 0, stdout: "Fake answer: hello" });
       // A plugin asks first: outside a chat it's refused until the person lets it.
@@ -1708,32 +1714,27 @@ describe("with the engine", () => {
       expect(there("plugin", "ai", "helper").stdout).toBe("Helper asks before it uses your AI.");
       expect(there("plugin", "ai", "helper", "--allow").stdout).toBe("Helper may use your AI now.");
       expect(there("helper", "idea")).toMatchObject({ code: 0, stdout: "Fake answer: a name for a cat" });
-      expect(JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins[0]).toMatchObject({ ai: true, mcp: ["helper-tools"] });
+      expect(JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins[0]).toMatchObject({ ai: true });
       expect(there("plugin", "ai", "helper", "--no-allow").stdout).toBe("Helper asks again before it uses your AI.");
       expect(there("helper", "idea").code).not.toBe(0);
-      // A panel's chats are its own: the project's list leaves them out.
-      const started = JSON.parse(there("chat", "start", "--panel", "helper/board", "--json").stdout).result.data.id as string;
+      // Its page asks the person on the page, and a yes there lets the plugin use their AI from then on.
+      expect(await client.call("ai_answer", { prompt: "a dog" }, page)).toMatchObject({ ok: false, confirm: { data: { plugin: "helper", why: "ai" } } });
+      expect(await client.call("ai_answer", { prompt: "a dog" }, { ...page, yes: true })).toMatchObject({ ok: true, result: { text: "Fake answer: a dog" } });
+      expect(there("plugin", "ai", "helper").stdout).toBe("Helper may use your AI.");
+      // A page's chats are its own: the project's list leaves them out, and the page lists only them.
+      const started = ((await client.run("chat_start", {}, page)).data as { id: string }).id;
       expect(there("chat", "list").stdout).not.toContain(started);
-      expect(there("chat", "list", "--panel", "helper/board").stdout).toContain(started);
+      expect(((await client.run("chats", {}, page)).data as { chats: { id: string }[] }).chats.map((chat) => chat.id)).toEqual([started]);
       // Its agent hears which panel it is beside and the plugin's commands, but not those only its pages call.
       const told = there("chat", "send", "--chat", started, "hi").stdout;
       expect(told).toContain("This chat is beside the plugin helper's page helper/board, which the person sees; `omg panels` says what it shows now. Its commands: `omg helper idea` (An idea); `omg helper where` (Where the tool is).");
       expect(JSON.parse(there("schema", "helper_keep").stdout)).toMatchObject({ agents: false });
-      // Every chat's agent gets its MCP server.
-      expect(there("chat", "instructions", "--chat", started).stdout).toMatch(/MCP servers: helper-tools$/);
       // Its program where the person points, looked for where the plugin says once they take that back.
       expect(there("plugin", "program", "helper")).toMatchObject({ code: 0, stdout: `tool  not found\nnode  ${process.execPath}` });
       expect(there("plugin", "program", "helper", "tool", process.execPath).stdout).toBe(`helper runs tool at ${process.execPath}.`);
       expect(there("helper", "where").stdout).toBe(process.execPath);
       expect(there("plugin", "program", "helper", "tool").stdout).toBe("tool is looked for again: not found.");
       expect(there("helper", "where").stdout).toBe("null");
-      // An MCP server can't take OhMyGame's own name, nor run a program the plugin hasn't listed.
-      const bad = path.join(aiHome, "bad");
-      mkdirSync(bad);
-      for (const mcp of [{ name: "ohmygame", program: "node" }, { name: "tools", program: "toString" }]) {
-        writeFileSync(path.join(bad, "omg-plugin.json"), JSON.stringify({ name: "bad", version: "0.1.0", description: "Bad", programs: { node: { about: "Node", find: ["@node"] } }, mcp: [mcp] }));
-        expect(there("plugin", "check", bad).stderr).toContain('"mcp" must list up to 4 servers');
-      }
     } finally {
       there("stop", "--no-start");
     }

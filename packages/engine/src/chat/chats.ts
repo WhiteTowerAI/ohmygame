@@ -302,15 +302,13 @@ export class Chats {
    */
   async answerOnce(prompt: string, options: { agent?: string; signal: AbortSignal }): Promise<{ agent: string; text: string }> {
     const agent = options.agent ?? this.defaultAgent;
-    const driver = agent ? this.#drivers[agent] : undefined;
-    if (!agent || !driver) throw new EngineError("not_found", `No agent ${options.agent ?? ""}`.trim(), { next: "omg chat agents" });
+    const driver = this.#driver(agent);
     if (!driver.answer) {
       const can = this.agents.filter((each) => this.#drivers[each]?.answer && this.installed(each)).map((each) => this.#drivers[each]!.title);
       throw new EngineError("invalid_input", `${driver.title} can't give a single answer${can.length ? `; ${can.join(", ")} can` : ""}.`, { next: "omg chat agents" });
     }
-    if (!this.installed(agent)) throw this.#notInstalled(agent);
     const text = await driver.answer({ prompt, cwd: path.join(this.#context.home, "answering"), env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: options.signal });
-    return { agent, text: text.trim() };
+    return { agent: agent!, text: text.trim() };
   }
 
   /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
