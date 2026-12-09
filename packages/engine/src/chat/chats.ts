@@ -267,10 +267,11 @@ export class Chats {
     const chosen = this.#context.config.get("chat.agent").value;
     if (chosen && this.agents.includes(chosen) && this.installed(chosen) && !hidden.has(chosen)) return chosen;
     // Pi, listed first, is always here but answers only with a model's key or OhMyGame's sign-in: an agent the person
-    // installed comes before it. Hidden ones only when nothing else is.
+    // installed comes before it. Hidden ones only when no other is installed.
+    const pick = (agents: string[]) => agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? agents.find((agent) => this.installed(agent));
     const shown = this.agents.filter((agent) => !hidden.has(agent));
-    const agents = [...shown.filter((agent) => agent !== "pi"), ...shown.filter((agent) => agent === "pi"), ...this.agents.filter((agent) => hidden.has(agent))];
-    return agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? agents.find((agent) => this.installed(agent)) ?? agents[0];
+    const order = [...shown.filter((agent) => agent !== "pi"), ...shown.filter((agent) => agent === "pi")];
+    return pick(order) ?? pick(this.agents.filter((agent) => hidden.has(agent))) ?? order[0] ?? this.agents[0];
   }
 
   /** The agents the chat.hidden setting leaves out of pickers. */

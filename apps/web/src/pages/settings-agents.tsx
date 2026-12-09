@@ -190,7 +190,8 @@ function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; lim
     const next = on ? [...hiddenNames, agent.name] : hiddenNames.filter((name) => name !== agent.name);
     return run(() => (next.length ? engine.run("config_set", { key: "chat.hidden", value: next.join(",") }, { yes: true }) : engine.run("config_unset", { key: "chat.hidden" }, { yes: true })));
   };
-  const signIn = agent.install?.signIn;
+  // A program set in Settings may not be on the PATH: sign in with it.
+  const signIn = agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
   return (
     <div className="settings-agent-detail">
       <header className="settings-detail-head">

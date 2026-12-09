@@ -68,6 +68,7 @@ interface AgentRow {
   title: string;
   installed: boolean;
   default: boolean;
+  hidden: boolean;
 }
 
 /** Every ready agent's models, as a new chat's picker lists them; asked once the picker opens. */
@@ -81,7 +82,7 @@ function useNewChatModel() {
       () => setAgents([]),
     );
   }, []);
-  const ready = (agents ?? []).filter((each) => each.installed);
+  const ready = (agents ?? []).filter((each) => each.installed && !each.hidden);
   // The agent set for new chats, on its model chosen last, as a new chat in a project starts.
   const last = chosen ? undefined : lastModel(ready.find((each) => each.default)?.name ?? ready[0]?.name);
   const picked = chosen ?? (last && { agent: last.agent, model: last.id, effort: last.effort });

@@ -85,6 +85,8 @@ export function setAgentProgram(home: string, agent: string, file: string | unde
 
 /** The drivers read `OMG_<AGENT>`: set from Settings where the engine wasn't started with one. */
 export function useAgentPrograms(home: string): void {
+  // An engine started by one that set these (an update's relaunch) got them from Settings, not the person.
+  for (const [agent, file] of Object.entries(agentPrograms(home))) if (process.env[agentSetting(agent)] === file && started.delete(agentSetting(agent))) fromSettings.add(agentSetting(agent));
   for (const name of fromSettings) delete process.env[name];
   fromSettings.clear();
   for (const [agent, file] of Object.entries(agentPrograms(home))) {

@@ -248,7 +248,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     later.start();
     useAgentPrograms(context.home);
     chats.onLimit = (chat, at) => {
-      if (!later.list(chat.project, chat.meta.id).some((item) => item.afterLimit)) later.add(chat.project, chat.meta.id, CONTINUE, at, true);
+      if (!later.list(chat.project, chat.meta.id).some((item) => item.afterLimit && !item.missed)) later.add(chat.project, chat.meta.id, CONTINUE, at, true);
     };
     // Whether Claude Code and Codex are signed in, known before the first chat picks its agent.
     for (const agent of chats.agents) void chats.signedIn(agent);
