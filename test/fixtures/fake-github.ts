@@ -93,7 +93,7 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       objects.set(key, value);
       return json(201, { sha: key });
     };
-    if (method === "POST" && (route.endsWith("/git/blobs") || route.endsWith("/git/trees")) && settling) {
+    if (settling && (part.startsWith("git/commits/") || part.startsWith("git/trees") || part === "git/blobs")) {
       settling = false;
       return json(409, { message: "Git Repository is empty." });
     }
