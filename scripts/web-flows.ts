@@ -1954,10 +1954,17 @@ try {
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "wave", summary: "Wave, slowly", risk: "read", scope: "global", run: async (_, host) => { host.progress("Waving", 0.5); await new Promise((done) => setTimeout(done, 2500)); return "Waved from the notes plugin"; } }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
+    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><p id=lib></p><p id=kept></p><p id=heard></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
       let asked = 0; const waiting = new Map();
       addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply?.id); if (!done) return; waiting.delete(reply.id); done(reply); });
       const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
+      // Its own script, by its address next to the page; a value kept and read back; what it shows, for agents; and the
+      // jobs that finish in the project, its own drawing below among them.
+      const lib = document.createElement("script"); lib.type = "module"; lib.src = "lib.js"; document.head.append(lib);
+      { const id = ++asked; waiting.set(id, () => { const again = ++asked; waiting.set(again, (reply) => (kept.textContent = "kept " + reply.result.value)); parent.postMessage({ omg: "store", id: again, key: "last" }, "*"); }); parent.postMessage({ omg: "store", id, key: "last", value: "a note" }, "*"); }
+      parent.postMessage({ omg: "state", summary: "Writing a note", state: { lines: 1 } }, "*");
+      addEventListener("message", (event) => { if (event.data?.omg === "event" && event.data.data.entry === "notes_dot") heard.textContent = "heard " + event.data.data.files.join(","); });
+      parent.postMessage({ omg: "subscribe", events: ["job.finished"] }, "*");
       // A picture the plugin drew into the project, read back through the page; a file that isn't there is said.
       call("notes_dot").then(() => dot.setAttribute("file", "notes/dot.png"));
       { const id = ++asked; waiting.set(id, (reply) => (nofile.textContent = reply.message)); parent.postMessage({ omg: "file", id, path: "notes/none.png" }, "*"); }
@@ -1969,6 +1976,7 @@ try {
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
     </script></body></html>`,
   );
+  writeFileSync(path.join(notes, "ui", "lib.js"), 'document.getElementById("lib").textContent = "lib.js loaded";\n');
   // Its other pages: a whole page, a Settings section and a Home card, each calling an entry that needs no project.
   writeFileSync(
     path.join(notes, "ui", "board.html"),
@@ -2084,6 +2092,10 @@ try {
   await openPanel(page, "Notes");
   const panel = page.frameLocator("iframe.plugin-panel");
   await panel.locator("#own:has-text('Hello from second')").waitFor();
+  await panel.locator("#lib:has-text('lib.js loaded')").waitFor();
+  await panel.locator("#kept:has-text('kept a note')").waitFor();
+  await panel.locator("#heard:has-text('heard notes/dot.png')").waitFor();
+  if (omg(["panels"], path.join(work, "second")) !== "Notes (notes/panel): Writing a note\n  state: {\"lines\":1}") throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
   await panel.locator("#other:has-text(\"The notes page can only call notes's own entries and those its manifest uses\")").waitFor();
   await panel.locator("#used:has-text('used:')").waitFor();
   // A request a later OhMyGame may answer gets an error here, so the page doesn't wait for good.

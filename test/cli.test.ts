@@ -1501,6 +1501,79 @@ describe("with the engine", () => {
     }
   });
 
+  test("a plugin's page loads its own files, keeps values, says what it shows for agents (omg panels), and its entries hear jobs finish", async () => {
+    const pagesHome = path.join(home, "pages-home");
+    const plugin = path.join(pagesHome, "board");
+    const game = path.join(pagesHome, "game");
+    mkdirSync(path.join(plugin, "ui"), { recursive: true });
+    mkdirSync(game);
+    writeFileSync(path.join(game, "ohmygame.json"), "{}");
+    const manifest = { name: "board", displayName: "Board", version: "0.1.0", description: "A board", entries: "entries.mjs", pages: [{ id: "frames", place: "project", file: "./ui/frames.html", title: "Frames" }], on: { "job.finished": "seen" } };
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify(manifest));
+    writeFileSync(path.join(plugin, "ui", "frames.html"), '<script type="module" src="lib.js"></script>');
+    writeFileSync(path.join(plugin, "ui", "lib.js"), "export const frames = 4;\n");
+    writeFileSync(path.join(plugin, ".env"), "KEY=1\n");
+    // "seen" keeps what it heard in the store, which the plugin's pages read too.
+    writeFileSync(
+      path.join(plugin, "entries.mjs"),
+      `import fs from "node:fs";
+      import path from "node:path";
+      export default [
+        { name: "draw", summary: "Draw", risk: "write", scope: "project", run: async (_input, host) => (fs.writeFileSync(path.join(host.project, "frame.png"), "png"), { text: "drew", files: [path.join(host.project, "frame.png")] }) },
+        { name: "charge", summary: "Spends", risk: "paid", scope: "project", run: async () => "spent" },
+        { name: "seen", summary: "Hears", risk: "write", scope: "project", input: { type: "object", properties: { event: { type: "string" }, data: { type: "object" } } },
+          run: async (input, host) => {
+            const file = path.join(host.data, "store.json");
+            const store = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+            fs.writeFileSync(file, JSON.stringify({ ...store, heard: [...(store.heard ?? []), input] }));
+            return "seen";
+          } },
+      ];\n`,
+    );
+    const there = (...args: string[]) => run({ home: pagesHome, cwd: game }, args);
+    try {
+      expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
+      // Its files, at the address the page is given as its base, with no sign-in: the frame has no origin to send a cookie from.
+      const base = JSON.parse(there("plugin", "ui", "board", "--json").stdout).result.data.base as string;
+      expect(base).toMatch(/^\/plugin-files\/[0-9a-f]{32}\/board\/ui\/$/);
+      const { url } = JSON.parse(readFileSync(path.join(pagesHome, "run/endpoint.json"), "utf8")) as { url: string };
+      const script = await fetch(`${url}${base}lib.js`);
+      expect(script.status).toBe(200);
+      expect(script.headers.get("access-control-allow-origin")).toBe("*");
+      expect(await script.text()).toBe("export const frames = 4;\n");
+      expect((await fetch(`${url}${base}../.env`)).status).toBe(404);
+      expect((await fetch(`${url}${base}..%2F.env`)).status).toBe(404);
+      expect((await fetch(`${url}${base.replace(/[0-9a-f]{32}/, "0".repeat(32))}lib.js`)).status).toBe(404);
+      // A store of its own.
+      expect(there("plugin", "store", "board", "zoom", "--value", "2")).toMatchObject({ code: 0, stdout: "Kept zoom for board." });
+      expect(there("plugin", "store", "board", "zoom")).toMatchObject({ code: 0, stdout: "2" });
+      // What a page shows, for agents.
+      expect(there("panels")).toMatchObject({ code: 0, stdout: "No plugin page is open here, or none says what it shows." });
+      expect(there("panel", "state", "--plugin", "board", "--page", "frames", "--instance", "a", "--summary", "Frame 3 of 4 picked", "--state", '{"frame":3}').code).toBe(0);
+      expect(there("panels")).toMatchObject({ code: 0, stdout: 'Board: Frames (board/frames): Frame 3 of 4 picked\n  state: {"frame":3}' });
+      expect(run({ home: pagesHome }, ["panels"]).stdout).toBe("No plugin page is open here, or none says what it shows.");
+      expect(there("panel", "state", "--plugin", "board", "--page", "frames", "--instance", "a", "--closed").code).toBe(0);
+      expect(there("panels").stdout).toBe("No plugin page is open here, or none says what it shows.");
+      // Its "on" entry hears a job that changed the project finish, with the files it made; not one that only read, nor its own.
+      expect(there("board", "draw")).toMatchObject({ code: 0, stdout: "drew\nframe.png" });
+      expect(there("project", "assets").code).toBe(0);
+      let heard: unknown[] = [];
+      for (let tries = 0; tries < 100 && !heard.length; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        heard = (JSON.parse(there("plugin", "store", "board", "heard", "--json").stdout).result.data.value as unknown[] | null) ?? [];
+      }
+      expect(heard).toEqual([{ event: "job.finished", data: { entry: "board_draw", status: "succeeded", files: ["frame.png"] } }]);
+      expect(there("jobs").stdout).toContain("board_seen");
+      // One that would spend can't hear: no one is there to say yes.
+      writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify({ ...manifest, on: { "job.finished": "charge", "chat.finished": "gone" } }));
+      const checked = there("plugin", "check", plugin);
+      expect(checked.stderr).toContain('"on" runs charge on job.finished, but it spends, and no one is there to say yes');
+      expect(checked.stderr).toContain(`"on" runs gone on chat.finished, which isn't one of its entries`);
+    } finally {
+      there("stop", "--no-start");
+    }
+  });
+
   test("omg doctor says what this computer lacks, and bundles a report without tokens", async () => {
     const doctorHome = path.join(home, "doctor-home");
     const plugin = path.join(doctorHome, "needs-tool");

@@ -41,6 +41,8 @@ export default defineConfig({
     proxy: {
       // The engine only takes its own origin; the proxy speaks as the engine's.
       "/v1": { target: engine, changeOrigin: true, headers: { origin: engine } },
+      // Plugin pages' own files.
+      "/plugin-files": { target: engine, changeOrigin: true },
     },
   },
   // CSS for the browsers the page runs in: without browsers named, the minifier takes -webkit-user-select and other

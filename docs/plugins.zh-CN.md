@@ -29,6 +29,7 @@
 - `skills`：一个文件夹，里面每个带 `SKILL.md` 的子文件夹是一个 [Skill](skills.zh-CN.md)。插件装着时每个对话的 Agent 都拿到，卸了就没了；「添加插件」的预览和 `omg plugin list` 列出来。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录，Windows 上写 `C:/Program Files/...`、在 Windows 上找时补上 PATHEXT 的扩展名；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share publish` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
+- `on`：插件要听的事，事件 → 本插件的一个条目：`{ "job.finished": "tidy" }`。见下面「听事件」。
 - `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
 - `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
@@ -75,6 +76,15 @@ export default [
 - `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
 - `host.mcp({ program, args?, env?, timeoutMs? }, method, params?)`：和 `programs` 里一个说 MCP（stdio）的程序对话，`method` 是 `tools/list` 或 `tools/call`，返回 MCP 的原样结果。引擎在项目文件夹里起它、初始化（问根目录时答项目文件夹），同一个项目、同一条命令行的接着用，闲 10 分钟、插件卸载或引擎停时关掉。一次调用默认最多 10 分钟，`timeoutMs` 最多一小时；任务取消时发 `notifications/cancelled`。它的 stderr 不出引擎。
 
+## 听事件
+
+清单的 `on` 让插件在项目里发生某件事之后跑自己的一个条目，比如生成完图片就整理一下。插件只是听：OhMyGame 不等它，也不能拦下或改掉发生的事。现在有两件：
+
+- `job.finished`：一个会改东西的条目跑完了（只读的不算，它们太多，也没留下什么）。`data` 是 `{ entry, status, subject?, files }`：条目的完整名字，`succeeded`、`failed` 或 `cancelled`，它的第一个参数，它做出的文件（相对项目）。插件自己听事件的条目跑完不再触发谁，免得两个插件互相叫醒。
+- `chat.finished`：一个对话里 Agent 这一轮做完了，`data` 是 `{ chat }`。
+
+条目的输入是 `{ event, data }`，必须 `scope: "project"`，在事情发生的项目里跑，作为一个任务列出来；只能是 `read` 或 `write`（没人在旁边说好，花钱和发布的不行）。同一个插件、同一个项目、同一件事一次只跑一个，跑的时候又来的，跑完再跑一次；只有 `chat.finished` 例外，它跑的时候结束的对话轮（可能是它自己用 `chat_send` 发的）不再叫醒它，免得一直叫醒自己。以后要加的事件写进 `PLUGIN_EVENTS`，旧引擎不认识的忽略。
+
 ## 页面
 
 每个页面的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目和 `uses` 里的**，规则和 `host.call` 一样，只是花钱、公开发布、要先确认的，在页面上弹确认框问人。项目面板里的调用在当前项目里跑；侧边栏、设置和首页上没有项目，只能用 `scope: "global"` 的条目：
@@ -103,6 +113,14 @@ const call = (entry, input = {}) =>
 要看进度的调用加上 `progress: true`（`{ omg: "call", id, entry, input, progress: true }`），跑的时候还会收到 `{ omg: "progress", id, progress: { message, fraction } }`（条目的 `host.progress`），最后照样是 `result` 或 `error`；不加的只收到结果。
 
 项目里的页面（`place: "project"`）读项目的文件：`parent.postMessage({ omg: "file", id, path: "assets/hero.png" }, "*")`，回 `{ omg: "result", id, result: { type, bytes } }`（`bytes` 是 `ArrayBuffer`，`type` 是 MIME 类型），给 `<img>` 用就 `URL.createObjectURL(new Blob([bytes], { type }))`。只读，路径相对项目、出不了项目，读不到对话，最大 20 MB；能读的和它的条目在 `host.project` 下能读的一样，所以不另外声明。别处的页面没有项目，回错误。
+
+页面自己的文件（脚本、样式、图片、wasm）按相对地址加载：`<head>` 开头放了一个指向页面所在文件夹的 `<base>`，`ui/board.html` 里的 `<script type="module" src="lib.js">` 拿到的是插件的 `ui/lib.js`。以 `.` 开头的文件和文件夹不给。这个地址每次引擎启动都换，别存下来。
+
+下面三个请求不调条目：
+
+- 存几个值：`{ omg: "store", id, key, value }` 存一个（任意 JSON），`{ omg: "store", id, key }` 读，回 `{ value }`（没有是 `null`），加 `remove: true` 删，不写 `key` 回全部 `{ values }`。存在插件自己的文件夹（`host.data`）的 `store.json` 里，条目也能读，最多 1 MB；大文件用 `host.save`。命令行是 `omg plugin store <插件> [键] [--value]`。
+- 说它现在显示什么：`{ omg: "state", summary, state }`，`summary` 一句话（最长 500 字），`state` 是任意 JSON（最多 64 KB），不回答，变了再发一次。Agent 用 `omg panels` 读这个项目里开着的页面说的（还有项目外的页面），所以人说「面板里选中的那一帧」时 Agent 不用截图就知道是哪一帧。页面关了就撤掉；只在引擎运行期间记着。
+- 听事件：`{ omg: "subscribe", events: ["job.finished"] }`，之后每件收到 `{ omg: "event", type, data }`，内容和下面「听事件」里条目拿到的一样。项目面板只收这个项目里的，别处的页面收所有项目的，`data` 多一个 `project`。再发一次换成新的一组，发空数组就不听了。
 
 带 `id` 的别的请求（以后的 OhMyGame 才认的）回 `{ omg: "error", id, message }`，页面不会一直等；要用新请求的插件写 `minAppVersion`。
 

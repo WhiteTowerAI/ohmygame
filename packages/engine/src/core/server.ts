@@ -51,6 +51,8 @@ export interface ServerOptions {
   webDirectory?: string;
   /** GET /v1/<name> routes from modules. */
   routes?: Map<string, RouteHandler>;
+  /** GET /<name>/… routes from modules that need no sign-in: files for sandboxed frames, behind a secret in the path. */
+  files?: Map<string, RouteHandler>;
   /** Set for the local network listener: paired devices, and the Host they must use. */
   lan?: Lan;
   /** The pages' choices (GET and PUT /v1/ui), on this computer's listener only. */
@@ -91,6 +93,8 @@ export function createEngineServer(options: ServerOptions): Server {
       response.on("close", () => clearInterval(busy));
       return options.gateway.handle(request, response, url);
     }
+    const files = request.method === "GET" && parts[0] ? options.files?.get(parts[0]) : undefined;
+    if (files) return files(url, response);
     if (parts[0] !== "v1") {
       if (request.method === "GET" && options.account && url.pathname.startsWith(CALLBACK_PATH)) return options.account.callback(url, response);
       if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
