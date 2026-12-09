@@ -3367,8 +3367,13 @@ try {
     // A card opens the game's page: it plays here, under its title, maker and likes.
     await slimeCard.locator("a.community-card-open").click();
     await page.waitForURL(/\/community\/game-41$/);
+    // As OhMyGame's: the controller's dots cover the player while the game loads, then scatter to show it.
+    await page.locator(".community-loader:not([hidden]) canvas").waitFor();
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: path.join(out, "community-loading.png") });
     await page.locator(".community-game-title h1:has-text('Slime Hop')").waitFor();
     await page.frameLocator(".community-player iframe").locator("body:has-text('Slime Hop')").waitFor();
+    await page.locator(".community-loader").waitFor({ state: "hidden" });
     await page.locator(".community-game-description:has-text('Slime Hop, a game by Sam Rivera')").waitFor();
     await page.locator(".community-game-actions .community-views:has-text('12.4K')").waitFor();
     for (const scheme of ["dark", "light"] as const) {
@@ -3394,6 +3399,7 @@ try {
     await page.locator(".community-player-away:has-text('Playing in its own window')").waitFor();
     await page.click(".community-player-away button:has-text('Play here')");
     await page.frameLocator(".community-player iframe").locator("body:has-text('Slime Hop')").waitFor();
+    await page.locator(".community-loader").waitFor({ state: "hidden" });
     // The maker's name opens their page.
     await page.click(".community-game-byline a.community-creator");
     await page.waitForURL(/\/community\/creators\/author-0$/);
