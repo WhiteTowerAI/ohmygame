@@ -8,21 +8,27 @@
 //! menus), takes it away (`game_remove`), and talks to the game's bridge (`game_post`); the bridge answers through
 //! `__omgHost` (`game_tell`). Under a menu the page shows a still of the game (`game_capture`) where the view was.
 //! One view per window, labelled `game-<window>`; only the window's page may place it and only the view may tell.
+//! It shows this computer's pages (the project's game) and the community's games; a view shows once its page has
+//! loaded, and the page hears so (`omg-game-loaded`), so the page's loading screen stands until then. For full screen
+//! the window goes full screen and the page fills it with the game's box (`game_fullscreen`); Escape, the window's own
+//! control or the View menu end it, and the page hears so (`omg-game-fullscreen`).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use tauri::ipc::Response;
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
 
 pub const GAME: &str = "game-";
 
-/// What a view shows: its address, the page's reload count (a new count reloads it), and whether the page shows it.
+/// What a view shows: its address, the page's reload count (a new count reloads it), whether the page shows it, and
+/// whether its page has loaded (it shows only then).
 struct Shown {
     url: String,
     reload: u32,
     visible: bool,
+    loaded: bool,
 }
 
 /// Each view's, by its label.
@@ -69,34 +75,55 @@ fn zoom() -> f64 {
 pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<(), String> {
     let label = label_for(&webview)?;
     let address: Url = url.parse().map_err(|_| format!("Not an address: {url}"))?;
-    if !crate::loopback(&address) {
-        return Err("The game's view shows this computer's pages only.".to_owned());
+    if !crate::loopback(&address) && !crate::community_game(&address) {
+        return Err("The game's view shows this computer's pages and the community's games only.".to_owned());
     }
     let scale = zoom();
     let position = LogicalPosition::new(x * scale, y * scale);
     let size = LogicalSize::new(width.max(1.0) * scale, height.max(1.0) * scale);
     let view = match webview.app_handle().get_webview(&label) {
         Some(view) => {
-            let before = showing(|map| map.insert(label.clone(), Shown { url: url.clone(), reload, visible }));
+            // Another address waits for its page again; a reload keeps showing the game.
+            let before = showing(|map| {
+                let loaded = map.get(&label).is_some_and(|shown| shown.url == url && shown.loaded);
+                map.insert(label.clone(), Shown { url: url.clone(), reload, visible, loaded }).map(|shown| (shown, loaded))
+            });
+            let loaded = before.as_ref().is_some_and(|(_, loaded)| *loaded);
             match before {
-                Some(shown) if shown.url != url => view.navigate(address).map_err(|cause| cause.to_string())?,
-                Some(shown) if shown.reload != reload => view.reload().map_err(|cause| cause.to_string())?,
+                Some((shown, _)) if shown.url != url => view.navigate(address).map_err(|cause| cause.to_string())?,
+                Some((shown, _)) if shown.reload != reload => view.reload().map_err(|cause| cause.to_string())?,
                 _ => {}
             }
             view.set_position(position).map_err(|cause| cause.to_string())?;
             view.set_size(size).map_err(|cause| cause.to_string())?;
-            view
+            return set_visible(&view, visible && loaded).map_err(|cause| cause.to_string());
         }
         None if !visible => return Ok(()),
         None => {
+            showing(|map| map.insert(label.clone(), Shown { url, reload, visible, loaded: false }));
             let view = webview.window().add_child(builder(&label, address), position, size).map_err(|cause| cause.to_string())?;
-            showing(|map| map.insert(label.clone(), Shown { url, reload, visible }));
             #[cfg(target_os = "macos")]
             mac::remember(&view);
             view
         }
     };
-    set_visible(&view, visible).map_err(|cause| cause.to_string())
+    // Until its page has loaded the view stays hidden, the page's loading screen showing where it goes.
+    view.hide().map_err(|cause| cause.to_string())
+}
+
+/// A view's page has loaded: it shows if the page wants it, and the page hears so.
+fn loaded(view: &Webview) {
+    let label = view.label().to_owned();
+    let Some((url, visible)) = showing(|map| map.get_mut(&label).map(|shown| {
+        shown.loaded = true;
+        (shown.url.clone(), shown.visible)
+    })) else {
+        return;
+    };
+    let _ = set_visible(view, visible);
+    if let Some(page) = label.strip_prefix(GAME).and_then(|page| view.app_handle().get_webview(page)) {
+        let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-loaded', {{ detail: {} }}))", serde_json::json!({ "url": url })));
+    }
 }
 
 /// WebView2 keeps rendering when the native window hides unless its view is hidden as well.
@@ -106,7 +133,7 @@ fn set_visible(view: &Webview, wanted: bool) -> tauri::Result<()> {
 
 pub fn sync_window_views(window: &tauri::Window) {
     for view in window.webviews() {
-        let wanted = !view.label().starts_with(GAME) || showing(|map| map.get(view.label()).is_some_and(|each| each.visible));
+        let wanted = !view.label().starts_with(GAME) || showing(|map| map.get(view.label()).is_some_and(|each| each.visible && each.loaded));
         let _ = set_visible(&view, wanted);
     }
 }
@@ -130,6 +157,14 @@ pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
         if visible != expected { return Err(format!("The game view had the wrong visibility {phase}.")); }
         Ok(())
     };
+    // The view shows once its page has loaded.
+    let label = label_for(&page)?;
+    for _ in 0..50 {
+        if showing(|map| map.get(&label).is_some_and(|shown| shown.loaded)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     check("before closing", true)?;
     page.window().close().map_err(error)?;
     // A late placement from the page must not show the view while the window is in the tray.
@@ -141,13 +176,22 @@ pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
 }
 
 fn builder(label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
-    let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
-        .initialization_script(HOST)
+    // The bridge is the project's game's; a community game has none, and the shell's commands refuse its host anyway.
+    let host = crate::loopback(&url);
+    let builder = WebviewBuilder::new(label, WebviewUrl::External(url));
+    let builder = if host { builder.initialization_script(HOST) } else { builder };
+    let builder = builder
         // A game's drags are its own, as the window's (page_window).
         .disable_drag_drop_handler()
-        // As the window's frames: this computer's pages stay, anything else opens in the browser.
+        .on_page_load(|view, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                loaded(&view);
+            }
+        })
+        // As the window's frames: this computer's pages and the community's games stay, anything else opens in the
+        // browser.
         .on_navigation(|url| {
-            let stays = crate::loopback(url) || matches!(url.scheme(), "about" | "blob" | "data");
+            let stays = crate::loopback(url) || crate::community_game(url) || matches!(url.scheme(), "about" | "blob" | "data");
             if !stays {
                 crate::open_in_browser(url.as_str());
             }
@@ -186,6 +230,83 @@ pub fn remove(app: &tauri::AppHandle, label: &str) {
         mac::forget(&view);
         let _ = view.close();
     }
+}
+
+/// The window whose page fills it with its game in full screen: whether it was full screen already (it stays so
+/// afterwards), and whether it has been seen full screen since (a resize before that is the way in, not out).
+struct Filling {
+    window: String,
+    was: bool,
+    entered: bool,
+}
+
+static FILLING: Mutex<Option<Filling>> = Mutex::new(None);
+
+fn filling<T>(change: impl FnOnce(&mut Option<Filling>) -> T) -> T {
+    change(&mut FILLING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+/// The page fills the window with its game (`on`), which goes full screen, or stops (it left the page).
+#[tauri::command]
+pub fn game_fullscreen(webview: Webview, on: bool) -> Result<(), String> {
+    label_for(&webview)?;
+    let window = webview.window();
+    if on {
+        let was = window.is_fullscreen().map_err(|cause| cause.to_string())?;
+        filling(|each| *each = Some(Filling { window: window.label().to_owned(), was, entered: was }));
+        if !was {
+            window.set_fullscreen(true).map_err(|cause| cause.to_string())?;
+        }
+    } else if let Some(each) = filling(|each| each.take_if(|each| each.window == window.label())) {
+        if !each.was {
+            window.set_fullscreen(false).map_err(|cause| cause.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Full screen ended another way than the page's: the window leaves it (unless it was full screen before) and the
+/// page stops filling it.
+fn left(app: &tauri::AppHandle, each: Filling, leave: bool) {
+    if leave && !each.was {
+        if let Some(window) = app.get_window(&each.window) {
+            let _ = window.set_fullscreen(false);
+        }
+    }
+    if let Some(page) = app.get_webview(&each.window) {
+        let _ = page.eval("dispatchEvent(new CustomEvent('omg-game-fullscreen', { detail: { on: false } }))");
+    }
+}
+
+/// The window left full screen (its own control, the View menu): the page stops filling it.
+pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if !matches!(event, tauri::WindowEvent::Resized(_)) {
+        return;
+    }
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    let ended = filling(|each| match each {
+        Some(filling) if filling.window == window.label() => {
+            filling.entered |= fullscreen;
+            each.take_if(|filling| filling.entered && !fullscreen)
+        }
+        _ => None,
+    });
+    if let Some(each) = ended {
+        left(window.app_handle(), each, false);
+    }
+}
+
+/// Escape ends the game's full screen before the game sees the key, as in a browser; `false` when there is none.
+pub fn escape(app: &tauri::AppHandle) -> bool {
+    let Some(each) = filling(Option::take) else { return false };
+    left(app, each, true);
+    true
+}
+
+/// Listens for Escape (see `escape`).
+pub fn watch_escape(_app: tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    mac::watch_escape(_app);
 }
 
 /// A message from the page to the game's bridge.
@@ -242,6 +363,24 @@ mod mac {
     use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
     use objc2::{class, msg_send, sel, MainThreadMarker};
     use objc2_web_kit::WKWebViewConfiguration;
+
+    /// Every key pressed in the app passes here first; Escape, while a game fills the window, ends that instead.
+    pub fn watch_escape(app: tauri::AppHandle) {
+        const ESCAPE: u16 = 53;
+        // NSEventMaskKeyDown
+        const KEY_DOWN: u64 = 1 << 10;
+        let handler = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
+            let key: u16 = unsafe { msg_send![event, keyCode] };
+            if key == ESCAPE && super::escape(&app) {
+                std::ptr::null_mut()
+            } else {
+                event
+            }
+        });
+        unsafe {
+            let _: *mut AnyObject = msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: KEY_DOWN, handler: &*handler];
+        }
+    }
 
     /// The game views' WKWebViews, for the pointer (`keep_pointer`).
     static VIEWS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);

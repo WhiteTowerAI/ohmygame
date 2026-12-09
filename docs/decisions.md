@@ -326,6 +326,12 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 和维护者一起定的。WebKit 把没交互过的跨源 iframe 压到 30 帧，所以桌面上的游戏是壳放在面板上的独立 WebView（`game_view.rs`），浏览器里照旧是 iframe。和 Electron 比启动、内存差不多，Electron 多下载约 125 MB。等 Tauri 3 的 CEF 出正式版、「Chrome 里正常这里不正常」反复补不了、或者要做 Linux 时，Mac 和 Linux 换成 CEF，保留壳和游戏视图的接口。上游的问题用小补丁并报上去，不 fork。
 
+### 社区游戏也在壳的独立视图里；CEF 试过，暂不换（2026-12-09）
+
+macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只有 30 帧，页面一忙降到 20 帧。现在它和项目游戏一样，放在壳的独立视图里（`game_view.rs`），实测 60 帧，页面忙时也不掉。视图在页面加载完才显示，并通知页面（`omg-game-loaded`），加载动画不会被盖住。全屏改成窗口全屏、播放器铺满窗口（`game_fullscreen`）：WebKit 的元素全屏会把页面挪进另一个窗口，独立视图跟不过去。Esc、窗口的全屏按钮和菜单都能退出。视图只显示本机页面和社区游戏（`community_game`）；社区游戏不注入预览的桥，壳的命令也只对 127.0.0.1 开放。
+
+换 Tauri 3 的 CEF 试过（#1532）：帧率问题解决了，但 macOS 上它只能用 Alloy 样式，指针锁定全部被拒；内存从约 225 MB 涨到约 575 MB，下载多 138 MB，API 还在 alpha。等 Tauri 的 CEF 在 macOS 上能用 Chrome 样式，或者 Alloy 支持指针锁定，再试。
+
 ### macOS 壳替 WebKit 答应指针锁定，显示 alert、confirm、prompt（2026-12-09）
 
 WKWebView 把这几件事交给应用的 UIDelegate，wry 都没做：指针锁定一律拒绝（游戏不能藏鼠标、转视角），alert 什么也不显示，confirm 直接返回 false，prompt 返回 null。Chrome（Windows 的 WebView2、旧版 Electron）自己会做。`webkit.rs` 在每个新视图（窗口里的页面、游戏视图、社区游戏窗口）的 UIDelegate 上补这几个方法：指针锁定照浏览器的规矩答应（要点击或按键才会请求，Esc 退出），三种对话框用 NSAlert。等 wry 自己支持就删掉。
