@@ -1670,6 +1670,7 @@ const zhCN: typeof en = {
     prompt: "描述要做什么",
     run: "运行",
     runSelected: "运行 {{count}} 个",
+    runFromHere: "从这里开始运行",
     runSelectedTitle: "运行 {{count}} 个节点？",
     runSelectedDescription: "每次运行都可能产生费用。读取其他节点的，等那个节点出结果后再运行。",
     textLabel: "文字：{{title}}",
@@ -1723,6 +1724,10 @@ const zhCN: typeof en = {
     expandPrompt: "展开提示词编辑器",
     promptEditor: "提示词",
     aspectRatio: "宽高比",
+    resolution: "分辨率",
+    seconds: "时长（秒）",
+    secondsShort: "{{count}} 秒",
+    settings: "设置",
   },
   gate: {
     linkExpired: "登录链接已过期",

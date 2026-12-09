@@ -1176,11 +1176,13 @@ try {
   await until(() => boardOf().board?.nodes[0]?.data.prompt === "a red slime, slow1500, in a hat", "Closing the prompt editor didn't save the prompt");
   step("Canvas: the prompt editor shows the node's prompt big and saves it on closing");
 
-  await image.locator("button[aria-label^='Shape:']").click();
-  await page.click("[role=menuitemradio]:has-text('3:2')");
-  for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2"; tries++) await page.waitForTimeout(100);
-  if ((boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2") throw new Error("The shape wasn't saved");
-  step("Canvas: a node's shape is picked from the ones its model draws");
+  await image.locator("button[aria-label=Settings]").click();
+  await page.click(".canvas-settings button:has-text('3:2')");
+  await until(() => (boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio === "3:2", "The shape wasn't saved");
+  await image.locator("button[aria-label=Settings]:has-text('3:2')").waitFor();
+  await page.screenshot({ path: path.join(out, "canvas-settings.png") });
+  await page.keyboard.press("Escape");
+  step("Canvas: a node's settings are the ones its model takes; the shape picked shows on the chip");
 
   const firstVersion = boardOf().board!.nodes[0]!.data.assetId;
   await page.fill("textarea[aria-label='Describe what to make']", "a blue slime, slow1500");
@@ -1488,10 +1490,16 @@ try {
   await page.locator("[role=dialog]:has-text('Run 2 nodes?')").waitFor();
   await page.click("[role=dialog] button:has-text('Run')");
   await squashed.locator("img").waitFor({ timeout: 20_000 });
+  // From a node on: it and what reads it.
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
+  await image.locator(".canvas-media-node-label").click({ button: "right" });
+  await page.click("[role=menuitem]:has-text('Run from here')");
+  await page.locator("[role=dialog]:has-text('Run 2 nodes?')").waitFor();
+  await page.click("[role=dialog] button:has-text('Cancel')");
   // A third version (the fake Codex draws the same picture again, so it shows as the second's file).
   await image.locator(".canvas-node-versions small:has-text('/3')").waitFor({ timeout: 20_000 });
   await page.getByRole("tab", { name: "Game", exact: true }).click();
-  step("Canvas: Run selected asks once for both, then runs the image and the one reading it");
+  step("Canvas: Run selected asks once for both, then runs the image and the one reading it; Run from here offers the same two");
 
   // Files onto the canvas: a Markdown file dropped where the pointer is, a picture picked from Add → Upload.
   await page.click("[role=tab]:has-text('Canvas')");
@@ -1799,7 +1807,22 @@ try {
     await page.screenshot({ path: path.join(out, "image-viewer-phone.png") });
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1440, height: 900 });
-    step("Canvas: a picture opens full size, copies and downloads; a crop and a grid split are saved beside it as PNGs and nodes (light, dark, phone)");
+
+    // Tools for a picture, in the viewer and on the node's menu: a blue sprite on magenta loses the magenta.
+    const sprite = new Uint8Array(32 * 32 * 4);
+    for (let pixel = 0; pixel < 32 * 32; pixel++) sprite.set(pixel % 32 >= 8 && pixel % 32 < 24 && pixel >= 256 && pixel < 768 ? [30, 60, 220, 255] : [255, 0, 255, 255], pixel * 4);
+    await writePicture(path.join(work, "second/sprite.png"), { width: 32, height: 32, data: sprite });
+    omg(["canvas", "import", "sprite.png"], path.join(work, "second"));
+    const spriteNode = page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite.png']") }).first();
+    await spriteNode.waitFor();
+    await spriteNode.locator("button[aria-label^='Open']").click();
+    await page.getByRole("button", { name: "Remove background" }).click();
+    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 7}`, undefined, { timeout: 30_000 });
+    if (!existsSync(path.join(work, "second/sprite-cutout.png"))) throw new Error("Remove background wrote no sprite-cutout.png");
+    await spriteNode.click({ button: "right" });
+    await page.click("[role=menuitem]:has-text('Remove background')");
+    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 8}`, undefined, { timeout: 30_000 });
+    step("Canvas: a picture opens full size, copies and downloads; a crop, a grid split and Remove background (in the viewer and on the node menu) are saved beside it as PNGs and nodes (light, dark, phone)");
   }
 
   {
@@ -1904,7 +1927,7 @@ try {
     // On the canvas: the main design document is marked; a picture's right-click asks for a style Skill.
     await openPanel(page, "Canvas");
     await page.locator(".canvas-document-node:has-text('Meteor Run') .canvas-document-main").waitFor();
-    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sheet.png']") }).first().locator("img").click({ button: "right" });
+    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite-cutout.png']") }).first().locator("img").click({ button: "right" });
     await page.click("[role=menuitem]:has-text('Save style as Skill')");
     await page.locator(".dock-area-left .composer-context:has-text('Save style as Skill')").waitFor();
     await page.locator(".dock-area-left .composer-context:has-text('(1 selected)')").waitFor();

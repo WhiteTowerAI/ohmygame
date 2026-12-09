@@ -10,6 +10,17 @@ export type Risk = (typeof RISKS)[number];
 /** What a generation makes; `assets` finds ready-made ones. */
 export const PROVIDES = ["image", "video", "3d", "audio", "assets"] as const;
 export type Provides = (typeof PROVIDES)[number];
+/** The kinds of file a tool works on. */
+export const TOOL_MEDIA = ["image", "video", "audio", "3d"] as const;
+/**
+ * A tool for files of these kinds: it takes one as `file` (a path in the project), needs nothing else, and answers
+ * what it made as `files`. The canvas and the picture viewer offer it on such files, named `title` (text, or
+ * language → text with "en").
+ */
+export interface Tool {
+  media: (typeof TOOL_MEDIA)[number][];
+  title: string | Record<string, string>;
+}
 
 /** `project` entries act on the project the caller's working folder is in. */
 export type Scope = "global" | "project";
@@ -40,6 +51,7 @@ export interface EntryDescriptor {
    * by name (`omg call`), not a command of its own.
    */
   provides?: Provides;
+  tool?: Tool;
   /** What only a person does (signing in, pairing a phone): agents don't get it as an MCP tool unless `omg mcp --all`. */
   agents?: false;
   /**

@@ -1669,6 +1669,7 @@ export default {
     prompt: "Describe what to make",
     run: "Run",
     runSelected: "Run {{count}}",
+    runFromHere: "Run from here",
     runSelectedTitle: "Run {{count}} nodes?",
     runSelectedDescription: "Each run may cost money or credits. A node that reads another runs after it.",
     textLabel: "Text: {{title}}",
@@ -1722,6 +1723,10 @@ export default {
     expandPrompt: "Expand prompt editor",
     promptEditor: "Prompt",
     aspectRatio: "Shape",
+    resolution: "Resolution",
+    seconds: "Seconds",
+    secondsShort: "{{count}}s",
+    settings: "Settings",
   },
   gate: {
     linkExpired: "Sign-in link expired",

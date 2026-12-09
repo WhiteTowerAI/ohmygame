@@ -8,7 +8,7 @@ import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WindowFrame } from "../icons.ts";
+import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
@@ -19,6 +19,7 @@ import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { pathName } from "../paths.ts";
 import { MediaPicker } from "./media-picker.tsx";
+import { type MediaTool, runTool, useMediaTools } from "../media-tools.ts";
 
 /** What "From assets" puts on the board at once, as many as canvas import takes. */
 const MAX_PICKED = 20;
@@ -28,7 +29,7 @@ interface Listed {
   name: string;
   label?: string;
   node: { provider: string; id: string };
-  aspectRatios?: string[];
+  settings: MediaModel["settings"];
   default?: boolean;
 }
 
@@ -305,7 +306,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         (result) => {
           if (latest.current.get(media) !== request) return;
           const listed = (result.data as { media: { models: Listed[] }[] }).media[0]?.models ?? [];
-          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, ...(model.aspectRatios ? { aspectRatios: model.aspectRatios } : {}), ...(model.default ? { default: true } : {}) }));
+          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, settings: model.settings, ...(model.default ? { default: true } : {}) }));
           setMediaModels((list) => ({ ...list, [media]: shown }));
         },
         () => {
@@ -348,14 +349,20 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   const picked = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
   const batch = nodes.filter((node) => GEN_MEDIA[node.data.node.type] && (picked.has(node.id) || (node.parentId !== undefined && picked.has(node.parentId))));
   const offerBatch = !phone && (batch.length > 1 || (batch.length === 1 && !picked.has(batch[0]!.id)));
-  const runBatch = async () => {
-    if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: batch.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
+  const runBatch = async (list = batch) => {
+    if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: list.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
     setFailed(undefined);
     try {
-      await client.call("canvas_gen", { board: current, nodes: batch.map((node) => node.id) }, { wait: 0, yes: true });
+      await client.call("canvas_gen", { board: current, nodes: list.map((node) => node.id) }, { wait: 0, yes: true });
     } catch (cause) {
       say(cause);
     }
+  };
+  /** A node and the ones that read it, and those that read them: what runs again when it changed. */
+  const following = (id: string) => {
+    const found = new Set([id]);
+    for (const at of found) for (const edge of edges) if (edge.source === at) found.add(edge.target);
+    return nodes.filter((node) => found.has(node.id) && GEN_MEDIA[node.data.node.type]);
   };
 
   // A new node: in the middle of the view, where the board was double-clicked, or beside a node and connected to it.
@@ -475,7 +482,19 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     [client, say],
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain]);
+  const tools = useMediaTools(root);
+  const applyTool = useCallback(
+    async (node: string, tool: string, path: string) => {
+      setFailed(undefined);
+      try {
+        await placeBeside(node, await runTool(root, tool, path));
+      } catch (cause) {
+        say(cause);
+      }
+    },
+    [root, placeBeside, say],
+  );
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain]);
   // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
   // ones (a picture's style saved as a Skill among them).
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown }>();
@@ -538,7 +557,12 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     const copies = chosen.every((node) => copyable(node.data.node));
     const one = chosen.length === 1 ? chosen[0] : undefined;
     const files = chosen.flatMap((node) => (node.data.file ? [node.data.file] : []));
-    const running = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
+    const running: MenuEntry[] = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
+    const chain = one && batch.length <= 1 ? following(one.id) : [];
+    if (chain.length > 1 || (chain.length === 1 && chain[0] !== one)) running.push({ label: t("canvas.runFromHere"), icon: <Play size="sm" />, disabled: chain.some((node) => node.data.run?.status === "running"), onSelect: () => void runBatch(chain) });
+    const path = one?.data.file && new URL(one.data.file, location.href).searchParams.get("path");
+    const kind = one && GEN_MEDIA[one.data.node.type];
+    const usable = path && kind ? tools.filter((tool) => tool.media.includes(kind as MediaTool["media"][number])) : [];
     const pictures = onSaveStyle && chosen.every((node) => node.data.node.type === "image" && node.data.file);
     return [
       ...running,
@@ -551,6 +575,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       ...(groupable(chosen) ? [{ label: t("canvas.group"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]) }] : []),
       // A group taken away leaves what it held where it was.
       ...(one?.data.node.type === "group" ? [{ label: t("canvas.ungroup"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "remove", id: one.id }]) }] : []),
+      ...usable.map((tool) => ({ label: tool.title, icon: <WandSparkles size="sm" />, onSelect: () => void applyTool(one!.id, tool.name, path!) })),
       ...(files.length ? [{ label: t("canvas.download"), icon: <Download size="sm" />, onSelect: () => files.forEach((file) => download(file, pathName(new URL(file, location.href).searchParams.get("path") ?? "file"))) }] : []),
       ...(pictures ? [{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle() }] : []),
       "separator",

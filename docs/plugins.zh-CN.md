@@ -60,6 +60,8 @@ export default [
 
 `input` 是 JSON Schema，引擎在调用前校验、补默认值。`agents: false` 的条目只给页面用（比如存页面自己的文件），不进 Agent 的 MCP 工具，也不在面板对话里列给 Agent。`examples`（最多 10 个）是给 `omg plugin check` 的：每个的 `input` 先对 schema 校验，`risk: "read"` 的再真跑一遍。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
 
+`tool: { media: ["image"], title: { en: "Upscale", "zh-CN": "放大" } }` 让条目成为一种文件的工具（`media` 可以是 `image`、`video`、`audio`、`3d`）：画布上这种节点的右键菜单和图片查看器的底栏列出它，点了就用这个文件跑，`files` 里的结果放在节点旁边。它收字符串 `file`（项目里的路径），别的输入都要能不填；引擎自带的「去除背景」（`image_cutout`）也是这样。用到它的插件写 `minAppVersion`。
+
 ### host
 
 - `host.fetch(url, init)`：和 `fetch` 一样，返回 `Response`。能去任何 https 地址（本机地址可以 http），走引擎的代理设置。请求头或地址里写 `{{secret:apiKey}}`，引擎在发出去时换成真密钥，只有地址的主机在这个密钥的 `hosts` 里才发；重定向到别的主机时照样跟过去，但不带密钥。插件自己拿不到密钥。body 可以是文字、字节或 `FormData`。
@@ -284,7 +286,7 @@ const call = (entry, input = {}) =>
 - `provides: "image" | "video" | "3d" | "audio"` 的条目按这几个输入约定：`prompt`（必填）；`model`（`enum` 列出模型，`default` 是这个插件推荐的；每个值可以在 `description` 里写一句）；可选的 `aspectRatio`（`enum`）、`seconds`（`minimum`、`maximum`）、`images`（参考图，项目里的路径）。结果的 `files[0]` 是生成的文件（用 `host.save`）。一个插件可以有几个生成条目（ElevenLabs 的 `speak`、`sound`、`music`）。
 - 模型的全名是 `<插件>/<模型>`，例如 `elevenlabs/eleven_flash_v2_5`；引擎自带的生成（Codex Image）是 `codex/codex-image`。
 - 没有 `model` 输入的条目算一个模型，名字是 `<插件>/<条目的命令>`（`pics/beep`）。
-- `omg models [image|video|3d|audio]` 列出所有提供这种媒体的条目的模型，标出默认的。
+- `omg models [image|video|3d|audio]` 列出所有提供这种媒体的条目的模型，标出默认的；`--json` 里每个模型的 `settings` 是除 `prompt`、`model`、`images` 以外的输入。画布按它给节点画设置：`enum`（或 `anyOf` 的 `const` 加 `title`）是选项，`number`、`integer` 是数字框，`boolean` 是开关，别的不画。只对某个模型成立的限制用标准的 `allOf: [{ if: { properties: { model: { const: "<模型>" } } }, then: { properties: { seconds: { maximum: 10 } } } }]`，引擎校验时照它，列模型时也按它给每个模型各自的设置。
 - `omg gen image <prompt> [--model <全名>] [--aspect-ratio …] [--resolution …] [--images …] [--save-as …] [--options <JSON>]` 是引擎的条目：按 `--model` 找到条目去跑；没给就用默认：项目自己的（`omg project models image pics/paint`，写在 ohmygame.json 的 `gen` 里，界面在项目菜单 →「模型」），再是这台电脑的（`omg config set gen.image pics/paint`，界面在设置 → 服务商），都没设就用 `omg models` 列出的第一个。列表的顺序固定：不额外花钱的（Codex Image）、OhMyGame 账号的、你自己 key 的（按插件装的顺序）。Codex Image 只在装了 Codex 时有，`gen.codex-image off`（服务商页的开关）关掉它。模型不收的设置直接报错，不悄悄丢掉；模型自己的别的输入放 `--options`。`--save-as`、任务、取消、花钱的确认都由 `gen` 统一做，插件不用管。`omg gen video`、`3d`、`audio` 一样（视频和音频有 `--seconds`，音频有 `--kind`）。
 - 确认：不额外花钱的（条目的 `cost` 说 `free`，如 Codex Image）不问；别的在对话里问一句，卡片写用哪个模型。
 - **Codex Image**（`omg gen image --model codex/codex-image`）是引擎自带的：起一个只为这张图的 `codex app-server`，在空的临时文件夹里、用封住的线程（不能跑命令、不读项目、没有 MCP，只剩 Codex 自带的画图），用这个人自己的 Codex 登录，不另外花钱。`--images` 的参考图由它看。存进 `.ohmygame/media/codex/`。要支持命名权限配置的 Codex，旧的会提示更新。

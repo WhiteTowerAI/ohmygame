@@ -4,11 +4,12 @@ import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } f
 import { createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
 import { isLocal, projectClient, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, Star, Type } from "../icons.ts";
-import { Dialog, DropdownMenu, IconButton, type MenuEntry, Spinner } from "../ui/index.ts";
+import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, Type } from "../icons.ts";
+import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
+import type { MediaTool } from "../media-tools.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
@@ -29,6 +30,9 @@ export const Actions = createContext<{
   placeBeside(from: string, paths: string[]): Promise<void>;
   /** A port of node `node` was clicked at `x`, `y`: offers the nodes that can be added connected to it. */
   openPort(menu: PortMenu): void;
+  /** The tools for files (Remove background, plugins'), and running one on a node's file. */
+  tools: MediaTool[];
+  applyTool(node: string, tool: string, path: string): Promise<void>;
   /** The game's main design document (OhMyGame's `mainDocumentId`), and making another one it. */
   mainDocument?: string;
   setMain(document: string): Promise<void>;
@@ -39,10 +43,101 @@ export interface MediaModel {
   provider: string;
   id: string;
   name: string;
-  aspectRatios?: string[];
-  aspectRatiosByResolution?: Record<string, string[]>;
+  /** What can be set for it, by input name (aspectRatio, seconds, the model's own). */
+  settings: Record<string, Setting>;
   /** What a node without a model of its own runs with. */
   default?: boolean;
+}
+
+/** One of a model's settings, as its JSON Schema: the canvas offers choices, numbers and switches. */
+export interface Setting {
+  type?: string;
+  title?: string;
+  enum?: unknown[];
+  anyOf?: { const?: unknown; title?: string }[];
+  minimum?: number;
+  maximum?: number;
+  default?: unknown;
+}
+const NAMED: Record<string, string> = { aspectRatio: "canvas.aspectRatio", resolution: "canvas.resolution", seconds: "canvas.seconds" };
+/** Where a node keeps a setting: the old app's name for how long, the input's own name for the rest. */
+const paramOf = (key: string) => (key === "seconds" ? "duration" : key);
+/** How the canvas offers a setting, or nothing for one it can't (text, lists). */
+function shapeOf(setting: Setting): { choices: { value: string | number; label: string }[] } | "number" | "switch" | undefined {
+  const choices = setting.enum?.map((value) => ({ value, label: String(value) })) ?? setting.anyOf?.map((option) => ({ value: option.const, label: option.title ?? String(option.const) }));
+  if (choices?.every((choice) => typeof choice.value === "string" || typeof choice.value === "number")) return { choices: choices as { value: string | number; label: string }[] };
+  if (setting.type === "boolean") return "switch";
+  if (setting.type === "number" || setting.type === "integer") return "number";
+  return undefined;
+}
+
+/** A model's settings for a node, kept in its `params`, behind one chip that says the chosen choices. */
+function Settings({ node, settings }: { node: CanvasNode; settings: Record<string, Setting> }) {
+  const { change } = useContext(Actions);
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const params = (node.data.params ?? {}) as Record<string, unknown>;
+  const shown = Object.entries(settings).flatMap(([key, setting]) => {
+    const shape = shapeOf(setting);
+    return shape ? [{ key, setting, shape, name: NAMED[key] ? t(NAMED[key]) : (setting.title ?? key), value: params[paramOf(key)] ?? setting.default }] : [];
+  });
+  if (!shown.length) return null;
+  const set = (key: string, value: unknown) => void change([{ op: "update", id: node.id, data: { params: { [paramOf(key)]: value } } }]);
+  const summary = shown
+    .flatMap(({ key, shape, value }) => {
+      if (typeof shape === "object") return shape.choices.filter((choice) => choice.value === value).map((choice) => choice.label);
+      return key === "seconds" && typeof value === "number" ? [t("canvas.secondsShort", { count: value })] : [];
+    })
+    .join(" · ");
+  return (
+    <>
+      <button ref={anchor} type="button" className="canvas-chip" aria-label={t("canvas.settings")} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <SlidersHorizontal size="xs" />
+        {summary && <span>{summary}</span>}
+      </button>
+      <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-start" label={t("canvas.settings")} className="canvas-settings">
+        {shown.map(({ key, setting, shape, name, value }) => (
+          <div key={key} className="canvas-setting">
+            <span>{name}</span>
+            {typeof shape === "object" ? (
+              <FilterChips
+                label={name}
+                options={shape.choices.map((choice) => ({ value: String(choice.value), label: choice.label }))}
+                value={value === undefined ? [] : [String(value)]}
+                onChange={(picked) => {
+                  const choice = shape.choices.find((option) => String(option.value) === picked.at(-1));
+                  if (choice && choice.value !== value) set(key, choice.value);
+                }}
+              />
+            ) : shape === "switch" ? (
+              <Switch size="sm" label={name} checked={value === true} onChange={(checked) => set(key, checked)} />
+            ) : (
+              <Input
+                key={String(value)}
+                size="sm"
+                type="number"
+                aria-label={name}
+                min={setting.minimum}
+                max={setting.maximum}
+                step={setting.type === "integer" ? 1 : "any"}
+                defaultValue={typeof value === "number" ? value : ""}
+                onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+                onBlur={(event) => {
+                  const typed = event.currentTarget.value.trim();
+                  // Kept within what the model takes, which a model with other limits reads anew.
+                  const number = typed === "" ? null : Math.min(setting.maximum ?? Infinity, Math.max(setting.minimum ?? -Infinity, setting.type === "integer" ? Math.round(Number(typed)) : Number(typed)));
+                  if (number === null || Number.isFinite(number)) {
+                    if (number !== (params[paramOf(key)] ?? null)) set(key, number);
+                    else event.currentTarget.value = number === null ? "" : String(number);
+                  }
+                }}
+              />
+            )}
+          </div>
+        ))}
+      </Popover>
+    </>
+  );
 }
 
 
@@ -126,7 +221,7 @@ const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, a
 
 /** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
 export const MediaNode = memo(function MediaNode({ data: { node, file, run, versions }, selected }: NodeProps<Shown>) {
-  const { readOnly, change, root, placeBeside } = useContext(Actions);
+  const { readOnly, change, root, placeBeside, tools } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
   const filePath = file ? (new URL(file, location.href).searchParams.get("path") ?? undefined) : undefined;
@@ -176,7 +271,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, run, vers
         )}
       </header>
       {trimming && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
-      {viewing && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
+      {viewing && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
         {file && node.type === "image" && <img src={file} alt="" draggable={false} onDoubleClick={filePath ? () => setViewing(true) : undefined} />}
         {file && node.type === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
@@ -220,7 +315,6 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
   // A long prompt is written in a dialog, the same form made big.
   const [expanded, setExpanded] = useState(false);
   const model = node.data.model as { provider?: string; id?: string } | undefined;
-  const params = (node.data.params ?? {}) as { aspectRatio?: string; resolution?: string };
   const save = async () => {
     if (prompt !== saved) await change([{ op: "update", id: node.id, data: { prompt } }]);
   };
@@ -231,9 +325,8 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
   const list = media ? models(media) : [];
   const options = Array.isArray(list) ? list : [];
   const chosen = options.find((option) => option.provider === model?.provider && option.id === model?.id);
-  // A node without a model of its own runs with the default: its shapes are that one's.
+  // A node without a model of its own runs with the default: its settings are that one's.
   const shaped = chosen ?? (model ? undefined : options.find((option) => option.default));
-  const ratios = shaped ? (shaped.aspectRatiosByResolution ? (shaped.aspectRatiosByResolution[params.resolution ?? ""] ?? Object.values(shaped.aspectRatiosByResolution)[0] ?? []) : (shaped.aspectRatios ?? [])) : [];
   const modelItems: MenuEntry[] =
     list === "loading"
       ? [{ label: t("canvas.loadingModels"), disabled: true }]
@@ -268,22 +361,7 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
             )}
           />
         )}
-        {ratios.length > 1 && (
-          <DropdownMenu
-            items={ratios.map((ratio) => ({
-              label: ratio,
-              checked: ratio === params.aspectRatio,
-              radio: true,
-              onSelect: () => void change([{ op: "update", id: node.id, data: { params: { aspectRatio: ratio } } }]),
-            }))}
-            trigger={(props) => (
-              <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.aspectRatio")}: ${params.aspectRatio ?? ""}`}>
-                <span>{params.aspectRatio}</span>
-                <ChevronDown size="xs" />
-              </button>
-            )}
-          />
-        )}
+        {shaped && <Settings node={node} settings={shaped.settings} />}
         <button
           type="button"
           aria-label={t("canvas.run")}

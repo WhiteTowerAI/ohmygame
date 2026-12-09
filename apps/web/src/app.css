@@ -2791,3 +2791,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   margin: 0;
   box-shadow: none;
 }
+/* A model's settings for a canvas node: a name over its choices, number or switch. */
+.canvas-settings { display: grid; gap: var(--space-3); width: 264px; padding: var(--space-3); }
+.canvas-setting { display: grid; gap: 6px; font-size: 12px; color: var(--color-text-secondary); }
+.canvas-setting:has(> .ui-switch) { grid-template-columns: 1fr auto; align-items: center; }
