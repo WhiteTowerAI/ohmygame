@@ -18,6 +18,7 @@ import { Devices, Lan, lanAddress, lanEntries } from "./lan/module.ts";
 import type { Check, EngineModule } from "./core/module.ts";
 import { networkEntries, useProxy } from "./core/network.ts";
 import { listenHttp, listenSteadily } from "./core/listen.ts";
+import { UiChoices } from "./core/ui.ts";
 import { EngineError } from "./core/errors.ts";
 import type { AskInChat } from "./core/consent.ts";
 import { createEngineServer, type RouteHandler } from "./core/server.ts";
@@ -173,7 +174,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     syncMedia();
   });
   catalog.register(...gatewayEntries(gateway, () => url));
-  const server = createEngineServer({ ...shared, token, web, account, gateway });
+  const server = createEngineServer({ ...shared, token, web, account, gateway, ui: new UiChoices(home) });
   const lan: Lan = new Lan({
     devices: new Devices(home),
     makeServer: () => createEngineServer({ ...shared, lan }),

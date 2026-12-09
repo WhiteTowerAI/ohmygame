@@ -2855,6 +2855,11 @@ try {
     await page.click("[role=combobox][aria-label=Language]");
     await page.click("[role=option]:has-text('简体中文')");
     await page.waitForSelector("html[lang=zh-CN] .settings-nav-back:has-text('返回应用')");
+    // Kept by the engine for every window on this computer: another browser, in English, opens in Chinese too.
+    const elsewhere = await browser.newPage();
+    await elsewhere.context().addCookies(await page.context().cookies());
+    await elsewhere.goto(new URL("/", page.url()).href);
+    await elsewhere.waitForSelector("html[lang=zh-CN] .sidebar-account");
     await page.waitForSelector(".settings-nav-item:has-text('服务商')");
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
@@ -2884,12 +2889,15 @@ try {
     await page.waitForURL((url) => !url.pathname.startsWith("/settings"));
     if (new URL(page.url()).pathname !== opened) throw new Error(`Back to app went to ${page.url()}, not ${opened}`);
     await page.waitForSelector("html[lang=en] .sidebar-account:has-text('Sign in')");
+    // And follows when it changes, while open.
+    await elsewhere.waitForSelector("html[lang=en] .sidebar-account:has-text('Sign in')");
+    await elsewhere.close();
     const chinese = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN", isMobile: true, hasTouch: true });
     await chinese.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
     await chinese.waitForSelector("html[lang=zh-CN]");
     await chinese.screenshot({ path: path.join(out, "zh-phone.png") });
     await chinese.close();
-    step("Chinese: Settings switch the language and back to the system's; a browser in Chinese starts in it (dark, light, phone)");
+    step("Chinese: Settings switch the language and back to the system's, in every window on this computer; a browser in Chinese starts in it (dark, light, phone)");
   }
 
   {

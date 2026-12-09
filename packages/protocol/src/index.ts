@@ -136,6 +136,7 @@ export const EVENT_TYPES = [
   "plugin.changed",
   "providers.changed",
   "update.changed",
+  "ui.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -144,6 +145,11 @@ export type EventType = (typeof EVENT_TYPES)[number];
 export interface UpdateChangedEvent {
   available?: string;
   downloaded?: string;
+}
+
+/** Choices made in the pages on this computer changed (`omg ui set`): the new values, null for removed ones. */
+export interface UiChangedEvent {
+  values: Record<string, string | null>;
 }
 
 export interface ProjectRenamedEvent {

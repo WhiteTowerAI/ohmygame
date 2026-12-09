@@ -23,7 +23,8 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   Never share test games to the real cloud: sharing lists them in the
   community. Use the fake cloud in `test/fakes.ts`.
 - Everything a frontend does goes through the catalog. A private route is a
-  bug, except for shell capabilities such as windows and dialogs. Secrets
+  bug, except for shell capabilities such as windows and dialogs, and the
+  page's own display state (`/v1/ui`), which no other frontend uses. Secrets
   never appear in output, logs or `--json`.
 - Record decisions and their reasons in `docs/decisions.md`.
 - Code, comments and commit messages in English, and these guides:
@@ -86,3 +87,6 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
 - One feature, fix, docs change, chore or refactor per pull request, with a
   Conventional Commit title such as `fix(chat): keep the queue after a stop`.
   The description says what changed, why, and how it was checked.
+- While iterating fast, commit related work on one branch and push it without
+  a pull request (CI runs only on pull requests); open one pull request when
+  the batch is done. Work on the next thing while its CI runs.

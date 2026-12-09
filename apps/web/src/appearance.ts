@@ -1,6 +1,7 @@
-// Light or dark: the system's (as it changes), or one picked in Settings and kept in this browser, and the palette of
+// Light or dark: the system's (as it changes), or one picked in Settings and kept for this computer's pages (choices.ts), and the palette of
 // greys (OhMyGame's: neutral, warm, high contrast), and the chat's font (default or serif). index.html applies the kept choices before the first paint, so a
 // page never flashes the other one; OhMyGame's tokens read data-appearance and data-palette. In the desktop shell the window's own title bar follows too (apps/desktop: omg-appearance:).
+import { keepChoice } from "./choices.ts";
 
 export type AppearanceChoice = "system" | "light" | "dark";
 export type Palette = "neutral" | "warm" | "contrast";
@@ -24,8 +25,7 @@ export function paletteChoice(): Palette {
 }
 
 export function setPalette(palette: Palette): void {
-  if (palette === "neutral") localStorage.removeItem(PALETTE_KEY);
-  else localStorage.setItem(PALETTE_KEY, palette);
+  keepChoice(PALETTE_KEY, palette === "neutral" ? null : palette);
   applyPalette();
 }
 
@@ -87,8 +87,7 @@ function tellShell(choice: AppearanceChoice): void {
 }
 
 export function setAppearance(choice: AppearanceChoice): void {
-  if (choice === "system") localStorage.removeItem(KEY);
-  else localStorage.setItem(KEY, choice);
+  keepChoice(KEY, choice === "system" ? null : choice);
   apply();
 }
 
@@ -97,8 +96,7 @@ export function chatFontChoice(): ChatFont {
 }
 
 export function setChatFont(font: ChatFont): void {
-  if (font === "sans") localStorage.removeItem(CHAT_FONT_KEY);
-  else localStorage.setItem(CHAT_FONT_KEY, font);
+  keepChoice(CHAT_FONT_KEY, font === "sans" ? null : font);
   applyChatFont();
 }
 

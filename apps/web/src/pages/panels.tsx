@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { ChatSquare, Code2, FileText, GalleryWide, Gamepad2, ICON_SIZES, Image, Maximize, Minimize, Plug, Plus, Running, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { ContextMenu, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
+import { keepChoice } from "../choices.ts";
 
 export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "plugin";
 /** A built-in panel, or a plugin's (`plugin:<name>`). */
@@ -188,8 +189,8 @@ export function loadLayout(project: string, fallback: Layout, made = false): Lay
 export function saveLayout(project: string, layout: Layout): void {
   try {
     const value = JSON.stringify({ version: VERSION, layout });
-    localStorage.setItem(`${LATEST_KEY}:${project}`, value);
-    localStorage.setItem(LATEST_KEY, value);
+    keepChoice(`${LATEST_KEY}:${project}`, value);
+    keepChoice(LATEST_KEY, value);
   } catch {
     // The layout still works without storage.
   }

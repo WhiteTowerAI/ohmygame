@@ -148,6 +148,20 @@ describe("web UI", () => {
     expect((await fetch(`${engine.url}/v1/health`)).status).toBe(200);
   });
 
+  test("the pages' choices are kept in the home: read, changed with the web header, null removes one", async () => {
+    const cookie = await signIn();
+    const choices = (init: RequestInit = {}) => fetch(`${engine.url}/v1/ui`, { ...init, headers: { cookie, ...init.headers } });
+    // With the latest event's id: a page takes only the ui.changed events after it.
+    expect(await (await choices()).json()).toEqual({ ok: true, values: {}, event: expect.any(Number) });
+    const put = (values: unknown, headers: Record<string, string> = { "x-omg-web": "1" }) => choices({ method: "PUT", headers, body: JSON.stringify({ values }) });
+    expect((await put({ "omg.language": "zh-CN" }, {})).status).toBe(401);
+    expect(await (await put({ "omg.language": "zh-CN", "ohmygame:layout:/games/duel": '{"version":1}' })).json()).toEqual({ ok: true, changed: { "omg.language": "zh-CN", "ohmygame:layout:/games/duel": '{"version":1}' } });
+    expect(await (await put({ "omg.language": null, "ohmygame:layout:/games/duel": '{"version":1}' })).json()).toEqual({ ok: true, changed: { "omg.language": null } });
+    expect((await put({ "": "x" })).status).toBe(400);
+    expect(JSON.parse(readFileSync(path.join(home, "ui.json"), "utf8"))).toEqual({ version: 1, values: { "ohmygame:layout:/games/duel": '{"version":1}' } });
+    expect(await (await choices()).json()).toMatchObject({ ok: true, values: { "ohmygame:layout:/games/duel": '{"version":1}' } });
+  });
+
   test("the cookie reads freely, changes only with the web header, and never from another origin", async () => {
     const cookie = await signIn();
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie } })).status).toBe(200);

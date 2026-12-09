@@ -47,6 +47,7 @@ import { PluginBuilder } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
 import { GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
+import { keepChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -339,8 +340,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const toggleRail = () =>
     setRailHidden((hidden) => {
       if (!narrow) {
-        if (hidden) localStorage.removeItem(RAIL_HIDDEN_KEY);
-        else localStorage.setItem(RAIL_HIDDEN_KEY, "1");
+        keepChoice(RAIL_HIDDEN_KEY, hidden ? null : "1");
       }
       return !hidden;
     });
