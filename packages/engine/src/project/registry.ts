@@ -2,9 +2,9 @@
 // with a project command. Kept in <home>/projects.json; a project's own files
 // stay in its folder, so a folder moved away is only marked missing.
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { parseStored } from "../core/stored.ts";
+import { parseStored, replaceFile } from "../core/stored.ts";
 import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, PROJECT_FILE } from "./paths.ts";
 
 export interface ProjectRecord {
@@ -75,7 +75,7 @@ export class ProjectRegistry {
       await mkdir(path.dirname(this.#file), { recursive: true });
       const temporary = `${this.#file}.${process.pid}.tmp`;
       await writeFile(temporary, text, { mode: 0o600 });
-      await rename(temporary, this.#file);
+      await replaceFile(temporary, this.#file);
     });
     // A failed write fails its caller, not every write after it.
     this.#writing = write.catch(() => {});

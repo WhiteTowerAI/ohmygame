@@ -3,10 +3,10 @@
 // .ohmygame/jobs/. Each file is written beside and renamed into place; one change at
 // a time per project, in this engine.
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { keyedLock } from "../core/stored.ts";
+import { keyedLock, replaceFile } from "../core/stored.ts";
 import type { CanvasTable } from "@omg/protocol";
 import { defaults, mergePatch, nextPlace, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";
@@ -64,7 +64,7 @@ async function writeAtomic(file: string, text: string): Promise<void> {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, text, { flag: "wx" });
-    await rename(temporary, file);
+    await replaceFile(temporary, file);
   } finally {
     await rm(temporary, { force: true });
   }

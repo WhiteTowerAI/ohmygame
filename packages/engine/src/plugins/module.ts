@@ -15,7 +15,7 @@ import { pluginTemplates, templatesOf } from "../project/templates.ts";
 import { skillsOf } from "../skills/library.ts";
 import { providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
-import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStored } from "../core/stored.ts";
+import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
 import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
 import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest } from "./manifest.ts";
 import { DATA, findProgram } from "./programs.ts";
@@ -84,7 +84,7 @@ export function pluginsModule(): EngineModule {
     const readState = async (): Promise<State> => loadState().value;
     const writeState = async (state: State) => {
       refuseUnreadable(loadState(), stateFile);
-      writeStored(stateFile, state);
+      await writeStoredAsync(stateFile, state);
     };
     const shared = providerKeys(home);
     /** Each plugin's own keys, as stored: what writes start from. */
