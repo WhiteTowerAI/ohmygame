@@ -588,7 +588,7 @@ export interface OmgImageAttributes {
   alt?: string;
   /** Draws a checkerboard behind it, to show where it is transparent. */
   checker?: boolean;
-  /** A picture in the project, by its path there, in place of `src`; the plugin needs the `project.files` capability. Set it again to show the file as it is now. */
+  /** A picture in the project, by its path there, in place of `src`; on a page in a project. Set it again to show the file as it is now. */
   file?: string;
   /** How the picture fills a frame of another shape: whole, or cropped to fill it. Whole by default. */
   fit?: "contain" | "cover";
@@ -650,7 +650,7 @@ export interface OmgImagePreviewAttributes {
   checker?: boolean;
   /** Close button name; defaults to Close. */
   "close-label"?: string;
-  /** A project image; requires project.files and takes precedence over src. */
+  /** A project image, on a page in a project; takes precedence over src. */
   file?: string;
   /** Thumbnail fit; contain by default. The modal always shows the whole image. */
   fit?: "contain" | "cover";

@@ -20,6 +20,10 @@ $ErrorActionPreference = "Stop"
 $Mirror = "https://updates.ohmygame.ai/desktop/omg/latest"
 $Download = if ($env:OMG_DOWNLOAD_URL) { $env:OMG_DOWNLOAD_URL } elseif ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "omg-win32-*.tar.gz"))) { $PSScriptRoot } else { $Mirror }
 $Data = if ($env:OMG_INSTALL_DIR) { $env:OMG_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "omg" }
+$Data = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Data))
+if ($Data -eq [IO.Path]::GetPathRoot($Data)) { throw "OMG_INSTALL_DIR must name a folder under the drive root." }
+$Data = $Data.TrimEnd([char[]] '\/')
+$Old = "$Data.old"
 $Bin = Join-Path $Data "bin"
 # The old Electron app's shortcut had this name too: the new app has its name and id, so it takes the shortcut over.
 $StartMenu = if ($env:OMG_START_MENU) { $env:OMG_START_MENU } else { [Environment]::GetFolderPath("Programs") }
@@ -53,7 +57,7 @@ function Stop-Running {
   # What it says on stderr isn't an error here (Windows PowerShell would stop on it).
   $ErrorActionPreference = "Continue"
   if (Test-Path $omg) { & $omg stop --no-start 2>&1 | Out-Null }
-  $running = @(Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith("$Data\", "OrdinalIgnoreCase") -or $_.Path.StartsWith("$Data.old\", "OrdinalIgnoreCase")) })
+  $running = @(Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith("$Data\", "OrdinalIgnoreCase") -or $_.Path.StartsWith("$Old\", "OrdinalIgnoreCase")) })
   $running | Stop-Process -Force -ErrorAction SilentlyContinue
   $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 }
@@ -66,11 +70,11 @@ $KeepPath = [bool]$env:OMG_KEEP_PATH
 function Get-ShortcutTarget { if (Test-Path $Shortcut) { (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut).TargetPath } }
 
 if ($Uninstall) {
-  if (-not (Test-Path $Data)) { Write-Output "omg is not installed in $Data."; exit 0 }
+  if (-not (Test-Path $Data) -and -not (Test-Path $Old)) { Write-Output "omg is not installed in $Data."; exit 0 }
   Stop-Running
   # The files first: when one can't go, the PATH and the shortcut still lead to what is left.
-  Remove-Item -Recurse -Force $Data
-  if (Test-Path "$Data.old") { Remove-Item -Recurse -Force "$Data.old" }
+  if (Test-Path $Old) { Remove-Item -Recurse -Force $Old }
+  if (Test-Path $Data) { Remove-Item -Recurse -Force $Data }
   if (-not $KeepPath -and (Test-OnPath $Bin)) { Set-UserPath ((((Get-UserPath) -split ";") | Where-Object { $_ -and $_ -ne $Bin }) -join ";") }
   # Only ours: one the old app put back points at the old app.
   if ((Get-ShortcutTarget) -eq (Join-Path $Bin "omg-desktop.exe")) { Remove-Item -Force $Shortcut }
@@ -97,10 +101,10 @@ try {
 
   Stop-Running
   New-Item -ItemType Directory -Force (Split-Path $Data) | Out-Null
-  if (Test-Path "$Data.old") { Remove-Item -Recurse -Force "$Data.old" }
-  if (Test-Path $Data) { Rename-Item $Data "$Data.old" }
+  if (Test-Path $Old) { Remove-Item -Recurse -Force $Old }
+  if (Test-Path $Data) { Rename-Item -LiteralPath $Data -NewName (Split-Path -Leaf $Old) }
   Move-Item (Join-Path $work $name) $Data
-  if (Test-Path "$Data.old") { Remove-Item -Recurse -Force "$Data.old" -ErrorAction SilentlyContinue }
+  if (Test-Path $Old) { Remove-Item -Recurse -Force $Old -ErrorAction SilentlyContinue }
   # `ohmygame` is `omg` by its other name.
   Set-Content -Encoding ascii (Join-Path $Bin "ohmygame.cmd") "@`"%~dp0omg.exe`" %*"
 

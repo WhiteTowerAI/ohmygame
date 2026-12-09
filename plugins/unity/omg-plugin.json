@@ -1,14 +1,14 @@
 {
   "name": "unity",
   "displayName": "Unity",
-  "version": "2.0.0",
-  "description": "Work on Unity projects: the Editor version a project needs, compile checks and tests without a window, the Editor, and the WebGL build the preview plays",
+  "version": "0.1.0",
+  "description": {"en": "Work on Unity projects: the Editor version a project needs, compile checks and tests without a window, the Editor, and the WebGL build the preview plays", "zh-CN": "开发 Unity 项目：找到项目需要的 Editor 版本，无窗口编译检查和测试，打开 Editor，预览播放 WebGL 构建"},
   "try": [{"en": "Check that this Unity project compiles and its tests pass.", "zh-CN": "检查这个 Unity 项目能不能编译、测试过不过。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine"],
   "programs": {
     "unity": {
-      "about": "the Unity Editor of the project's version, installed with Unity Hub (unity.com/download)",
+      "about": {"en": "the Unity Editor of the project's version, installed with Unity Hub (unity.com/download)", "zh-CN": "项目对应版本的 Unity Editor，用 Unity Hub 安装（unity.com/download）"},
       "find": ["/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity", "~/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity", "~/Unity/Hub/Editor/*/Editor/Unity", "/opt/unity/Hub/Editor/*/Editor/Unity", "C:/Program Files/Unity/Hub/Editor/*/Editor/Unity.exe"]
     }
   },

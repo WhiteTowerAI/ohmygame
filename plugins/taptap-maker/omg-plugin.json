@@ -1,15 +1,15 @@
 {
   "name": "taptap-maker",
   "displayName": "TapTap Maker",
-  "version": "2.0.0",
-  "description": "Make TapTap Maker games (UrhoX and Lua) with Maker's own CLI: connect a Maker project, run it in Maker Runtime's window, use Maker's tools and submit builds. Needs a Maker account and Python 3.8 or later",
+  "version": "0.1.0",
+  "description": {"en": "Make TapTap Maker games (UrhoX and Lua) with Maker's own CLI: connect a Maker project, run it in Maker Runtime's window, use Maker's tools and submit builds. Needs a Maker account and Python 3.8 or later", "zh-CN": "用 Maker 官方 CLI 做 TapTap Maker 游戏（UrhoX 和 Lua）：连接 Maker 项目，在 Maker Runtime 窗口里运行，使用 Maker 的工具并提交构建。需要 Maker 账号和 Python 3.8 或更新版本"},
   "try": [{"en": "Connect this project to TapTap Maker and run it in Maker Runtime.", "zh-CN": "把这个项目连上 TapTap Maker，在 Maker Runtime 里跑起来。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine", "publishing"],
   "programs": {
-    "node": { "about": "The Node that runs Next, for Maker's CLI (downloaded by omg taptap-maker prepare)", "find": ["@node"] },
-    "python3": { "about": "Python 3.8 or later, from python.org, for Maker's Lua checks", "find": ["python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] },
-    "maker-python": { "about": "The Python environment omg taptap-maker prepare makes for Maker's Lua checks", "find": ["@data/python/bin/python"] }
+    "node": { "about": {"en": "The Node that runs OhMyGame, for Maker's CLI (downloaded by omg taptap-maker prepare)", "zh-CN": "运行 OhMyGame 的 Node，用于 Maker 的 CLI（由 omg taptap-maker prepare 下载）"}, "find": ["@node"] },
+    "python3": { "about": {"en": "Python 3.8 or later, from python.org, for Maker's Lua checks", "zh-CN": "Python 3.8 或更新版本，从 python.org 下载，用于 Maker 的 Lua 检查"}, "find": ["python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] },
+    "maker-python": { "about": {"en": "The Python environment omg taptap-maker prepare makes for Maker's Lua checks", "zh-CN": "omg taptap-maker prepare 为 Maker 的 Lua 检查准备的 Python 环境"}, "find": ["@data/python/bin/python"] }
   },
   "pages": [{ "id": "panel", "place": "project", "file": "pages/panel.html", "title": "TapTap Maker" }],
   "skills": "skills",

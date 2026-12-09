@@ -62,7 +62,7 @@ const EDITOR_CACHES: { marker: (names: string[], root: string) => boolean | Prom
 
 /** The files under one of the project's folders that `projectFiles` leaves out, such as .ohmygame/canvas. */
 export async function filesUnder(root: string, folder: string): Promise<ProjectFile[]> {
-  return (await walk(root, folder, MAX_FILES, (name) => name === ".DS_Store")).files;
+  return (await walk(root, folder, Infinity, (name) => name === ".DS_Store")).files;
 }
 
 /** The project's files, and its folders (empty ones too) for a tree. */

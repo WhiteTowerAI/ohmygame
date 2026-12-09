@@ -178,7 +178,12 @@ test("tables: made from columns and rows, changed whole or in part, imported fro
   expect(now.columns.map((column: { title: string }) => column.title)).toEqual(["Name", "HP", "Speed"]);
   expect(now.rows[0].cells).toEqual({ [name]: "Slime", [hp]: 3 });
   const speed = now.columns[2].id;
-  await edit([{ op: "table", id: "t1", title: "Monsters", rows: [{ id: now.rows[0].id, cells: { [name]: "Slime", [hp]: 4, [speed]: "slow" } }] }]);
+  const renamed = await edit([{ op: "table", id: "t1", title: "Monsters", rows: [{ id: now.rows[0].id, cells: { [name]: "Slime", [hp]: 4, [speed]: "slow" } }] }]);
+  // Undone, the table and its node's title are as they were; redone, as the edit made them.
+  const kept = now;
+  const back = await edit((renamed.data as { undo: unknown[] }).undo);
+  expect([file(`.ohmygame/canvas/tables/${tableId}.json`), file(`.ohmygame/canvas/boards/${BOARD}.json`).nodes[0].title]).toEqual([kept, "Enemies"]);
+  await edit((back.data as { undo: unknown[] }).undo);
   now = file(`.ohmygame/canvas/tables/${tableId}.json`);
   expect(now.rows).toEqual([{ id: table.rows[0].id, cells: { [name]: "Slime", [hp]: 4, [speed]: "slow" } }]);
   expect(file(".ohmygame/canvas/index.json").tables[0].title).toBe("Monsters");
@@ -324,11 +329,21 @@ test("canvas edit makes the canvas as the app does and changes a board, all or n
   expect(readFileSync(path.join(project, `.ohmygame/canvas/boards/${id}.json`), "utf8")).toBe(before);
 
   // Grouping, then removing the note: the image stops reading it and the group keeps what it held.
-  await edit([{ op: "group", ids: ["hero", "ref"], name: "Characters", id: "chars" }, { op: "remove", id: "note" }]);
+  const ungrouped = file(`.ohmygame/canvas/boards/${id}.json`);
+  const grouped = await edit([{ op: "group", ids: ["hero", "ref"], name: "Characters", id: "chars" }, { op: "remove", id: "note" }]);
   const after = file(`.ohmygame/canvas/boards/${id}.json`);
   expect(after.nodes.map((node: { id: string; parentId?: string }) => `${node.id}${node.parentId ? `<${node.parentId}` : ""}`)).toEqual(["chars", "hero<chars", "ref<chars"]);
   expect(after.nodes[1].data.promptSource).toBeUndefined();
   expect(after.nodes[0]).toMatchObject({ type: "group", data: { name: "Characters" }, width: expect.any(Number), height: expect.any(Number) });
+  // The edit it gives back undoes it exactly, and the undo's gives back the redo.
+  const undo = (result: { data?: unknown }) => edit((result.data as { undo: unknown[] }).undo);
+  const undone = await undo(grouped);
+  expect(file(`.ohmygame/canvas/boards/${id}.json`)).toEqual(ungrouped);
+  await undo(undone);
+  expect(file(`.ohmygame/canvas/boards/${id}.json`)).toEqual(after);
+  // A node put back as it was, even when another of a different type took its id.
+  await undo(await edit([{ op: "remove", id: "ref" }, { op: "add", type: "text", id: "ref", width: 300, data: { text: "x" } }]));
+  expect(file(`.ohmygame/canvas/boards/${id}.json`)).toEqual(after);
   // Nothing but the canvas's own files was written, and no temporary file was left.
   expect(readdirSync(path.join(project, ".ohmygame/canvas/boards"))).toEqual([`${id}.json`]);
   expect(existsSync(path.join(project, ".ohmygame/canvas/documents"))).toBe(false);

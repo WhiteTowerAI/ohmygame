@@ -51,9 +51,8 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
 
   const save = (next: CanvasTable) => {
     if (!local) return;
-    const before = local;
     setLocal(next);
-    void change([{ op: "table", id: node.id, columns: next.columns, rows: next.rows }], [{ op: "table", id: node.id, columns: before.columns, rows: before.rows }]);
+    void change([{ op: "table", id: node.id, columns: next.columns, rows: next.rows }]);
   };
   const cellText = (row: CanvasTable["rows"][number], column: string) => String(row.cells[column] ?? "");
   const open = (next: Spot) => {
@@ -94,7 +93,7 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
   const rename = () => {
     const next = name.trim();
     if (!next) setName(title);
-    else if (next !== title) void change([{ op: "table", id: node.id, title: next }], [{ op: "table", id: node.id, title }]);
+    else if (next !== title) void change([{ op: "table", id: node.id, title: next }]);
   };
 
   const shown = local?.rows.slice(0, SHOWN_ROWS) ?? [];

@@ -36,6 +36,8 @@ jobs:
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
           - { os: windows-latest, platform: win32-x64 }
     runs-on: ${{ matrix.os }}
+    # Notarizing waits on Apple, which can take a while.
+    timeout-minutes: 90
     env:
       SIGNING: ${{ secrets.CSC_LINK != '' }}
     steps:
@@ -106,6 +108,7 @@ jobs:
     if: github.event_name == 'push'
     needs: package
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
     env:
@@ -144,6 +147,7 @@ jobs:
   latest:
     if: github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       TAG: ${{ github.event.release.tag_name }}
       R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}

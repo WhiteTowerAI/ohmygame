@@ -15,7 +15,7 @@ import { EngineError } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { netFetch } from "../core/network.ts";
 import { findProject, projectRoot } from "../project/paths.ts";
-import { allowedHost, checkEntry, entryPrefix, type Manifest } from "./manifest.ts";
+import { allowedHost, checkEntry, entryPrefix, type Manifest, wordsIn } from "./manifest.ts";
 import { environment, findProgram, findPrograms, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, type PluginProcesses, toResult } from "./runner.ts";
 
@@ -46,7 +46,7 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
     const fill = (text: string) =>
       text.replace(PLACEHOLDER, (_, key: string) => {
         const value = secrets[key];
-        if (!value) throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${manifest.secrets[key]!.about}`, { next: `omg plugin config ${name} ${key} <value>` });
+        if (!value) throw new EngineError("auth_required", `Plugin ${name} needs its ${key}: ${wordsIn(manifest.secrets[key]!.about)}`, { next: `omg plugin config ${name} ${key} <value>` });
         return value;
       });
     const withSecrets = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, fill(String(value))]));
@@ -105,7 +105,7 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
     catalog.validate(entry, input);
     const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress };
     const beyond = risk === "public" || (risk === "paid" && caller !== "paid");
-    if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: beyond, asker: manifest.displayName ?? name, progress: context.progress });
+    if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: beyond, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
     else if (beyond || (entry.preview && (await entry.preview(input, inner))))
       throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
     return entry.run(input, inner);
@@ -140,7 +140,7 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
           ...(spec.provides ? { provides: spec.provides } : {}),
           // What the person says yes to before a public entry runs: what it does, and with what.
           ...(spec.risk === "public"
-            ? { preview: async (input: Record<string, unknown>) => ({ text: `${manifest.displayName ?? name}: ${spec.summary}${Object.keys(input).length ? ` (${JSON.stringify(input)})` : ""}.`, data: { plugin: name, entry: spec.name, input } }) as never }
+            ? { preview: async (input: Record<string, unknown>) => ({ text: `${manifest.displayName ? wordsIn(manifest.displayName) : name}: ${spec.summary}${Object.keys(input).length ? ` (${JSON.stringify(input)})` : ""}.`, data: { plugin: name, entry: spec.name, input } }) as never }
             : {}),
           run: async (input, context) => {
             const project = context.cwd ? (spec.scope === "project" ? await projectRoot(context.cwd) : await findProject(context.cwd)) : undefined;
@@ -151,7 +151,7 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
               const program = manifest.programs[wanted];
               if (!program) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
               const found = findPrograms(program, data);
-              if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${program.about}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
+              if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${wordsIn(program.about)}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
               return found;
             };
             // Its process may read and write the project's folder, by its real path as Node checks it.

@@ -9,6 +9,7 @@ import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
 import { appendItem, createChat } from "../packages/engine/src/chat/store.ts";
 import { usageRows } from "../packages/engine/src/chat/usage.ts";
+import { MAX_FILES } from "../packages/engine/src/project/contents.ts";
 import type { ChatItem, ChatSummary, EngineEvent, JobState } from "../packages/protocol/src/index.ts";
 
 let temp: string;
@@ -405,6 +406,12 @@ describe("chats", () => {
     const removed = (await send("write src/game.js again delete ohmygame.json")).items.at(-1)!;
     expect(removed).toMatchObject({ files: [{ path: "ohmygame.json", change: "removed" }, { path: "src/game.js", change: "added" }] });
   });
+
+  test("a change past the files a list shows (MAX_FILES) is still a change to undo", async () => {
+    mkdirSync(path.join(project, "assets"));
+    for (let index = 0; index <= MAX_FILES; index++) writeFileSync(path.join(project, "assets", `${index}.txt`), "");
+    expect((await send("write src/game.js one")).items.at(-1)).toMatchObject({ kind: "changes", files: [{ path: "src/game.js", change: "added" }] });
+  }, 60_000);
 
   test("the file history keeps every turn until cleared: cleared turns can't be undone, later ones can; files.historyDays clears it after a turn", async () => {
     const turn = async (text: string) => (await send(text)).items.at(-1) as ChatItem & { kind: "changes"; checkpoint: string };

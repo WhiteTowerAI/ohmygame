@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 276" width="880" height="276" role="img" aria-label="OhMyGame の構成：コンピューター上の 1 つのエンジンに、デスクトップアプリ、ブラウザ、omg コマンド、スマートフォン、MCP がつながり、エンジンがコーディングエージェント、プラグイン、Skill、ゲーム SDK を動かす">
+  <style>
+    .label { font-family: -apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans&quot;, &quot;Microsoft YaHei&quot;, &quot;Yu Gothic UI&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; fill: #808080; }
+    .title { font-family: -apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans&quot;, &quot;Microsoft YaHei&quot;, &quot;Yu Gothic UI&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif; font-size: 12.5px; font-weight: 600; fill: #ececec; }
+    .hub-title { font-family: -apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans&quot;, &quot;Microsoft YaHei&quot;, &quot;Yu Gothic UI&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif; font-size: 15px; font-weight: 600; fill: #f5f5f5; }
+    .sub { font-family: -apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans&quot;, &quot;Microsoft YaHei&quot;, &quot;Yu Gothic UI&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif; font-size: 11px; fill: #9a9a9a; }
+    .note { font-family: -apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, &quot;PingFang SC&quot;, &quot;Hiragino Sans&quot;, &quot;Microsoft YaHei&quot;, &quot;Yu Gothic UI&quot;, &quot;Noto Sans CJK SC&quot;, sans-serif; font-size: 10.5px; fill: #9a9a9a; }
+    .mono { font-family: ui-monospace, &quot;SF Mono&quot;, Menlo, Consolas, monospace; font-size: 10px; fill: #9a9a9a; }
+    .mono-bright { font-family: ui-monospace, &quot;SF Mono&quot;, Menlo, Consolas, monospace; font-size: 10.5px; fill: #d4d4d4; }
+    .wire { fill: none; stroke: #3a3a3a; stroke-width: 1.25; }
+  </style>
+  <rect x="0.5" y="0.5" width="879" height="275" rx="10" fill="#141414" stroke="#2c2c2c"/>
+  <text class="label" x="24" y="30">入り口</text>
+  <text class="label" x="298" y="30">このコンピューターのエンジン</text>
+  <text class="label" x="644" y="30">エージェントと拡張</text>
+  <path class="wire" d="M 256 61 C 277 61, 277 104, 298 104"/>
+  <path class="wire" d="M 256 103 C 277 103, 277 124, 298 124"/>
+  <path class="wire" d="M 256 145 L 298 145"/>
+  <path class="wire" d="M 256 187 C 277 187, 277 166, 298 166"/>
+  <path class="wire" d="M 256 229 C 277 229, 277 186, 298 186"/>
+  <path class="wire" d="M 556 114 C 600 114, 600 75, 644 75"/>
+  <path class="wire" d="M 556 145 L 644 145"/>
+  <path class="wire" d="M 556 176 C 600 176, 600 215, 644 215"/>
+  <rect x="24" y="44" width="232" height="34" rx="6" fill="#1c1c1c" stroke="#303030"/>
+  <text class="title" x="38" y="65">デスクトップ</text>
+  <text class="mono" x="242" y="65" text-anchor="end">macOS · Windows</text>
+  <rect x="24" y="86" width="232" height="34" rx="6" fill="#1c1c1c" stroke="#303030"/>
+  <text class="title" x="38" y="107">ブラウザ</text>
+  <text class="mono" x="242" y="107" text-anchor="end">omg open</text>
+  <rect x="24" y="128" width="232" height="34" rx="6" fill="#1c1c1c" stroke="#303030"/>
+  <text class="title" x="38" y="149">コマンドライン</text>
+  <text class="mono" x="242" y="149" text-anchor="end">omg …</text>
+  <rect x="24" y="170" width="232" height="34" rx="6" fill="#1c1c1c" stroke="#303030"/>
+  <text class="title" x="38" y="191">スマートフォン</text>
+  <text class="mono" x="242" y="191" text-anchor="end">omg device pair</text>
+  <rect x="24" y="212" width="232" height="34" rx="6" fill="#1c1c1c" stroke="#303030"/>
+  <text class="title" x="38" y="233">自分のエージェント</text>
+  <text class="mono" x="242" y="233" text-anchor="end">omg mcp</text>
+  <rect x="298" y="44" width="258" height="202" rx="8" fill="#1a1a1a" stroke="#444444"/>
+  <path d="M 306.5 44.5 H 547.5 A 8 8 0 0 1 555.5 52.5 V 72 H 298.5 V 52.5 A 8 8 0 0 1 306.5 44.5 Z" fill="#222222"/>
+  <line x1="298.5" y1="72" x2="555.5" y2="72" stroke="#303030"/>
+  <text class="mono-bright" x="316" y="61.5">127.0.0.1 · HTTP + SSE</text>
+  <text class="hub-title" x="316" y="100">OhMyGame エンジン</text>
+  <text class="sub" x="316" y="118">すべての入り口が同じコマンドを使う</text>
+  <rect x="316" y="134" width="107" height="30" rx="5" fill="#242424" stroke="#333333"/>
+  <circle cx="329" cy="149" r="3.2" fill="#8fa3d6"/>
+  <text class="title" x="339" y="153">キャンバス</text>
+  <rect x="431" y="134" width="107" height="30" rx="5" fill="#242424" stroke="#333333"/>
+  <circle cx="444" cy="149" r="3.2" fill="#d6a07a"/>
+  <text class="title" x="454" y="153">生成</text>
+  <rect x="316" y="172" width="107" height="30" rx="5" fill="#242424" stroke="#333333"/>
+  <circle cx="329" cy="187" r="3.2" fill="#7fb79a"/>
+  <text class="title" x="339" y="191">プレイテスト</text>
+  <rect x="431" y="172" width="107" height="30" rx="5" fill="#242424" stroke="#333333"/>
+  <circle cx="444" cy="187" r="3.2" fill="#7fb0c2"/>
+  <text class="title" x="454" y="191">公開</text>
+  <line x1="316" y1="216" x2="538" y2="216" stroke="#2c2c2c"/>
+  <text class="note" x="427" y="233" text-anchor="middle">プロジェクトとキーは手元に残る</text>
+  <rect x="644" y="44" width="212" height="62" rx="6" fill="#1c1c1c" stroke="#303030"/>
+  <circle cx="658" cy="64" r="3.2" fill="#a897d4"/>
+  <text class="title" x="668" y="68">コーディングエージェント</text>
+  <text class="note" x="658" y="85">Pi · Claude Code · Codex</text>
+  <text class="note" x="658" y="98">Antigravity · OpenCode など</text>
+  <rect x="644" y="114" width="212" height="62" rx="6" fill="#1c1c1c" stroke="#303030"/>
+  <circle cx="658" cy="134" r="3.2" fill="#d6a07a"/>
+  <text class="title" x="668" y="138">プラグイン</text>
+  <text class="note" x="658" y="155">Godot · Unity · Unreal</text>
+  <text class="note" x="658" y="168">Blender · Aseprite · Tiled</text>
+  <rect x="644" y="184" width="212" height="62" rx="6" fill="#1c1c1c" stroke="#303030"/>
+  <circle cx="658" cy="204" r="3.2" fill="#7fb79a"/>
+  <text class="title" x="668" y="208">Skill とゲーム SDK</text>
+  <text class="note" x="658" y="225">Skill · マルチプレイのルーム</text>
+  <text class="note" x="658" y="238">サインイン · セーブ · ランキング</text>
+  <circle cx="256" cy="61" r="2.5" fill="#4a4a4a"/>
+  <circle cx="256" cy="103" r="2.5" fill="#4a4a4a"/>
+  <circle cx="256" cy="145" r="2.5" fill="#4a4a4a"/>
+  <circle cx="256" cy="187" r="2.5" fill="#4a4a4a"/>
+  <circle cx="256" cy="229" r="2.5" fill="#4a4a4a"/>
+  <circle cx="298" cy="104" r="2.5" fill="#4a4a4a"/>
+  <circle cx="298" cy="124" r="2.5" fill="#4a4a4a"/>
+  <circle cx="298" cy="145" r="2.5" fill="#4a4a4a"/>
+  <circle cx="298" cy="166" r="2.5" fill="#4a4a4a"/>
+  <circle cx="298" cy="186" r="2.5" fill="#4a4a4a"/>
+  <circle cx="556" cy="114" r="2.5" fill="#4a4a4a"/>
+  <circle cx="556" cy="145" r="2.5" fill="#4a4a4a"/>
+  <circle cx="556" cy="176" r="2.5" fill="#4a4a4a"/>
+  <circle cx="644" cy="75" r="2.5" fill="#4a4a4a"/>
+  <circle cx="644" cy="145" r="2.5" fill="#4a4a4a"/>
+  <circle cx="644" cy="215" r="2.5" fill="#4a4a4a"/>
+</svg>

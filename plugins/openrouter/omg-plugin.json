@@ -2,12 +2,12 @@
   "name": "openrouter",
   "displayName": "OpenRouter",
   "version": "0.1.1",
-  "description": "Pictures and videos from the many models on OpenRouter, on your OpenRouter account",
+  "description": {"en": "Pictures and videos from the many models on OpenRouter, on your OpenRouter account", "zh-CN": "用 OpenRouter 上的众多模型生成图片和视频，使用你的 OpenRouter 账号"},
   "try": [{"en": "Draw three enemy designs for the game and put them on the canvas.", "zh-CN": "给游戏画三个敌人的设计，放到画布上。"}],
   "icon": "assets/icon.svg",
   "categories": ["gateway"],
   "secrets": {
-    "apiKey": { "about": "OpenRouter API key, from openrouter.ai/settings/keys", "hosts": ["openrouter.ai"] }
+    "apiKey": { "about": {"en": "OpenRouter API key, from openrouter.ai/settings/keys", "zh-CN": "OpenRouter API 密钥，在 openrouter.ai/settings/keys 获取"}, "hosts": ["openrouter.ai"] }
   },
   "entries": "./entries.mjs"
 }

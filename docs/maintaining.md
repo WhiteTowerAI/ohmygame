@@ -18,8 +18,10 @@ branch.
 
 GitHub's default branch is still `main`, so new PRs may suggest it: check
 that ordinary PRs target `dev`. Setting the default branch to `dev`, and rules
-on both branches (a PR, a review, the CI checks, no deletion or force push),
-are repository settings an administrator makes.
+on both branches (a PR, a review, the `CI result` check, no deletion or force
+push), are repository settings an administrator makes. Require `CI result`
+rather than the jobs it waits for: their names change with what a PR touches,
+and a docs-only PR skips them.
 
 ## Issue triage and starter tasks
 
@@ -54,7 +56,7 @@ After merging, close fully resolved issues or explain what remains.
 
 Dependabot opens PRs into `dev` on the 1st and 15th of each month from
 [dependabot.yml](../.github/dependabot.yml), for the root workspace, `sdk/`,
-and GitHub Actions. GitHub reads that file from the default branch, so a
+the Rust crates (`crates/omg`, `apps/desktop`), and GitHub Actions. GitHub reads that file from the default branch, so a
 change to it takes effect once it reaches `main`. Pi
 (`@earendil-works/pi-coding-agent`) and `typebox` move together: the engine
 drives Pi over its RPC, so run the chat tests on a Pi update.
@@ -66,7 +68,8 @@ the package by hand.
 
 1. In a `chore/<short-name>` PR into `dev`, set the version in
    `packages/engine/src/core/version.ts`, `crates/omg/Cargo.toml`, and the desktop
-   shell's `apps/desktop/Cargo.toml` and `tauri.conf.json`, and add the
+   shell's `apps/desktop/Cargo.toml` and `tauri.conf.json` (`scripts/release.ts`
+   checks only the first two against the tag), and add the
    release's section to [CHANGELOG.md](../CHANGELOG.md):
    `## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item
    linking its PRs. Ordinary PRs do not update the changelog. List compat code

@@ -2,11 +2,11 @@
 // a damaged download, someone else's `omg`, and uninstalling.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { TAR } from "../packages/engine/src/update/module.ts";
+import { TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { type Ran, signMac } from "../scripts/sign.ts";
 
@@ -163,12 +163,13 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
   // From a folder, into the temp folder, with the user's PATH left alone.
   const install = (...args: string[]) =>
     spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.resolve(import.meta.dirname, "../install.ps1"), ...args], {
+      cwd: temp,
       encoding: "utf8",
-      env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: place(), OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame"), OMG_START_MENU: path.join(temp, "Programs") },
+      env: { ...process.env, OMG_DOWNLOAD_URL: downloads, OMG_INSTALL_DIR: "./omg/", OMG_KEEP_PATH: "1", OMG_HOME: path.join(home, ".ohmygame"), OMG_START_MENU: path.join(temp, "Programs") },
     });
 
   /** The installed desktop app, running until it is stopped. */
-  const startDesktop = () => running.push(spawn(path.join(place(), "bin", "omg-desktop.exe"), ["-n", "120", "127.0.0.1"], { stdio: "ignore" }));
+  const startDesktop = (folder = place()) => running.push(spawn(path.join(folder, "bin", "omg-desktop.exe"), ["-n", "120", "127.0.0.1"], { stdio: "ignore" }));
   const running: ChildProcess[] = [];
   afterAll(() => running.forEach((each) => each.kill()));
 
@@ -186,10 +187,13 @@ describe.runIf(process.platform === "win32")("install.ps1", () => {
     expect(install()).toMatchObject({ stderr: "", status: 0 });
     startDesktop();
     expect(install()).toMatchObject({ stderr: "", status: 0 });
-    expect(existsSync(`${place()}.old`)).toBe(false);
-    startDesktop();
+    const old = `${place()}.old`;
+    expect(existsSync(old)).toBe(false);
+    // A failed swap can leave only the backup, with the desktop app still running from it.
+    renameSync(place(), old);
+    startDesktop(old);
     expect(install("-Uninstall")).toMatchObject({ status: 0, stdout: expect.stringContaining("Removed omg.") });
-    expect(existsSync(place())).toBe(false);
+    expect(existsSync(old)).toBe(false);
     expect(existsSync(path.join(temp, "Programs", "OhMyGame.lnk"))).toBe(false);
   }, 120_000);
 });

@@ -11,6 +11,7 @@ import { Download, FileText, MessageCircle, MoreHorizontal, Plus, Star } from ".
 import { t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl, scrollMotion } from "../ui/index.ts";
+import { GameIcon } from "../game-icon.tsx";
 
 type View = "read" | "edit" | "split";
 interface Listed {
@@ -222,9 +223,8 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
     content = (
       <Empty
         fill
-        icon={<FileText size="md" />}
+        art={<GameIcon name="book" tone="neutral" size={40} />}
         title={t("designDoc.empty")}
-        description={t("designDoc.emptyDetail")}
         action={
           <>
             <Button variant="primary" onClick={() => onAskAgent(WRITE_ONE)}>

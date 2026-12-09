@@ -3,7 +3,9 @@ name: Labels
 on:
   issues:
     types: [opened, reopened, labeled, unlabeled, closed]
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks it on public repositories unless a policy allows it (enforced since
+  # 2026-12-02). A pull request from a fork gets a read-only token here, so it is skipped and labeled by hand.
+  pull_request:
     types: [opened, reopened, edited, synchronize]
 
 permissions:
@@ -62,13 +64,13 @@ jobs:
             }
 
   pull-requests:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      # Read metadata only; never check out the pull request's code.
+      # Read metadata only; never check out or run the pull request's code.
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         id: metadata
         with:
@@ -85,7 +87,7 @@ jobs:
               agent: 'agent', composer: 'agent',
               canvas: 'canvas', assets: 'canvas',
               models: 'models', providers: 'models', generation: 'models',
-              story: 'story', runtime: 'runtime',
+              runtime: 'runtime',
               desktop: 'desktop', release: 'desktop',
               publish: 'publish', plugins: 'plugins',
               ui: 'ui', i18n: 'ui', studio: 'ui', projects: 'ui', examples: 'ui',

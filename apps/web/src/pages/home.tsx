@@ -164,7 +164,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
           : null}
         {(examples ?? []).slice(0, columns * 2).map((example) => (
           <article key={example.id} className="project-card example-card">
-            <button type="button" className="project-card-open" title={example.description} disabled={!!starting} aria-busy={starting === example.id || undefined} onClick={() => void start(example)}>
+            <button type="button" className="project-card-open" disabled={!!starting} aria-busy={starting === example.id || undefined} onClick={() => void start(example)}>
               <span className="project-card-preview">
                 <img className="project-card-cover" src={`/v1/example-cover?${new URLSearchParams({ id: example.id })}`} alt="" draggable={false} decoding="async" />
                 <span className="example-card-remix">
