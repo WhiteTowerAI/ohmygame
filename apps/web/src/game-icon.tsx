@@ -3,8 +3,9 @@
 import book from "./game-icons/book.svg";
 import controller from "./game-icons/controller.svg";
 import ghost from "./game-icons/ghost.svg";
+import internet from "./game-icons/internet.svg";
 
-const GAME_ICONS = { book, controller, ghost } as const;
+const GAME_ICONS = { book, controller, ghost, internet } as const;
 /** Tones as whole class names: the style copy keeps the classes the code names. Add one when a page needs it. */
 const TONES = { neutral: "is-neutral" } as const;
 

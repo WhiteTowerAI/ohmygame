@@ -138,6 +138,7 @@ export const EVENT_TYPES = [
   "chat.changed",
   "canvas.changed",
   "preview.changed",
+  "browser.changed",
   "project.renamed",
   "plugin.changed",
   "providers.changed",
@@ -554,6 +555,16 @@ export interface PreviewChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */
   files: string[];
+}
+
+/** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
+export interface BrowserChangedEvent {
+  /** The project's folder. */
+  project: string;
+  open: boolean;
+  url?: string;
+  title?: string;
+  canGoBack?: boolean;
 }
 
 /**

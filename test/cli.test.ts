@@ -26,7 +26,7 @@ function run(options: { home: string; cwd?: string; env?: Record<string, string>
   const result = spawnSync(binary, args, {
     cwd: options.cwd ?? options.home,
     encoding: "utf8",
-    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
+    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_DOWNLOADS: path.join(options.home, "Downloads"), OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
     timeout: 30_000,
   });
   return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
@@ -36,7 +36,7 @@ const omg = (...args: string[]) => run({ home }, args);
 
 /** As `run`, without blocking this process: for tests whose fakes answer from here. */
 function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
+  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_DOWNLOADS: path.join(options.home, "Downloads"), OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -1329,6 +1329,60 @@ describe("with the engine", () => {
     const original = (JSON.parse(run({ home, cwd: game }, ["chat", "list", "--json"]).stdout).result.data.chats as { id: string; title: string }[]).find((chat) => chat.title === "use a tool")!.id;
     expect(run({ home, cwd: game }, ["chat", "undo", item, "--chat", original])).toMatchObject({ code: 1, stderr: expect.stringContaining("no longer kept") });
     expect(run({ home, cwd: game }, ["file", "history"]).stdout).toBe("No turns kept.");
+  });
+
+  test("omg browser opens a page in the project's tab, reads it with refs, acts on them, downloads; the panel's frames stream", async () => {
+    const page = `<!doctype html><title>Asset shop</title><h1>Free knights</h1><label>Find <input id="q"></label><label>Password <input type="password" id="secret"></label><button onclick="document.querySelector('h1').textContent='Found ' + q.value">Search</button><a href="/pack.zip" download>Download pack</a>`;
+    const server = createServer((request, response) => {
+      if (request.url === "/pack.zip") return response.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="100% knights.zip"' }).end(Buffer.from("PK\x05\x06" + "\0".repeat(18), "binary"));
+      response.writeHead(200, { "content-type": "text/html" }).end(page);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const site = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+    try {
+      expect(omg("new", "shop-game").code).toBe(0);
+      const game = realpathSync(path.join(home, "shop-game"));
+      // Async: the site is served from this process, which a synchronous run would block.
+      const inGame = (...args: string[]) => runAsync({ home, cwd: game }, args);
+      const opened = await inGame("browser", "open", site);
+      expect(opened.code).toBe(0);
+      expect(opened.stdout).toContain("Asset shop");
+      expect(opened.stdout).toContain("third-party content");
+      expect(await inGame("browser", "open", "file:///etc/hosts")).toMatchObject({ code: 2, stderr: expect.stringContaining("not this computer's files") });
+      expect(await runAsync({ home }, ["browser", "open", site])).toMatchObject({ code: 2, stderr: expect.stringContaining("run it in a project") });
+      const refOf = (text: string, role: string) => new RegExp(`${role}[^\\n]*\\[ref=(\\w+)\\]`).exec(text)![1]!;
+      const typed = await inGame("browser", "act", "type", refOf(opened.stdout, "textbox"), "--text", "Lancelot");
+      expect(typed.code).toBe(0);
+      expect((await inGame("browser", "act", "click", refOf(typed.stdout, "button"))).stdout).toContain("Found Lancelot");
+      // What is typed into a password field never reaches the agent.
+      const password = await inGame("browser", "act", "type", refOf(typed.stdout, 'textbox "Password"'), "--text", "hunter22");
+      expect(password.code).toBe(0);
+      expect(password.stdout).not.toContain("hunter22");
+      const looked = await inGame("browser", "look", "--screenshot");
+      expect(looked.stdout).toContain(path.join(game, ".ohmygame/browser/screenshot.png"));
+      // A link that downloads: the file goes to the Downloads folder as in any browser, a second one beside it, and the
+      // click says where.
+      for (const name of ["100% knights.zip", "100% knights (1).zip"]) {
+        const clicked = await inGame("browser", "act", "click", refOf(looked.stdout, "link"));
+        expect(clicked.stdout).toContain(`Downloaded to ${path.join(home, "Downloads", name)}`);
+        expect(readFileSync(path.join(home, "Downloads", name)).subarray(0, 4).toString("latin1")).toBe("PK\x05\x06");
+      }
+      expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop" });
+      // What the panel shows: JPEG frames of the same tab, while someone watches.
+      const endpoint = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint;
+      const frames = new AbortController();
+      const response = await fetch(`${endpoint.url}/v1/browser-frames?${new URLSearchParams({ project: game })}`, { headers: { authorization: `Bearer ${endpoint.token}` }, signal: frames.signal });
+      expect(response.headers.get("content-type")).toBe("multipart/x-mixed-replace; boundary=frame");
+      const reader = response.body!.getReader();
+      let received = Buffer.alloc(0);
+      while (!received.includes(Buffer.from([0xff, 0xd8]))) received = Buffer.concat([received, (await reader.read()).value!]);
+      expect(received.toString("latin1")).toContain("Content-Type: image/jpeg");
+      frames.abort();
+      expect(await inGame("browser", "clear")).toMatchObject({ code: 0 });
+      expect(existsSync(path.join(home, "browser"))).toBe(false);
+    } finally {
+      server.close();
+    }
   });
 
   test("omg search asks Exa or Parallel, the other when one fails, or a custom MCP server; keys stay secret", async () => {

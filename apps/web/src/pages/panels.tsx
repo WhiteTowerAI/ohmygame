@@ -4,12 +4,12 @@
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
 import { type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChatSquare, Code2, FileText, GalleryWide, Gamepad2, ICON_SIZES, Image, Maximize, Minimize, Plug, Plus, Running, X, type IconComponent } from "../icons.ts";
+import { ChatSquare, Code2, FileText, GalleryWide, Gamepad2, Globe2, ICON_SIZES, Image, Maximize, Minimize, Plug, Plus, Running, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { ContextMenu, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
 
-export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "plugin";
+export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin";
 /** A built-in panel, or a plugin's (`plugin:<name>`). */
 export type PanelId = BuiltIn | `plugin:${string}`;
 
@@ -36,6 +36,7 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
   playtest: { icon: Running, title: () => t("panels.playtest") },
   assets: { icon: Image, title: () => t("panels.assets") },
   files: { icon: Code2, title: () => t("panels.files") },
+  browser: { icon: Globe2, title: () => t("panels.browser") },
   plugin: { icon: Plug, title: () => t("panels.plugin") },
 };
 
