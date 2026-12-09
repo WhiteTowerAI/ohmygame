@@ -4372,6 +4372,25 @@
   border: 0;
   border-radius: 0;
 }
+/* Covers the player while its game loads (community-loader.tsx). */
+.community-loader {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  transition: opacity 400ms var(--ease-out);
+}
+.community-loader[hidden] {
+  display: none;
+}
+.community-loader.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+.community-loader canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 .community-player:fullscreen .community-player-stage {
   height: 100%;
   aspect-ratio: auto;
