@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -9,6 +9,7 @@ import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
+import { editedSince } from "../packages/engine/src/core/watch.ts";
 import { fakeProxy } from "./fakes.ts";
 
 let home: string;
@@ -304,5 +305,23 @@ describe("network.proxy", () => {
     } finally {
       await proxy.close();
     }
+  });
+});
+
+describe("file watching", () => {
+  test("a notification for a file read but not edited (NTFS last access) isn't an edit; edits, new files and removals are", async () => {
+    writeFileSync(path.join(home, "index.html"), "<p>1</p>");
+    mkdirSync(path.join(home, "src"));
+    await new Promise((settled) => setTimeout(settled, 200));
+    const edited = editedSince(home);
+    expect(edited("index.html")).toBe(false);
+    expect(edited("src")).toBe(false);
+    writeFileSync(path.join(home, "index.html"), "<p>2</p>");
+    expect(edited("index.html")).toBe(true);
+    expect(edited("index.html")).toBe(false);
+    writeFileSync(path.join(home, "src", "main.js"), "");
+    expect(edited(path.join("src", "main.js"))).toBe(true);
+    rmSync(path.join(home, "index.html"));
+    expect(edited("index.html")).toBe(true);
   });
 });
