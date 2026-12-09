@@ -6,6 +6,7 @@ import { navigate } from "../app.tsx";
 import { engine, type Project } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CircleHelp, Pencil, Plus, Spinner } from "../icons.ts";
+import { pathName } from "../paths.ts";
 import { PageFrame, projectPath, useProjects } from "../shell.tsx";
 import { Alert, Button, IconButton, Skeleton, Tooltip } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
@@ -141,7 +142,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
     setFailed(undefined);
     try {
       const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder(), example.id), example: example.id, autoName: true })).data as { root: string };
-      navigate(projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) }));
+      navigate(projectPath({ name: pathName(made.root) }));
     } catch (cause) {
       setFailed(failure(cause));
       setStarting(undefined);

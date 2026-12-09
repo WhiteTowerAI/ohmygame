@@ -12,6 +12,7 @@ import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
+import { pathName, pathParent } from "../paths.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
 
@@ -296,7 +297,7 @@ export function useProjectsFolder(): string | undefined {
 /** In the folder Settings names, else beside the newest project, else ~/Games; named `base`, numbered while taken. */
 export function suggestFolder(projects: Project[], folder?: string, base = "my-game"): string {
   const latest = projects.find((project) => !project.missing);
-  const parent = folder ?? (latest ? latest.root.slice(0, latest.root.lastIndexOf("/")) : "~/Games");
+  const parent = folder ?? (latest ? pathParent(latest.root) : "~/Games");
   const taken = new Set(projects.map((project) => project.name));
   let name = base;
   for (let number = 2; taken.has(name); number++) name = `${base}-${number}`;
@@ -327,7 +328,7 @@ const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.r
 
 /** A project from a game's ZIP or folder (`omg new --from`), as OhMyGame's 选择项目; new games start from Home's kinds. */
 export function NewProject({ suggested, dropped, onClose }: { suggested: string; dropped?: Source; onClose: () => void }) {
-  const named = (chosen: Source) => `${suggested.slice(0, suggested.lastIndexOf("/") + 1)}${chosen.name.replace(/\.zip$/i, "").replace(/[^\w.-]+/g, "-") || "my-game"}`;
+  const named = (chosen: Source) => `${pathParent(suggested)}/${chosen.name.replace(/\.zip$/i, "").replace(/[^\w.-]+/g, "-") || "my-game"}`;
   const [folder, setFolder] = useState(dropped ? named(dropped) : suggested);
   const [source, setSource] = useState<Source | undefined>(dropped);
   const [over, setOver] = useState(false);
@@ -359,7 +360,7 @@ export function NewProject({ suggested, dropped, onClose }: { suggested: string;
     try {
       const from = await upload("zip" in source ? source.zip : await zipFiles(source.files));
       const made = (await engine.run("project_new", { folder: folder.trim(), from })).data as { root: string };
-      navigate(projectPath({ name: made.root.slice(made.root.lastIndexOf("/") + 1) }));
+      navigate(projectPath({ name: pathName(made.root) }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       setBusy(false);

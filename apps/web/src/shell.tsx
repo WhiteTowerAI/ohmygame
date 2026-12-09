@@ -10,6 +10,7 @@ import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
 import { fileUrl, isLocal, listProjects, onEvents, type Project } from "./engine.ts";
 import { t } from "./i18n.ts";
+import { pathName } from "./paths.ts";
 import {
   Balloon,
   Book,
@@ -169,11 +170,10 @@ function followRenames(): void {
   onEvents((event) => {
     if (replaying || event.type !== "project.renamed") return;
     const { from, to } = event.data as ProjectRenamedEvent;
-    const nameOf = (root: string) => root.slice(root.lastIndexOf("/") + 1);
     void listProjects().then((list) => {
       publishProjects(list);
-      if (decodeURIComponent(location.pathname) !== `/p/${nameOf(from)}`) return;
-      history.replaceState(null, "", projectPath({ name: nameOf(to) }));
+      if (decodeURIComponent(location.pathname) !== `/p/${pathName(from)}`) return;
+      history.replaceState(null, "", projectPath({ name: pathName(to) }));
       dispatchEvent(new PopStateEvent("popstate"));
     }, () => {});
   });

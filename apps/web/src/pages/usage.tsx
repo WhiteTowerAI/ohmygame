@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { engine } from "../engine.ts";
 import { language, t } from "../i18n.ts";
+import { pathName } from "../paths.ts";
 import { Empty, Loading, SegmentedControl, Stat } from "../ui/index.ts";
 import { Group } from "./settings.tsx";
 
@@ -83,7 +84,7 @@ function summarize(stats: Stats, range: Range) {
     const model = `${row.agent}/${row.model}`;
     if (!models.has(model)) models.set(model, { key: model, label: row.model || t("usage.defaultModel"), detail: agent, ...empty() });
     add(models.get(model)!, row);
-    if (!projects.has(row.project)) projects.set(row.project, { key: row.project, label: names.get(row.project) ?? row.project.slice(row.project.lastIndexOf("/") + 1), ...empty() });
+    if (!projects.has(row.project)) projects.set(row.project, { key: row.project, label: names.get(row.project) ?? pathName(row.project), ...empty() });
     add(projects.get(row.project)!, row);
   }
   const busiest = (groups: Map<string, UsageGroup>) => [...groups.values()].filter((group) => tokensOf(group) > 0).sort((a, b) => tokensOf(b) - tokensOf(a));
