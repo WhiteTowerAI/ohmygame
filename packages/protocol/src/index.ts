@@ -125,6 +125,7 @@ export const EVENT_TYPES = [
   "job.finished",
   "catalog.changed",
   "chat.status",
+  "chat.finished",
   "chat.item",
   "chat.delta",
   "chat.queue",
@@ -156,6 +157,31 @@ export interface ProjectRenamedEvent {
   from: string;
   to: string;
 }
+
+/** `job.finished`'s data: a job ended (succeeded, failed or cancelled), with the files it wrote when it succeeded. */
+export interface JobFinishedEvent {
+  id: string;
+  entry: string;
+  status: JobStatus;
+  /** The folder it was called from, for project entries. */
+  cwd?: string;
+  subject?: string;
+  /** Absolute paths. */
+  files?: string[];
+}
+
+/** `chat.finished`'s data: a chat's agent ended its turn and waits for the next message. */
+export interface ChatFinishedEvent {
+  chat: string;
+  project: string;
+}
+
+/**
+ * The events plugins hear: an entry their manifest's `on` names runs on each, in the project it happened in, and
+ * their pages may subscribe to them. Each is in a project: its data says which (`cwd`, `project`).
+ */
+export const PLUGIN_EVENTS = ["job.finished", "chat.finished"] as const;
+export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
 
 export interface EngineEvent {
   /** Increasing; resume a stream with `?since=<id>`. */

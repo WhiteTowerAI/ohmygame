@@ -28,6 +28,8 @@ import { download, hashFolder, unpack } from "./archive.ts";
 import { folderProblems } from "./check.ts";
 import { publishPlugin } from "./publish.ts";
 import { sourceEntries } from "./sources.ts";
+import { pluginPages } from "./pages.ts";
+import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { relativePath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
@@ -72,7 +74,7 @@ const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _fil
 const sourcesOf = (manifest: Manifest | undefined) => (manifest?.sources?.length ? { sources: manifest.sources.map(({ id, title }) => ({ id, title })) } : {});
 
 export function pluginsModule(): EngineModule {
-  return ({ home, release, catalog, config, log, loading, check, ask, publish }) => {
+  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, job, files }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -128,6 +130,24 @@ export function pluginsModule(): EngineModule {
       });
 
 
+    /**
+     * What doesn't fit between its manifest and the entries it loaded: an entry "web", a source or "on" names that it
+     * hasn't, or an event's entry that spends or publishes (no one is there to ask) or works outside a project.
+     */
+    const wiringProblems = (manifest: Manifest, entries: Entry[]): string[] => {
+      const find = (entry: string) => entries.find((each) => each.descriptor.name === `${entryPrefix(manifest.name)}_${entry}`)?.descriptor;
+      const problems: string[] = [];
+      if (manifest.web && !find(manifest.web.build)) problems.push(`"web" builds with ${manifest.web.build}, which isn't one of its entries`);
+      for (const source of manifest.sources ?? []) for (const entry of [source.search, source.fetch]) if (!find(entry)) problems.push(`Source ${source.id} uses ${entry}, which isn't one of its entries`);
+      for (const [event, entry] of Object.entries(manifest.on ?? {})) {
+        const found = find(entry);
+        if (!found) problems.push(`"on" runs ${entry} on ${event}, which isn't one of its entries`);
+        else if (found.risk !== "read" && found.risk !== "write") problems.push(`"on" runs ${entry} on ${event}, but it ${found.risk === "paid" ? "spends" : "publishes"}, and no one is there to say yes`);
+        else if (found.scope !== "project") problems.push(`"on" runs ${entry} on ${event}, which happens in a project: give ${entry} scope "project"`);
+      }
+      return problems;
+    };
+
     const load = async (name: string): Promise<Loaded> => {
       loaded.get(name)?.process?.stop();
       const pluginFolder = await realpath(path.join(folder, name));
@@ -150,9 +170,7 @@ export function pluginsModule(): EngineModule {
           loaded.set(name, { ...state, entries: entries.map((entry) => entry.descriptor.name), problems: [...problems] });
           problems.push(...catalog.replaceGroup(`plugin:${name}`, entries));
           state = { ...state, entries: entries.map((entry) => entry.descriptor.name).filter((entry) => catalog.get(entry)), problems };
-          for (const source of manifest.sources ?? [])
-            for (const entry of [source.search, source.fetch])
-              if (!state.entries.includes(`${entryPrefix(name)}_${entry}`)) problems.push(`Source ${source.id} uses ${entry}, which isn't one of its entries`);
+          problems.push(...wiringProblems(manifest, entries.filter((entry) => state.entries.includes(entry.descriptor.name))));
         } catch (cause) {
           catalog.replaceGroup(`plugin:${name}`, []);
           state = { ...state, problems: [cause instanceof Error ? cause.message : String(cause)] };
@@ -457,10 +475,7 @@ export function pluginsModule(): EngineModule {
             seen.add(entry.descriptor.name);
             seen.add(command);
           }
-          if (manifest.web && !entries.some((entry) => entry.descriptor.name === `${entryPrefix(manifest.name)}_${manifest.web!.build}`)) problems.push(`"web" builds with ${manifest.web.build}, which isn't one of its entries`);
-          for (const source of manifest.sources ?? [])
-            for (const wanted of [source.search, source.fetch])
-              if (!entries.some((entry) => entry.descriptor.name === `${entryPrefix(manifest.name)}_${wanted}`)) problems.push(`Source ${source.id} uses ${wanted}, which isn't one of its entries`);
+          problems.push(...wiringProblems(manifest, entries));
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           for (const value of specs) {
             const spec = checkEntry(value);
@@ -542,6 +557,9 @@ export function pluginsModule(): EngineModule {
     };
 
     catalog.register(...sourceEntries({ catalog, loaded: () => [...loaded].map(([plugin, { manifest }]) => ({ plugin, manifest })), dataOf }));
+    const pageFiles = pluginPages({ home, plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files });
+    catalog.register(...pageFiles.entries);
+    subscribe(pluginEvents({ home, catalog, plugins: () => [...loaded].map(([name, { manifest }]) => [name, manifest] as [string, Manifest]), job, log }));
 
     catalog.register(
       defineEntry({
@@ -1012,7 +1030,7 @@ export function pluginsModule(): EngineModule {
           const page = input.page === undefined ? pages[0] : pages.find((each) => each.id === input.page);
           if (!page) throw new EngineError("not_found", input.page === undefined || !pages.length ? `${input.plugin} has no pages` : `${input.plugin} has no page ${input.page}; it has ${pages.map((each) => each.id).join(", ")}`, { next: "omg plugin list" });
           const html = await readFile(path.join(folder, input.plugin, page.file), "utf8");
-          return { text: `${input.plugin}'s ${page.id} page (${page.place}), ${html.length} characters of HTML`, data: { html, entries: current!.entries, uses: current!.manifest.uses ?? [], page: page.id, place: page.place } };
+          return { text: `${input.plugin}'s ${page.id} page (${page.place}), ${html.length} characters of HTML`, data: { html, base: pageFiles.base(input.plugin, page.file), entries: current!.entries, uses: current!.manifest.uses ?? [], page: page.id, place: page.place } };
         },
       }),
       defineEntry({

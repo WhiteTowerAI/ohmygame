@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync }
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { providerKeys } from "../providers/module.ts";
@@ -1308,9 +1308,11 @@ export class Chats {
 
   #status(chat: Chat, status: ChatStatus): void {
     if (chat.status === status) return;
+    const ended = status === "idle" && (chat.status === "working" || chat.status === "waiting");
     chat.status = status;
     this.#awake.set([...this.#chats.values()].some((each) => each.status === "working"));
     this.#context.publish("chat.status", { chat: chat.meta.id, project: chat.project, status } satisfies ChatStatusEvent);
+    if (ended) this.#context.publish("chat.finished", { chat: chat.meta.id, project: chat.project } satisfies ChatFinishedEvent);
   }
 }
 

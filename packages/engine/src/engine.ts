@@ -142,6 +142,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   };
   const web = new WebAccess(home);
   const routes = new Map<string, RouteHandler>();
+  const files = new Map<string, RouteHandler>();
   let url = "";
   catalog.register(...webEntries(web, () => url));
   catalog.register(pluginShotEntry(catalog, web, () => url));
@@ -152,7 +153,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let asker: AskInChat | undefined;
   // Without a chat module there is no one to ask.
   const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
-  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, askInChat };
+  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat };
   const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
   // Pi's OhMyGame provider follows the account; its address follows this engine's.
   // Chats with Pi that wait start again with them, and the pages that list models read them again.
@@ -218,10 +219,12 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       log,
       loading,
       publish: (type, data) => void events.publish(type, data),
+      subscribe: (listener) => void events.subscribe(listener),
       activity: () => touch(),
       job: (entry, about, work) => void jobs.start(entry, (signal) => work(signal), about),
       onCall: (listener) => void callListeners.push(listener),
       route: (name, handler) => void routes.set(name, handler),
+      files: (name, handler) => void files.set(name, handler),
       askInChat: (handler) => void (asker = handler),
       ask: askInChat,
       lan,

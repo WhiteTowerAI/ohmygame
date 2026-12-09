@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CallResult, JobState } from "@omg/protocol";
+import type { CallResult, JobFinishedEvent, JobState } from "@omg/protocol";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 
@@ -59,8 +59,11 @@ export class Jobs {
       } catch (cause) {
         if (state.status === "running") Object.assign(state, { status: "failed", error: errorBody(cause) });
       }
+      // Cancelled: `cancel` said it finished already.
+      if (state.status === "cancelled") return;
       state.finishedAt ??= new Date(this.now()).toISOString();
-      this.events.publish("job.finished", { id: state.id, entry, status: state.status });
+      const files = state.status === "succeeded" ? state.result?.files : undefined;
+      this.events.publish("job.finished", { id: state.id, entry, status: state.status, ...about, ...(files?.length ? { files } : {}) } satisfies JobFinishedEvent);
     })();
     return state;
   }
@@ -89,7 +92,7 @@ export class Jobs {
     if (job && state.status === "running") {
       Object.assign(state, { status: "cancelled", finishedAt: new Date(this.now()).toISOString(), ...(why ? { error: { code: "cancelled", message: why, retryable: true } } : {}) });
       job.controller.abort(new EngineError("cancelled", "Cancelled"));
-      this.events.publish("job.finished", { id, entry: state.entry, status: "cancelled" });
+      this.events.publish("job.finished", { id, entry: state.entry, status: "cancelled", ...(state.cwd ? { cwd: state.cwd } : {}), ...(state.subject ? { subject: state.subject } : {}) } satisfies JobFinishedEvent);
     }
     return state;
   }
