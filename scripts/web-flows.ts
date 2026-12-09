@@ -358,14 +358,13 @@ try {
   step("Playtest opens its panel, with three screenshots and no errors");
 
   {
-    // The Browser panel shows the project's tab of the engine's browser. An agent's first call (OMG_CHAT) brings the
-    // panel in beside the game and says it is using it; the person then opens a page from the address bar.
+    // The Browser panel shows the project's tab of the engine's browser. The tab opening (an agent's call here) brings
+    // the panel in beside the game; the person then opens a page from the address bar.
     const project = realpathSync(path.join(work, "second"));
     const game = omg(["preview"], project);
-    execFileSync(omgBinary, ["browser", "open", game], { cwd: project, env: { ...env, OMG_CHAT: "flowchat" }, encoding: "utf8" });
+    execFileSync(omgBinary, ["browser", "open", game], { cwd: project, env, encoding: "utf8" });
     await page.waitForSelector(".dock-area-center [role=tab]:has-text('Browser')");
     await openPanel(page, "Browser");
-    await page.waitForSelector(".browser-agent:has-text('Agent is using it')");
     await page.waitForFunction(`(document.querySelector(".browser-frame")?.naturalWidth ?? 0) > 0`);
     await page.screenshot({ path: path.join(out, "browser.png") });
     await page.emulateMedia({ colorScheme: "dark" });
@@ -378,7 +377,7 @@ try {
     await page.click(".browser-frame", { position: { x: 200, y: 200 } });
     await page.mouse.wheel(0, 300);
     if (!JSON.parse(omg(["browser", "state", "--json"], project)).result.data.url.endsWith("?again")) throw new Error("The address bar didn't open the page");
-    step("Browser: an agent's first call brings the panel in, showing the tab and that the agent uses it; the address bar opens a page (light, dark)");
+    step("Browser: the tab opening brings the panel in, showing the tab; the address bar opens a page (light, dark)");
     await openPanel(page, "Playtest");
   }
 

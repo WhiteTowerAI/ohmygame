@@ -286,20 +286,23 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setMaximized(undefined);
     if (narrow) setPhoneActive(id);
   };
-  // An agent browsing for the first time: the Browser panel comes in beside the game, so the person sees it.
-  useEffect(
-    () =>
-      onEvents((event) => {
-        const data = event.data as BrowserChangedEvent;
-        if (event.type !== "browser.changed" || data.project !== project.root || !data.agent) return;
+  // The project's browser tab opening, whoever opened it: the Browser panel comes in beside the game, so the person
+  // sees it. Only then, so a panel the person closed stays closed while the tab browses on.
+  useEffect(() => {
+    let open = false;
+    return onEvents((event) => {
+      const data = event.data as BrowserChangedEvent;
+      if (event.type !== "browser.changed" || data.project !== project.root) return;
+      const opened = data.open && !open;
+      open = data.open;
+      if (opened)
         setLayout((current) => {
           const next = addPanel(current, "browser");
           if (next !== current) saveLayout(project.root, next);
           return next;
         });
-      }),
-    [project.root],
-  );
+    });
+  }, [project.root]);
   // Something generating lands in Assets: open it, without taking the place of what is shown.
   useEffect(() => {
     if (jobs.length)

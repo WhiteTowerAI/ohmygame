@@ -2731,17 +2731,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
 }
 
-.browser-agent {
-  flex: none;
-  margin-right: var(--space-1);
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-pill);
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-
 .browser-view {
   position: relative;
   flex: 1;

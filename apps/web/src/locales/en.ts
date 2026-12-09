@@ -859,7 +859,6 @@ export default {
     reload: "Reload",
     address: "Address",
     addressPlaceholder: "Enter an address or search",
-    agentUsing: "Agent is using it",
     more: "More browser actions",
     openOutside: "Open in your browser",
     copyAddress: "Copy address",

@@ -860,7 +860,6 @@ const zhCN: typeof en = {
     reload: "重新加载",
     address: "网址",
     addressPlaceholder: "输入网址或搜索",
-    agentUsing: "Agent 在用",
     more: "更多浏览器操作",
     openOutside: "在系统浏览器中打开",
     copyAddress: "复制网址",

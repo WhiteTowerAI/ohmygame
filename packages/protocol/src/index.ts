@@ -550,7 +550,7 @@ export interface PreviewChangedEvent {
   files: string[];
 }
 
-/** `browser.changed`: a project's browser tab went somewhere, opened, closed, or an agent acted in it (`browser_state`). */
+/** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
 export interface BrowserChangedEvent {
   /** The project's folder, or "" for the tab outside any. */
   project: string;
@@ -558,8 +558,6 @@ export interface BrowserChangedEvent {
   url?: string;
   title?: string;
   canGoBack?: boolean;
-  /** An agent acted in the last few seconds. */
-  agent?: boolean;
 }
 
 /**

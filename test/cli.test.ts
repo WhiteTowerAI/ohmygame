@@ -26,7 +26,7 @@ function run(options: { home: string; cwd?: string; env?: Record<string, string>
   const result = spawnSync(binary, args, {
     cwd: options.cwd ?? options.home,
     encoding: "utf8",
-    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
+    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_DOWNLOADS: path.join(options.home, "Downloads"), OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
     timeout: 30_000,
   });
   return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
@@ -36,7 +36,7 @@ const omg = (...args: string[]) => run({ home }, args);
 
 /** As `run`, without blocking this process: for tests whose fakes answer from here. */
 function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
+  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_DOWNLOADS: path.join(options.home, "Downloads"), OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -1331,12 +1331,9 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["file", "history"]).stdout).toBe("No turns kept.");
   });
 
-  test("omg browser opens a page in the project's tab, reads it with refs, acts on them, saves its picture; the panel's frames stream", async () => {
-    const data = new Uint8Array(8 * 8 * 4).fill(200);
-    await writePicture(path.join(home, "hero.png"), { width: 8, height: 8, data });
-    const page = `<!doctype html><title>Asset shop</title><h1>Free knights</h1><img src="/hero.png" alt="Hero knight"><label>Find <input id="q"></label><label>Password <input type="password" id="secret"></label><button onclick="document.querySelector('h1').textContent='Found ' + q.value">Search</button><a href="/pack.zip" download>Download pack</a>`;
+  test("omg browser opens a page in the project's tab, reads it with refs, acts on them, downloads; the panel's frames stream", async () => {
+    const page = `<!doctype html><title>Asset shop</title><h1>Free knights</h1><label>Find <input id="q"></label><label>Password <input type="password" id="secret"></label><button onclick="document.querySelector('h1').textContent='Found ' + q.value">Search</button><a href="/pack.zip" download>Download pack</a>`;
     const server = createServer((request, response) => {
-      if (request.url === "/hero.png") return response.writeHead(200, { "content-type": "image/png" }).end(readFileSync(path.join(home, "hero.png")));
       if (request.url === "/pack.zip") return response.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="100% knights.zip"' }).end(Buffer.from("PK\x05\x06" + "\0".repeat(18), "binary"));
       response.writeHead(200, { "content-type": "text/html" }).end(page);
     });
@@ -1348,7 +1345,8 @@ describe("with the engine", () => {
       // Async: the site is served from this process, which a synchronous run would block.
       const inGame = (...args: string[]) => runAsync({ home, cwd: game }, args);
       const opened = await inGame("browser", "open", site);
-      expect(opened).toMatchObject({ code: 0, stdout: expect.stringContaining("Asset shop") });
+      expect(opened.code).toBe(0);
+      expect(opened.stdout).toContain("Asset shop");
       expect(opened.stdout).toContain("third-party content");
       expect(await inGame("browser", "open", "file:///etc/hosts")).toMatchObject({ code: 2, stderr: expect.stringContaining("not this computer's files") });
       const refOf = (text: string, role: string) => new RegExp(`${role}[^\\n]*\\[ref=(\\w+)\\]`).exec(text)![1]!;
@@ -1359,18 +1357,15 @@ describe("with the engine", () => {
       const password = await inGame("browser", "act", "type", refOf(typed.stdout, 'textbox "Password"'), "--text", "hunter22");
       expect(password.code).toBe(0);
       expect(password.stdout).not.toContain("hunter22");
-      // Its picture, kept as an asset that says where it came from; CC-BY asks for credit.
       const looked = await inGame("browser", "look", "--screenshot");
       expect(looked.stdout).toContain(path.join(game, ".ohmygame/browser/screenshot.png"));
-      const saved = await inGame("browser", "save", "--ref", refOf(looked.stdout, "img"), "--author", "Ann", "--license", "CC-BY 4.0");
-      expect(saved).toMatchObject({ code: 0, stdout: expect.stringContaining("Saved hero.png at .ohmygame/media/web/hero.png.\nAdded a credit to CREDITS.md") });
-      const assets = JSON.parse(readFileSync(path.join(game, ".ohmygame/assets.json"), "utf8")).assets as Record<string, { path: string; sourcedFrom?: Record<string, string> }>;
-      expect(Object.values(assets).find((asset) => asset.path === ".ohmygame/media/web/hero.png")?.sourcedFrom).toEqual({ source: "web", url: `${site}hero.png`, page: site, author: "Ann", license: "CC-BY 4.0" });
-      expect(readFileSync(path.join(game, "CREDITS.md"), "utf8")).toContain(`- \`.ohmygame/media/web/hero.png\`: hero.png by Ann, CC-BY 4.0, <${site}>`);
-      // A link that downloads: the click says so, and the download is kept by asking for it.
-      const clicked = await inGame("browser", "act", "click", refOf(looked.stdout, "link"));
-      expect(clicked.stdout).toContain("Downloaded 100% knights.zip");
-      expect((await inGame("browser", "save", "--download", "--license", "CC0")).stdout).toContain("Saved 100% knights.zip at .ohmygame/media/web/100% knights.zip. It is a ZIP");
+      // A link that downloads: the file goes to the Downloads folder as in any browser, a second one beside it, and the
+      // click says where.
+      for (const name of ["100% knights.zip", "100% knights (1).zip"]) {
+        const clicked = await inGame("browser", "act", "click", refOf(looked.stdout, "link"));
+        expect(clicked.stdout).toContain(`Downloaded to ${path.join(home, "Downloads", name)}`);
+        expect(readFileSync(path.join(home, "Downloads", name)).subarray(0, 4).toString("latin1")).toBe("PK\x05\x06");
+      }
       expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop" });
       // What the panel shows: JPEG frames of the same tab, while someone watches.
       const endpoint = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint;

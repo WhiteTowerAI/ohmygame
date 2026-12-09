@@ -1,6 +1,6 @@
 // The Browser panel: the project's tab of the engine's browser (browser/module.ts), the same one agents browse with.
 // It shows the tab's frames and sends the person's clicks, scrolls and keys back; typing goes through a hidden text
-// field so input methods and pasting work. Its address bar opens pages; an agent acting shows beside it.
+// field so input methods and pasting work. Its address bar opens pages.
 import type { EngineClient } from "@omg/client";
 import type { BrowserChangedEvent } from "@omg/protocol";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
@@ -16,7 +16,6 @@ type Input = { type: string } & Record<string, unknown>;
 
 /** Keys the page gets as presses; other single characters arrive as text through the hidden field. */
 const PRESSED = new Set(["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
-const AGENT_MS = 8_000;
 
 export function BrowserPanel({ root, client }: { root: string; client: EngineClient }) {
   const [state, setState] = useState<State>({ open: false });
@@ -52,12 +51,6 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       stop();
     };
   }, [client, root]);
-  // "An agent is using it" fades when the agent stops acting.
-  useEffect(() => {
-    if (!state.agent) return;
-    const timer = setTimeout(() => setState((current) => ({ ...current, agent: false })), AGENT_MS);
-    return () => clearTimeout(timer);
-  }, [state]);
   useEffect(() => {
     if (!editing) setAddress(state.url && state.url !== "about:blank" ? state.url : "");
   }, [state.url, editing]);
@@ -220,11 +213,6 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
           onChange={(event) => setAddress(event.target.value)}
           onKeyDown={(event) => event.key === "Escape" && event.currentTarget.blur()}
         />
-        {state.agent ? (
-          <span className="browser-agent" role="status">
-            {t("browser.agentUsing")}
-          </span>
-        ) : null}
         <DropdownMenu
           placement="bottom-end"
           items={[
