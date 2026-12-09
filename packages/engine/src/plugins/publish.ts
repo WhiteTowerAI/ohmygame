@@ -12,7 +12,7 @@ import { EngineError } from "../core/errors.ts";
 import { TAR } from "../core/process.ts";
 import type { GitHubApi } from "../github/account.ts";
 import { alreadyExists, commitFiles, type RepositoryFile } from "../github/commit.ts";
-import { type Manifest, MANIFEST } from "./manifest.ts";
+import { type Manifest, MANIFEST, wordsIn } from "./manifest.ts";
 import { TOPIC } from "./market.ts";
 
 export interface PublishedPlugin {
@@ -56,7 +56,7 @@ export async function publishPlugin(github: GitHubApi, root: string, manifest: M
   let found = await github.request("GET", repo);
   const created = found.status === 404;
   if (created) {
-    found = await github.request("POST", "/user/repos", { name: repository, description: manifest.description.slice(0, 350), private: false });
+    found = await github.request("POST", "/user/repos", { name: repository, description: wordsIn(manifest.description).slice(0, 350), private: false });
     if (found.status === 422 && alreadyExists(found.data)) throw taken();
   }
   const view = created ? github.check("POST", "/user/repos", found) : github.check("GET", repo, found);
@@ -94,7 +94,7 @@ export async function publishPlugin(github: GitHubApi, root: string, manifest: M
   // The manifest goes first, so a publish stopped after it finds the repository the plugin's.
   const first = committed.find((file) => file.path === MANIFEST)!;
   const commit = await commitFiles(github, repo, branch, parent, committed, `${manifest.name} ${manifest.version}`, ours, first, wait);
-  const release = await github.ok("POST", `${repo}/releases`, { tag_name: tag, target_commitish: commit, name: `${manifest.displayName ?? manifest.name} ${manifest.version}`, body: manifest.description });
+  const release = await github.ok("POST", `${repo}/releases`, { tag_name: tag, target_commitish: commit, name: `${manifest.displayName ? wordsIn(manifest.displayName) : manifest.name} ${manifest.version}`, body: wordsIn(manifest.description) });
   return attach(release);
 }
 

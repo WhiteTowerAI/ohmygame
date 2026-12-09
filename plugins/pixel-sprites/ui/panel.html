@@ -22,13 +22,8 @@
 </head>
 <body>
 <header>
-  <input id="query" type="search" placeholder="Search sprites, e.g. red dragon" aria-label="Search sprites">
-  <select id="collection" aria-label="Collection">
-    <option value="all">All</option><option value="weapon">Weapons</option><option value="armor">Armor</option>
-    <option value="potion">Potions</option><option value="food">Food</option><option value="magic">Magic</option>
-    <option value="monster">Monsters</option><option value="character">Characters</option><option value="animal">Animals</option>
-    <option value="plant">Plants</option><option value="tool">Tools</option><option value="furniture">Furniture</option>
-  </select>
+  <input id="query" type="search">
+  <select id="collection"></select>
 </header>
 <main id="grid" aria-live="polite"></main>
 <footer id="footer"></footer>
@@ -50,6 +45,23 @@
     parent.postMessage({ omg: "call", id, entry, input }, "*");
   });
 
+  // The words in the app's language (<html lang>); the sprites' names are English, so searches are too.
+  const TEXT = {
+    en: {
+      search: "Search sprites", example: "Search sprites, e.g. red dragon", collection: "Collection",
+      collections: { all: "All", weapon: "Weapons", armor: "Armor", potion: "Potions", food: "Food", magic: "Magic", monster: "Monsters", character: "Characters", animal: "Animals", plant: "Plants", tool: "Tools", furniture: "Furniture" },
+      first: "Searching… the first search downloads 12 MB once.", loading: "Loading…", none: "No sprites match", more: "More",
+      add: (name) => `Add ${name}`, added: (file) => `Added ${file}`,
+    },
+    "zh-CN": {
+      search: "搜索精灵", example: "用英文搜索，比如 red dragon", collection: "分类",
+      collections: { all: "全部", weapon: "武器", armor: "护甲", potion: "药水", food: "食物", magic: "魔法", monster: "怪物", character: "角色", animal: "动物", plant: "植物", tool: "工具", furniture: "家具" },
+      first: "搜索中… 第一次搜索会下载 12 MB，只下一次。", loading: "加载中…", none: "没有匹配的精灵", more: "更多",
+      add: (name) => `添加 ${name}`, added: (file) => `已添加 ${file}`,
+    },
+  };
+  const text = TEXT[document.documentElement.lang] ?? TEXT.en;
+
   const grid = document.getElementById("grid");
   const footer = document.getElementById("footer");
   const note = document.getElementById("note");
@@ -57,6 +69,10 @@
   const collection = document.getElementById("collection");
   let search = 0;
   let timer;
+  query.placeholder = text.example;
+  query.setAttribute("aria-label", text.search);
+  collection.setAttribute("aria-label", text.collection);
+  collection.append(...Object.entries(text.collections).map(([value, name]) => new Option(name, value)));
 
   function say(text) {
     note.textContent = text;
@@ -68,14 +84,14 @@
   async function load(page) {
     const mine = page === 1 ? ++search : search;
     if (page === 1) grid.replaceChildren();
-    footer.textContent = page === 1 ? "Searching… the first search downloads 12 MB once." : "Loading…";
+    footer.textContent = page === 1 ? text.first : text.loading;
     try {
       const result = await call("pixel_sprites_search", { query: query.value, collection: collection.value, page, thumbnails: true });
       if (mine !== search) return;
       for (const item of result.data.items) {
         const button = document.createElement("button");
         button.className = "sprite";
-        button.title = `Add ${item.name}`;
+        button.title = text.add(item.name);
         const image = new Image();
         image.src = item.thumbnail;
         image.alt = "";
@@ -86,11 +102,11 @@
         grid.append(button);
       }
       footer.replaceChildren();
-      if (!result.data.items.length) footer.textContent = "No sprites match";
+      if (!result.data.items.length) footer.textContent = text.none;
       if (result.data.next) {
         const more = document.createElement("button");
         more.className = "more";
-        more.textContent = "More";
+        more.textContent = text.more;
         more.onclick = () => load(result.data.next);
         footer.append(more);
       }
@@ -102,7 +118,7 @@
   async function add(item) {
     try {
       const result = await call("pixel_sprites_add", { id: item.id, scale: 4 });
-      say(`Added ${result.files[0].split("/").slice(-3).join("/")}`);
+      say(text.added(result.files[0].split("/").slice(-3).join("/")));
     } catch (error) {
       say(error.message);
     }

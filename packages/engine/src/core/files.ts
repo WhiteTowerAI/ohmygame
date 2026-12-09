@@ -51,11 +51,6 @@ export async function serveFile(
     return fail(400, "Bad path");
   }
   let file = path.join(root, pathname);
-  // Chats can hold anything a person pasted; frontends read them through the chat entries. Only their pictures are
-  // served: a page sent as a file would run as the engine's own.
-  const parts = path.relative(root, file).split(path.sep);
-  const picture = options.chatPictures && parts.length === 5 && parts[3] === "files" && /\.(png|jpe?g|webp|gif)$/i.test(file);
-  if (parts.slice(0, 2).join("/") === ".ohmygame/chats" && !picture) return fail(404, "Not found");
   // Only files inside the project, even through symlinks.
   const inside = (candidate: string) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
   if (!inside(file)) return fail(404, "Not found");
@@ -67,6 +62,12 @@ export async function serveFile(
   if (!info?.isFile()) return fail(404, "Not found");
   const real = await realpath(file).catch(() => "");
   if (!inside(real)) return fail(404, "Not found");
+  // Chats can hold anything a person pasted; frontends read them through the chat entries. Only their pictures are
+  // served: a page sent as a file would run as the engine's own. Told by where the file really is, in any case, as a
+  // case-insensitive disk reads .OHMYGAME/CHATS as the same folder.
+  const parts = path.relative(root, real).toLowerCase().split(path.sep);
+  const picture = options.chatPictures && parts.length === 5 && parts[3] === "files" && /\.(png|jpe?g|webp|gif)$/.test(real.toLowerCase());
+  if (parts.slice(0, 2).join("/") === ".ohmygame/chats" && !picture) return fail(404, "Not found");
   if (options.inject && /\.html?$/i.test(file)) {
     const page = await readFile(file, "utf8").catch(() => undefined);
     if (page === undefined) return fail(404, "Not found");

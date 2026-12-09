@@ -1,14 +1,14 @@
 {
   "name": "wechat-minigame",
-  "displayName": "WeChat Mini Games",
+  "displayName": {"en": "WeChat Mini Games", "zh-CN": "微信小游戏"},
   "version": "2.0.0",
-  "description": "Preview and upload WeChat mini games with WeChat DevTools: on your own WeChat, as a QR code, or as a development version, from the project or an engine's mini-game build",
+  "description": {"en": "Preview and upload WeChat mini games with WeChat DevTools: on your own WeChat, as a QR code, or as a development version, from the project or an engine's mini-game build", "zh-CN": "用微信开发者工具预览和上传微信小游戏：从项目或引擎的小游戏构建，在自己微信上预览、生成二维码或上传开发版"},
   "try": [{ "en": "Send this mini game to my WeChat to try it.", "zh-CN": "把这个小游戏推到我的微信上试玩。" }],
   "icon": "assets/icon.svg",
   "categories": ["engine", "publishing"],
   "programs": {
     "devtools": {
-      "about": "WeChat DevTools' command line, with its service port on (Settings › Security); download it from developers.weixin.qq.com/minigame/dev/devtools/download.html",
+      "about": {"en": "WeChat DevTools' command line, with its service port on (Settings › Security); download it from developers.weixin.qq.com/minigame/dev/devtools/download.html", "zh-CN": "微信开发者工具的命令行，需打开服务端口（设置 › 安全设置）；从 developers.weixin.qq.com/minigame/dev/devtools/download.html 下载"},
       "find": [
         "/Applications/wechatwebdevtools.app/Contents/MacOS/cli",
         "~/Applications/wechatwebdevtools.app/Contents/MacOS/cli",

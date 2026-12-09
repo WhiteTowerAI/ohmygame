@@ -122,7 +122,7 @@ export async function copyExample(home: string, base: string, example: Example, 
  */
 export async function settleExample(example: Example, root: string): Promise<void> {
   if (!example.build) return;
-  const { files } = await projectFiles(root);
-  const newest = new Date(Math.max(Date.now(), ...files.map((file) => Date.parse(file.modifiedAt))));
+  const { files } = await projectFiles(root, Infinity);
+  const newest = new Date(files.reduce((latest, file) => Math.max(latest, Date.parse(file.modifiedAt)), Date.now()));
   await utimes(path.join(root, "dist", "index.html"), newest, newest).catch(() => {});
 }

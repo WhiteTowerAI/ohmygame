@@ -108,6 +108,15 @@ describe("web UI", () => {
     if (process.platform !== "win32") expect(statSync(path.join(home, "web.json")).mode & 0o777).toBe(0o600);
   });
 
+  test("a remembered HTTP-blocked port is replaced on restart", async () => {
+    await engine.close();
+    await expect(startEngine({ home, port: 6667 })).rejects.toThrow("Browsers won't open port 6667");
+    writeFileSync(path.join(home, "web.json"), JSON.stringify({ version: 1, port: 6667, sessions: [] }));
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(new URL(engine.url).port).not.toBe("6667");
+    expect((await fetch(`${engine.url}/v1/health`)).status).toBe(200);
+  });
+
   test("the cookie reads freely, changes only with the web header, and never from another origin", async () => {
     const cookie = await signIn();
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie } })).status).toBe(200);

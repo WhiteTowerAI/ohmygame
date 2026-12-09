@@ -2,12 +2,12 @@
   "name": "minimax",
   "displayName": "MiniMax",
   "version": "0.1.1",
-  "description": "MiniMax (Hailuo) videos from a prompt, first and last frames or reference pictures, on your MiniMax account",
+  "description": {"en": "MiniMax (Hailuo) videos from a prompt, first and last frames or reference pictures, on your MiniMax account", "zh-CN": "MiniMax（海螺）用文字、首尾帧或参考图生成视频，使用你的 MiniMax 账号"},
   "try": [{"en": "Make a 6-second trailer shot of the ship flying through the asteroid field.", "zh-CN": "做一段 6 秒的预告镜头：飞船穿过小行星带。"}],
   "icon": "assets/icon.svg",
   "secrets": {
-    "apiKey": { "about": "MiniMax API key, from the API keys page of platform.minimax.io", "hosts": ["api.minimax.io"] },
-    "chinaKey": { "about": "MiniMax China API key, for the China models, from the API keys page of platform.minimaxi.com", "hosts": ["api.minimax.cn"] }
+    "apiKey": { "about": {"en": "MiniMax API key, from the API keys page of platform.minimax.io", "zh-CN": "MiniMax API 密钥，在 platform.minimax.io 的 API keys 页面获取"}, "hosts": ["api.minimax.io"] },
+    "chinaKey": { "about": {"en": "MiniMax China API key, for the China models, from the API keys page of platform.minimaxi.com", "zh-CN": "MiniMax 国内版 API 密钥，用于国内模型，在 platform.minimaxi.com 的 API keys 页面获取"}, "hosts": ["api.minimax.cn"] }
   },
   "entries": "./entries.mjs"
 }

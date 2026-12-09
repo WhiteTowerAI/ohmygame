@@ -34,8 +34,8 @@ body:
         - macOS (Apple silicon)
         - macOS (Intel)
         - Windows
-        - Linux (from source)
-        - Web renderer (bun run dev)
+        - Linux
+        - From source (bun run dev)
     validations:
       required: true
   - type: input

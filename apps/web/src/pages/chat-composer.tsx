@@ -78,6 +78,8 @@ export interface Asks {
   style: number;
   /** Words put in the box once, replacing what's there ("Try it" from the plugins page). */
   draft?: string;
+  /** The chat was started to make a Skill (Skills › Add › Make with AI): the first message asks for one. */
+  skill?: boolean;
 }
 
 export interface Picks {
@@ -106,7 +108,8 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   const [sending, setSending] = useState(false);
   // "Save as Skill" picked from the / menu: the next message asks for it.
   // "Save as Skill" picked from the / menu, or "Save style as Skill" from the canvas's pictures: the next message asks for it.
-  const [savingSkill, setSavingSkill] = useState<false | "skill" | "style">(false);
+  // "make": Skills › Add › Make with AI opened this new chat; the message says what the Skill is for.
+  const [savingSkill, setSavingSkill] = useState<false | "skill" | "style" | "make">(() => (asks?.skill ? "make" : false));
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState(false);
@@ -180,7 +183,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     // Asking for a Skill needs no words of its own; what's written adds to it.
-    const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill ? SAVE_SKILL_TEXT : "");
+    const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill && savingSkill !== "make" ? SAVE_SKILL_TEXT : "");
     // While the agent works the message waits in the chat's queue, above the box.
     if (!message || sending || blocked) return;
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
@@ -306,8 +309,8 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
             {savingSkill ? (
               <div className="composer-context">
                 <SkillMark size={12} />
-                <span>{t(savingSkill === "style" ? "chat.saveStyleSkill" : "chat.saveSkill")}</span>
-                <button type="button" onClick={() => setSavingSkill(false)} aria-label={t("chat.removeContext", { label: t(savingSkill === "style" ? "chat.saveStyleSkill" : "chat.saveSkill") })}>
+                <span>{t(SKILL_LABELS[savingSkill])}</span>
+                <button type="button" onClick={() => setSavingSkill(false)} aria-label={t("chat.removeContext", { label: t(SKILL_LABELS[savingSkill]) })}>
                   <X size="xs" />
                 </button>
               </div>
@@ -374,7 +377,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
               rows={1}
               value={text}
               className="prompt-editor"
-              placeholder={savingSkill ? t("chat.saveSkillPlaceholder") : (placeholder ?? t(busy ? "chat.followUp" : "chat.change"))}
+              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : (placeholder ?? t(busy ? "chat.followUp" : "chat.change"))}
               autoFocus={placeholder !== undefined}
               aria-label={t("chat.message")}
               {...(slash.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(slash.items[slash.selected] ? { "aria-activedescendant": `chat-command-${slash.selected}` } : {}) } : {})}
@@ -480,6 +483,7 @@ export const CARRY_OUT_PLAN = "Go ahead with the plan.";
 
 /** What the person's message says when they ask for a Skill and write nothing more; it goes to the agent, so in English. */
 const SAVE_SKILL_TEXT = "Save this as a Skill.";
+const SKILL_LABELS = { skill: "chat.saveSkill", style: "chat.saveStyleSkill", make: "chat.makeSkill" } as const;
 
 const SAVE_STYLE_TEXT = "Save this style as a Skill.";
 
@@ -557,7 +561,6 @@ function CommandMenu({ items, selected, onHover, onPick }: { items: MenuCommand[
               role="option"
               aria-selected={selected === index}
               className={selected === index ? "is-selected" : undefined}
-              title={[command.builtin === "skill" ? command.name : `/${command.name}`, command.argument, command.description].filter(Boolean).join(" · ")}
               onMouseEnter={() => onHover(index)}
               onClick={() => onPick(command)}
             >

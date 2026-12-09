@@ -73,7 +73,7 @@ export function App() {
     const root = new URLSearchParams(location.search).get("root");
     return (
       <main className="plugin-shot">
-        <PluginPanel client={root ? projectClient(root) : engine} plugin={decodeURIComponent(shot[1]!)} page={decodeURIComponent(shot[2]!)} />
+        <PluginPanel client={root ? projectClient(root) : engine} {...(root ? { root } : {})} plugin={decodeURIComponent(shot[1]!)} page={decodeURIComponent(shot[2]!)} />
       </main>
     );
   }

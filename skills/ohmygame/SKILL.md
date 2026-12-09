@@ -37,8 +37,8 @@ words joined with `_` (`omg gen image` is `gen_image`, `omg job wait` is
   the extension follows the real file type, so use the name it prints.
 - Several assets: start each with `--wait 0` (each prints a job id at once),
   then one `omg job wait <id> <id> …` for all of them. They generate side by side.
-- Objects (for example a specific model) go in as JSON:
-  `--input '{"imageModel":{"provider":"…","id":"…"}}'`.
+- A specific model: `--model <plugin>/<model>`, as `omg models image` lists
+  them. A model's own inputs go in as JSON: `--options '{…}'`.
 
 Generation spends the person's credits or quota and takes from seconds to
 minutes. Write one good prompt, generate once, look at the result, and only

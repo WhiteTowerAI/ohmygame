@@ -135,9 +135,12 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 ## omg-plugin.json
 
 - \`name\`: lowercase words joined by \`-\`; the first word of its commands. Name it for what it does.
+- \`minAppVersion\`: the oldest OhMyGame it runs on, such as \`"0.1.0"\`; raise it when it uses something newer.
 - \`displayName\`, \`version\`, \`description\` (one sentence), \`icon\` (an .svg, .png or .webp in the folder, up to 64 KB),
   \`categories\` (engine, gateway, art, 3d, audio, video, design, story, templates, testing, publishing, online,
   workflow, integration, agent, theme, learning).
+- Text people read (\`displayName\`, \`description\`, \`about\`, page \`title\`, \`try\`) is English, or language → text
+  with "en": \`{ "en": "Pixel Sprites", "zh-CN": "像素精灵" }\`. The app shows the person's language, else English.
 - \`secrets\`: \`{ "apiKey": { "about": "What it is and where to get it", "hosts": ["api.example.com"] } }\`. The person
   sets it with \`omg plugin config <name> apiKey <value>\`; the plugin never sees it.
 - \`entries\`: the entries module. \`pages\`: \`[{ "id", "place": "project" | "sidebar" | "settings" | "home", "file", "title"? }]\`.
@@ -197,7 +200,8 @@ language (\`en\` or \`zh-CN\`).
 
 From a script, call an entry with \`parent.postMessage({ omg: "call", id, entry, input }, "*")\` and listen for the
 \`message\` whose \`data.id\` is that id: \`{ omg: "result", result }\` or \`{ omg: "error", message }\`. A page calls its own
-plugin's entries and those in \`uses\` only.
+plugin's entries and those in \`uses\` only. A project's page reads a project file with \`{ omg: "file", id, path }\`:
+\`{ omg: "result", result: { type, bytes } }\` (an ArrayBuffer, up to 20 MB); \`<omg-image file="<path>">\` shows one.
 
 To try a page: once the plugin is in use (\`omg plugin dev plugin\`), the Plugin panel shows it, reloaded on every
 save. To see it yourself, \`omg plugin shot <name>\` draws it with OhMyGame's components, light and dark, saves PNGs

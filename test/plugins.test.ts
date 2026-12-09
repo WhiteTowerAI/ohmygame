@@ -1,7 +1,7 @@
 // Plugins: installing from a folder or a GitHub release, their entries in the catalog, the child process's
 // limits, and keys that only the engine puts into requests to the plugin's own hosts.
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
-import { fakePluginIndex, type FakePluginIndex, programFile, writeProgram } from "./fakes.ts";
+import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { defineEntry, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -234,9 +234,9 @@ describe("installing", () => {
     const folder = path.join(home, "kit");
     writePlugin(folder, { name: "kit", version: "1.0.0", description: "Starts", templates: "./starts" }, "export default [];");
     mkdirSync(path.join(folder, "starts/godot-2d"), { recursive: true });
-    writeFileSync(path.join(folder, "starts/godot-2d/template.json"), JSON.stringify({ title: "Godot 2D", description: "A Godot project" }));
+    writeFileSync(path.join(folder, "starts/godot-2d/template.json"), JSON.stringify({ title: "Godot 2D", description: { en: "A Godot project", "zh-CN": "一个 Godot 项目" } }));
     writeFileSync(path.join(folder, "starts/godot-2d/project.godot"), "config_version=5\n");
-    symlinkSync(path.join(home, "plugins.json"), path.join(folder, "starts/godot-2d/elsewhere"));
+    linkIfAllowed(path.join(home, "plugins.json"), path.join(folder, "starts/godot-2d/elsewhere"));
     mkdirSync(path.join(folder, "starts/no-manifest"));
     const preview = (await client().run("plugin_add", { source: folder }).catch((cause: unknown) => cause)) as ConfirmRequired;
     expect(preview.confirm.text).toContain("Templates: kit/godot-2d (omg new <folder> --template <name>)");
@@ -247,6 +247,10 @@ describe("installing", () => {
     expect(listed.templates.map((template) => template.name)).toEqual(["canvas", "phaser", "three", "kit/godot-2d"]);
     const made = await client(home).run("project_new", { folder: "made", template: "kit/godot-2d" });
     expect(made.data).toMatchObject({ template: "kit/godot-2d", files: ["ohmygame.json", "project.godot"] });
+    // One whose words don't read is said by the check, not dropped quietly.
+    mkdirSync(path.join(folder, "starts/zh-only"));
+    writeFileSync(path.join(folder, "starts/zh-only/template.json"), JSON.stringify({ title: "Only Chinese", description: { "zh-CN": "只有中文" } }));
+    await expect(client(home).run("plugin_check", { folder })).rejects.toThrow('starts/zh-only/template.json needs "title"');
   });
 
   test("a plugin's Skills show before it installs, reach every chat while it is installed, and go with it", async () => {
@@ -492,11 +496,11 @@ describe("running", () => {
   test("a run in a project reads and writes its folder with node:fs; nothing outside it, and not from outside the project", async () => {
     writeFileSync(path.join(game, "note.txt"), "from the project");
     writeFileSync(path.join(home, "private.txt"), "private");
-    symlinkSync(path.join(home, "private.txt"), path.join(game, "link.txt"));
+    const linked = linkIfAllowed(path.join(home, "private.txt"), path.join(game, "link.txt"));
     const files = await client().run("demo_files", { outside: path.join(home, "private.txt") });
     expect(readFileSync(path.join(game, "made", "by-plugin.txt"), "utf8")).toBe("from the project and back");
     // Node follows a link already in the project out of it (its documented limit); a plugin can't make one.
-    expect(files.data).toEqual({ readOutside: "ERR_ACCESS_DENIED", writeOutside: "ERR_ACCESS_DENIED", throughLink: "private", makeLink: "ERR_ACCESS_DENIED" });
+    expect(files.data).toEqual({ readOutside: "ERR_ACCESS_DENIED", writeOutside: "ERR_ACCESS_DENIED", throughLink: linked ? "private" : "ENOENT", makeLink: "ERR_ACCESS_DENIED" });
     expect(existsSync(path.join(home, "private.txt.new"))).toBe(false);
     // The project's process may read it; the process for runs outside projects may not.
     expect((await client().run("demo_peek", { file: path.join(game, "note.txt") })).text).toBe("from the project");
@@ -745,16 +749,20 @@ describe("working on a plugin", () => {
     const listed = ((await client(home).run("project_list", {})).data as { projects: { root: string; plugin?: true }[] }).projects;
     expect(listed.find((project) => project.root === realpathSync(root))).toMatchObject({ plugin: true });
     expect(listed.filter((project) => project.plugin)).toHaveLength(1);
-    // Try it: up to three requests, in English or by language; anything else is said.
+    // Text people read is English or language → text with "en", carried as it is; try it: up to three requests.
+    // Anything else is said.
     const manifestFile = path.join(root, "plugin", "omg-plugin.json");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
-    writeFileSync(manifestFile, JSON.stringify({ ...manifest, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] }));
+    const lamp = { en: "Lamp Maker", "zh-CN": "做灯" };
+    const about = { en: "Makes lamps", "zh-CN": "做灯的插件" };
+    const pages = [{ ...manifest.pages[0], title: { en: "Lamps", "zh-CN": "灯" } }];
+    writeFileSync(manifestFile, JSON.stringify({ ...manifest, displayName: lamp, description: about, pages, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] }));
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     const plugins = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; dev?: true; try?: unknown }[] }).plugins;
-    expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
-    for (const wrong of [["a", "b", "c", "d"], [{ "zh-CN": "只有中文" }], "Light it"]) {
-      writeFileSync(manifestFile, JSON.stringify({ ...manifest, try: wrong }));
-      await expect(client(root).run("plugin_check", { folder: "plugin" })).rejects.toThrow('"try" must list up to 3 requests');
+    expect(plugins.find((plugin) => plugin.name === "lamp-maker")).toMatchObject({ dev: true, displayName: lamp, description: about, pages: [{ title: pages[0].title }], try: ["Light the hall", { en: "Dim it", "zh-CN": "调暗" }] });
+    for (const [wrong, said] of [[{ try: ["a", "b", "c", "d"] }, '"try" must list up to 3 requests'], [{ try: [{ "zh-CN": "只有中文" }] }, '"try" must list up to 3 requests'], [{ try: "Light it" }, '"try" must list up to 3 requests'], [{ description: { "zh-CN": "只有中文" } }, '"description"'], [{ displayName: { en: "" } }, '"displayName"']] as const) {
+      writeFileSync(manifestFile, JSON.stringify({ ...manifest, ...wrong }));
+      await expect(client(root).run("plugin_check", { folder: "plugin" })).rejects.toThrow(said);
     }
     // A broken manifest says what is wrong; a project that isn't a plugin project says so.
     writeFileSync(path.join(root, "plugin", "omg-plugin.json"), "{");
@@ -835,6 +843,53 @@ describe("the plugin index", () => {
     expect((await client().run("plugin_update", {}, { yes: true })).text).toContain("Updated tint 0.1.0 → 0.2.0");
     expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.2.0");
     expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.tint).toMatchObject({ source: "market:ada/tint", version: "0.2.0" });
+  });
+
+  test("an installed OhMyGame lists and installs only plugins made for it or older; from source, any", async () => {
+    // A package of OhMyGame 0.1.0 (lib/omg/VERSION, as installed); it doesn't look for updates here.
+    const installed = path.join(home, "package");
+    mkdirSync(path.join(installed, "lib", "omg"), { recursive: true });
+    writeFileSync(path.join(installed, "lib", "omg", "VERSION"), "0.1.0\n");
+    process.env.OMG_NO_UPDATE_CHECK = "1";
+    const startAt = async (root: string | undefined) => {
+      await engine?.close();
+      engine = await startEngine({ home, installRoot: root, modules: [projectModule(), pluginsModule()] });
+    };
+    try {
+      // ada/tint 0.3.0 needs OhMyGame 0.2.0: Discover keeps offering 0.1.0, and an update doesn't come up.
+      index.add("ada/tint", "0.3.0", "Tints sprites with what OhMyGame 0.2.0 brings", { minAppVersion: "0.2.0" }, "ada/tint-plugin");
+      await startAt(installed);
+      expect((await client().run("plugin_market", {})).data).toMatchObject({ plugins: [{ id: "ada/tint", version: "0.1.0" }, { id: "bob/openai" }, { id: "ohmygame/sprites" }] });
+      // A folder made for a newer OhMyGame doesn't install, and says how to move on.
+      const newer = path.join(home, "newer");
+      writePlugin(newer, { ...manifest, minAppVersion: "0.2.0" });
+      await expect(client().run("plugin_add", { source: newer }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict", message: "demo needs OhMyGame 0.2.0 or newer; this is 0.1.0. Update OhMyGame first.", next: "omg update" } });
+      writePlugin(path.join(home, "odd"), { ...manifest, minAppVersion: "soon" });
+      await expect(client().run("plugin_add", { source: path.join(home, "odd") }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining('"minAppVersion" must be an OhMyGame version, such as "0.1.0"') } });
+
+      // Linked with omg plugin dev, it goes off as soon as a save asks for a newer OhMyGame.
+      const linked = path.join(home, "linked");
+      writePlugin(linked, { ...manifest, minAppVersion: "0.1.0" });
+      await client().run("plugin_dev", { folder: linked }, { yes: true });
+      expect((await client().run("demo_echo", { text: "hi" })).text).toContain("hi");
+      writeFileSync(path.join(linked, "omg-plugin.json"), JSON.stringify({ ...manifest, minAppVersion: "0.2.0" }));
+      for (let tries = 0; tries < 200 && engine!.catalog.get("demo_echo"); tries++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(engine!.catalog.get("demo_echo")).toBeUndefined();
+      await client().run("plugin_remove", { name: "demo" }, { yes: true });
+
+      // From source the engine is newer than any release: it lists 0.3.0 (the index read for 0.1.0 isn't reused) and installs both.
+      await startAt(undefined);
+      expect((await client().run("plugin_market", {})).data).toMatchObject({ plugins: [{ id: "ada/tint", version: "0.3.0" }, { id: "bob/openai" }, { id: "ohmygame/sprites" }] });
+      await client().run("plugin_add", { source: newer }, { yes: true });
+      expect((await client().run("demo_echo", { text: "hi" })).text).toContain("hi");
+
+      // Back on 0.1.0 (an older OhMyGame opened the same data): the plugin stays, its entries are off and it says why.
+      await startAt(installed);
+      expect(engine!.catalog.get("demo_echo")).toBeUndefined();
+      expect((await client().run("plugin_list", {})).text).toContain("demo needs OhMyGame 0.2.0 or newer; this is 0.1.0, so its entries are off");
+    } finally {
+      delete process.env.OMG_NO_UPDATE_CHECK;
+    }
   });
 
   test("one from the index doesn't take the place of one of the same name from elsewhere; offline, the index read before serves", async () => {

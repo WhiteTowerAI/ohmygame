@@ -1,6 +1,6 @@
 {
   "title": "Three.js + Blender",
-  "description": "A 3D game whose hero is a Blender model (models/hero.blend, exported to models/hero.glb) with Idle and Walk animations.",
+  "description": {"en": "A 3D game whose hero is a Blender model (models/hero.blend, exported to models/hero.glb) with Idle and Walk animations.", "zh-CN": "主角是 Blender 模型（models/hero.blend，导出为 models/hero.glb）的 3D 游戏，带待机和行走动画。"},
   "vendor": {
     "vendor/three.module.js": "three/build/three.module.js",
     "vendor/three.core.js": "three/build/three.core.js",

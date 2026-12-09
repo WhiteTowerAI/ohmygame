@@ -3,7 +3,7 @@
 // scripts/web-flows.ts. On 127.0.0.1, random ports; close them when done.
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { agentSetting } from "../packages/engine/src/chat/acp.ts";
@@ -22,6 +22,20 @@ export function noPluginAgents(missing: string, keep: string[] = []): Record<str
     .filter((name) => existsSync(path.join(plugins, name, "omg-plugin.json")))
     .flatMap((name) => ((JSON.parse(readFileSync(path.join(plugins, name, "omg-plugin.json"), "utf8")) as { agents?: { id: string }[] }).agents ?? []).map((agent) => agent.id));
   return Object.fromEntries(ids.filter((id) => !keep.includes(id)).map((id) => [agentSetting(id), missing]));
+}
+
+/**
+ * Makes a symbolic link, and says whether it could: Windows refuses one (EPERM) without Developer Mode or an
+ * administrator, so a check that needs it is skipped there (GitHub's Windows runner can make them).
+ */
+export function linkIfAllowed(target: string, link: string): boolean {
+  try {
+    symlinkSync(target, link);
+    return true;
+  } catch (cause) {
+    if (process.platform === "win32" && (cause as NodeJS.ErrnoException).code === "EPERM") return false;
+    throw cause;
+  }
 }
 
 /** Waits `ms` milliseconds, blocking (for the tests that poll synchronously). */
@@ -594,8 +608,8 @@ const DODGE = `<!doctype html>
 </html>
 `;
 
-/** A 1×1 PNG. */
-const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+/** A 1×1 PNG, as base64. */
+export const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 export async function fakeModel(): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
@@ -769,7 +783,8 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     const folder = path.join(work, `${name}-${version}`, name);
     mkdirSync(folder, { recursive: true });
     const secrets = { apiKey: { about: "Tint API key, from tint.test", hosts: ["api.tint.test"] } };
-    writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
+    const needs = typeof extra.minAppVersion === "string" ? { minAppVersion: extra.minAppVersion } : {};
+    writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, ...needs, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
     writeFileSync(path.join(folder, "entries.mjs"), `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
     const archive = path.join(work, `${name}-${version}.tar.gz`);
     execFileSync(TAR, ["-czf", archive, "-C", path.dirname(folder), name]);

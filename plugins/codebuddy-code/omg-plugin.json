@@ -2,7 +2,7 @@
   "name": "codebuddy-code",
   "displayName": "CodeBuddy Code",
   "version": "0.1.0",
-  "description": "Tencent's CodeBuddy Code as a coding agent in chats, with your CodeBuddy account",
+  "description": {"en": "Tencent's CodeBuddy Code as a coding agent in chats, with your CodeBuddy account", "zh-CN": "在对话里用腾讯的 CodeBuddy Code 做编程智能体，使用你的 CodeBuddy 账号"},
   "icon": "assets/icon.svg",
   "categories": [
     "agent"
