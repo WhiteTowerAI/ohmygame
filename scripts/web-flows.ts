@@ -2172,6 +2172,9 @@ try {
     const tried = "Find pixel sprites for a sword, a shield and a potion and add them to the project.";
     await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
     await page.waitForSelector(`.plugin-prompt:has-text('${tried}')`);
+    // What it adds besides its commands: its panel, with where it shows, and its asset source.
+    await page.waitForSelector(".plugin-store-adds li:has-text('Panel'):has-text('Add it with + in a project')");
+    await page.waitForSelector(".plugin-store-adds li:has-text('Asset sources'):has-text('Pixel Sprites')");
     await page.click(".plugin-head-actions button:has-text('Try now')");
     await page.waitForSelector(".ui-dialog .plugin-try-project:has-text('second')");
     for (const scheme of ["dark", "light"] as const) {
@@ -2221,7 +2224,7 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["plugin", "remove", "pixel-sprites", "--yes"]);
     await page.goto(beforePluginProject);
-    step("Plugins: Mine lists the plugin project with Create with AI; Try it puts a plugin's request in a new chat's box in the project picked or a new one, whose Design panel offers to have a document written (light, dark, phone)");
+    step("Plugins: Mine lists the plugin project with Create with AI; a plugin lists the panel and asset source it adds; Try it puts a plugin's request in a new chat's box in the project picked or a new one, whose Design panel offers to have a document written (light, dark, phone)");
   }
   {
     // An agent that can't answer yet (here Claude Code signed out; Pi without a model shows the same notice): the

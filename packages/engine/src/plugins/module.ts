@@ -68,6 +68,8 @@ const comesInstalled = (manifest: Manifest) => Boolean(manifest.agents?.length) 
 
 /** A plugin's pages as the web UI places them, without their files. */
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
+/** The asset sources it adds to the Assets panel, by id and title. */
+const sourcesOf = (manifest: Manifest | undefined) => (manifest?.sources?.length ? { sources: manifest.sources.map(({ id, title }) => ({ id, title })) } : {});
 
 export function pluginsModule(): EngineModule {
   return ({ home, release, catalog, config, log, loading, check, ask, publish }) => {
@@ -871,6 +873,7 @@ export function pluginsModule(): EngineModule {
               ...agentsOf(current?.manifest),
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               skills: skillsOf(path.join(folder, name), current?.manifest.skills),
+              ...sourcesOf(current?.manifest),
               keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
               ...keyFacts(current?.manifest),
               uses: usesOf(current?.manifest),
@@ -903,6 +906,7 @@ export function pluginsModule(): EngineModule {
                 ...agentsOf(manifest),
                 templates: (await templatesOf(shippedFolder, manifest)).map(({ name, title }) => ({ name, title })),
                 skills: skillsOf(shippedFolder, manifest.skills),
+                ...sourcesOf(manifest),
                 keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[manifest.name]?.[key] || providerSet[sharedProvider(manifest.name, key)?.id ?? ""])])),
                 ...keyFacts(manifest),
                 uses: usesOf(manifest),
@@ -927,6 +931,7 @@ export function pluginsModule(): EngineModule {
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   skills: skillsOf(folder, manifest.skills),
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
+                  ...sourcesOf(manifest),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
                   ...(manifest.try ? { try: manifest.try } : {}),
                   ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
@@ -948,7 +953,7 @@ export function pluginsModule(): EngineModule {
           const lines = installedRows.map((plugin) => {
             const unset = unsetOf(plugin);
             return [
-              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${plugin.sources?.length ? `, ${plugin.sources.length} asset source${plugin.sources.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
               ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") || !shipped.has(plugin.name) ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),

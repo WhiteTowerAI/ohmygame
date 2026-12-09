@@ -30,6 +30,19 @@ interface Entry {
   risk: string;
 }
 
+/** A page a plugin adds, and where it shows. */
+interface PageFact {
+  id: string;
+  place: "sidebar" | "settings" | "project" | "home";
+  title?: Words;
+}
+
+/** An asset source it adds to the Assets panel. */
+interface SourceFact {
+  id: string;
+  title: Words;
+}
+
 interface Installed {
   name: string;
   displayName?: Words;
@@ -42,7 +55,9 @@ interface Installed {
   network?: string[];
   /** Programs on this computer it starts (Godot). */
   programs?: string[];
-  ui?: boolean;
+  pages?: PageFact[];
+  skills?: string[];
+  sources?: SourceFact[];
   /** Entry names; their commands come from the catalog. */
   entries: string[];
   templates?: { name: string; title: Words }[];
@@ -106,7 +121,9 @@ interface Available {
   uses?: Used[];
   programs: { name: string; about: Words; found: boolean }[];
   templates?: { name: string; title: Words }[];
-  ui?: boolean;
+  pages?: PageFact[];
+  skills?: string[];
+  sources?: SourceFact[];
   try?: Words[];
 }
 
@@ -619,7 +636,7 @@ export function Plugins({ selected }: { selected?: string }) {
 }
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
-function AddsList({ entries, templates, ui, agents }: { entries: Entry[]; templates?: { name: string; title: Words }[]; ui?: boolean; agents?: string }) {
+function AddsList({ entries, templates, pages, skills, sources, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; sources?: SourceFact[]; agents?: string; name: string }) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
@@ -652,7 +669,32 @@ function AddsList({ entries, templates, ui, agents }: { entries: Entry[]; templa
         ]
       : []),
     ...(templates?.length ? [[t("plugins.addsTemplate"), templates.map((template) => <div key={template.name}>{wordsIn(template.title)}</div>)] as [string, ReactNode]] : []),
-    ...(ui ? [[t("plugins.addsPanel"), <div key="panel">{t("plugins.panelHint")}</div>] as [string, ReactNode]] : []),
+    ...(pages?.length
+      ? [
+          [
+            t("plugins.addsPanel"),
+            pages.map((page) => (
+              <div key={page.id}>
+                {page.title ? wordsIn(page.title) : name}
+                <span className="plugin-mark-quiet">{t(`plugins.place.${page.place}`)}</span>
+              </div>
+            )),
+          ] as [string, ReactNode],
+        ]
+      : []),
+    ...(sources?.length ? [[t("plugins.addsSource"), sources.map((source) => <div key={source.id}>{wordsIn(source.title)}</div>)] as [string, ReactNode]] : []),
+    ...(skills?.length
+      ? [
+          [
+            t("plugins.addsSkill"),
+            <span key="skills" className="plugin-capability-items">
+              {skills.map((skill) => (
+                <code key={skill}>{skill}</code>
+              ))}
+            </span>,
+          ] as [string, ReactNode],
+        ]
+      : []),
     ...(agents
       ? [
           [
@@ -881,7 +923,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
             <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
-            <AddsList entries={entries} templates={plugin.templates} ui={plugin.ui} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
+            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} />
           </div>
           {settings ? (
@@ -1016,7 +1058,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
                 <p className="plugins-note">{t("plugins.enableToTry")}</p>
               </>
             ) : null}
-            <AddsList entries={[]} templates={plugin.templates} ui={plugin.ui} />
+            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} name={titleOf(plugin)} />
             <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>
