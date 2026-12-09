@@ -40,7 +40,7 @@ export function keepChoice(key: string, value: string | null): void {
   } catch {
     // A private window may refuse storage; the engine still keeps it.
   }
-  if (!isChoice(key)) return;
+  if (!isChoice(key) || here) return;
   pending.set(key, value);
   unsent();
   // Changes made together (a layout and the latest one) go together.
@@ -71,6 +71,15 @@ const unsent = () => {
   }
 };
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** A page on a paired phone: its choices stay in its browser. */
+let here = false;
+
+/** For a page that isn't on this computer (a phone's): nothing goes to the engine. */
+export function keepChoicesHere(): void {
+  here = true;
+  pending.clear();
+  unsent();
+}
 let send: ((values: Record<string, string | null>) => Promise<unknown>) | undefined;
 
 function flush(): void {

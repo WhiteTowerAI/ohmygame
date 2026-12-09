@@ -87,3 +87,6 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
 - One feature, fix, docs change, chore or refactor per pull request, with a
   Conventional Commit title such as `fix(chat): keep the queue after a stop`.
   The description says what changed, why, and how it was checked.
+- While iterating fast, commit related work on one branch and push it without
+  a pull request (CI runs only on pull requests); open one pull request when
+  the batch is done. Work on the next thing while its CI runs.
