@@ -1917,10 +1917,16 @@ try {
   }
   await page.emulateMedia({ colorScheme: "light" });
   // AI models opens to what they make; Image has the ones that make pictures, and nothing that only makes sound.
+  // The group lists each once: fal under Gateways only.
   await page.click(".plugins-rail-item:has-text('AI models')");
+  await page.waitForSelector(".plugins-section[aria-label='Model gateways'] .plugin-card-name:text-is('fal')");
+  if ((await page.locator(".plugin-card-name:text-is('fal')").count()) !== 1) throw new Error("AI models lists fal more than once");
   await page.click(".plugins-rail-sections .plugins-rail-item:has-text('Image')");
   await page.waitForSelector(".plugins-section[aria-label=Image] .plugin-card:has-text('OpenAI')");
   if (await page.isVisible(".plugin-card:has-text('ElevenLabs')")) throw new Error("Image lists ElevenLabs");
+  // A kind lists the gateways too, after the companies' own.
+  const names = await page.locator(".plugins-section[aria-label=Image] .plugin-card-name").allTextContents();
+  if (names.indexOf("fal") < names.indexOf("OpenAI")) throw new Error(`Image lists a gateway first: ${names.join(", ")}`);
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(300);

@@ -297,7 +297,12 @@ export function Plugins({ selected }: { selected?: string }) {
   const discover = () => {
     const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row));
     const inGroup = (group: Group, rows = shown) => rows.filter((plugin) => groupOf(plugin) === group);
-    const inSection = (group: Group, section: string, rows = shown) => inGroup(group, rows).filter((plugin) => sectionsOf(plugin, group).includes(section));
+    // In a kind's section, the gateways come after the companies' own (as OhMyGame's).
+    const gateway = (plugin: Listed) => (plugin.categories?.includes("gateway") ? 1 : 0);
+    const inSection = (group: Group, section: string, rows = shown) =>
+      inGroup(group, rows)
+        .filter((plugin) => sectionsOf(plugin, group).includes(section))
+        .sort((left, right) => (section === "gateway" ? 0 : gateway(left) - gateway(right)));
     // The side list leaves out what nothing is in; a search greys what it left empty.
     const present = GROUPS.filter((group) => inGroup(group.id, listed).length);
     const sectionsHere = (group: Group) => (GROUPS.find((each) => each.id === group)!.sections as readonly string[]).filter((section) => inSection(group, section, listed).length);
@@ -322,7 +327,13 @@ export function Plugins({ selected }: { selected?: string }) {
           ? [{ id: shelf, title: sectionLabel(picked as Group, pickedSection), plugins: inSection(picked as Group, pickedSection) }]
           : sectionsHere(picked as Group).length > 1
             ? [
-                ...sectionsHere(picked as Group).map((section) => ({ id: `${picked}:${section}`, title: sectionLabel(picked as Group, section), plugins: inSection(picked as Group, section) })),
+                // A group lists each plugin once, in the first of its sections it is in: a gateway under Gateways only.
+                ...((seen) =>
+                  sectionsHere(picked as Group).map((section) => ({
+                    id: `${picked}:${section}`,
+                    title: sectionLabel(picked as Group, section),
+                    plugins: inSection(picked as Group, section).filter((plugin) => !seen.has(plugin.name) && seen.add(plugin.name)),
+                  })))(new Set<string>()),
                 // What names none of the group's sections.
                 { id: `${picked}:`, title: t("plugins.groups.more"), plugins: inGroup(picked as Group).filter((plugin) => !sectionsOf(plugin, picked as Group).length) },
               ]
