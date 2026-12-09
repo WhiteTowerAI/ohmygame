@@ -60,8 +60,6 @@ interface Installed {
   pages?: PageFact[];
   skills?: string[];
   sources?: SourceFact[];
-  /** The MCP servers it gives every chat's agent, by name. */
-  mcp?: string[];
   /** The person let it use their AI (`plugin_ai`). */
   ai?: true;
   /** Entry names; their commands come from the catalog. */
@@ -134,7 +132,6 @@ interface Available {
   pages?: PageFact[];
   skills?: string[];
   sources?: SourceFact[];
-  mcp?: string[];
   try?: Words[];
 }
 
@@ -647,7 +644,7 @@ export function Plugins({ selected }: { selected?: string }) {
 }
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
-function AddsList({ entries, templates, pages, skills, sources, mcp, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; sources?: SourceFact[]; mcp?: string[]; agents?: string; name: string }) {
+function AddsList({ entries, templates, pages, skills, sources, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; sources?: SourceFact[]; agents?: string; name: string }) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
@@ -701,18 +698,6 @@ function AddsList({ entries, templates, pages, skills, sources, mcp, agents, nam
             <span key="skills" className="plugin-capability-items">
               {skills.map((skill) => (
                 <code key={skill}>{skill}</code>
-              ))}
-            </span>,
-          ] as [string, ReactNode],
-        ]
-      : []),
-    ...(mcp?.length
-      ? [
-          [
-            t("plugins.addsMcp"),
-            <span key="mcp" className="plugin-capability-items">
-              {mcp.map((server) => (
-                <code key={server}>{server}</code>
               ))}
             </span>,
           ] as [string, ReactNode],
@@ -949,7 +934,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
             <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
-            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} mcp={plugin.mcp} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
+            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
           </div>
           {settings ? (
@@ -1144,7 +1129,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
                 <p className="plugins-note">{t("plugins.enableToTry")}</p>
               </>
             ) : null}
-            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} mcp={plugin.mcp} name={titleOf(plugin)} />
+            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} name={titleOf(plugin)} />
             <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>

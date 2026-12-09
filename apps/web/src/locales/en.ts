@@ -781,7 +781,6 @@ export default {
     addsPanel: "Panel",
     addsSource: "Asset sources",
     addsSkill: "Skills",
-    addsMcp: "MCP servers for agents",
     addsAgent: "Agent",
     agentHint: "{{name}} in chats.",
     agentOpen: "Settings › Agents",

@@ -2151,7 +2151,7 @@ try {
   await panel.locator("#kept:has-text('kept a note')").waitFor();
   await panel.locator("#heard:has-text('heard notes/dot.png')").waitFor();
   if (omg(["panels"], path.join(work, "second")) !== "Notes (notes/panel): Writing a note\n  state: {\"lines\":1}") throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
-  await panel.locator("#other:has-text(\"The notes page can only call notes's own entries and those its manifest uses\")").waitFor();
+  await panel.locator(`#other:has-text("The notes page: project_files isn't in the plugin's")`).waitFor();
   await panel.locator("#used:has-text('used:')").waitFor();
   // A request a later OhMyGame may answer gets an error here, so the page doesn't wait for good.
   await panel.locator("#later:has-text(\"This OhMyGame doesn't answer someday from plugin pages\")").waitFor();

@@ -781,7 +781,6 @@ const zhCN: typeof en = {
     addsTemplate: "模板",
     addsPanel: "面板",
     addsSource: "素材来源",
-    addsMcp: "给 Agent 的 MCP 服务器",
     addsSkill: "Skill",
     addsAgent: "Agent",
     agentHint: "在对话里使用 {{name}}。",

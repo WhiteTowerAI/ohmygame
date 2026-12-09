@@ -177,11 +177,6 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 - \`uses\`: other entries its code or pages call, by full name (\`"canvas_gen"\`). \`programs\`: programs on this computer
   \`host.run\` may start: \`{ "godot": { "about": "...", "find": ["godot", "/Applications/Godot.app/Contents/MacOS/Godot"] } }\`.
 - \`skills\`: a folder of Skills every chat's agent gets while it is installed. \`templates\`: a folder of \`omg new\` templates.
-- \`on\`: events to an entry of its own that runs after them: \`{ "job.finished": "tidy" }\` (an entry that changes
-  something finished; input \`{ event, data: { entry, status, subject?, files } }\`) or \`"chat.finished"\`. The entry is
-  \`read\` or \`write\`, \`scope: "project"\`.
-- \`mcp\`: MCP servers (stdio) every chat's agent gets while it is installed: \`[{ "name", "program", "args" }]\`, \`program\`
-  one of \`programs\` (\`"find": ["@node"]\` for one written in JavaScript), \`./\` args in the plugin's folder.
 
 ## Entries
 
@@ -239,7 +234,8 @@ language (\`en\` or \`zh-CN\`).
 
 From a script, call an entry with \`parent.postMessage({ omg: "call", id, entry, input }, "*")\` and listen for the
 \`message\` whose \`data.id\` is that id: \`{ omg: "result", result }\` or \`{ omg: "error", message }\`. A page calls its own
-plugin's entries and those in \`uses\` only. Add \`progress: true\` to also get \`{ omg: "progress", progress: { message,
+plugin's entries and those in \`uses\` only; what spends, publishes or uses the person's AI from \`uses\` waits for them
+to say yes on the page. Add \`progress: true\` to also get \`{ omg: "progress", progress: { message,
 fraction } }\` while it runs (what the entry passes to \`host.progress\`). A project's page reads a project file with \`{ omg: "file", id, path }\`:
 \`{ omg: "result", result: { type, bytes } }\` (an ArrayBuffer, up to 20 MB); \`<omg-image file="<path>">\` shows one.
 A page writes files through its plugin's entries (\`host.write\`). Three more requests:

@@ -2,9 +2,11 @@
 // run nothing until a chat uses the agent), and the installed ones', which win. An "acp" agent gets the ACP driver;
 // the engine's own drivers (Claude Code, Codex, Pi) are given by main.ts and win over any plugin's of the same id.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { type AgentSpec, readAgents } from "../plugins/manifest.ts";
 import { bundledFolder } from "../plugins/bundled.ts";
+import { EngineError } from "../core/errors.ts";
 import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
 import { acpDriver, agentSetting } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
@@ -80,10 +82,12 @@ export const pluginProgram = (home: string, plugin: string, program: string): st
 export const programFromEnv = (agent: string) => started.has(agentSetting(agent));
 
 /**
- * Saves where a program is (undefined: look for it again), by an agent's id or `<plugin>/<program>`; an agent's
- * drivers use as `OMG_<AGENT>`.
+ * Saves where a program is, as the person typed it (an absolute path, ~ for home; undefined: look for it again), by an
+ * agent's id or `<plugin>/<program>`; an agent's drivers use it as `OMG_<AGENT>`. Returns the path saved.
  */
-export function setProgram(home: string, key: string, file: string | undefined): void {
+export function setProgram(home: string, key: string, typed: string | undefined): string | undefined {
+  const file = typed?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
+  if (file !== undefined && !(path.isAbsolute(file) && existsSync(file))) throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give its absolute path.`);
   const stored = readPrograms(home);
   refuseUnreadable(stored, programsFile(home));
   const programs = { ...stored.value };
@@ -91,6 +95,7 @@ export function setProgram(home: string, key: string, file: string | undefined):
   else programs[key] = file;
   writeStored(programsFile(home), { version: 1, ...programs });
   if (!key.includes("/")) useAgentPrograms(home);
+  return file;
 }
 
 /** The drivers read `OMG_<AGENT>`: set from Settings where the engine wasn't started with one. */
