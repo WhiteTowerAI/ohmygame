@@ -1669,6 +1669,12 @@ describe("with the engine", () => {
       expect(there("plugin", "program", "helper", "tool", aiHome)).toMatchObject({ code: 2, stderr: expect.stringContaining(`${aiHome} isn't a program on this computer`) });
       expect(there("plugin", "program", "helper").stdout).not.toContain("(set by you)");
       expect(there("plugin", "program", "helper", "tool", process.execPath).stdout).toBe(`helper runs tool at ${process.execPath}.`);
+      if (process.platform === "win32") {
+        const text = path.join(aiHome, "readme.txt");
+        writeFileSync(text, "This is not a program.\n");
+        expect(there("plugin", "program", "helper", "tool", text).code).toBe(2);
+        expect(there("chat", "program", "claude", text).code).toBe(2);
+      }
       expect(there("helper", "where").stdout).toBe(process.execPath);
       expect(there("plugin", "program", "helper", "tool").stdout).toBe("tool is looked for again: not found.");
       expect(there("helper", "where").stdout).toBe("null");
