@@ -4,6 +4,7 @@
 // gets their paths. Only PNG and JPEG can be cut, as the engine reads those.
 import { type PointerEvent, useState } from "react";
 import { copyText } from "./clipboard.ts";
+import { download } from "./download.ts";
 import { fileUrl, projectClient } from "./engine.ts";
 import { Copy, Download, Spinner } from "./icons.ts";
 import { t } from "./i18n.ts";
@@ -285,13 +286,6 @@ export function ImageDialog({ root, path, editable = true, onClose, onSaved }: {
       </div>
     </Dialog>
   );
-}
-
-function download(url: string, name: string) {
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
 }
 
 async function toPng(blob: Blob): Promise<Blob> {

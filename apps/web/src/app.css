@@ -2258,6 +2258,8 @@ a.project-row-open {
 .design-doc-panel > .ui-spinner { margin: auto; }
 .design-doc-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .design-doc { display: flex; flex: 1; min-width: 0; min-height: 0; }
+/* Above the document, while the person picks which text to keep. */
+.design-doc-notice { flex: none; padding: var(--space-2) var(--space-3) 0; }
 .design-doc-outline {
   display: flex;
   flex: 0 0 220px;
@@ -2767,4 +2769,25 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   opacity: 0;
   pointer-events: none;
   resize: none;
+}
+
+/* A media node's prompt: a button at its corner makes it a dialog (canvas-nodes.tsx), the same form made big. */
+.canvas-media-composer {
+  position: relative;
+}
+.canvas-media-composer > .canvas-media-expand {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  opacity: 0;
+}
+.canvas-media-composer:is(:hover, :focus-within) > .canvas-media-expand {
+  opacity: 1;
+}
+.canvas-media-composer:not(.is-expanded) > textarea {
+  padding-right: 24px;
+}
+.canvas-media-composer.is-expanded {
+  margin: 0;
+  box-shadow: none;
 }

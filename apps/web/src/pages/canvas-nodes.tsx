@@ -5,7 +5,7 @@ import { createContext, type CSSProperties, memo, useContext, useEffect, useRef,
 import { isLocal, projectClient, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, Star, Type } from "../icons.ts";
-import { DropdownMenu, type MenuEntry, Spinner } from "../ui/index.ts";
+import { Dialog, DropdownMenu, IconButton, type MenuEntry, Spinner } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
@@ -217,6 +217,8 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const [prompt, setPrompt] = useState(saved);
   useEffect(() => setPrompt(saved), [saved]);
+  // A long prompt is written in a dialog, the same form made big.
+  const [expanded, setExpanded] = useState(false);
   const model = node.data.model as { provider?: string; id?: string } | undefined;
   const params = (node.data.params ?? {}) as { aspectRatio?: string; resolution?: string };
   const save = async () => {
@@ -245,53 +247,76 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
               onSelect: () => void change([{ op: "update", id: node.id, data: { model: { provider: option.provider, id: option.id } } }]),
             }))
           : [{ label: t("canvas.noModels"), disabled: true }];
+  const composer = (
+    <div className={`canvas-media-composer nodrag nowheel${expanded ? " is-expanded" : ""}`}>
+      {!expanded && (
+        <IconButton className="canvas-media-expand" size="sm" label={t("canvas.expandPrompt")} onClick={() => setExpanded(true)}>
+          <Maximize size="sm" />
+        </IconButton>
+      )}
+      <textarea placeholder={t("canvas.prompt")} value={prompt} onChange={(event) => setPrompt(event.target.value)} onBlur={() => void save()} aria-label={t("canvas.prompt")} rows={expanded ? 16 : 3} autoFocus={expanded} />
+      {error && <p>{error}</p>}
+      <div className="canvas-media-controls">
+        {media && (
+          <DropdownMenu
+            items={modelItems}
+            trigger={(props) => (
+              <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.model")}: ${chosen?.name ?? model?.id ?? t("canvas.defaultModel")}`}>
+                <span>{chosen?.name ?? model?.id ?? t("canvas.defaultModel")}</span>
+                <ChevronDown size="xs" />
+              </button>
+            )}
+          />
+        )}
+        {ratios.length > 1 && (
+          <DropdownMenu
+            items={ratios.map((ratio) => ({
+              label: ratio,
+              checked: ratio === params.aspectRatio,
+              radio: true,
+              onSelect: () => void change([{ op: "update", id: node.id, data: { params: { aspectRatio: ratio } } }]),
+            }))}
+            trigger={(props) => (
+              <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.aspectRatio")}: ${params.aspectRatio ?? ""}`}>
+                <span>{params.aspectRatio}</span>
+                <ChevronDown size="xs" />
+              </button>
+            )}
+          />
+        )}
+        <button
+          type="button"
+          aria-label={t("canvas.run")}
+          title={t("canvas.run")}
+          disabled={running || !prompt.trim()}
+          onClick={async () => {
+            await save();
+            setExpanded(false);
+            await run(node.id);
+          }}
+        >
+          <ArrowUp size="md" />
+        </button>
+      </div>
+    </div>
+  );
   return (
     <div className="canvas-node-auxiliary">
-      <div className="canvas-media-composer nodrag nowheel">
-        <textarea placeholder={t("canvas.prompt")} value={prompt} onChange={(event) => setPrompt(event.target.value)} onBlur={() => void save()} aria-label={t("canvas.prompt")} rows={3} />
-        {error && <p>{error}</p>}
-        <div className="canvas-media-controls">
-          {media && (
-            <DropdownMenu
-              items={modelItems}
-              trigger={(props) => (
-                <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.model")}: ${chosen?.name ?? model?.id ?? t("canvas.defaultModel")}`}>
-                  <span>{chosen?.name ?? model?.id ?? t("canvas.defaultModel")}</span>
-                  <ChevronDown size="xs" />
-                </button>
-              )}
-            />
-          )}
-          {ratios.length > 1 && (
-            <DropdownMenu
-              items={ratios.map((ratio) => ({
-                label: ratio,
-                checked: ratio === params.aspectRatio,
-                radio: true,
-                onSelect: () => void change([{ op: "update", id: node.id, data: { params: { aspectRatio: ratio } } }]),
-              }))}
-              trigger={(props) => (
-                <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.aspectRatio")}: ${params.aspectRatio ?? ""}`}>
-                  <span>{params.aspectRatio}</span>
-                  <ChevronDown size="xs" />
-                </button>
-              )}
-            />
-          )}
-          <button
-            type="button"
-            aria-label={t("canvas.run")}
-            title={t("canvas.run")}
-            disabled={running || !prompt.trim()}
-            onClick={async () => {
-              await save();
-              await run(node.id);
-            }}
-          >
-            <ArrowUp size="md" />
-          </button>
-        </div>
-      </div>
+      {expanded ? (
+        <Dialog
+          open
+          size="lg"
+          title={t("canvas.promptEditor")}
+          onClose={() => {
+            void save();
+            setExpanded(false);
+          }}
+        >
+          {composer}
+        </Dialog>
+      ) : (
+        composer
+      )}
     </div>
   );
 }
@@ -345,7 +370,7 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
  * writes meanwhile shows unless the person is writing there.
  */
 export const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
-  const { change, readOnly, mainDocument, setMain } = useContext(Actions);
+  const { change, readOnly, root, mainDocument, setMain } = useContext(Actions);
   const documentId = typeof node.data.documentId === "string" ? node.data.documentId : undefined;
   const main = documentId !== undefined && documentId === mainDocument;
   const title = node.title || document?.title || t("canvas.kind.document");
@@ -425,7 +450,7 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
             {document?.markdown === undefined ? (
               <p className="is-placeholder">{t("canvas.documentMissing")}</p>
             ) : draft.trim() ? (
-              <Markdown text={draft} />
+              <Markdown text={draft} root={root} />
             ) : (
               <p className="is-placeholder">{t("canvas.emptyDocument")}</p>
             )}

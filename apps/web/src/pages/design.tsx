@@ -2,18 +2,21 @@
 // read as the game's design (.ohmygame/canvas/index.json's `mainDocumentId`, the old app's field). It reads like a document
 // with its outline beside it, edits as Markdown, or both side by side; it goes into the next message whole
 // ("Reference in chat") or as the text picked in it ("Add to chat"). The documents are the canvas's, read and changed
-// through `omg canvas documents|document`, so the canvas and this panel show the same ones.
+// through `omg canvas documents|document`, so the canvas and this panel show the same ones. A save says what it was
+// written from: one changed meanwhile (an agent's edit) isn't overwritten, and the person picks which to keep.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { EngineClient } from "@omg/client";
 import type { CanvasChangedEvent } from "@omg/protocol";
 import { onEvents } from "../engine.ts";
-import { Download, FileText, MessageCircle, MoreHorizontal, Plus, Star } from "../icons.ts";
+import { Download, FileText, Image, MessageCircle, MoreHorizontal, Plus, Star } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
-import { Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl, scrollMotion } from "../ui/index.ts";
+import { Alert, Button, DropdownMenu, Empty, IconButton, Loading, SegmentedControl, scrollMotion } from "../ui/index.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { useTextPick } from "./text-pick.tsx";
 import { keepChoice } from "../choices.ts";
+import { intoProject, MediaPicker } from "./media-picker.tsx";
+import { download } from "../download.ts";
 
 type View = "read" | "edit" | "split";
 interface Listed {
@@ -68,6 +71,10 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
   // The list, and the shown document's text; again when the canvas changes, unless the person is typing in it.
   const typing = useRef(false);
   const saving = useRef(false);
+  /** The document's text as last read or saved: what the draft is written from. */
+  const base = useRef<{ id: string; text: string } | undefined>(undefined);
+  /** A save refused because the document changed meanwhile: the person's text, kept until they choose. */
+  const [conflict, setConflict] = useState<{ id: string; text: string }>();
   const load = useCallback(async () => {
     try {
       const listed = (await client.run("canvas_documents", {})).data as { documents: Listed[] };
@@ -83,7 +90,10 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
         const result = (await client.run("canvas_documents", { document: id })).data as { document: { markdown: string } };
         setMarkdown({ id, text: result.document.markdown });
         // What is being typed or saved stays shown; the next read after it shows what was saved.
-        if (!typing.current && !saving.current) setDraft(undefined);
+        if (!typing.current && !saving.current && !pending.current) {
+          base.current = { id, text: result.document.markdown };
+          setDraft(undefined);
+        }
       } catch (cause) {
         say(cause);
       }
@@ -111,35 +121,73 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
 
   const choose = (id: string) => {
     void flush();
+    setConflict(undefined);
     setChosen(id);
     setDraft(undefined);
     keepChoice(storageKey, id);
   };
 
-  // Edits: kept as a draft while typing, saved when typing pauses and when the editor is left.
+  // Edits: kept as a draft while typing, saved when typing pauses and when the editor is left. `force` keeps the
+  // person's text over a change made meanwhile.
   const pending = useRef<{ id: string; text: string } | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const flush = useCallback(async () => {
-    clearTimeout(timer.current);
-    const save = pending.current;
-    pending.current = undefined;
-    if (!save) return;
-    saving.current = true;
-    try {
-      await client.run("canvas_document", { document: save.id, markdown: save.text });
-    } catch (cause) {
-      say(cause);
-    } finally {
-      saving.current = false;
-    }
-  }, [client, say]);
+  const flush = useCallback(
+    async (force = false) => {
+      clearTimeout(timer.current);
+      const save = pending.current;
+      pending.current = undefined;
+      if (!save) return;
+      saving.current = true;
+      const from = base.current?.id === save.id && !force ? base.current.text : undefined;
+      try {
+        await client.run("canvas_document", { document: save.id, markdown: save.text, ...(from !== undefined ? { base: from } : {}) });
+        base.current = { id: save.id, text: save.text };
+        setConflict(undefined);
+      } catch (cause) {
+        if ((cause as { body?: { code?: string } }).body?.code === "conflict") setConflict(save);
+        else say(cause);
+      } finally {
+        saving.current = false;
+      }
+    },
+    [client, say],
+  );
   useEffect(() => () => void flush(), [flush]);
   const edit = (text: string) => {
     if (!doc) return;
     setDraft(text);
+    // Until the person chooses, nothing more is saved over the other change.
+    if (conflict?.id === doc.id) return setConflict({ id: doc.id, text });
     pending.current = { id: doc.id, text };
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush(), SAVE_AFTER_MS);
+  };
+  // A picture from the assets, as Markdown where the editor's cursor was (else at the end); one from elsewhere is copied in.
+  const cursor = useRef<number | undefined>(undefined);
+  const [picking, setPicking] = useState(false);
+  const insertPicture = async (item: Parameters<typeof intoProject>[1]) => {
+    try {
+      const path = await intoProject(root, item);
+      const current = draft ?? (markdown && markdown.id === doc?.id ? markdown.text : "");
+      const at = Math.min(cursor.current ?? current.length, current.length);
+      const name = path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "");
+      const picture = `![${name}](${/[\s()]/.test(path) ? `<${path}>` : path})`;
+      const before = current.slice(0, at);
+      edit(`${before}${before && !before.endsWith("\n") ? "\n\n" : ""}${picture}\n${current.slice(at)}`);
+    } catch (cause) {
+      say(cause);
+    }
+  };
+  const keepMine = () => {
+    if (!conflict) return;
+    pending.current = conflict;
+    void flush(true);
+  };
+  const useTheirs = () => {
+    if (!conflict) return;
+    setConflict(undefined);
+    setDraft(undefined);
+    void read(conflict.id);
   };
 
   const create = async () => {
@@ -165,15 +213,6 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
     }
   };
   const text = draft ?? (markdown && markdown.id === doc?.id ? markdown.text : undefined);
-  const download = () => {
-    if (!doc || text === undefined) return;
-    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
-    const link = window.document.createElement("a");
-    link.href = url;
-    link.download = `${doc.title || "document"}.md`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
 
   const views: { value: View; label: string }[] = [
     { value: "read", label: t("designDoc.read") },
@@ -197,6 +236,11 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
         ]}
       />
       <SegmentedControl<View> size="sm" label={t("canvasDoc.view")} value={view} onChange={setView} options={views} />
+      {view !== "read" ? (
+        <IconButton size="sm" label={t("designDoc.insertPicture")} onClick={() => setPicking(true)}>
+          <Image size="md" />
+        </IconButton>
+      ) : null}
       <DropdownMenu
         placement="bottom-end"
         trigger={(props) => (
@@ -207,7 +251,7 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
         items={[
           { label: t("designDoc.reference"), icon: <MessageCircle size="sm" />, checked: referenced === doc.id, onSelect: () => onReference(referenced === doc.id ? undefined : { id: doc.id, title: doc.title }) },
           { label: doc.main ? t("canvasDoc.main") : t("canvasDoc.setMain"), icon: <Star size="sm" />, disabled: Boolean(doc.main), onSelect: () => void setMain(doc.id) },
-          { label: t("canvasDoc.download"), icon: <Download size="sm" />, disabled: text === undefined, onSelect: download },
+          { label: t("canvasDoc.download"), icon: <Download size="sm" />, disabled: text === undefined, onSelect: () => text !== undefined && download(new Blob([text], { type: "text/markdown" }), `${doc.title || "document"}.md`) },
         ]}
       />
     </div>
@@ -238,6 +282,8 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
         view={view}
         text={text}
         onEdit={edit}
+        root={root}
+        onCursor={(at) => (cursor.current = at)}
         onTyping={(now) => {
           typing.current = now;
           if (!now) void flush();
@@ -245,10 +291,48 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
         onQuote={onQuote}
       />
     );
-  return { content: <section className="design-doc-panel" aria-label={t("designDoc.label")}>{content}</section>, toolbar };
+  return {
+    content: (
+      <section className="design-doc-panel" aria-label={t("designDoc.label")}>
+        {doc && conflict?.id === doc.id ? (
+          <div className="design-doc-notice">
+            <Alert
+              tone="danger"
+              title={t("designDoc.conflict")}
+              action={
+                <>
+                  <Button size="sm" onClick={useTheirs}>
+                    {t("designDoc.useTheirs")}
+                  </Button>
+                  <Button size="sm" variant="primary" onClick={keepMine}>
+                    {t("designDoc.keepMine")}
+                  </Button>
+                </>
+              }
+            />
+          </div>
+        ) : null}
+        {content}
+        {picking && (
+          <MediaPicker
+            title={t("designDoc.insertPicture")}
+            root={root}
+            kinds={["image"]}
+            upload="image/*"
+            onClose={() => setPicking(false)}
+            onPick={(items) => {
+              setPicking(false);
+              if (items[0]) void insertPicture(items[0]);
+            }}
+          />
+        )}
+      </section>
+    ),
+    toolbar,
+  };
 }
 
-function DesignDocument({ view, text, onEdit, onTyping, onQuote }: { view: View; text?: string; onEdit: (text: string) => void; onTyping: (typing: boolean) => void; onQuote: (text: string) => void }) {
+function DesignDocument({ view, text, root, onEdit, onCursor, onTyping, onQuote }: { view: View; text?: string; root: string; onEdit: (text: string) => void; onCursor: (at: number) => void; onTyping: (typing: boolean) => void; onQuote: (text: string) => void }) {
   const page = useRef<HTMLDivElement>(null);
   const [outline, setOutline] = useState<Heading[]>([]);
   const [current, setCurrent] = useState<HTMLElement>();
@@ -291,11 +375,14 @@ function DesignDocument({ view, text, onEdit, onTyping, onQuote }: { view: View;
           value={text}
           onChange={(event) => onEdit(event.target.value)}
           onFocus={() => onTyping(true)}
-          onBlur={() => onTyping(false)}
+          onBlur={(event) => {
+            onCursor(event.currentTarget.selectionStart);
+            onTyping(false);
+          }}
         />
       ) : null}
       <div ref={page} className="design-doc-page" hidden={view === "edit"} onMouseUp={pick.onMouseUp} onScroll={follow}>
-        <div className="design-doc-text">{text.trim() ? <Markdown text={text} levels /> : <p className="design-doc-blank">{t("canvas.emptyDocument")}</p>}</div>
+        <div className="design-doc-text">{text.trim() ? <Markdown text={text} root={root} levels /> : <p className="design-doc-blank">{t("canvas.emptyDocument")}</p>}</div>
         {pick.button}
       </div>
     </div>

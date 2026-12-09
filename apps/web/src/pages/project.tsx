@@ -48,6 +48,7 @@ import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
 import { GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
 import { BrowserPanel } from "./browser-panel.tsx";
+import { Browse } from "../markdown.tsx";
 import type { BrowserChangedEvent } from "@omg/protocol";
 import { keepChoice } from "../choices.ts";
 
@@ -542,7 +543,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ...(pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) => pluginPanel(page, () => <PluginPanel client={client} root={project.root} plugin={page.plugin} page={page.id} />)),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
+  // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
+  const browse = useRef((_url: string) => {});
+  browse.current = (url) => {
+    show("browser");
+    client.run("browser_open", { url }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
+  };
+  const openInBrowser = useCallback((url: string) => browse.current(url), []);
   return (
+    <Browse.Provider value={openInBrowser}>
     <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
       <Rail current={project} projects={projects} />
       {/* In the desktop shell the title bar: it drags the window, except where it can be pressed. */}
@@ -623,6 +632,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         )}
       </div>
     </div>
+    </Browse.Provider>
   );
 }
 

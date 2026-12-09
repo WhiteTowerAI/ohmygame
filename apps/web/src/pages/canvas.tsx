@@ -8,7 +8,8 @@ import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Columns2, Copy, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WindowFrame } from "../icons.ts";
+import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
@@ -16,6 +17,7 @@ import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel,
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
+import { pathName } from "../paths.ts";
 import { MediaPicker } from "./media-picker.tsx";
 
 /** What "From assets" puts on the board at once, as many as canvas import takes. */
@@ -104,6 +106,11 @@ const readType = (node: CanvasNode) => (node.type === "asset" ? String(node.data
 
 /** Sizes of the nodes people size, when the board doesn't say (the engine's RESIZABLE). */
 const SIZED: Record<string, { width: number; height: number }> = { text: { width: WIDTH, height: 120 }, group: { width: 480, height: 320 }, document: { width: 320, height: 360 }, table: { width: 640, height: 360 } };
+
+/** Nodes copied on a canvas, pasted on any board of the same project (their files are that project's). */
+let copied: { root: string; nodes: CanvasNode[] } | undefined;
+/** A document's, a table's or a group's copy would share what it holds; those aren't copied. */
+const copyable = (node: CanvasNode) => !["document", "table", "group"].includes(node.type);
 
 /** The board as React Flow draws it; what the person is dragging keeps the place they are giving it. */
 function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
@@ -197,6 +204,8 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   // steps go one at a time, so an answer that comes late lands in the history it was asked from, in order.
   type History = { undo: unknown[][]; redo: unknown[][] };
   const history = useRef<History>({ undo: [], redo: [] });
+  /** What ⌘C and ⌘V do, true when they did it; set below, once copying and pasting are. */
+  const clipboardKeys = useRef<{ copy: () => boolean; paste: () => boolean }>({ copy: () => false, paste: () => false });
   const [steps, setSteps] = useState({ undo: 0, redo: 0 });
   const counted = useCallback(() => setSteps({ undo: history.current.undo.length, redo: history.current.redo.length }), []);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -252,9 +261,14 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     // A frame (a plugin's panel) keeps its own.
     const mine = (target: Element | null) => !target?.closest("input, textarea, [contenteditable], iframe") && Boolean(surface.current?.offsetParent);
     let keyed = 0;
-    // ⌘Z undoes, ⇧⌘Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too).
+    // ⌘Z undoes, ⇧⌘Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too); ⌘C and ⌘V copy and paste nodes.
     const onKey = (event: globalThis.KeyboardEvent) => {
       const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && (key === "c" || key === "v") && mine(event.target as Element)) {
+        // Text selected on the page is the browser's to copy.
+        if (key === "c" ? clipboardKeys.current.copy() : clipboardKeys.current.paste()) event.preventDefault();
+        return;
+      }
       const which = key === "z" ? (event.shiftKey ? "redo" : "undo") : key === "y" && event.ctrlKey && !event.shiftKey ? "redo" : undefined;
       if (!(event.metaKey || event.ctrlKey) || !which || !mine(event.target as Element)) return;
       event.preventDefault();
@@ -467,17 +481,46 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown }>();
   // The board as its file has it.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
-  // Copies of the nodes beside them, selected; Undo takes them off.
-  const duplicate = async (ids: string[]) => {
-    const copies = ids.flatMap((id) => {
-      const before = saved(id);
-      if (!before) return [];
-      const { type, title, description, position, width, height, parentId, data: fields } = before;
-      return [{ op: "add", id: `${type}-${crypto.randomUUID().slice(0, 8)}`, type, position: { x: position.x + 40, y: position.y + 40 }, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(parentId ? { parentId } : {}) }];
+  // Copies of nodes, selected; Undo takes them off. Beside the originals, or with the first where `at` says; in their
+  // group only while it is on this board.
+  const place = async (originals: CanvasNode[], at?: { x: number; y: number }) => {
+    const first = originals[0];
+    if (!first) return;
+    const shift = at ? { x: at.x - first.position.x, y: at.y - first.position.y } : { x: 40, y: 40 };
+    const copies = originals.map(({ type, title, description, position, width, height, parentId, data: fields }) => {
+      const kept = parentId && !at && saved(parentId) ? parentId : undefined;
+      return { op: "add", id: `${type}-${crypto.randomUUID().slice(0, 8)}`, type, position: { x: Math.round(position.x + shift.x), y: Math.round(position.y + shift.y) }, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(kept ? { parentId: kept } : {}) };
     });
-    const added = copies.length ? await change(copies) : undefined;
+    const added = await change(copies);
     if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
   };
+  const copy = (ids: string[]) => {
+    const chosen = ids.flatMap((id) => saved(id) ?? []).filter(copyable);
+    if (chosen.length) copied = { root, nodes: chosen };
+  };
+  const pasteable = copied?.root === root;
+  const paste = (at?: { x: number; y: number }) => {
+    if (copied?.root !== root) return;
+    // Where they were, a little off, on the board they came from; in the middle of the view on another.
+    const here = copied.nodes.every((node) => saved(node.id));
+    const box = surface.current?.getBoundingClientRect();
+    void place(copied.nodes, at ?? (here ? undefined : flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 3, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 })));
+  };
+  clipboardKeys.current = {
+    copy: () => {
+      const chosen = nodes.filter((node) => node.selected);
+      if (!chosen.length || document.getSelection()?.toString()) return false;
+      copy(chosen.map((node) => node.id));
+      return true;
+    },
+    paste: () => {
+      if (!pasteable) return false;
+      paste();
+      return true;
+    },
+  };
+  /** Grouped nodes share a group, or none, before they are grouped. */
+  const groupable = (chosen: Shown[]) => chosen.length > 1 && chosen.every((node) => node.parentId === chosen[0]!.parentId && !chosen.some((other) => other.id === node.parentId));
   const contextItems = (menu: { at?: { x: number; y: number }; node?: Shown }): MenuEntry[] => {
     if (!menu.node)
       return [
@@ -486,19 +529,29 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         "separator",
         { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
         { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
+        { label: t("canvas.paste"), icon: <Clipboard size="sm" />, shortcut: shortcut("V"), disabled: !pasteable, onSelect: () => paste(menu.at) },
         "separator",
         { label: t("canvas.undo"), icon: <Undo2 size="sm" />, shortcut: shortcut("Z"), disabled: !steps.undo, onSelect: () => void undo() },
         { label: t("canvas.redo"), icon: <Redo2 size="sm" />, shortcut: shortcut("Z", true), disabled: !steps.redo, onSelect: () => void redo() },
       ];
     const chosen = menu.node.selected ? nodes.filter((node) => node.selected) : [menu.node];
-    // A document's, a table's or a group's copy would share what it holds; those aren't duplicated.
-    const copyable = chosen.every((node) => !["document", "table", "group"].includes(node.data.node.type));
+    const copies = chosen.every((node) => copyable(node.data.node));
     const one = chosen.length === 1 ? chosen[0] : undefined;
+    const files = chosen.flatMap((node) => (node.data.file ? [node.data.file] : []));
     const running = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
     const pictures = onSaveStyle && chosen.every((node) => node.data.node.type === "image" && node.data.file);
     return [
       ...running,
-      ...(copyable ? [{ label: t("canvas.duplicate"), icon: <Copy size="sm" />, onSelect: () => void duplicate(chosen.map((node) => node.id)) }] : []),
+      ...(copies
+        ? [
+            { label: t("canvas.copy"), icon: <Copy size="sm" />, shortcut: shortcut("C"), onSelect: () => copy(chosen.map((node) => node.id)) },
+            { label: t("canvas.duplicate"), icon: <Layers3 size="sm" />, onSelect: () => void place(chosen.flatMap((node) => saved(node.id) ?? [])) },
+          ]
+        : []),
+      ...(groupable(chosen) ? [{ label: t("canvas.group"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]) }] : []),
+      // A group taken away leaves what it held where it was.
+      ...(one?.data.node.type === "group" ? [{ label: t("canvas.ungroup"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "remove", id: one.id }]) }] : []),
+      ...(files.length ? [{ label: t("canvas.download"), icon: <Download size="sm" />, onSelect: () => files.forEach((file) => download(file, pathName(new URL(file, location.href).searchParams.get("path") ?? "file"))) }] : []),
       ...(pictures ? [{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle() }] : []),
       "separator",
       { label: t("canvas.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void flow.deleteElements({ nodes: chosen.map((node) => ({ id: node.id })) }) },
