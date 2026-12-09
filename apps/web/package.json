@@ -10,9 +10,9 @@
   "dependencies": {
     "@omg/client": "workspace:*",
     "@omg/protocol": "workspace:*",
-    "@solar-icons/react": "2.1.0",
+    "@solar-icons/react": "2.8.0",
     "@xyflow/react": "^13.0.3",
-    "mediabunny": "1.61.3",
+    "mediabunny": "1.66.5",
     "prismjs": "1.30.0",
     "qrcode-generator": "2.0.4",
     "react": "19.3.1",

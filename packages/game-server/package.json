@@ -6,11 +6,11 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@colyseus/core": "0.18.26",
-    "@colyseus/ws-transport": "0.18.4",
+    "@colyseus/core": "0.18.30",
+    "@colyseus/ws-transport": "0.18.5",
     "@ohmygame/game-sdk": "0.0.1",
-    "express": "5.2.1",
-    "jose": "6.2.12"
+    "express": "5.3.0",
+    "jose": "6.2.19"
   },
   "devDependencies": {
     "@types/express": "5.0.6"
