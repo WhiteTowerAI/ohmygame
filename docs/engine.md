@@ -31,7 +31,9 @@ while building to give the package defaults for the three settings below.
 `OhMyGame.app` on macOS, `bin\omg-desktop.exe` on Windows (a release
 has it on both). It runs `omg open` and shows the web UI in a window, with a
 menu bar or tray icon; closing the window keeps the icon, and the engine keeps
-running for agents and phones. `bun run check:desktop` lints and
+running for agents and phones, while the hidden window's pages and game stop
+rendering. Opening the app again brings back the window already running on
+`~/.ohmygame` rather than a second one. `bun run check:desktop` lints and
 builds it and tries it in a temp home (not part of `bun run check`: Tauri's
 first build takes minutes).
 
