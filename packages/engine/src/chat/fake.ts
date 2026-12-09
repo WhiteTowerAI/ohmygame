@@ -6,6 +6,7 @@
 //   choose asks two questions with choices (an art style, one or your own; levels, several) and says the answers
 //   slow   writes a line every 20 ms, up to 500, until stopped
 //   ponder says nothing for 1.5 s, then "Let me think.", then nothing again until stopped
+//   draw a dot  makes .ohmygame/media/dot.png with a pretend OhMyGame entry that says where it saved it
 //   crash  quits mid-turn
 //   which model  says the model it is on
 //   what effort  says the effort it thinks at ("its own" when none was set)
@@ -28,6 +29,8 @@ let sessions = 0;
 /** Each session's messages, with the mark of the turn each started. */
 const histories = new Map<string, { mark: string; text: string }[]>();
 
+/** A 1×1 orange PNG, the picture `draw a dot` makes. */
+const DOT = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const INSTRUCTIONS = "You are a fake agent in a test, working on the game in the current folder.";
 
 export const fakeDriver: AgentDriver = {
@@ -93,6 +96,13 @@ export const fakeDriver: AgentDriver = {
         sink.tool(`${id}-tool`, "Ran omg status", "running", undefined, { action: "command", target: "omg status" });
         await pause(10);
         sink.tool(`${id}-tool`, "Ran omg status", "done", "engine running", { action: "command", target: "omg status" });
+      }
+      if (text.includes("draw a dot")) {
+        const file = path.join(options.cwd, ".ohmygame", "media", "dot.png");
+        sink.tool(`${id}-picture`, "Used OhMyGame: gen_image", "running", undefined, { action: "mcp", server: "ohmygame", name: "gen_image" });
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, Buffer.from(DOT, "base64"));
+        sink.tool(`${id}-picture`, "Used OhMyGame: gen_image", "done", `Made a picture: a dot\n${file}`, { action: "mcp", server: "ohmygame", name: "gen_image" });
       }
       if (text.includes("ask")) {
         const file = /[\w-]+\.txt/.exec(text)?.[0] ?? "notes.txt";

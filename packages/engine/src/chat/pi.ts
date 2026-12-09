@@ -165,8 +165,7 @@ function describe(name: string, args: Message, cwd: string): { title: string; st
 
 function resultText(result: Message | undefined): string {
   const content: Message[] = Array.isArray(result?.content) ? result.content : [];
-  const text = content.map((part) => (part?.type === "text" ? String(part.text ?? "") : "")).join("\n").trim();
-  return text.length > 300 ? `${text.slice(0, 299)}…` : text;
+  return content.map((part) => (part?.type === "text" ? String(part.text ?? "") : "")).join("\n").trim();
 }
 
 const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);

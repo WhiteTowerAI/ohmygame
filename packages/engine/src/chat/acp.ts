@@ -422,5 +422,5 @@ function outputOf(content: unknown): string | undefined {
     .flatMap((each: Message) => (each?.type === "content" && each.content?.type === "text" ? [String(each.content.text)] : each?.type === "diff" && typeof each.path === "string" ? [`Changed ${each.path}`] : []))
     .join("\n")
     .trim();
-  return text ? text.slice(0, 4_000) : undefined;
+  return text || undefined;
 }

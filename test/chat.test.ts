@@ -310,6 +310,7 @@ describe("chats", () => {
     expect((await finished(first)).text).toBe("Fake agent: You said: first in line");
     const { items, chat } = (await client.run("chat_show")).data as Turn;
     expect(items.filter((item) => item.kind === "user").map((item) => "text" in item && item.text)).toEqual(["slow please", "third in line", "first in line"]);
+    expect(items).toContainEqual(expect.objectContaining({ kind: "note", text: "Stopped.", about: "stopped" }));
     expect(chat.queued).toBeUndefined();
 
     // Cancelling a queued message's job takes it out too.
@@ -541,6 +542,10 @@ describe("chats", () => {
     expect(await failure(client.run("chat_later", { when: "limit" }))).toMatchObject({ code: "invalid_input", message: expect.stringContaining("hasn't said it is at a usage limit") });
     expect(await failure(client.run("chat_later", { when: "soon" }))).toMatchObject({ code: "invalid_input" });
     await client.run("chat_send", { text: "exhausted" }).catch(() => undefined);
+    // The turn's note says it ended at the limit, and when it resets, for the page to offer going on then.
+    const note = (await shown()).items.findLast((item) => item.kind === "note") as ChatItem & { kind: "note" };
+    expect(note).toMatchObject({ text: "You've hit your usage limit.", about: "limit" });
+    expect(Date.parse(note.resets!) - Date.now()).toBeGreaterThan(3600_000);
     const limited = ((await client.run("chat_later", { when: "limit" })).data as { later: Later }).later;
     expect(limited).toMatchObject({ afterLimit: true, text: "Continue where you left off." });
     expect(Date.parse(limited.at) - Date.now()).toBeGreaterThan(3600_000);
