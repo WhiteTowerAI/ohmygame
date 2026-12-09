@@ -93,19 +93,17 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       objects.set(key, value);
       return json(201, { sha: key });
     };
-    if (route.endsWith("/git/blobs")) {
-      if (settling) {
-        settling = false;
-        return json(409, { message: "Git Repository is empty." });
-      }
-      return made(Buffer.from(body.content, "base64"));
+    if (method === "POST" && (route.endsWith("/git/blobs") || route.endsWith("/git/trees")) && settling) {
+      settling = false;
+      return json(409, { message: "Git Repository is empty." });
     }
-    // A tree is the files it holds: its base tree's, then its own.
+    if (route.endsWith("/git/blobs")) return made(Buffer.from(body.content, "base64"));
+    // A tree is the files it holds: its base tree's, then its own, by blob or as text.
     if (route.endsWith("/git/trees")) {
       const files = new Map(body.base_tree ? (objects.get(body.base_tree) as Map<string, Buffer>) : []);
-      for (const item of body.tree as { path: string; sha: string | null }[])
+      for (const item of body.tree as { path: string; sha?: string | null; content?: string }[])
         if (item.sha === null) files.delete(item.path);
-        else files.set(item.path, objects.get(item.sha) as Buffer);
+        else files.set(item.path, item.content === undefined ? (objects.get(item.sha!) as Buffer) : Buffer.from(item.content, "utf8"));
       return made(files);
     }
     if (method === "GET" && part.startsWith("git/trees/"))

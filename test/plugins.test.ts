@@ -677,16 +677,21 @@ describe("working on a plugin", () => {
       await client(home).run("plugin_new", { folder: "tinter", page: true }, { yes: true });
       const folder = path.join(home, "tinter");
       writeFileSync(path.join(folder, ".env"), "SECRET=1");
+      // Text goes in GitHub's trees, other files as blobs.
+      const dot = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
+      writeFileSync(path.join(folder, "pages/dot.png"), dot);
       await expect(client(home).run("plugin_publish", { folder: "tinter" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg github login" } });
       await client().run("github_login", {});
 
       const preview = await client(home).call("plugin_publish", { folder: "tinter" });
-      expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 5 } } });
+      expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 6 } } });
       const published = await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
       expect(published.data).toEqual({ id: "octo/tinter", repository: "https://github.com/Octo/tinter", tag: "v0.1.0", release: "https://github.com/Octo/tinter/releases/tag/v0.1.0", asset: "tinter-0.1.0.tar.gz" });
       const repo = fake.repos.get("octo/tinter")!;
       expect(repo.topics).toEqual(["ohmygame-plugin"]);
-      expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json", "pages/panel.html", "pages/panel.js"]);
+      expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json", "pages/dot.png", "pages/panel.html", "pages/panel.js"]);
+      expect(repo.files.get("pages/dot.png")).toEqual(dot);
+      expect(repo.files.get("pages/panel.js")).toEqual(readFileSync(path.join(folder, "pages/panel.js")));
       expect(repo.releases.map((release) => [release.tag, release.assets.map((asset) => asset.name)])).toEqual([["v0.1.0", ["tinter-0.1.0.tar.gz"]]]);
 
       // The same version again changes nothing.

@@ -1,8 +1,14 @@
 // Putting files in a repository's branch through GitHub's REST API, no git: what `omg skill publish` and
-// `omg plugin publish` share. An empty repository takes its first file through the contents API; the rest go as
-// blobs in a tree on the last commit, where what was published before and isn't now is taken out.
+// `omg plugin publish` share. An empty repository takes its first file through the contents API; the rest go in
+// trees on the last commit, where what was published before and isn't now is taken out. Text goes in the trees
+// themselves, a megabyte or so a request, and only other files as blobs: GitHub refuses a burst of hundreds of
+// requests (its secondary rate limit), and a plugin's page can be hundreds of scripts.
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { GitHubApi } from "./account.ts";
+
+/** About how much text one tree request carries. */
+const TREE_TEXT = 1_000_000;
 
 export interface RepositoryFile {
   path: string;
@@ -28,28 +34,34 @@ export async function commitFiles(
 ): Promise<string> {
   // Only the contents API writes to an empty repository.
   parent ??= String((await github.ok("PUT", `${repo}/contents/${first.path.split("/").map(encodeURIComponent).join("/")}`, { message, content: first.bytes.toString("base64") })).commit.sha);
-  const tree: { path: string; mode: string; type: "blob"; sha: string | null }[] = [];
+  // For a few seconds after an empty repository's first commit, GitHub still calls it empty.
+  const post = async (url: string, body: unknown) => {
+    let sent = await github.request("POST", url, body);
+    for (let attempt = 0; sent.status === 409 && attempt < 15; attempt++) {
+      await wait(2000);
+      sent = await github.request("POST", url, body);
+    }
+    return String(github.check("POST", url, sent).sha);
+  };
+  type Entry = { path: string; mode: string; type: "blob"; sha?: string | null; content?: string };
+  const text = (bytes: Buffer) => !bytes.includes(0) && isUtf8(bytes);
+  const tree: Entry[] = files.filter((file) => text(file.bytes)).map((file) => ({ path: file.path, mode: file.mode, type: "blob", content: file.bytes.toString("utf8") }));
+  const others = files.filter((file) => !text(file.bytes));
   // Four at a time.
-  for (let at = 0; at < files.length; at += 4) {
-    tree.push(
-      ...(await Promise.all(
-        files.slice(at, at + 4).map(async (file) => {
-          // For a few seconds after an empty repository's first commit, GitHub still calls it empty.
-          let sent = await github.request("POST", `${repo}/git/blobs`, { content: file.bytes.toString("base64"), encoding: "base64" });
-          for (let attempt = 0; sent.status === 409 && attempt < 15; attempt++) {
-            await wait(2000);
-            sent = await github.request("POST", `${repo}/git/blobs`, { content: file.bytes.toString("base64"), encoding: "base64" });
-          }
-          return { path: file.path, mode: file.mode, type: "blob" as const, sha: String(github.check("POST", `${repo}/git/blobs`, sent).sha) };
-        }),
-      )),
-    );
-  }
-  const base = String((await github.ok("GET", `${repo}/git/commits/${parent}`)).tree.sha);
-  const listed = (await github.ok("GET", `${repo}/git/trees/${base}?recursive=1`)).tree as { path: string; type: string; mode: string }[];
+  for (let at = 0; at < others.length; at += 4)
+    tree.push(...(await Promise.all(others.slice(at, at + 4).map(async (file) => ({ path: file.path, mode: file.mode, type: "blob" as const, sha: await post(`${repo}/git/blobs`, { content: file.bytes.toString("base64"), encoding: "base64" }) })))));
+  let treeSha = String((await github.ok("GET", `${repo}/git/commits/${parent}`)).tree.sha);
+  const listed = (await github.ok("GET", `${repo}/git/trees/${treeSha}?recursive=1`)).tree as { path: string; type: string; mode: string }[];
   const held = new Set(files.map((file) => file.path));
-  const gone = listed.filter((item) => item.type === "blob" && ours(item.path) && !held.has(item.path)).map((item) => ({ path: item.path, mode: item.mode, type: "blob" as const, sha: null }));
-  const treeSha = String((await github.ok("POST", `${repo}/git/trees`, { base_tree: base, tree: [...tree, ...gone] })).sha);
+  tree.push(...listed.filter((item) => item.type === "blob" && ours(item.path) && !held.has(item.path)).map((item) => ({ path: item.path, mode: item.mode, type: "blob" as const, sha: null })));
+  // Each tree builds on the last.
+  for (let at = 0; at < tree.length; ) {
+    let size = 0;
+    let end = at;
+    while (end < tree.length && (end === at || size + (tree[end]!.content?.length ?? 0) <= TREE_TEXT)) size += tree[end++]!.content?.length ?? 0;
+    treeSha = await post(`${repo}/git/trees`, { base_tree: treeSha, tree: tree.slice(at, end) });
+    at = end;
+  }
   const commit = String((await github.ok("POST", `${repo}/git/commits`, { message, tree: treeSha, parents: [parent] })).sha);
   await github.ok("PATCH", `${repo}/git/refs/heads/${branch}`, { sha: commit });
   return commit;
