@@ -297,7 +297,8 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 }
 
 /// Escape ends the game's full screen before the game sees the key, as in a browser; `false` when there is none.
-pub fn escape(app: &tauri::AppHandle) -> bool {
+#[cfg(target_os = "macos")]
+fn escape(app: &tauri::AppHandle) -> bool {
     let Some(each) = filling(Option::take) else { return false };
     left(app, each, true);
     true
