@@ -59,10 +59,7 @@ function firstPage(extra: Record<string, string>): { page: string; appearance?: 
 }
 
 try {
-  const { page, appearance } = firstPage({
-    OMG_BIN: omgBinary,
-    ...(process.platform === "win32" && !values["no-build"] ? { OMG_DESKTOP_SMOKE_TRAY: "1" } : {}),
-  });
+  const { page, appearance } = firstPage({ OMG_BIN: omgBinary });
   if (!/^http:\/\/127\.0\.0\.1:\d+\/login$/.test(page.replace(/#.*/, ""))) throw new Error(`Expected the engine's sign-in page, got ${page}`);
   if (spawnSync(omgBinary, ["status", "--no-start"], { env }).status !== 0) throw new Error("The engine the shell started isn't running.");
   step(`  started the engine and loaded ${page.replace(/#.*/, "#…")}`);
@@ -73,6 +70,10 @@ try {
   const missing = firstPage({ OMG_BIN: path.join(temp, "no-omg") }).page;
   if (!missing.includes("index.html?error=Could+not+run")) throw new Error(`Expected the shell's own error page, got ${missing}`);
   step("  without omg: its own page says so");
+  if (process.platform === "win32" && !values["no-build"]) {
+    firstPage({ OMG_BIN: omgBinary, OMG_DESKTOP_SMOKE_TRAY: "1" });
+    step("  the native game view hides and restores with the window");
+  }
   if (values.shot) await shot(values.shot);
 } finally {
   spawnSync(omgBinary, ["stop", "--no-start"], { env });

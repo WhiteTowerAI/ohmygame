@@ -219,7 +219,14 @@ fn show(app: &AppHandle) {
 
 fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()> {
     let (url, engine) = match address {
-        Ok(url) => (WebviewUrl::External(url.clone()), Some(url)),
+        Ok(mut url) => {
+            if cfg!(windows) && smoke() && std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some() {
+                url.set_path("/v1/health");
+                url.set_query(None);
+                url.set_fragment(None);
+            }
+            (WebviewUrl::External(url.clone()), Some(url))
+        }
         Err(error) => {
             let mut page = Url::parse("tauri://localhost/index.html").expect("a URL");
             page.query_pairs_mut().append_pair("error", &error);
@@ -252,6 +259,8 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let opener = app.clone();
     // The page's own drags (the sidebar's order, panels, files from Finder) are WebKit's and WebView2's: Tauri's
     // handler takes every drag for its file-drop event, which nothing here listens to, and the page sees none.
+    #[cfg(windows)]
+    let tray_started = std::sync::atomic::AtomicBool::new(false);
     let builder = new_window(app, label, url)
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
@@ -328,7 +337,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 NewWindowResponse::Deny
             }
         })
-        .on_page_load(|window, payload| {
+        .on_page_load(move |window, payload| {
             // A page loading anew starts without a game: the one the last page placed goes.
             if matches!(payload.event(), PageLoadEvent::Started) {
                 game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
@@ -338,13 +347,18 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 let _ = window.eval("document.documentElement.dataset.shell = 'desktop'; dispatchEvent(new Event('omg-shell'));");
             }
             if smoke() && matches!(payload.event(), PageLoadEvent::Finished) {
+                #[cfg(windows)]
+                let tray = if std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some() {
+                    // A stable page leaves the smoke check as the only caller placing a game view.
+                    if window.label() != MAIN || payload.url().path() != "/v1/health" || !loopback(payload.url()) || tray_started.swap(true, Ordering::Relaxed) {
+                        return;
+                    }
+                    Some((window.as_ref().clone(), payload.url().clone()))
+                } else {
+                    None
+                };
                 println!("loaded {}", payload.url());
                 let app = window.app_handle().clone();
-                #[cfg(windows)]
-                let tray = (std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some()
-                    && window.label() == MAIN
-                    && payload.url().path() == "/login"
-                    && loopback(payload.url())).then(|| (window.as_ref().clone(), payload.url().clone()));
                 std::thread::spawn(move || {
                     #[cfg(windows)]
                     if let Some((page, address)) = tray {
