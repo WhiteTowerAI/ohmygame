@@ -3479,6 +3479,21 @@ try {
     if (omg(["config", "get", "chat.hidden"]) !== "codex") throw new Error("Show in pickers didn't set chat.hidden");
     omg(["config", "unset", "chat.hidden", "--yes"]);
     await page.screenshot({ path: path.join(out, "settings-agent-page.png") });
+    const clientSwitch = page.getByRole("switch", { name: "Report OhMyGame as the client" });
+    if (await clientSwitch.count()) throw new Error("Codex shows Claude's client setting");
+    await page.click(".settings-detail-head button[aria-label='Agents']");
+    await page.waitForURL(/\/settings\/agents$/);
+    if (await clientSwitch.count()) throw new Error("Claude's client setting shows outside its detail page");
+    await page.locator(".settings-agent-row:has-text('Claude Code')").click();
+    await page.waitForURL(/\/settings\/agents\/claude$/);
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=true]');
+    await clientSwitch.press("Space");
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=false]:focus');
+    if (omg(["config", "get", "chat.claude.identifyAsOhMyGame"]) !== "off") throw new Error("Claude's client setting wasn't saved");
+    await page.reload();
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=false]');
+    await clientSwitch.click();
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=true]');
     await page.click(".settings-detail-head button[aria-label='Agents']");
     await page.waitForURL(/\/settings\/agents$/);
     // My instructions: saved as chat.instructions, which every agent gets.
@@ -3498,7 +3513,7 @@ try {
     await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["config", "unset", "chat.instructions", "--yes"]);
-    step("Settings: Agents shows each agent's version and its subscription's windows; its page makes it the default for new chats and hides it from pickers; My instructions are saved for every agent (light, dark, phone)");
+    step("Settings: Agents shows versions and subscription windows; agent pages set the default and picker visibility; only Claude's page has the persistent client switch; My instructions are saved for every agent (light, dark, phone)");
   }
 
   if (flags.includes("--lan")) {

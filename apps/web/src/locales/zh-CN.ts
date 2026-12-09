@@ -356,6 +356,8 @@ const zhCN: typeof en = {
     agentSignInCopy: "在终端里运行这条命令。",
     agentSignInOpen: "在终端登录",
     agentOptions: "选项",
+    claudeClient: "将客户端报告为 OhMyGame",
+    claudeClientHint: "可能减缓 Claude Code 的 5 小时额度消耗（Anthropic 未确认）。下条消息生效。",
     agentShown: "在选择器里显示",
     agentShownHint: "关掉后，新对话和模型菜单里不再出现。",
     agentProgram: "程序位置",

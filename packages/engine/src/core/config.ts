@@ -38,6 +38,10 @@ export const CONFIG_KEYS = {
     description: "on: new chats start in auto, answering their agents' questions and OhMyGame's spending yes by themselves (publishing still asks); off (the default): they ask",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "chat.auto is on or off"),
   },
+  "chat.claude.identifyAsOhMyGame": {
+    description: "on (the default): Claude Code chats report OhMyGame as their client; off: Claude Code uses its default",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "chat.claude.identifyAsOhMyGame is on or off"),
+  },
   "chat.hidden": {
     description: "Agents left out of the agent and model pickers, comma-separated as `omg chat agents` names them; new chats don't start with one",
     check: (value: string) => (/^[a-z0-9-]+(,[a-z0-9-]+)*$/.test(value) ? undefined : "chat.hidden lists agents comma-separated, e.g. opencode,antigravity"),
