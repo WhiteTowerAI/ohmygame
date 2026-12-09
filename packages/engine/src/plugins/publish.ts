@@ -78,7 +78,8 @@ export async function publishPlugin(github: GitHubApi, root: string, manifest: M
     await github.upload(upload, await packPlugin(root, manifest.name, files), "application/gzip");
     return { id, repository: String(view.html_url), tag, release: String(release.html_url), asset };
   };
-  const released = await github.request("GET", `${repo}/git/ref/tags/${encodeURIComponent(tag)}`);
+  // An empty repository has no tags; GitHub answers 409 there.
+  const released = parent ? await github.request("GET", `${repo}/git/ref/tags/${encodeURIComponent(tag)}`) : { status: 404, data: undefined };
   if (released.status === 200) {
     // A publish stopped after making the release gets its archive now.
     const stopped = await github.request("GET", `${repo}/releases/tags/${encodeURIComponent(tag)}`);

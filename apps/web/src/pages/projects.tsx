@@ -5,7 +5,7 @@ import { type DragEvent, type FormEvent, type ReactNode, useEffect, useRef, useS
 import { navigate } from "../app.tsx";
 import { ago, engine, onNewEvents, type Project, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Archive, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Spinner } from "../icons.ts";
+import { Archive, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner } from "../icons.ts";
 import { follow, PageFrame, PageHeader, ProjectCover, projectPath, useProjects } from "../shell.tsx";
 import { openSignIn } from "./account.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
@@ -125,7 +125,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
         ) : projects.length === 0 ? (
           <Empty fill art={<GameIcon name="controller" tone="neutral" size={40} />} title={t("projects.empty")} />
         ) : shown!.length === 0 ? (
-          <Empty fill title={t("projects.noMatch", { query: query.trim() })} />
+          <Empty fill icon={<Search size="md" />} title={t("projects.noMatch", { query: query.trim() })} />
         ) : layout === "grid" ? (
           <div className="projects-grid">
             {shown!.map((project) => (

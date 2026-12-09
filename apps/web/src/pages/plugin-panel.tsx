@@ -1,8 +1,8 @@
 // A plugin's page, wherever it shows (a panel, a whole page, a Settings section, a Home card): its HTML in a sandboxed frame with no origin of its own, so it can't reach the engine, the
 // page or its cookies. It asks for things with postMessage: `{ omg: "call", id, entry, input }` runs one of this
 // plugin's own entries, or one its manifest "uses", in the project and answers `{ omg: "result", id, result }` or
-// `{ omg: "error", id, message }`. As with host.call, a used entry may change only the project, and the person says
-// yes here first to anything that spends, publishes or asks before it runs. With `progress: true` the page also gets
+// `{ omg: "error", id, message }`. The call names the page (PAGE_HEADER), and the engine holds it to what the plugin
+// may call; what the person must say yes to first comes back as a preview, asked here. With `progress: true` the page also gets
 // `{ omg: "progress", id, progress: { message, fraction } }` while it runs. A project's page reads its files with
 // `{ omg: "file", id, path }`, answered `{ omg: "result", id, result: { type, bytes } }`: no more than its entries
 // may (host.project), up to 20 MB, and never the project's chats.
@@ -11,19 +11,15 @@
 // plugin's store (`plugin_store`), answered with its data. `{ omg: "state", summary?, state? }` says what the page shows
 // now, for agents (`panels`); it is taken back when the page goes. `{ omg: "subscribe", events }` with some of
 // PLUGIN_EVENTS sends the page `{ omg: "event", type, data }` for each in its project (every project, for a page outside
-// one), with its files relative to the project.
-// A used entry that has the person's agent answer or work (`ai`: ai_answer, chat_send) asks once whether the plugin
-// may use their AI, and is remembered (`plugin_ai`). The page's chats are its own: `chat_start` and `chats` get its
-// `panel`, so the project's list leaves them out.
+// one), as the engine put it on the stream (`plugin.event`).
 // Edit › Undo and Redo in the desktop shell reach a focused frame as `{ omg: "edit", command }`, which the script that
 // goes in with the tokens carries out in it.
 // The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest, and the language as `<html lang>`. A page that
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
-import { type ChatFinishedEvent, type JobFinishedEvent, type JobState, PLUGIN_EVENTS, type PluginEvent } from "@omg/protocol";
+import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { fileUrl, onNewEvents } from "../engine.ts";
-import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
 import { Empty, Loading, useConfirm } from "../ui/index.ts";
 
@@ -82,20 +78,6 @@ function withTokens(html: string, base: string): string {
   return /<head(\s[^>]*)?>/i.test(html) ? html.replace(/<head(\s[^>]*)?>/i, (head) => head + top) : top + html;
 }
 
-/** An event for a page in the project at `root` (any project, without one) as the page gets it, or undefined when it isn't the page's. */
-function eventFor(root: string | undefined, type: PluginEvent, data: unknown): Record<string, unknown> | undefined {
-  const inRoot = (folder: string | undefined) => !root || (folder !== undefined && (folder === root || within(root, folder) !== undefined));
-  if (type === "chat.finished") {
-    const chat = data as ChatFinishedEvent;
-    return inRoot(chat.project) ? { chat: chat.chat, ...(root ? {} : { project: chat.project }) } : undefined;
-  }
-  const job = data as JobFinishedEvent;
-  // A job in no project (a page keeping a value) is no project's event.
-  if (!job.cwd || !inRoot(job.cwd)) return undefined;
-  const files = (job.files ?? []).map((file) => (root ? within(root, file) : file)).filter((file) => file !== undefined);
-  return { entry: job.entry, status: job.status, ...(job.subject ? { subject: job.subject } : {}), files, ...(root ? {} : { project: job.cwd }) };
-}
-
 const isPluginEvent = (type: unknown): type is PluginEvent => (PLUGIN_EVENTS as readonly unknown[]).includes(type);
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -120,7 +102,7 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 export function PluginPanel({ client, root, plugin, page: pageId }: { client: EngineClient; root?: string; plugin: string; page?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
-  const [page, setPage] = useState<{ html: string; base: string; page: string; entries: string[]; uses?: string[]; load: number }>();
+  const [page, setPage] = useState<{ html: string; base: string; page: string; load: number }>();
   // The page loaded now, which answers go to.
   const loaded = useRef(page);
   loaded.current = page;
@@ -142,7 +124,7 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
     client
       .run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) })
       .then(async (result) => {
-        const data = result.data as { html: string; base: string; page: string; entries: string[]; uses?: string[] };
+        const data = result.data as { html: string; base: string; page: string };
         return { ...data, html: await withKit(data.html) };
       })
       .then((loaded) => {
@@ -204,16 +186,8 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
       }
       // One a later OhMyGame answers: refused, so the page doesn't wait for good (docs/compatibility.zh-CN.md).
       if (message.omg !== "call") return answer({ omg: "error", message: `This OhMyGame doesn't answer ${message.omg} from plugin pages; a newer one may` });
-      const entry = message.entry;
-      const used = typeof entry === "string" && (page.uses ?? []).includes(entry);
-      if (typeof entry !== "string" || (!page.entries.includes(entry) && !used)) {
-        const refused = `The ${plugin} page can only call ${plugin}'s own entries and those its manifest uses`;
-        console.error(`${plugin} page: ${String(entry)} failed: ${refused}`);
-        return answer({ omg: "error", message: refused });
-      }
-      const given = message.input ?? {};
-      // Its own chats, which only it lists.
-      const input = (entry === "chat_start" || entry === "chats") && typeof given === "object" && !Array.isArray(given) ? { ...given, panel: `${plugin}/${page.page}` } : given;
+      const entry = String(message.entry);
+      const input = message.input ?? {};
       setCalls((count) => count + 1);
       // Its progress, for a page that asks: started without waiting, so the job is known at once, then heard each
       // second while it runs.
@@ -223,34 +197,23 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
         if (job.progress && progress !== told) answer({ omg: "progress", progress: job.progress });
         told = progress;
       };
-      const watch = message.progress === true ? { wait: 0, onProgress: tell } : {};
+      const options = { page: `${plugin}/${page.page}`, ...(message.progress === true ? { wait: 0, onProgress: tell } : {}) };
       try {
-        if (used) {
-          const descriptor = (await client.catalog()).entries.find((each) => each.name === entry);
-          if (!descriptor) throw new Error(`There is no entry ${entry} in this engine`);
-          if (descriptor.risk === "write" && descriptor.scope !== "project") throw new Error(`${entry} changes things outside a project; a plugin may only change the project it runs in`);
-          if (descriptor.risk === "paid" || descriptor.risk === "public") {
-            const title = t(descriptor.risk === "paid" ? "pluginPage.spend" : "pluginPage.publish", { plugin });
-            if (!(await confirm({ title, description: `omg ${descriptor.command.join(" ")}`, confirmLabel: t("pluginPage.allow") }))) throw new Error("The person said no");
-          }
-          // Asked each time: the person may have taken it back on the plugin's page since.
-          if (descriptor.ai && !((await client.run("plugin_ai", { plugin })).data as { allowed: boolean }).allowed) {
-            if (!(await confirm({ title: t("pluginPage.aiTitle", { plugin }), description: t("pluginPage.aiDescription"), confirmLabel: t("pluginPage.allow") }))) throw new Error("The person said no");
-            await client.run("plugin_ai", { plugin, allow: true });
-          }
-        }
         try {
-          answer({ omg: "result", result: await client.run(entry, input, watch) });
+          answer({ omg: "result", result: await client.run(entry, input, options) });
         } catch (cause) {
-          // It asks first (installing does): the person reads what it would do and says yes here.
+          // The person says yes here first: to spending, publishing or their AI, or to what the entry would do.
           if (!(cause instanceof ConfirmRequired)) throw cause;
-          if (!(await confirm({ title: t("pluginPage.allowTitle", { plugin }), description: cause.confirm.text, confirmLabel: t("pluginPage.allow") }))) throw new Error("The person said no");
-          answer({ omg: "result", result: await client.run(entry, input, { yes: true, ...watch }) });
+          const { why, command, detail } = (cause.confirm.data ?? {}) as { why?: "paid" | "public" | "ai"; command?: string; detail?: string };
+          const title = why === "paid" ? t("pluginPage.spend", { plugin }) : why === "public" ? t("pluginPage.publish", { plugin }) : why === "ai" ? t("pluginPage.aiTitle", { plugin }) : t("pluginPage.allowTitle", { plugin });
+          const description = why === "ai" ? t("pluginPage.aiDescription") : why ? (detail ?? command) : cause.confirm.text;
+          if (!(await confirm({ title, description, confirmLabel: t("pluginPage.allow") }))) throw new Error("The person said no");
+          answer({ omg: "result", result: await client.run(entry, input, { ...options, yes: true }) });
         }
       } catch (cause) {
         const failure = cause instanceof Error ? cause.message : String(cause);
         // For the browser's console, and `omg plugin shot`, which reports what the page couldn't do.
-        console.error(`${plugin} page: ${String(entry)} failed: ${failure}`);
+        console.error(`${plugin} page: ${entry} failed: ${failure}`);
         answer({ omg: "error", message: failure });
       } finally {
         setCalls((count) => count - 1);
@@ -269,23 +232,17 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
     return () => void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
   }, [client, plugin, shown, instance]);
 
-  // The events it asked for; of jobs, those of entries that change something, as plugins' "on" hear them.
-  useEffect(() => {
-    let reads: Promise<Set<string>> | undefined;
-    return onNewEvents((event) => {
-      const type = event.type;
-      if (!isPluginEvent(type) || !heard.current.has(type)) return;
-      const data = eventFor(root, type, event.data);
-      if (!data) return;
-      const send = () => frame.current?.contentWindow?.postMessage({ omg: "event", type, data }, "*");
-      if (type !== "job.finished") return send();
-      reads ??= client.catalog().then(
-        (catalog) => new Set(catalog.entries.filter((entry) => entry.risk === "read").map((entry) => entry.name)),
-        () => new Set<string>(),
-      );
-      void reads.then((names) => !names.has(data.entry as string) && send());
-    });
-  }, [client, root]);
+  // The events it asked for, in its project (any, for a page outside one).
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type !== "plugin.event") return;
+        const { event: type, project, data } = event.data as PluginEventData;
+        if (!heard.current.has(type) || (root && project !== root)) return;
+        frame.current?.contentWindow?.postMessage({ omg: "event", type, data: root ? data : { ...data, project } }, "*");
+      }),
+    [root],
+  );
 
   // The desktop shell's Edit › Undo and Redo (`omg-edit`) while the panel has focus: its own text fields', in the frame.
   useEffect(() => {

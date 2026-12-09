@@ -8,18 +8,18 @@
 // - what they show: a page says what it shows now (`panel_state`), and `panels` lists that for agents, so "the frame I
 //   picked in the Pixel FX panel" means something to them without a screenshot. Kept while the engine runs.
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import type { ModuleContext } from "../core/module.ts";
+import { keyedLock, readStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
 import { findProject } from "../project/paths.ts";
 import { type Manifest, wordsIn } from "./manifest.ts";
 
-export const FILES_ROUTE = "plugin-files";
+const FILES_ROUTE = "plugin-files";
 const STORE_FILE = "store.json";
 const STORE_BYTES = 1024 * 1024;
 const STATE_BYTES = 64 * 1024;
@@ -35,13 +35,11 @@ interface PanelState {
   project?: string;
   summary?: string;
   state?: unknown;
-  at: string;
 }
 
 const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value ?? null));
 
 export function pluginPages(options: {
-  home: string;
   /** The loaded plugin's manifest and folder, or undefined. */
   plugin(name: string): { manifest: Manifest; folder: string } | undefined;
   dataOf(name: string): string;
@@ -76,23 +74,9 @@ export function pluginPages(options: {
   };
 
   const storeFile = (plugin: string) => path.join(options.dataOf(plugin), STORE_FILE);
-  const readStore = async (plugin: string): Promise<Record<string, unknown>> => {
-    const file = storeFile(plugin);
-    if (!existsSync(file)) return {};
-    try {
-      const value = JSON.parse(await readFile(file, "utf8")) as unknown;
-      return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-    } catch {
-      throw new EngineError("failed", `${plugin}'s store (${file}) isn't JSON any more; delete it to start again.`);
-    }
-  };
+  const readStore = (plugin: string) => readStored<Record<string, unknown>>(storeFile(plugin), {}, (value) => value);
   // One write at a time for each plugin, so two pages saving at once both land.
-  const turns = new Map<string, Promise<unknown>>();
-  const inTurn = <T>(plugin: string, work: () => Promise<T>): Promise<T> => {
-    const turn = (turns.get(plugin) ?? Promise.resolve()).then(work);
-    turns.set(plugin, turn.catch(() => {}));
-    return turn;
-  };
+  const inTurn = keyedLock();
 
   const states = new Map<string, PanelState>();
   // The last thing each page said: one still finding its project when the page closes doesn't bring it back.
@@ -124,24 +108,22 @@ export function pluginPages(options: {
         run: async (input) => {
           installed(input.plugin);
           if (input.key === undefined) {
-            const values = await readStore(input.plugin);
+            const values = readStore(input.plugin).value;
             return { text: Object.keys(values).length ? Object.keys(values).join("\n") : `${input.plugin} keeps nothing yet.`, data: { values } };
           }
           const key = input.key;
           if (input.value === undefined && !input.remove) {
-            const values = await readStore(input.plugin);
+            const values = readStore(input.plugin).value;
             return { text: key in values ? JSON.stringify(values[key]) : `${input.plugin} keeps nothing under ${key}.`, data: { value: values[key] ?? null } };
           }
           return inTurn(input.plugin, async () => {
-            const values = await readStore(input.plugin);
+            const stored = readStore(input.plugin);
+            refuseUnreadable(stored, storeFile(input.plugin));
+            const values = stored.value;
             if (input.remove) delete values[key];
             else values[key] = input.value;
-            const text = JSON.stringify(values);
-            if (Buffer.byteLength(text) > STORE_BYTES) throw new EngineError("invalid_input", `${input.plugin}'s store would be larger than ${STORE_BYTES / 1024 / 1024} MB; keep files with host.save instead.`);
-            const file = storeFile(input.plugin);
-            await mkdir(path.dirname(file), { recursive: true });
-            await writeFile(`${file}.tmp`, text);
-            await rename(`${file}.tmp`, file);
+            if (byteLength(values) > STORE_BYTES) throw new EngineError("invalid_input", `${input.plugin}'s store would be larger than ${STORE_BYTES / 1024 / 1024} MB; keep files with host.save instead.`);
+            await writeStoredAsync(storeFile(input.plugin), values);
             return { text: input.remove ? `Took ${key} out of ${input.plugin}'s store.` : `Kept ${key} for ${input.plugin}.`, data: { value: input.remove ? null : input.value } };
           });
         },
@@ -176,7 +158,7 @@ export function pluginPages(options: {
           if (byteLength(input.state) > STATE_BYTES) throw new EngineError("invalid_input", `The state is larger than ${STATE_BYTES / 1024} KB of JSON: say less, or say where it is (a file in the project).`);
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           if (said.get(key) !== turn) return { text: `${input.plugin}'s ${input.page} page said something newer.` };
-          states.set(key, { plugin: input.plugin, page: input.page, instance: input.instance, ...(project ? { project } : {}), ...(input.summary ? { summary: input.summary } : {}), ...(input.state === undefined ? {} : { state: input.state }), at: new Date().toISOString() });
+          states.set(key, { plugin: input.plugin, page: input.page, instance: input.instance, ...(project ? { project } : {}), ...(input.summary ? { summary: input.summary } : {}), ...(input.state === undefined ? {} : { state: input.state }) });
           return { text: `Noted what ${input.plugin}'s ${input.page} page shows.` };
         },
       }),
@@ -206,7 +188,7 @@ export function pluginPages(options: {
               ...(shown ? [`  state: ${shown.length > STATE_SHOWN ? `${shown.slice(0, STATE_SHOWN)}… (--json has all of it)` : shown}`] : []),
             ].join("\n");
           });
-          return { text: lines.length ? lines.join("\n") : "No plugin page is open here, or none says what it shows.", data: { panels: open.map(({ at: _at, ...state }) => ({ ...state, title: titleOf(state) })) } };
+          return { text: lines.length ? lines.join("\n") : "No plugin page is open here, or none says what it shows.", data: { panels: open.map((state) => ({ ...state, title: titleOf(state) })) } };
         },
       }),
     ],

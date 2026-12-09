@@ -153,6 +153,7 @@ export const EVENT_TYPES = [
   "browser.changed",
   "project.renamed",
   "plugin.changed",
+  "plugin.event",
   "providers.changed",
   "update.changed",
   "ui.changed",
@@ -194,12 +195,21 @@ export interface ChatFinishedEvent {
   project: string;
 }
 
-/**
- * The events plugins hear: an entry their manifest's `on` names runs on each, in the project it happened in, and
- * their pages may subscribe to them. Each is in a project: its data says which (`cwd`, `project`).
- */
+/** The events plugin pages may subscribe to (`{ omg: "subscribe", events }`). */
 export const PLUGIN_EVENTS = ["job.finished", "chat.finished"] as const;
 export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
+
+/**
+ * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. It is in
+ * `project`, and its files are relative to it. Of jobs, only those of entries that change something count.
+ */
+export interface PluginEventData {
+  event: PluginEvent;
+  /** The project's folder, absolute. */
+  project: string;
+  /** For job.finished: entry, status, subject?, files; for chat.finished: chat. */
+  data: Record<string, unknown>;
+}
 
 export interface EngineEvent {
   /** Increasing; resume a stream with `?since=<id>`. */
@@ -540,6 +550,11 @@ export const HTTP_STATUS = {
 export const CWD_HEADER = "x-omg-cwd";
 /** Names the chat a coding agent runs in (its `OMG_CHAT`): paid and public calls wait for the person to answer there. */
 export const CHAT_HEADER = "x-omg-chat";
+/**
+ * Names the plugin page a call comes from (`<plugin>/<page>`): the engine holds it to what that plugin may call and
+ * asks the person, through a preview, before what it must; its chats are its own.
+ */
+export const PAGE_HEADER = "x-omg-page";
 /** Names the outside MCP client `omg mcp` serves (its `clientInfo.name`), percent-encoded: Settings › MCP Server lists them. */
 export const MCP_CLIENT_HEADER = "x-omg-mcp-client";
 /** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */

@@ -147,8 +147,11 @@ describe("installing", () => {
 
   test("a plugin can't take an engine command's name, and a broken one reports instead of crashing", async () => {
     await start();
-    writePlugin(path.join(home, "taken"), { ...manifest, name: "plugin" });
-    await expect(client().run("plugin_add", { source: path.join(home, "taken") }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    // `config`: the engine's own entries are named config_*, as the plugin's would be; they still aren't its own.
+    for (const name of ["plugin", "config"]) {
+      writePlugin(path.join(home, "taken"), { ...manifest, name });
+      await expect(client().run("plugin_add", { source: path.join(home, "taken") }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict" } });
+    }
     writePlugin(path.join(home, "broken"), { ...manifest, name: "broken" }, "throw new Error('nope');");
     const added = await client().run("plugin_add", { source: path.join(home, "broken") }, { yes: true });
     expect(added.text).toContain("Plugin broken couldn't load: nope");
@@ -535,6 +538,8 @@ describe("host.call", () => {
         },
       });
     catalog.register(probe("read", "read", "global"), probe("write", "write", "project"), probe("setting", "write", "global"), probe("spend", "paid", "project"), probe("share", "public", "project", true), probe("install", "write", "project", true), probe("other", "read", "global"));
+    // Not the caller's, though its name starts as the caller's entries do (another plugin's, "caller-x", or the engine's).
+    catalog.register(defineEntry({ name: "caller_x_peek", command: ["peek", "caller-x"], summary: "Caller X's", risk: "read", scope: "global", input: Type.Object({}), run: async () => ({ text: "peeked" }) }));
     askInChat(async ({ title }) => (asked.push(title), answer));
     return { stop: async () => {} };
   };
@@ -571,6 +576,7 @@ describe("host.call", () => {
     expect(await call("probe_write")).toMatchObject({ text: "got write hi in the project", files: [path.join(game, "made.txt")] });
     expect(await call("probe_setting")).toContain("probe_setting changes things outside a project");
     expect(await call("probe_other")).toContain(`probe_other isn't in the plugin's "uses"`);
+    expect(await call("caller_x_peek")).toContain(`caller_x_peek isn't in the plugin's "uses"`);
     expect(await call("probe_missing")).toContain("there is no entry probe_missing in this engine");
     expect(await call("probe_read", { word: 3 })).toMatch(/word/);
     // Spending from an entry that said it reads: the person, not the plugin, says yes, and only in a chat.
@@ -677,16 +683,21 @@ describe("working on a plugin", () => {
       await client(home).run("plugin_new", { folder: "tinter", page: true }, { yes: true });
       const folder = path.join(home, "tinter");
       writeFileSync(path.join(folder, ".env"), "SECRET=1");
+      // Text goes in GitHub's trees, other files as blobs.
+      const dot = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
+      writeFileSync(path.join(folder, "pages/dot.png"), dot);
       await expect(client(home).run("plugin_publish", { folder: "tinter" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg github login" } });
       await client().run("github_login", {});
 
       const preview = await client(home).call("plugin_publish", { folder: "tinter" });
-      expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 5 } } });
+      expect(preview).toMatchObject({ confirm: { text: expect.stringContaining("Publish tinter 0.1.0 to the public repository github.com/Octo/tinter"), data: { id: "octo/tinter", files: 6 } } });
       const published = await client(home).run("plugin_publish", { folder: "tinter" }, { yes: true });
       expect(published.data).toEqual({ id: "octo/tinter", repository: "https://github.com/Octo/tinter", tag: "v0.1.0", release: "https://github.com/Octo/tinter/releases/tag/v0.1.0", asset: "tinter-0.1.0.tar.gz" });
       const repo = fake.repos.get("octo/tinter")!;
       expect(repo.topics).toEqual(["ohmygame-plugin"]);
-      expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json", "pages/panel.html", "pages/panel.js"]);
+      expect([...repo.files.keys()].sort()).toEqual(["README.md", "entries.mjs", "omg-plugin.json", "pages/dot.png", "pages/panel.html", "pages/panel.js"]);
+      expect(repo.files.get("pages/dot.png")).toEqual(dot);
+      expect(repo.files.get("pages/panel.js")).toEqual(readFileSync(path.join(folder, "pages/panel.js")));
       expect(repo.releases.map((release) => [release.tag, release.assets.map((asset) => asset.name)])).toEqual([["v0.1.0", ["tinter-0.1.0.tar.gz"]]]);
 
       // The same version again changes nothing.

@@ -29,8 +29,6 @@
 - `skills`：一个文件夹，里面每个带 `SKILL.md` 的子文件夹是一个 [Skill](skills.zh-CN.md)。插件装着时每个对话的 Agent 都拿到，卸了就没了；「添加插件」的预览和 `omg plugin list` 列出来。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录，Windows 上写 `C:/Program Files/...`、在 Windows 上找时补上 PATHEXT 的扩展名；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share publish` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
-- `on`：插件要听的事，事件 → 本插件的一个条目：`{ "job.finished": "tidy" }`。见下面「听事件」。
-- `mcp`：插件带给 Agent 的 MCP 服务器（stdio），最多 4 个，名字不能是 OhMyGame 自己的 `ohmygame`：`[{ "name": "blender-tools", "program": "node", "args": ["./mcp.mjs"] }]`。`program` 是 `programs` 里的一个（用 JavaScript 写的写 `"find": ["@node"]`），`args` 里以 `./` 开头的是插件文件夹里的文件。插件装着时每个对话的 Agent 都拿到它，和设置里加的 MCP 服务器一样（同名的以设置里的为准）；程序找不到就不给。见下面「用这个人的 AI」。
 - `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
 - `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
@@ -79,15 +77,6 @@ export default [
 - `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
 - `host.mcp({ program, args?, env?, timeoutMs? }, method, params?)`：和 `programs` 里一个说 MCP（stdio）的程序对话，`method` 是 `tools/list` 或 `tools/call`，返回 MCP 的原样结果。引擎在项目文件夹里起它、初始化（问根目录时答项目文件夹），同一个项目、同一条命令行的接着用，闲 10 分钟、插件卸载或引擎停时关掉。一次调用默认最多 10 分钟，`timeoutMs` 最多一小时；任务取消时发 `notifications/cancelled`。它的 stderr 不出引擎。
 
-## 听事件
-
-清单的 `on` 让插件在项目里发生某件事之后跑自己的一个条目，比如生成完图片就整理一下。插件只是听：OhMyGame 不等它，也不能拦下或改掉发生的事。现在有两件：
-
-- `job.finished`：一个会改东西的条目跑完了（只读的不算，它们太多，也没留下什么）。`data` 是 `{ entry, status, subject?, files }`：条目的完整名字，`succeeded`、`failed` 或 `cancelled`，它的第一个参数，它做出的文件（相对项目）。插件自己听事件的条目跑完不再触发谁，免得两个插件互相叫醒。
-- `chat.finished`：一个对话里 Agent 这一轮做完了，`data` 是 `{ chat }`。
-
-条目的输入是 `{ event, data }`，必须 `scope: "project"`，在事情发生的项目里跑，作为一个任务列出来；只能是 `read` 或 `write`（没人在旁边说好，花钱和发布的不行）。同一个插件、同一个项目、同一件事一次只跑一个，跑的时候又来的，跑完再跑一次；只有 `chat.finished` 例外，它跑的时候结束的对话轮（可能是它自己用 `chat_send` 发的）不再叫醒它，免得一直叫醒自己。以后要加的事件写进 `PLUGIN_EVENTS`，旧引擎不认识的忽略。
-
 ## 用这个人的 AI
 
 插件用的是这个人自己的 Agent（新对话用的那个），花他的订阅或额度，不另配 key：
@@ -97,11 +86,9 @@ export default [
 
 这几个条目（描述里带 `ai: true`）插件第一次用时问一次人：「允许 Pixel FX 使用你的 AI？」。在页面上弹确认框，点「允许」就记住；条目里 `host.call` 的，在对话里弹确认卡，不在对话里就拒绝，说去插件页打开。插件页的「设置」里有「使用你的 AI」开关，`omg plugin ai <插件> [--allow | --no-allow]` 一样。卸载插件就忘掉。
 
-插件的 `mcp` 让 Agent 直接用插件带的工具（Blender、Unreal 的 MCP），不用插件自己转一道。
-
 ## 页面
 
-每个页面的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目和 `uses` 里的**，规则和 `host.call` 一样，只是花钱、公开发布、要先确认的，在页面上弹确认框问人。项目面板里的调用在当前项目里跑；侧边栏、设置和首页上没有项目，只能用 `scope: "global"` 的条目：
+每个页面的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目和 `uses` 里的**：网页替它调时带上是哪个页面（`x-omg-page: <插件>/<页面>`），引擎照 `host.call` 的规则查（`plugins/host.ts` 的 `mayCall`），只是人就在页面前：本插件自己的条目照它的按钮花钱，`uses` 里花钱、公开发布、要用这个人的 AI 的，和要先确认的一样回一个预览（`data` 里 `why` 是 `paid`、`public` 或 `ai`），网页弹确认框，点了再带 `yes` 调一次。项目面板里的调用在当前项目里跑；侧边栏、设置和首页上没有项目，只能用 `scope: "global"` 的条目：
 
 ```js
 let asked = 0;
@@ -134,7 +121,7 @@ const call = (entry, input = {}) =>
 
 - 存几个值：`{ omg: "store", id, key, value }` 存一个（任意 JSON），`{ omg: "store", id, key }` 读，回 `{ value }`（没有是 `null`），加 `remove: true` 删，不写 `key` 回全部 `{ values }`。存在插件自己的文件夹（`host.data`）的 `store.json` 里，条目也能读，最多 1 MB；大文件用 `host.save`。命令行是 `omg plugin store <插件> [键] [--value]`。
 - 说它现在显示什么：`{ omg: "state", summary, state }`，`summary` 一句话（最长 500 字），`state` 是任意 JSON（最多 64 KB），不回答，变了再发一次。Agent 用 `omg panels` 读这个项目里开着的页面说的（还有项目外的页面），所以人说「面板里选中的那一帧」时 Agent 不用截图就知道是哪一帧。页面关了就撤掉；只在引擎运行期间记着。
-- 听事件：`{ omg: "subscribe", events: ["job.finished"] }`，之后每件收到 `{ omg: "event", type, data }`，内容和下面「听事件」里条目拿到的一样。项目面板只收这个项目里的，别处的页面收所有项目的，`data` 多一个 `project`。再发一次换成新的一组，发空数组就不听了。
+- 听事件：`{ omg: "subscribe", events: ["job.finished"] }`，之后每件收到 `{ omg: "event", type, data }`。现在有两件（`PLUGIN_EVENTS`）：`job.finished` 是一个会改东西的条目跑完了（只读的不算，页面一直在调它们，也没留下什么），`data` 是 `{ entry, status, subject?, files }`：条目的完整名字，`succeeded`、`failed` 或 `cancelled`，它的第一个参数，它做出的文件（相对项目）；`chat.finished` 是一个对话里 Agent 这一轮做完了，`data` 是 `{ chat }`。引擎算好放到事件流上（`plugin.event`，`{ event, project, data }`），网页转给要听的页面。项目面板只收这个项目里的，别处的页面收所有项目的，`data` 多一个 `project`。再发一次换成新的一组，发空数组就不听了。
 
 带 `id` 的别的请求（以后的 OhMyGame 才认的）回 `{ omg: "error", id, message }`，页面不会一直等；要用新请求的插件写 `minAppVersion`。
 
@@ -242,7 +229,7 @@ const call = (entry, input = {}) =>
 | --- | --- |
 | 两边都有 | antigravity-cli、aseprite、blender、codebuddy-code、command-code、elevenlabs、fal、fish-audio、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator、wechat-minigame、douyin-minigame、bilibili-minigame；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
 | 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode、xiaohongshu |
-| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
+| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：面板 pixelfx（发在 [dogxii/pixelfx](https://github.com/dogxii/pixelfx)）、level-editor 由维护者用自己的账号发，不算官方 |
 | 不写 | doubao-voice（豆包语音的凭据和方舟不是一套）、gpt-sovits、comfyui（本机服务）、pixellab、taptap（TapTap 商店由 taptap-maker 的 `taptap-release` Skill 管） |
 | 不要了 | modelscope、siliconflow-cn（自定义服务商就是这个）、computer-use（Agent 自己有）、game-tests（`omg play` 和试玩记录；存下来的测试还没有，有人要再说）、feishu（手机配对代替，有人要再说） |
 

@@ -20,7 +20,7 @@ import { networkEntries, useProxy } from "./core/network.ts";
 import { listenHttp, listenSteadily } from "./core/listen.ts";
 import { UiChoices } from "./core/ui.ts";
 import { EngineError } from "./core/errors.ts";
-import type { AskInChat } from "./core/consent.ts";
+import type { AskInChat, PageCalls } from "./core/consent.ts";
 import { createEngineServer, type RouteHandler } from "./core/server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./core/web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
@@ -153,7 +153,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let asker: AskInChat | undefined;
   // Without a chat module there is no one to ask.
   const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
-  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat };
+  let pageRules: PageCalls | undefined;
+  const pageCalls: PageCalls = (page, entry, input) => (pageRules ? pageRules(page, entry, input) : Promise.reject(new EngineError("invalid_input", "This engine has no plugin pages")));
+  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, pageCalls };
   const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
   // Pi's OhMyGame provider follows the account; its address follows this engine's.
   // Chats with Pi that wait start again with them, and the pages that list models read them again.
@@ -226,6 +228,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       route: (name, handler) => void routes.set(name, handler),
       files: (name, handler) => void files.set(name, handler),
       askInChat: (handler) => void (asker = handler),
+      pageCalls: (rules) => void (pageRules = rules),
       ask: askInChat,
       lan,
       account,

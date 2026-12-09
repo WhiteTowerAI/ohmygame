@@ -46,7 +46,7 @@ import { isKind, kindPlaceholder, openNewGame } from "./new-game.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
-import { GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
+import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
 import type { BrowserChangedEvent } from "@omg/protocol";
@@ -391,7 +391,15 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     game.listen((said) => {
       const data = said as { ohmygame?: string; pick?: unknown } | null;
       if (!data || typeof data !== "object") return;
-      if (data.ohmygame === "bridge") setPickable(true);
+      // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
+      if (data.ohmygame === "bridge") {
+        setPickable(true);
+        setGameError(undefined);
+      }
+      if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
+        const { message, where } = data as { message: string; where?: unknown };
+        setGameError((shown) => shown ?? `${message}${typeof where === "string" && !message.includes(where) ? `\n    at ${where}` : ""}`);
+      }
       if (data.ohmygame !== "picked" || !pickingNow.current) return;
       setPicking(false);
       const pick = pickedElement(data.pick);
@@ -407,11 +415,21 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [picking]);
+  // The size the game is tried at (More › Size), while the page is open.
+  const [gameSize, setGameSize] = useState<GameSize>("fit");
+  // The game's first error since it loaded, under the game; a page loading anew starts clean.
+  const [gameError, setGameError] = useState<string>();
   // A page loading anew says again whether it can pick.
   useEffect(() => {
     setPickable(false);
     setPicking(false);
+    setGameError(undefined);
   }, [preview, reloads]);
+  // Fix it: the error goes to the chat's agent, in English as what OhMyGame tells agents is.
+  const askToFix = (what: "start" | "crash", error: string) => {
+    void chat.send(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`).catch(() => {});
+    if (narrow) show("chat");
+  };
 
   // The Design panel, as OhMyGame's: a document the next message carries whole, text picked in it quoted into the box,
   // and "Save style as Skill" asked from the canvas, which the box puts on the next message.
@@ -455,7 +473,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     plugin: () => <PluginBuilder client={client} root={project.root} />,
     chat: () => <ChatPane state={chat} input={chatInput} floating={floating} onOpenFile={openFile} />,
     game: () => (
-      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
+      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} size={gameSize} error={previewError} onRetry={() => void loadPreview()} crash={gameError} onCrashClose={() => setGameError(undefined)} onFix={askToFix} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
     ),
     canvas: () => (
       <Suspense fallback={<Loading />}>
@@ -519,6 +537,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="md" />, onSelect: recording.start }] : []),
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+            "separator",
+            { heading: t("game.size") },
+            ...(Object.keys(GAME_SIZES) as GameSize[]).map((id) => ({ label: t(`game.sizes.${id}`), checked: gameSize === id, radio: true, onSelect: () => setGameSize(id) })),
           ]}
           trigger={(props) => (
             <IconButton {...props} size="sm" label={t("game.more")} disabled={!preview || !!noPage}>
