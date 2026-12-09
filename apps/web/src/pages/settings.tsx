@@ -4,7 +4,7 @@
 // where new projects go and keeping a Mac awake, `projects.folder` and `power.keepAwake`), Appearance (theme and
 // palette, OhMyGame's tiles; the chat's font), Agents (which chats use), Providers (the default model for each kind of
 // media, `gen.<media>`, Codex Image's switch, and the providers' keys, as on their plugin page), Network (the proxy), Account (who is signed
-// in and the games they've shared: `omg share list`, `omg share remove --game`), This computer (`omg doctor`, the diagnostics
+// in and their credits; the games they shared are on their community page), Usage (what agents used), This computer (`omg doctor`, the diagnostics
 // zip) and About (the version and a newer one, when the engine found
 // one). The rest of `omg config` (sign-in and cloud addresses) is for development and stays on the command line. On a
 // paired phone, keys and folders only show: neither belongs on the network; there the section list is a page of its
@@ -16,7 +16,7 @@ import { engine } from "../engine.ts";
 import { framelessWindow } from "../appearance.ts";
 import { t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
-import { ArrowLeft, ChevronLeft, Cpu, InfoCircle, Key, Palette as PaletteIcon, Plug, Routing, Search, Server, SettingsMinimal, User, type IconComponent } from "../icons.ts";
+import { ArrowLeft, Chart, ChevronLeft, Cpu, InfoCircle, Key, Palette as PaletteIcon, Plug, Routing, Search, Server, SettingsMinimal, User, type IconComponent } from "../icons.ts";
 import { Button, Empty, IconButton, Input } from "../ui/index.ts";
 import { PluginPageIcon, pluginSection, usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
@@ -28,6 +28,7 @@ import { WebSearch } from "./search-settings.tsx";
 import { General, Appearance, Network, About } from "./settings-general.tsx";
 import { Agents } from "./settings-agents.tsx";
 import { Account } from "./settings-account.tsx";
+import { TokenUsage } from "./usage.tsx";
 
 export const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
@@ -73,13 +74,13 @@ export function SettingsMark({ id, name }: { id: string; name: string }) {
   );
 }
 
-export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "search" | "mcp" | "mcpServer" | "network" | "account" | "about";
+export type SettingsSection = "general" | "appearance" | "agents" | "providers" | "search" | "mcp" | "mcpServer" | "network" | "account" | "usage" | "about";
 
 export const SETTINGS_NAV: { heading?: () => string; items: { section: SettingsSection; icon: IconComponent }[] }[] = [
   { items: [{ section: "general", icon: SettingsMinimal }, { section: "appearance", icon: PaletteIcon }] },
   { heading: () => t("settings.nav.ai"), items: [{ section: "agents", icon: Cpu }, { section: "providers", icon: Key }, { section: "search", icon: Search }] },
   { heading: () => t("settings.nav.connections"), items: [{ section: "mcp", icon: Plug }, { section: "mcpServer", icon: Server }, { section: "network", icon: Routing }] },
-  { heading: () => t("settings.nav.accountGroup"), items: [{ section: "account", icon: User }, { section: "about", icon: InfoCircle }] },
+  { heading: () => t("settings.nav.accountGroup"), items: [{ section: "account", icon: User }, { section: "usage", icon: Chart }, { section: "about", icon: InfoCircle }] },
 ];
 const SECTIONS = SETTINGS_NAV.flatMap((group) => group.items.map((item) => item.section));
 export const isSettingsSection = (value: string | undefined): value is SettingsSection => SECTIONS.includes(value as SettingsSection);
@@ -167,6 +168,7 @@ export function Settings({ section, detail }: { section?: SettingsSection | Plug
               {shown === "mcpServer" ? <McpServer /> : null}
               {shown === "network" ? <Network /> : null}
               {shown === "account" ? <Account /> : null}
+              {shown === "usage" ? <TokenUsage /> : null}
               {shown === "about" ? <About /> : null}
               {isPluginSection(shown) ? (
                 pluginShown ? (
