@@ -41,7 +41,8 @@ export async function webBuildFresh(root: string, build: Pick<WebBuild, "folder"
   const built = await stat(path.join(build.folder, "index.html")).catch(() => undefined);
   if (!built) return false;
   const inside = path.relative(root, build.folder).split(path.sep).join("/");
-  const { files } = await projectFiles(root);
+  // Every file: a change past the first MAX_FILES would leave the old build playing.
+  const { files } = await projectFiles(root, Infinity);
   return files.every((file) => file.path.split("/").some((part) => part.startsWith(".")) || file.path.startsWith(`${inside}/`) || Date.parse(file.modifiedAt) <= Math.ceil(built.mtimeMs));
 }
 
