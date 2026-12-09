@@ -163,13 +163,13 @@ pub fn running(dir: &Path) -> bool {
 
 /// Whether the desktop app runs from `dir`.
 pub fn app_running(dir: &Path) -> bool {
-    let app = dir.join(DESKTOP_APP);
+    let app = real(&dir.join(DESKTOP_APP));
     let mut found = false;
     each_process_in(dir, |process| unsafe {
         let mut buffer = [0u16; 1024];
         let mut length = buffer.len() as u32;
         if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length).is_ok() {
-            found |= same_dir(&String::from_utf16_lossy(&buffer[..length as usize]), &app);
+            found |= same_dir(&real(Path::new(&String::from_utf16_lossy(&buffer[..length as usize]))).to_string_lossy(), &app);
         }
     });
     found
@@ -188,6 +188,8 @@ pub fn wait_for(pid: u32, limit: Duration) {
 /// Calls `act` with each process running a program from `dir`, other than this one. uninstall.exe waiting for its
 /// elevated self to finish runs from the folder too, and is left out as well.
 fn each_process_in(dir: &Path, mut act: impl FnMut(HANDLE)) {
+    // As Windows names a program's file: a folder reached through a junction is named where it really is.
+    let dir = &real(dir);
     let me = std::process::id();
     let own = std::env::current_exe().map(|exe| exe.to_string_lossy().to_lowercase()).unwrap_or_default();
     unsafe {
@@ -201,7 +203,7 @@ fn each_process_in(dir: &Path, mut act: impl FnMut(HANDLE)) {
                     let mut length = buffer.len() as u32;
                     let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length).is_ok();
                     let image = PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize]));
-                    if named && inside(&image, dir) && image.to_string_lossy().to_lowercase() != own {
+                    if named && (inside(&image, dir) || inside(&real(&image), dir)) && image.to_string_lossy().to_lowercase() != own {
                         act(process);
                     }
                     let _ = CloseHandle(process);
@@ -403,6 +405,8 @@ fn retire_electron() -> Result<(), Failure> {
 
 /// Installs, or upgrades in place. `progress` hears the step and how far along it is, 0 to 1.
 pub fn install(exe: &Path, payload: &Payload, options: &Options, mut progress: impl FnMut(&str, f64) + Send + Clone + 'static) -> Result<(), Failure> {
+    // Registered, linked and put on the PATH where it really is, so a junction's other name can't hide it later.
+    let options = &Options { dir: real(&options.dir), ..options.clone() };
     let dir = &options.dir;
     progress("prepare", 0.0);
     // A folder, not a drive's root: the new copy is unpacked beside it, and the old one moved beside it.
@@ -493,7 +497,7 @@ static MOVED: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// copy in the temp folder, keeps its exit code the uninstall's, as winget needs.
 fn move_self_out(dir: &Path) {
     let Ok(exe) = std::env::current_exe() else { return };
-    if !inside(&exe, dir) {
+    if !inside(&real(&exe), &real(dir)) {
         return;
     }
     let moved = sibling(dir, &format!(".uninstall-{}.exe", std::process::id()));
@@ -509,6 +513,29 @@ pub fn forget_self() {
             .raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"", moved.display()))
             .creation_flags(NO_WINDOW)
             .spawn();
+    }
+}
+
+/// `path` as Windows finally opens it, through junctions and links, without the `\\?\` that canonicalizing adds. The
+/// part that isn't there yet (a folder to install in) keeps its own spelling after the part that is.
+pub fn real(path: &Path) -> PathBuf {
+    if let Ok(found) = fs::canonicalize(path) {
+        return plain(found);
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if parent != path => real(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
     }
 }
 
@@ -620,5 +647,22 @@ mod tests {
         let bin = Path::new(r"C:\OhMyGame\bin");
         assert!(same_dir(r" c:\ohmygame\BIN\ ", bin));
         assert!(!same_dir(r"C:\OhMyGame", bin));
+    }
+
+    #[test]
+    fn real_paths_follow_junctions_and_keep_what_isnt_there_yet() {
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\Programs\OhMyGame")), Path::new(r"C:\Programs\OhMyGame"));
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\server\share\OhMyGame")), Path::new(r"\\server\share\OhMyGame"));
+        let temp = std::env::temp_dir().join(format!("omg-setup-real-{}", std::process::id()));
+        let target = temp.join("target");
+        let link = temp.join("link");
+        fs::create_dir_all(&target).unwrap();
+        let made = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&target).creation_flags(NO_WINDOW).output().unwrap();
+        assert!(made.status.success());
+        let target = real(&target);
+        assert_eq!(real(&link), target);
+        assert_eq!(real(&link.join(r"new\OhMyGame")), target.join(r"new\OhMyGame"));
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&temp);
     }
 }
