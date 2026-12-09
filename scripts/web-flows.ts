@@ -1121,7 +1121,7 @@ try {
   step("Canvas: a text node is written in place, saved on leaving it, and Undo takes it back");
 
   // Right-click, as OhMyGame's: on a node, what can be done with it, where Duplicate puts a copy beside it, which the
-  // desktop shell's Edit › Undo (`omg-edit`) takes off; on the board, what Add does and Undo.
+  // desktop shell's Edit › Undo (`omg-edit`) takes off and Redo puts back; on the board, what Add does, Undo and Redo.
   const nodeCount = () => boardOf().board!.nodes.length;
   const counted = nodeCount();
   await note.click({ button: "right", position: { x: 20, y: 10 } });
@@ -1135,6 +1135,9 @@ try {
   await page.evaluate(`dispatchEvent(new CustomEvent("omg-edit", { cancelable: true, detail: "undo" }))`);
   for (let tries = 0; tries < 50 && nodeCount() !== counted; tries++) await page.waitForTimeout(100);
   if (nodeCount() !== counted) throw new Error("Edit › Undo didn't take the copy off");
+  await page.keyboard.press("ControlOrMeta+Shift+Z");
+  for (let tries = 0; tries < 50 && nodeCount() !== counted + 1; tries++) await page.waitForTimeout(100);
+  if (nodeCount() !== counted + 1) throw new Error("Redo didn't put the copy back");
   await page.locator(".react-flow__pane").click({ button: "right", position: { x: 400, y: 20 } });
   await page.locator("[role=menuitem]:has-text('Upload')").waitFor();
   await page.waitForTimeout(300);
@@ -1143,8 +1146,11 @@ try {
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "canvas-board-menu-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
-  await page.keyboard.press("Escape");
-  step("Canvas: right-click on a node offers Duplicate, which Edit › Undo takes back; on the board, Add's nodes, Upload and Undo (light, dark)");
+  await page.click("[role=menuitem]:has-text('Undo')");
+  for (let tries = 0; tries < 50 && nodeCount() !== counted; tries++) await page.waitForTimeout(100);
+  if (nodeCount() !== counted) throw new Error("The board menu's Undo didn't take the copy off");
+  await page.waitForFunction(`document.querySelectorAll(".react-flow__node-text").length === 1`);
+  step("Canvas: right-click on a node offers Duplicate, which Edit › Undo takes back and ⇧⌘Z redoes; on the board, Add's nodes, Upload, Undo and Redo (light, dark)");
 
   // Sized by its corner: letting go saves the size, and Undo puts the old one back.
   const noteNode = () => boardOf().board!.nodes.find((node) => node.data.text !== undefined)! as { width?: number; height?: number };
@@ -1855,9 +1861,9 @@ try {
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><script>
+    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
       let asked = 0; const waiting = new Map();
-      addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply.id); waiting.delete(reply.id); done?.(reply); });
+      addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply?.id); if (!done) return; waiting.delete(reply.id); done(reply); });
       const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
       // A picture the plugin drew into the project, read back through the page; a file that isn't there is said.
       call("notes_dot").then(() => dot.setAttribute("file", "notes/dot.png"));
@@ -1984,7 +1990,12 @@ try {
   await page.click(".ui-dialog button:has-text('Allow')");
   await panel.locator("#spent:has-text('Done after 1 ms')").waitFor();
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
-  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, can't call others, and shows the project's pictures");
+  // The desktop shell's Edit › Undo (`omg-edit`) undoes typing in the panel's own field.
+  await panel.locator("#note").pressSequentially("abc");
+  await page.evaluate(`dispatchEvent(new CustomEvent("omg-edit", { cancelable: true, detail: "undo" }))`);
+  for (let tries = 0; tries < 20 && (await panel.locator("#note").inputValue()) === "abc"; tries++) await page.waitForTimeout(100);
+  if ((await panel.locator("#note").inputValue()) === "abc") throw new Error("Edit › Undo didn't reach the panel's field");
+  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, can't call others, and shows the project's pictures; Edit › Undo undoes typing in it");
   // Working on a plugin: `omg plugin new` with a panel, linked with `omg plugin dev`; saving its page shows it anew.
   omg(["plugin", "new", "tinter", "--page"]);
   omg(["plugin", "dev", "tinter", "--yes"]);

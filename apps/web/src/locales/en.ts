@@ -1609,6 +1609,7 @@ export default {
     newImage: "New image",
     duplicate: "Duplicate",
     undo: "Undo",
+    redo: "Redo",
     versions: "Versions",
     previousVersion: "Previous version",
     nextVersion: "Next version",

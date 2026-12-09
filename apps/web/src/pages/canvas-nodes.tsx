@@ -20,7 +20,7 @@ export const Actions = createContext<{
   root: string;
   readOnly: boolean;
   /** Changes the board and remembers how to change it back; resolves to the ids it added, or undefined when it failed. */
-  change(edits: unknown[], undo: unknown[]): Promise<string[] | undefined>;
+  change(edits: unknown[]): Promise<string[] | undefined>;
   run(node: string): Promise<void>;
   /** The models a kind of node can run on, once `loadModels` has asked the engine. */
   models(media: string): MediaModel[] | "loading" | "failed";
@@ -133,7 +133,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, run, vers
   const shown = versions?.findIndex((version) => version.assetId === node.data.assetId) ?? -1;
   const show = (index: number) => {
     const to = versions?.[index];
-    if (to) void change([{ op: "update", id: node.id, data: { assetId: to.assetId } }], [{ op: "update", id: node.id, data: { assetId: node.data.assetId ?? null } }]);
+    if (to) void change([{ op: "update", id: node.id, data: { assetId: to.assetId } }]);
   };
   const Icon = MEDIA_ICON[node.type] ?? Box;
   const tone = node.type === "image" || node.type === "video" || node.type === "audio" ? node.type : "model";
@@ -220,7 +220,7 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
   const model = node.data.model as { provider?: string; id?: string } | undefined;
   const params = (node.data.params ?? {}) as { aspectRatio?: string; resolution?: string };
   const save = async () => {
-    if (prompt !== saved) await change([{ op: "update", id: node.id, data: { prompt } }], [{ op: "update", id: node.id, data: { prompt: saved } }]);
+    if (prompt !== saved) await change([{ op: "update", id: node.id, data: { prompt } }]);
   };
   const media = GEN_MEDIA[node.type];
   useEffect(() => {
@@ -242,7 +242,7 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
               label: option.name,
               checked: option === chosen,
               radio: true,
-              onSelect: () => void change([{ op: "update", id: node.id, data: { model: { provider: option.provider, id: option.id } } }], [{ op: "update", id: node.id, data: { model: model ?? null } }]),
+              onSelect: () => void change([{ op: "update", id: node.id, data: { model: { provider: option.provider, id: option.id } } }]),
             }))
           : [{ label: t("canvas.noModels"), disabled: true }];
   return (
@@ -268,7 +268,7 @@ function Form({ node, running, error }: { node: CanvasNode; running: boolean; er
                 label: ratio,
                 checked: ratio === params.aspectRatio,
                 radio: true,
-                onSelect: () => void change([{ op: "update", id: node.id, data: { params: { aspectRatio: ratio } } }], [{ op: "update", id: node.id, data: { params: { aspectRatio: params.aspectRatio ?? null } } }]),
+                onSelect: () => void change([{ op: "update", id: node.id, data: { params: { aspectRatio: ratio } } }]),
               }))}
               trigger={(props) => (
                 <button {...props} type="button" className="canvas-chip" aria-label={`${t("canvas.aspectRatio")}: ${params.aspectRatio ?? ""}`}>
@@ -309,7 +309,7 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
     if (document.activeElement !== editor.current) setDraft(saved);
   }, [node, saved]);
   const save = () => {
-    if (draft !== saved) void change([{ op: "update", id: node.id, data: { text: draft } }], [{ op: "update", id: node.id, data: { text: saved } }]);
+    if (draft !== saved) void change([{ op: "update", id: node.id, data: { text: draft } }]);
   };
   return (
     <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
@@ -364,12 +364,12 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
     if (window.document.activeElement !== titleInput.current) setName(title);
   }, [node, title]);
   const save = () => {
-    if (draft !== saved) void change([{ op: "document", id: node.id, markdown: draft }], [{ op: "document", id: node.id, markdown: saved }]);
+    if (draft !== saved) void change([{ op: "document", id: node.id, markdown: draft }]);
   };
   const rename = () => {
     const next = name.trim();
     if (!next) setName(title);
-    else if (next !== title) void change([{ op: "document", id: node.id, title: next }], [{ op: "document", id: node.id, title }]);
+    else if (next !== title) void change([{ op: "document", id: node.id, title: next }]);
   };
   const editing = editable && selected && writing;
   return (
@@ -469,7 +469,7 @@ export function Resizer({ node, selected }: { node: CanvasNode; selected: boolea
         const size = { width: Math.round(box.width), height: Math.round(box.height) };
         const position = { x: Math.round(box.x), y: Math.round(box.y) };
         if (size.width === node.width && size.height === node.height && position.x === node.position.x && position.y === node.position.y) return;
-        void change([{ op: "update", id: node.id, ...size, position }], [{ op: "update", id: node.id, width: node.width ?? null, height: node.height ?? null, position: node.position }]);
+        void change([{ op: "update", id: node.id, ...size, position }]);
       }}
     />
   );

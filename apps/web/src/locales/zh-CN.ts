@@ -1610,6 +1610,7 @@ const zhCN: typeof en = {
     newImage: "新图片",
     duplicate: "创建副本",
     undo: "撤销",
+    redo: "重做",
     versions: "版本",
     previousVersion: "上一版",
     nextVersion: "下一版",
