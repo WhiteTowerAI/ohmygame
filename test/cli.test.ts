@@ -1334,10 +1334,10 @@ describe("with the engine", () => {
   test("omg browser opens a page in the project's tab, reads it with refs, acts on them, saves its picture; the panel's frames stream", async () => {
     const data = new Uint8Array(8 * 8 * 4).fill(200);
     await writePicture(path.join(home, "hero.png"), { width: 8, height: 8, data });
-    const page = `<!doctype html><title>Asset shop</title><h1>Free knights</h1><img src="/hero.png" alt="Hero knight"><label>Find <input id="q"></label><button onclick="document.querySelector('h1').textContent='Found ' + q.value">Search</button><a href="/pack.zip" download>Download pack</a>`;
+    const page = `<!doctype html><title>Asset shop</title><h1>Free knights</h1><img src="/hero.png" alt="Hero knight"><label>Find <input id="q"></label><label>Password <input type="password" id="secret"></label><button onclick="document.querySelector('h1').textContent='Found ' + q.value">Search</button><a href="/pack.zip" download>Download pack</a>`;
     const server = createServer((request, response) => {
       if (request.url === "/hero.png") return response.writeHead(200, { "content-type": "image/png" }).end(readFileSync(path.join(home, "hero.png")));
-      if (request.url === "/pack.zip") return response.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="knights.zip"' }).end(Buffer.from("PK\x05\x06" + "\0".repeat(18), "binary"));
+      if (request.url === "/pack.zip") return response.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="100% knights.zip"' }).end(Buffer.from("PK\x05\x06" + "\0".repeat(18), "binary"));
       response.writeHead(200, { "content-type": "text/html" }).end(page);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1355,6 +1355,10 @@ describe("with the engine", () => {
       const typed = await inGame("browser", "act", "type", refOf(opened.stdout, "textbox"), "--text", "Lancelot");
       expect(typed.code).toBe(0);
       expect((await inGame("browser", "act", "click", refOf(typed.stdout, "button"))).stdout).toContain("Found Lancelot");
+      // What is typed into a password field never reaches the agent.
+      const password = await inGame("browser", "act", "type", refOf(typed.stdout, 'textbox "Password"'), "--text", "hunter22");
+      expect(password.code).toBe(0);
+      expect(password.stdout).not.toContain("hunter22");
       // Its picture, kept as an asset that says where it came from; CC-BY asks for credit.
       const looked = await inGame("browser", "look", "--screenshot");
       expect(looked.stdout).toContain(path.join(game, ".ohmygame/browser/screenshot.png"));
@@ -1365,8 +1369,8 @@ describe("with the engine", () => {
       expect(readFileSync(path.join(game, "CREDITS.md"), "utf8")).toContain(`- \`.ohmygame/media/web/hero.png\`: hero.png by Ann, CC-BY 4.0, <${site}>`);
       // A link that downloads: the click says so, and the download is kept by asking for it.
       const clicked = await inGame("browser", "act", "click", refOf(looked.stdout, "link"));
-      expect(clicked.stdout).toContain("Downloaded knights.zip");
-      expect((await inGame("browser", "save", "--download", "--license", "CC0")).stdout).toContain("Saved knights.zip at .ohmygame/media/web/knights.zip. It is a ZIP");
+      expect(clicked.stdout).toContain("Downloaded 100% knights.zip");
+      expect((await inGame("browser", "save", "--download", "--license", "CC0")).stdout).toContain("Saved 100% knights.zip at .ohmygame/media/web/100% knights.zip. It is a ZIP");
       expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop" });
       // What the panel shows: JPEG frames of the same tab, while someone watches.
       const endpoint = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint;

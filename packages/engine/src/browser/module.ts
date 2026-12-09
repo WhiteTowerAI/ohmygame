@@ -3,6 +3,7 @@
 // through `GET /v1/browser-frames` (JPEG frames, only while someone watches) and sends the person's clicks and keys
 // with `browser_input`; agents read the page as an accessibility snapshot whose refs `browser_act` clicks. Both drive
 // the same tab, so the person sees what the agent does and can take over at any time.
+import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import os from "node:os";
@@ -15,7 +16,7 @@ import type { EngineModule } from "../core/module.ts";
 import { fileName, keepCredited } from "../plugins/sources.ts";
 import { launchProfile } from "../preview/browser.ts";
 import { assetKind } from "../project/contents.ts";
-import { findProject } from "../project/paths.ts";
+import { findProject, writeInside } from "../project/paths.ts";
 
 const VIEWPORT = { width: 1280, height: 800 };
 const IDLE_MS = 10 * 60_000;
@@ -35,8 +36,12 @@ interface Tab {
   /** The tab and the popups it opened, the newest shown. */
   pages: Page[];
   viewers: Set<ServerResponse>;
+  /** The size the panel showing it asked for. */
+  viewport: { width: number; height: number };
   frame?: Buffer;
-  streaming?: Promise<unknown>;
+  /** The page whose frames stream now, and the changes to that, one at a time. */
+  streamed?: Page;
+  streaming: Promise<void>;
   /** The latest download, kept in the profile's downloads folder once it finishes; undefined when it failed. */
   download?: Promise<Downloaded | undefined>;
   /** When an agent last acted here, so the panel can say an agent is using it. */
@@ -71,9 +76,11 @@ class SharedBrowser {
   readonly #profile: string;
   readonly #changed: (project: string, state: BrowserState) => void;
   #context?: Promise<BrowserContext>;
+  /** Closing the browser and clearing its profile, which opening it again waits for. */
+  #closing: Promise<void> = Promise.resolve();
   readonly #tabs = new Map<string, Tab>();
+  readonly #opening = new Map<string, Promise<Tab>>();
   #idle?: NodeJS.Timeout;
-  #viewport = VIEWPORT;
 
   constructor(home: string, changed: (project: string, state: BrowserState) => void) {
     this.#profile = path.join(home, "browser");
@@ -85,9 +92,11 @@ class SharedBrowser {
   }
 
   #open(): Promise<BrowserContext> {
-    this.#context ??= launchProfile(this.#profile, this.#viewport).then(
+    const opening: Promise<BrowserContext> = this.#closing.then(() => launchProfile(this.#profile, VIEWPORT)).then(
       (context) => {
         context.on("close", () => {
+          // Only this run's: a browser opened again since has its own tabs.
+          if (this.#context !== opening) return;
           this.#context = undefined;
           for (const [project, tab] of this.#tabs) this.#drop(project, tab);
         });
@@ -96,10 +105,11 @@ class SharedBrowser {
         return context;
       },
       (cause: unknown) => {
-        this.#context = undefined;
+        if (this.#context === opening) this.#context = undefined;
         throw cause;
       },
     );
+    this.#context ??= opening;
     return this.#context;
   }
 
@@ -109,8 +119,9 @@ class SharedBrowser {
     if (!found) return;
     const [project, tab] = found;
     tab.pages.push(page);
+    await page.setViewportSize(tab.viewport).catch(() => {});
     this.#watch(project, tab, page);
-    this.#restream(project, tab);
+    this.#sync(tab);
     this.#tell(project);
   }
 
@@ -121,7 +132,7 @@ class SharedBrowser {
     page.on("close", () => {
       tab.pages = tab.pages.filter((each) => each !== page);
       if (!tab.pages.length) return this.#drop(project, tab);
-      this.#restream(project, tab);
+      this.#sync(tab);
       this.#tell(project);
     });
   }
@@ -129,7 +140,8 @@ class SharedBrowser {
   async #keepDownload(download: Download): Promise<Downloaded | undefined> {
     const folder = path.join(this.#profile, "downloads");
     const name = fileName(download.suggestedFilename(), "download");
-    const file = path.join(folder, `${Date.now()}-${name}`);
+    // Its own name: two downloads of one file at once don't share it.
+    const file = path.join(folder, `${randomUUID()}${path.extname(name)}`);
     try {
       await mkdir(folder, { recursive: true });
       await download.saveAs(file);
@@ -143,6 +155,7 @@ class SharedBrowser {
     if (this.#tabs.get(project) !== tab) return;
     this.#tabs.delete(project);
     for (const viewer of tab.viewers) viewer.end();
+    tab.viewers.clear();
     this.#changed(project, { open: false });
   }
 
@@ -151,13 +164,21 @@ class SharedBrowser {
     this.#touch();
     const found = this.#tabs.get(project);
     if (found || !open) return found;
+    // Two calls at once get the same new tab.
+    let opening = this.#opening.get(project);
+    if (!opening) {
+      opening = this.#newTab(project).finally(() => this.#opening.delete(project));
+      this.#opening.set(project, opening);
+    }
+    return opening;
+  }
+
+  async #newTab(project: string): Promise<Tab> {
     const context = await this.#open();
-    // Opened meanwhile by another call.
-    const again = this.#tabs.get(project);
-    if (again) return again;
-    const blank = context.pages().find((page) => page.url() === "about:blank" && ![...this.#tabs.values()].some((tab) => tab.pages.includes(page)));
+    const taken = new Set([...this.#tabs.values()].flatMap((tab) => tab.pages));
+    const blank = context.pages().find((page) => page.url() === "about:blank" && !taken.has(page));
     const page = blank ?? (await context.newPage());
-    const tab: Tab = { pages: [page], viewers: new Set() };
+    const tab: Tab = { pages: [page], viewers: new Set(), viewport: page.viewportSize() ?? VIEWPORT, streaming: Promise.resolve() };
     this.#tabs.set(project, tab);
     this.#watch(project, tab, page);
     return tab;
@@ -185,63 +206,74 @@ class SharedBrowser {
     this.#tell(project);
   }
 
+  /** Back in the tab's history, or out of a popup that has none. */
+  async back(tab: Tab): Promise<void> {
+    const page = this.page(tab);
+    const went = await page.goBack({ timeout: LOAD_MS }).catch(() => null);
+    if (!went && tab.pages.length > 1) await page.close().catch(() => {});
+  }
+
   /** Streams the tab's frames to `viewer` until it goes. */
   async watch(project: string, viewer: ServerResponse): Promise<void> {
+    // Heard before the browser starts: a viewer gone meanwhile isn't kept.
+    let gone = false;
+    viewer.on("close", () => (gone = true));
     const tab = await this.tab(project);
-    if (!tab) return;
+    if (!tab || gone || viewer.destroyed) return;
     viewer.writeHead(200, { "content-type": "multipart/x-mixed-replace; boundary=frame", "cache-control": "no-store", "x-accel-buffering": "no" });
     tab.viewers.add(viewer);
     if (tab.frame) send(viewer, tab.frame);
     viewer.on("close", () => {
       tab.viewers.delete(viewer);
       this.#touch();
-      if (!tab.viewers.size) void this.#stopStream(tab);
+      this.#sync(tab);
     });
-    if (!tab.streaming) this.#stream(project, tab);
+    this.#sync(tab);
+    this.#tell(project);
   }
 
-  #stream(project: string, tab: Tab): void {
-    const page = this.page(tab);
-    tab.streaming = page.screencast
-      .start({
-        fps: FPS,
-        quality: QUALITY,
-        // Frames at the page's own size, so a click in the panel lands where it was aimed.
-        size: page.viewportSize() ?? this.#viewport,
-        onFrame: ({ data }) => {
-          tab.frame = data;
-          for (const viewer of tab.viewers) send(viewer, data);
-        },
-      })
-      .catch(() => undefined);
-    void this.#tell(project);
+  /**
+   * Streams the shown page while someone watches, and nothing otherwise; `again` restarts it (a new size). Changes take
+   * turns, so a resize during a popup's opening can't leave two streams or none.
+   */
+  #sync(tab: Tab, again = false): void {
+    tab.streaming = tab.streaming.then(async () => {
+      // A tab dropped has no viewers left.
+      const wanted = tab.viewers.size ? this.page(tab) : undefined;
+      if (tab.streamed === wanted && !again) return;
+      if (tab.streamed) await tab.streamed.screencast.stop().catch(() => {});
+      tab.streamed = undefined;
+      if (!wanted || wanted.isClosed()) return;
+      await wanted.screencast
+        .start({
+          fps: FPS,
+          quality: QUALITY,
+          // Frames at the page's own size, so the panel maps a click to where it was aimed.
+          size: tab.viewport,
+          onFrame: ({ data }) => {
+            tab.frame = data;
+            for (const viewer of tab.viewers) send(viewer, data);
+          },
+        })
+        .then(
+          () => (tab.streamed = wanted),
+          () => {},
+        );
+    });
   }
 
-  async #stopStream(tab: Tab): Promise<void> {
-    const streaming = tab.streaming;
-    tab.streaming = undefined;
-    if (!streaming) return;
-    await streaming;
-    await Promise.all(tab.pages.map((page) => page.screencast.stop().catch(() => {})));
-  }
-
-  /** The shown page changed (a popup opened or closed): its frames go to the viewers instead. */
-  #restream(project: string, tab: Tab): void {
-    if (!tab.viewers.size) return;
-    void this.#stopStream(tab).then(() => tab.viewers.size && !tab.streaming && this.#stream(project, tab));
-  }
-
-  /** The panel's size: pages show at it, and pages opened later start at it. */
-  async resize(width: number, height: number): Promise<void> {
-    this.#viewport = { width, height };
-    await Promise.all([...this.#tabs.values()].flatMap((tab) => tab.pages).map((page) => page.setViewportSize(this.#viewport).catch(() => {})));
-    for (const [project, tab] of this.#tabs) this.#restream(project, tab);
+  /** The panel's size: the tab's pages show at it. */
+  async resize(tab: Tab, width: number, height: number): Promise<void> {
+    if (tab.viewport.width === width && tab.viewport.height === height) return;
+    tab.viewport = { width, height };
+    await Promise.all(tab.pages.map((page) => page.setViewportSize(tab.viewport).catch(() => {})));
+    this.#sync(tab, true);
   }
 
   #touch(): void {
     clearTimeout(this.#idle);
     this.#idle = setTimeout(() => {
-      if ([...this.#tabs.values()].some((tab) => tab.viewers.size)) return this.#touch();
+      if (this.watched) return this.#touch();
       void this.close();
     }, IDLE_MS);
     this.#idle.unref();
@@ -251,18 +283,22 @@ class SharedBrowser {
     return [...this.#tabs.values()].some((tab) => tab.viewers.size > 0);
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
     clearTimeout(this.#idle);
     const context = this.#context;
     this.#context = undefined;
     for (const [project, tab] of this.#tabs) this.#drop(project, tab);
-    await (await context?.catch(() => undefined))?.close().catch(() => {});
+    this.#closing = this.#closing.then(async () => {
+      await (await context?.catch(() => undefined))?.close().catch(() => {});
+    });
+    return this.#closing;
   }
 
-  /** Forgets every sign-in, cookie and download: the browser closes and its profile goes. */
+  /** Forgets every sign-in, cookie and download: the browser closes and its profile goes, before it can open again. */
   async clear(): Promise<void> {
-    await this.close();
-    await rm(this.#profile, { recursive: true, force: true });
+    void this.close();
+    this.#closing = this.#closing.then(() => rm(this.#profile, { recursive: true, force: true }));
+    await this.#closing;
   }
 }
 
@@ -289,6 +325,9 @@ async function snapshot(page: Page): Promise<{ text: string; data: { url: string
   const url = page.url();
   const title = await page.title().catch(() => "");
   let tree = await page.ariaSnapshot({ mode: "ai", timeout: LOAD_MS }).catch((cause: unknown) => `(The page couldn't be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)})`);
+  // What the person typed into password fields never reaches the agent.
+  const secrets = (await Promise.all(page.frames().map((frame) => frame.evaluate<string[]>(`[...document.querySelectorAll("input[type=password]")].map((field) => field.value).filter(Boolean)`).catch(() => [])))).flat();
+  for (const secret of new Set(secrets)) tree = tree.split(secret).join("••••••");
   if (tree.length > MAX_SNAPSHOT) tree = `${tree.slice(0, MAX_SNAPSHOT)}\n… (cut at ${MAX_SNAPSHOT} characters; scroll or open a more specific page for the rest)`;
   return { text: `${title ? `${title}\n` : ""}${url}\n${UNTRUSTED}\n\n${tree}`, data: { url, title } };
 }
@@ -352,10 +391,10 @@ export function browserModule(): EngineModule {
           const { project, page } = await tabFor(call);
           const read = await snapshot(page);
           if (!input.screenshot) return read;
-          const folder = project ? path.join(project, ".ohmygame", "browser") : path.join(browser.profile, "screenshots");
-          await mkdir(folder, { recursive: true });
-          const file = path.join(folder, "screenshot.png");
-          await writeFile(file, await page.screenshot({ timeout: LOAD_MS }));
+          const picture = await page.screenshot({ timeout: LOAD_MS });
+          // In the project, never through a link out of it.
+          const file = project ? await writeInside(project, path.join(".ohmygame", "browser", "screenshot.png"), picture) : path.join(browser.profile, "screenshot.png");
+          if (!project) await writeFile(file, picture);
           return { ...read, text: `${read.text}\n\nScreenshot: ${file}`, files: [file] };
         },
       }),
@@ -387,7 +426,7 @@ export function browserModule(): EngineModule {
             } else if (input.action === "select") await ref(page, input.ref).selectOption(input.text ?? "", { timeout: LOAD_MS });
             else if (input.action === "press") await page.keyboard.press(input.key ?? "Enter");
             else if (input.action === "scroll") await page.mouse.wheel(0, (input.direction === "up" ? -1 : 1) * Math.round((page.viewportSize()?.height ?? 800) * 0.8));
-            else if (input.action === "back") await page.goBack({ timeout: LOAD_MS }).catch(() => null);
+            else if (input.action === "back") await browser.back(tab);
             else if (input.action === "forward") await page.goForward({ timeout: LOAD_MS }).catch(() => null);
             else await page.reload({ timeout: LOAD_MS }).catch(() => null);
           }).catch((cause: unknown) => {
@@ -436,17 +475,20 @@ export function browserModule(): EngineModule {
             if (!target) throw new EngineError("invalid_input", "Give a ref, a url or download: what to save.");
             from = new URL(target, pageUrl).href;
             const response = await page.context().request.get(from, { timeout: 60_000, maxRedirects: 5 });
-            if (!response.ok()) throw new EngineError("unavailable", `${from} answered ${response.status()}.`);
-            const body = await response.body();
-            if (!body.length || body.length > MAX_BYTES) throw new EngineError("failed", `${from} is empty or larger than 200 MB.`);
-            const disposition = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(response.headers()["content-disposition"] ?? "")?.[1];
-            suggested = disposition ? decodeURIComponent(disposition) : decodeURIComponent(path.posix.basename(new URL(from).pathname)) || "file";
-            const type = response.headers()["content-type"] ?? "";
-            const extension = EXTENSIONS[type.split(";")[0]!.trim()];
-            if (extension && !path.extname(suggested)) suggested += extension;
-            file = path.join(os.tmpdir(), `omg-browser-${process.pid}-${Date.now()}-${path.basename(suggested)}`);
-            await writeFile(file, body);
-            temporary = true;
+            try {
+              if (!response.ok()) throw new EngineError("unavailable", `${from} answered ${response.status()}.`);
+              const body = await response.body();
+              if (!body.length || body.length > MAX_BYTES) throw new EngineError("failed", `${from} is empty or larger than 200 MB.`);
+              suggested = dispositionName(response.headers()["content-disposition"]) ?? (safeDecode(path.posix.basename(new URL(from).pathname)) || "file");
+              const extension = EXTENSIONS[(response.headers()["content-type"] ?? "").split(";")[0]!.trim()];
+              if (extension && !path.extname(suggested)) suggested += extension;
+              // Its own name: two saves at once don't share a file.
+              file = path.join(os.tmpdir(), `omg-browser-${randomUUID()}`);
+              await writeFile(file, body, { flag: "wx" });
+              temporary = true;
+            } finally {
+              await response.dispose().catch(() => {});
+            }
           }
           try {
             const name = fileName(input.name ? `${input.name}${path.extname(input.name) ? "" : path.extname(suggested)}` : suggested, "file");
@@ -502,25 +544,25 @@ export function browserModule(): EngineModule {
           height: Type.Optional(Type.Integer({ minimum: 150, maximum: 2160 })),
         }),
         async run(input, call) {
-          if (input.type === "resize") {
-            if (!input.width || !input.height) throw new EngineError("invalid_input", "resize needs width and height.");
-            await browser.resize(input.width, input.height);
-            return { text: `Pages show at ${input.width}×${input.height}.` };
-          }
           const tab = await browser.tab(await projectOf(call), false);
           if (!tab) return { text: "No page is open." };
+          if (input.type === "resize") {
+            if (!input.width || !input.height) throw new EngineError("invalid_input", "resize needs width and height.");
+            await browser.resize(tab, input.width, input.height);
+            return { text: `The page shows at ${input.width}×${input.height}.` };
+          }
           const page = browser.page(tab);
           const x = input.x ?? 0;
           const y = input.y ?? 0;
           const button = input.button ?? "left";
           if (input.type === "click") await page.mouse.click(x, y, { button, clickCount: input.clicks ?? 1 });
-          else if (input.type === "down") await page.mouse.move(x, y).then(() => page.mouse.down({ button }));
-          else if (input.type === "up") await page.mouse.move(x, y).then(() => page.mouse.up({ button }));
+          else if (input.type === "down") await page.mouse.move(x, y).then(() => page.mouse.down({ button, clickCount: input.clicks ?? 1 }));
+          else if (input.type === "up") await page.mouse.move(x, y).then(() => page.mouse.up({ button, clickCount: input.clicks ?? 1 }));
           else if (input.type === "move") await page.mouse.move(x, y);
           else if (input.type === "wheel") await page.mouse.move(x, y).then(() => page.mouse.wheel(input.dx ?? 0, input.dy ?? 0));
           else if (input.type === "key") await page.keyboard.press(input.key ?? "Enter");
           else if (input.type === "text") await page.keyboard.insertText(input.text ?? "");
-          else if (input.type === "back") await page.goBack({ timeout: LOAD_MS }).catch(() => null);
+          else if (input.type === "back") await browser.back(tab);
           else if (input.type === "forward") await page.goForward({ timeout: LOAD_MS }).catch(() => null);
           else await page.reload({ timeout: LOAD_MS }).catch(() => null);
           return { text: "Done." };
@@ -548,6 +590,22 @@ export function browserModule(): EngineModule {
       },
     };
   };
+}
+
+/** The file name a Content-Disposition header gives: the encoded `filename*` first, else `filename` as it is. */
+function dispositionName(header: string | undefined): string | undefined {
+  if (!header) return undefined;
+  const encoded = /filename\*\s*=\s*[\w-]*'[^']*'([^;]+)/i.exec(header)?.[1];
+  if (encoded) return safeDecode(encoded.trim().replace(/^"|"$/g, ""));
+  return /filename\s*=\s*"([^"]*)"/i.exec(header)?.[1] ?? /filename\s*=\s*([^;]+)/i.exec(header)?.[1]?.trim();
+}
+
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
 }
 
 /** What an element that points at a file has (an image, a video, a link), without the DOM's types. */

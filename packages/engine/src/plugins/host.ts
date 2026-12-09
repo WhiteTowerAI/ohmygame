@@ -2,8 +2,7 @@
 // plugin's own process (runner.ts), and what that process asks of `host` is done here: `fetch` with the plugin's keys
 // filled in for their hosts only, `save`, `write`, `read` and `list` inside the project, `run` and `mcp` for the
 // programs its manifest lists, and `call` for the entries it "uses".
-import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CallResult, Risk } from "@omg/protocol";
@@ -14,7 +13,7 @@ import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { netFetch } from "../core/network.ts";
-import { findProject, projectRoot } from "../project/paths.ts";
+import { findProject, projectRoot, writeInside } from "../project/paths.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, wordsIn } from "./manifest.ts";
 import { environment, findProgram, findPrograms, runProgram } from "./programs.ts";
 import { type FetchAnswer, type FetchRequest, type PluginProcesses, toResult } from "./runner.ts";
@@ -257,18 +256,4 @@ async function folderInside(root: string, relative: string): Promise<string> {
   return real;
 }
 
-/** Writes `relative` under `root`, refusing a path that a link leads out of it. */
-async function writeInside(root: string, relative: string, body: Uint8Array): Promise<string> {
-  const target = path.join(root, relative);
-  // Check the deepest folder that exists before making any.
-  let existing = path.dirname(target);
-  while (!existsSync(existing)) existing = path.dirname(existing);
-  const real = await realpath(existing);
-  const rootReal = await realpath(root);
-  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${relative} is outside the project`);
-  if (existsSync(target) && (await lstat(target)).isSymbolicLink()) throw new Error(`${relative} is a link`);
-  await mkdir(path.dirname(target), { recursive: true });
-  await writeFile(target, body);
-  return target;
-}
 

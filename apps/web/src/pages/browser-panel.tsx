@@ -81,9 +81,10 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       sizes.disconnect();
     };
   }, []);
+  // Sized again when the tab opens: a tab opened by an agent starts at the engine's default size.
   useEffect(() => {
-    if (size) send({ type: "resize", ...size });
-  }, [size?.width, size?.height]);
+    if (size && state.open) send({ type: "resize", ...size });
+  }, [size?.width, size?.height, state.open]);
 
   const go = async (typed: string) => {
     if (!typed.trim()) return;
@@ -98,14 +99,16 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
     }
   };
 
-  /** Where on the page a pointer is, in its CSS pixels: the frame is the page's size, shown to fit. */
+  /**
+   * Where on the page a pointer is, in its CSS pixels. Frames come at the page's own size, whoever sized it last (this
+   * panel, or the same project's panel on a phone), and show here to fit.
+   */
   const pointAt = (event: { clientX: number; clientY: number }) => {
     const image = frame.current;
     const box = image?.getBoundingClientRect();
-    if (!image || !box || !image.naturalWidth || !size) return { x: 0, y: 0 };
+    if (!image || !box || !image.naturalWidth) return { x: 0, y: 0 };
     const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
-    const toPage = size.width / image.naturalWidth;
-    return { x: Math.round(((event.clientX - box.left) / scale) * toPage), y: Math.round(((event.clientY - box.top) / scale) * toPage) };
+    return { x: Math.round((event.clientX - box.left) / scale), y: Math.round((event.clientY - box.top) / scale) };
   };
   const button = (event: PointerEvent) => (event.button === 2 ? "right" : event.button === 1 ? "middle" : "left");
   const moved = useRef(0);
