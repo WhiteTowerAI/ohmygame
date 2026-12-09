@@ -135,7 +135,8 @@ the chat comes back to is told only what happened since it left and which
 files changed. `omg chat commands` lists the
 `/` commands the agent runs in this project (its Skills, your own commands and
 the built-in ones that work outside its terminal); a message starting with
-`/<name>` runs one. `--images <file>` (or a
+`/<name>` runs one, and `@<plugin>` or `@<Skill>` in a message tells the agent
+about that plugin's commands or to use that Skill. `--images <file>` (or a
 `data:` URL from a browser, up to 4, 5 MB each) sends pictures; they are kept
 in the chat's folder and the agent is told where. A turn that changes files
 ends with a changes item: `omg chat diff [item] [file]` shows what it did, line

@@ -2,13 +2,14 @@
 // messages queued or sent later, and the model picker (chat.tsx holds the chat's state).
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import type { ChatCommand, ChatLater, ChatQueued } from "@omg/protocol";
-import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ChatCommand, ChatItem, ChatLater, ChatQueued, ChatTodo } from "@omg/protocol";
+import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Bolt, ClipboardList, Clock, CornerDownRight, FileText, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Bolt, Check, ChevronDown, ChevronUp, Circle, CircleDot, ClipboardList, Clock, CornerDownRight, FileText, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
+import type { Mention } from "./chat.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
 import { size } from "./file-history.tsx";
 import { AgentUsageInline } from "./agent-usage.tsx";
@@ -114,7 +115,8 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   const picker = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState(false);
   const depth = useRef(0);
-  const slash = useSlashMenu(text, state);
+  // Where the caret is, for the @ menu.
+  const [caret, setCaret] = useState(0);
   // As OhMyGame's: the canvas asks for a style Skill; picked text from the Design panel is quoted into the box.
   const styleAsked = asks?.style ?? 0;
   useEffect(() => {
@@ -128,13 +130,15 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     setText(drafted);
     field.current?.focus();
   }, [drafted]);
-  const quoted = asks?.quote;
-  useEffect(() => {
+  // Text picked in the Design panel or in the chat, quoted into the box.
+  const quoteIn = (quoted: { text: string } | undefined) => {
     if (!quoted) return;
     const block = `${quoted.text.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
     setText((written) => (written.trim() ? `${written.trimEnd()}\n\n${block}` : block));
     field.current?.focus();
-  }, [quoted]);
+  };
+  useEffect(() => quoteIn(asks?.quote), [asks?.quote]);
+  useEffect(() => quoteIn(state.quote), [state.quote]);
   // Grows with what is written; the editor's own max-height caps it. Text put in before the box is on the page (it
   // waits in a detached holder until the chat panel takes it) is measured again once the box has its width.
   const fit = useCallback(() => {
@@ -236,8 +240,18 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     else setText(`/${item.name} `);
     field.current?.focus();
   };
+  // `@name ` in place of the `@` and the word typed after it.
+  const mention = (name: string, from: number) => {
+    const written = `@${name} `;
+    setText((before) => before.slice(0, from) + written + before.slice(caret));
+    const end = from + written.length;
+    setCaret(end);
+    requestAnimationFrame(() => field.current?.setSelectionRange(end, end));
+    field.current?.focus();
+  };
+  const menu = useComposerMenu(text, caret, state, { command: pick, mention });
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (slash.onKeyDown(event, pick)) return;
+    if (menu.onKeyDown(event)) return;
     if (sendsMessage(event)) {
       event.preventDefault();
       void submit();
@@ -278,6 +292,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
 
   return (
     <div className="composer">
+      {busy ? <TodoProgress todos={turnTodos(state.items)} /> : <ContextFull items={state.items} onCompact={() => void state.send("/compact").catch(() => {})} />}
       <ScheduledMessages
         items={state.later}
         onEdit={(item) => {
@@ -369,7 +384,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
             ))}
           </div>
         ) : null}
-        {slash.open ? <CommandMenu {...slash} onPick={pick} /> : null}
+        {menu.open ? <ComposerMenu {...menu} /> : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
             <textarea
@@ -380,8 +395,12 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
               placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : (placeholder ?? t(busy ? "chat.followUp" : "chat.change"))}
               autoFocus={placeholder !== undefined}
               aria-label={t("chat.message")}
-              {...(slash.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(slash.items[slash.selected] ? { "aria-activedescendant": `chat-command-${slash.selected}` } : {}) } : {})}
-              onChange={(event) => setText(event.target.value)}
+              {...(menu.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(menu.rows[menu.selected] ? { "aria-activedescendant": `chat-command-${menu.selected}` } : {}) } : {})}
+              onChange={(event) => {
+                setText(event.target.value);
+                setCaret(event.target.selectionStart);
+              }}
+              onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
               onKeyDown={onKeyDown}
             />
           </div>
@@ -463,7 +482,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
                 <Stop size="sm" />
               </button>
             ) : (
-              <button className="icon-button send-button" type="submit" disabled={!text.trim() || sending || blocked} title={t("chat.send")} aria-label={t("chat.send")}>
+              <button className="icon-button send-button" type="submit" disabled={!text.trim() || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
                 {sending ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
               </button>
             )}
@@ -487,39 +506,83 @@ const SKILL_LABELS = { skill: "chat.saveSkill", style: "chat.saveStyleSkill", ma
 
 const SAVE_STYLE_TEXT = "Save this style as a Skill.";
 
-/** A row of the / menu: one of the agent's commands, or OhMyGame's own (Save as Skill). */
-/** OhMyGame's own entries: Save as Skill, Send later. */
+/** OhMyGame's own entries in the / menu: Save as Skill, Send later, plan mode. */
 type MenuCommand = ChatCommand & { builtin?: "skill" | "later" | "plan" };
 
-function useSlashMenu(text: string, state: ChatState) {
-  const typed = /^\/(\S*)$/.exec(text);
+/** A row of the / or @ menu, under its section's heading. */
+interface MenuRow {
+  key: string;
+  section: string;
+  icon: ReactNode;
+  label: string;
+  /** Written as typed (`/name`, `@name`): set in the code font. */
+  code?: boolean;
+  description?: string;
+  pick: () => void;
+}
+
+/**
+ * The box's menus, as OhMyGame's: `/` and one word for the agent's commands and OhMyGame's own, `@` and a word where
+ * the caret is for the project's plugins and Skills, which the engine tells the agent about. Those that hold the word
+ * come, ones starting with it first; arrows, Enter or Tab, Esc.
+ */
+function useComposerMenu(text: string, caret: number, state: ChatState, picks: { command: (command: MenuCommand) => void; mention: (name: string, from: number) => void }) {
+  const slash = /^\/(\S*)$/.exec(text);
+  const at = slash ? undefined : /(?:^|\s)@([\w-]*)$/.exec(text.slice(0, caret));
   const [closedFor, setClosedFor] = useState<string>();
   const [selected, setSelected] = useState(0);
-  const { loadCommands } = state;
+  const { loadCommands, loadMentions } = state;
   useEffect(() => {
-    if (typed) loadCommands();
-  }, [Boolean(typed), loadCommands]);
-  const query = typed?.[1]!.toLowerCase() ?? "";
-  useEffect(() => setSelected(0), [query]);
-  const known = Array.isArray(state.commands) ? state.commands : [];
-  // OhMyGame's own first: Save as Skill, found by its name in either language.
-  const own: MenuCommand[] = [
-    { name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: "skill" as const, words: "save skill" },
-    { name: "later", description: t("chat.laterCommand"), builtin: "later" as const, words: "later schedule" },
-    ...(state.plans ? [{ name: "plan", description: t(state.planning ? "planMode.turnOff" : "planMode.turnOn"), builtin: "plan" as const, words: "plan" }] : []),
-  ]
-    .filter((command) => !query || `${command.name} ${command.words}`.toLowerCase().includes(query))
-    .map(({ words: _words, ...command }) => command);
-  const theirs = known.filter((command) => command.name.toLowerCase().includes(query)).sort((a, b) => Number(!a.name.toLowerCase().startsWith(query)) - Number(!b.name.toLowerCase().startsWith(query)));
-  const items: MenuCommand[] = [...own, ...theirs];
-  const open = Boolean(typed) && closedFor !== text;
-  const at = Math.min(selected, Math.max(0, items.length - 1));
+    if (slash) loadCommands();
+  }, [Boolean(slash), loadCommands]);
+  useEffect(() => {
+    if (at) loadMentions();
+  }, [Boolean(at), loadMentions]);
+  const query = (slash?.[1] ?? at?.[1] ?? "").toLowerCase();
+  useEffect(() => setSelected(0), [query, Boolean(slash), Boolean(at)]);
+  const first = <T,>(list: T[], name: (each: T) => string) => list.filter((each) => name(each).toLowerCase().includes(query)).sort((a, b) => Number(!name(a).toLowerCase().startsWith(query)) - Number(!name(b).toLowerCase().startsWith(query)));
+  let rows: MenuRow[] = [];
+  if (slash) {
+    // OhMyGame's own first, found by their names in either language.
+    const own: MenuCommand[] = [
+      { name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: "skill" as const, words: "save skill" },
+      { name: "later", description: t("chat.laterCommand"), builtin: "later" as const, words: "later schedule" },
+      ...(state.plans ? [{ name: "plan", description: t(state.planning ? "planMode.turnOff" : "planMode.turnOn"), builtin: "plan" as const, words: "plan" }] : []),
+    ]
+      .filter((command) => !query || `${command.name} ${command.words}`.toLowerCase().includes(query))
+      .map(({ words: _words, ...command }) => command);
+    const theirs = first(Array.isArray(state.commands) ? state.commands : [], (command) => command.name);
+    rows = [...own, ...theirs].map((command: MenuCommand) => ({
+      key: `/${command.name}`,
+      section: t("chat.commands"),
+      icon: command.builtin === "skill" ? <SkillMark size="sm" /> : command.builtin === "later" ? <Clock size="sm" /> : command.builtin === "plan" ? <ClipboardList size="sm" /> : <WandSparkles size="sm" />,
+      label: command.builtin === "skill" ? command.name : `/${command.name}`,
+      code: command.builtin !== "skill",
+      ...(command.description ? { description: command.description } : {}),
+      pick: () => picks.command(command),
+    }));
+  } else if (at) {
+    const from = caret - at[1]!.length - 1;
+    const known = Array.isArray(state.mentions) ? state.mentions : [];
+    const row = (mention: Mention): MenuRow => ({
+      key: `${mention.kind}:${mention.name}`,
+      section: t(mention.kind === "plugin" ? "chat.mentionPlugins" : "chat.mentionSkills"),
+      icon: mention.icon ? <img src={mention.icon} alt="" /> : mention.kind === "plugin" ? <Bolt size="sm" /> : <SkillMark size="sm" />,
+      label: mention.title ?? mention.name,
+      ...(mention.description ? { description: mention.description } : {}),
+      pick: () => picks.mention(mention.name, from),
+    });
+    const named = (mention: Mention) => `${mention.name} ${mention.title ?? ""}`;
+    rows = [...first(known.filter((mention) => mention.kind === "plugin"), named), ...first(known.filter((mention) => mention.kind === "skill"), named)].map(row);
+  }
+  const open = Boolean(slash || at) && closedFor !== text;
+  const index = Math.min(selected, Math.max(0, rows.length - 1));
   /** Handles the menu's keys; true when the key was its. */
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>, pick: (command: MenuCommand) => void): boolean => {
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (!open || event.nativeEvent.isComposing) return false;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      if (items.length) setSelected((at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
+      if (rows.length) setSelected((index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
       return true;
     }
     if (event.key === "Escape") {
@@ -529,50 +592,43 @@ function useSlashMenu(text: string, state: ChatState) {
       return true;
     }
     // With nothing matching, Enter sends what was written.
-    if (((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") && items[at]) {
+    if (((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") && rows[index]) {
       event.preventDefault();
-      pick(items[at]);
+      rows[index].pick();
       return true;
     }
     return false;
   };
-  return { open, items, selected: at, onHover: setSelected, onKeyDown };
+  const loading = slash ? state.commands === "loading" : state.mentions === "loading";
+  return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown };
 }
 
-function CommandMenu({ items, selected, onHover, onPick }: { items: MenuCommand[]; selected: number; onHover: (index: number) => void; onPick: (command: MenuCommand) => void }) {
+function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuRow[]; loading: boolean; selected: number; onHover: (index: number) => void }) {
   const list = useRef<HTMLDivElement>(null);
   // The chosen row stays in view as the arrow keys move through a long list.
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`#chat-command-${selected}`)?.scrollIntoView({ block: "nearest" });
   }, [selected]);
   return (
-    <div ref={list} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={t("chat.commands")} onMouseDown={(event) => event.preventDefault()}>
-      {items.length ? (
-        <>
-          <div className="composer-context-menu-section" role="presentation">
-            {t("chat.commands")}
-          </div>
-          {items.map((command, index) => (
-            <button
-              key={command.name}
-              id={`chat-command-${index}`}
-              type="button"
-              tabIndex={-1}
-              role="option"
-              aria-selected={selected === index}
-              className={selected === index ? "is-selected" : undefined}
-              onMouseEnter={() => onHover(index)}
-              onClick={() => onPick(command)}
-            >
-              <span className="composer-context-menu-icon">{command.builtin === "skill" ? <SkillMark size="sm" /> : command.builtin === "later" ? <Clock size="sm" /> : command.builtin === "plan" ? <ClipboardList size="sm" /> : <WandSparkles size="sm" />}</span>
-              <span className={`composer-context-menu-command${command.builtin === "skill" ? " is-plain" : ""}`}>{command.builtin === "skill" ? command.name : `/${command.name}`}</span>
-              <small>{command.description}</small>
+    <div ref={list} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={rows[0]?.section ?? t("chat.commands")} onMouseDown={(event) => event.preventDefault()}>
+      {rows.length ? (
+        rows.map((row, index) => (
+          <Fragment key={row.key}>
+            {row.section !== rows[index - 1]?.section ? (
+              <div className="composer-context-menu-section" role="presentation">
+                {row.section}
+              </div>
+            ) : null}
+            <button id={`chat-command-${index}`} type="button" tabIndex={-1} role="option" aria-selected={selected === index} className={selected === index ? "is-selected" : undefined} onMouseEnter={() => onHover(index)} onClick={row.pick}>
+              <span className="composer-context-menu-icon">{row.icon}</span>
+              <span className={row.code ? "composer-context-menu-command" : undefined}>{row.label}</span>
+              <small>{row.description}</small>
             </button>
-          ))}
-        </>
+          </Fragment>
+        ))
       ) : (
         <div className="composer-context-menu-empty" role="status">
-          {t("chat.commandsNoMatch")}
+          {loading ? <Spinner size="sm" /> : t("chat.commandsNoMatch")}
         </div>
       )}
       <div className="composer-context-menu-foot" aria-hidden="true">
@@ -587,10 +643,63 @@ function CommandMenu({ items, selected, onHover, onPick }: { items: MenuCommand[
   );
 }
 
-/**
- * Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (into the turn when
- * the agent `steers`, else stopping it) or remove.
- */
+/** The running turn's to-do list: the last one since the person's last message (one sent into the turn is in it). */
+function turnTodos(items: ChatItem[]): ChatTodo[] | undefined {
+  const last = items.findLast((item) => item.kind === "todos" || (item.kind === "user" && !item.steered));
+  return last?.kind === "todos" ? last.todos : undefined;
+}
+
+/** How full the context is past which the box offers to compact it: agents compact by themselves later, mid-task. */
+const CONTEXT_FULL = 0.8;
+
+/** Only once the last turn left the context nearly full: how full, and Compact, at a moment the person picks. */
+function ContextFull({ items, onCompact }: { items: ChatItem[]; onCompact: () => void }) {
+  const last = items.findLast((item) => item.kind === "usage" || item.kind === "user");
+  const context = last?.kind === "usage" ? last.usage.context : undefined;
+  if (!context || context.used / context.window < CONTEXT_FULL) return null;
+  return (
+    <div className="message-queue">
+      <div className="message-queue-row">
+        <Layers3 className="message-queue-marker" size="xs" aria-hidden="true" />
+        <span className="message-queue-text">{t("chat.contextFull", { percent: Math.min(100, Math.round((context.used / context.window) * 100)) })}</span>
+        <div className="message-queue-actions is-shown">
+          <button type="button" onClick={onCompact} title={t("chat.compactHint")}>
+            <span>{t("chat.compact")}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The agent's progress through its to-do list, above the box while it works: one line, the whole list when opened. */
+function TodoProgress({ todos }: { todos: ChatTodo[] | undefined }) {
+  const [open, setOpen] = useState(false);
+  if (!todos?.length) return null;
+  const done = todos.filter((todo) => todo.status === "done").length;
+  const current = todos.find((todo) => todo.status === "running") ?? todos.find((todo) => todo.status === "pending");
+  return (
+    <div className={`todo-progress${open ? " is-open" : ""}`}>
+      <button type="button" className="message-queue-row todo-progress-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <ClipboardList className="message-queue-marker" size="xs" aria-hidden="true" />
+        <span className="todo-progress-count">{t("chat.todoCount", { done, count: todos.length })}</span>
+        <span className="message-queue-text">{open ? "" : current?.text}</span>
+        {open ? <ChevronUp size="xs" aria-hidden="true" /> : <ChevronDown size="xs" aria-hidden="true" />}
+      </button>
+      {open ? (
+        <ol className="todo-progress-list">
+          {todos.map((todo, index) => (
+            <li key={index} className={`is-${todo.status}`}>
+              {todo.status === "done" ? <Check size="xs" aria-hidden="true" /> : todo.status === "running" ? <CircleDot size="xs" aria-hidden="true" /> : <Circle size="xs" aria-hidden="true" />}
+              <span>{todo.text}</span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </div>
+  );
+}
+
 /** Messages set to go later, above the box as OhMyGame's: when, what, change it, take it out. */
 function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; onEdit: (item: ChatLater) => void; onRemove: (id: string) => void }) {
   if (!items.length) return null;
@@ -620,6 +729,10 @@ function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; on
   );
 }
 
+/**
+ * Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (into the turn when
+ * the agent `steers`, else stopping it) or remove.
+ */
 function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
   if (!items.length) return null;
   return (

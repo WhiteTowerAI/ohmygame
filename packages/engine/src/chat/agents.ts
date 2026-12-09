@@ -23,7 +23,7 @@ function agentsIn(folder: string): AgentSpec[] {
 }
 
 /** The plugin folders to read, by name: bundled, then installed over them. */
-function pluginFolders(home: string): Map<string, string> {
+export function pluginFolders(home: string): Map<string, string> {
   const folders = new Map<string, string>();
   const bundled = bundledFolder();
   if (bundled) for (const name of readdirSync(bundled).sort()) if (existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));

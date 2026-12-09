@@ -6500,6 +6500,7 @@ button {
   opacity: 0.5;
 }
 .timeline {
+  position: relative;
   flex: 1 0 auto;
   padding: 18px var(--chat-inset) 24px;
 }
