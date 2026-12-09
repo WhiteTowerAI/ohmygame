@@ -5,6 +5,7 @@ import { ago, engine } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { Copy, User } from "../icons.ts";
+import { pathName } from "../paths.ts";
 import { Avatar, Button, IconButton, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, signOut, useUser } from "./account.tsx";
 import { TokenUsage } from "./usage.tsx";
@@ -111,7 +112,7 @@ export function Account() {
   // The project it came from, unless that's just the title again.
   const where = (share: Share) => {
     if (!share.project) return [t("settings.notHere")];
-    const folder = share.project.slice(share.project.lastIndexOf("/") + 1);
+    const folder = pathName(share.project);
     return folder === share.title ? [] : [folder];
   };
   const name = user ? (user.name ?? user.email ?? t("account.you")) : undefined;

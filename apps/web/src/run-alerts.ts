@@ -6,6 +6,7 @@ import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
 import { navigate } from "./app.tsx";
 import { onNewEvents } from "./engine.ts";
 import { t } from "./i18n.ts";
+import { pathName } from "./paths.ts";
 import { runNotifications, runSound } from "./preferences.ts";
 import { projectPath } from "./shell.tsx";
 
@@ -65,7 +66,7 @@ export function watchRuns(): () => void {
     const kind = status === "waiting" ? "question" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
     if (status === "idle" || status === "off") planned.delete(chat);
     if (!kind) return;
-    const name = project.slice(project.lastIndexOf("/") + 1);
+    const name = pathName(project);
     const where = projectPath({ name });
     if (document.visibilityState === "visible" && document.hasFocus() && location.pathname === where) return;
     const notify = runNotifications() && notificationsAvailable() && Notification.permission === "granted";
