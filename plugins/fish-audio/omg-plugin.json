@@ -2,11 +2,11 @@
   "name": "fish-audio",
   "displayName": "Fish Audio",
   "version": "0.1.0",
-  "description": "Fish Audio speech: text read aloud in a voice of your own or one of its public voices",
+  "description": {"en": "Fish Audio speech: text read aloud in a voice of your own or one of its public voices", "zh-CN": "Fish Audio 语音：用你自己的声音或公开声音朗读文字"},
   "try": [{ "en": "Read the shopkeeper's greeting in a cheerful voice.", "zh-CN": "用欢快的声音读出店主的问候。" }],
   "icon": "assets/icon.png",
   "secrets": {
-    "apiKey": { "about": "Fish Audio API key, from fish.audio/app/api-keys", "hosts": ["api.fish.audio"] }
+    "apiKey": { "about": {"en": "Fish Audio API key, from fish.audio/app/api-keys", "zh-CN": "Fish Audio API 密钥，在 fish.audio/app/api-keys 获取"}, "hosts": ["api.fish.audio"] }
   },
   "entries": "./entries.mjs"
 }

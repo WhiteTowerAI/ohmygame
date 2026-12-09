@@ -45,6 +45,11 @@ if (typeof document !== "undefined") {
 }
 
 export const language = (): Language => current;
+
+/** What a plugin wrote for people: text, or language → text with "en" among them. */
+export type Words = string | Record<string, string>;
+/** Words in the page's language, else in English. */
+export const wordsIn = (value: Words) => (typeof value === "string" ? value : (value[current] ?? value.en ?? ""));
 export function setLanguage(choice: LanguageChoice): void {
   if (choice === "system") localStorage.removeItem(KEY);
   else localStorage.setItem(KEY, choice);

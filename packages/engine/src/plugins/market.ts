@@ -10,7 +10,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { newer } from "../update/module.ts";
-import { ICON_TYPES, MAX_ICON_BYTES, type Secret, tooNew } from "./manifest.ts";
+import { ICON_TYPES, MAX_ICON_BYTES, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
@@ -43,8 +43,8 @@ export interface IndexedPlugin {
   /** `<owner>/<name>`. */
   id: string;
   name: string;
-  displayName?: string;
-  description: string;
+  displayName?: Words;
+  description: Words;
   categories?: string[];
   /** Its icon, beside the index: `assets/<sha256>.<ext>`; once read, a data: URL of it. */
   icon?: string;
@@ -136,7 +136,7 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
     if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id)) continue;
     const [owner, name] = plugin.id.split("/") as [string, string];
     if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== publisherOwner(owner)) continue;
-    if (release.id !== plugin.id || release.version !== version.version || typeof plugin.description !== "string") continue;
+    if (release.id !== plugin.id || release.version !== version.version || !words(plugin.description, 500) || (plugin.displayName !== undefined && !words(plugin.displayName, 60))) continue;
     if (!(release.size > 0 && release.size <= MAX_ARCHIVE_BYTES) || !/^[0-9a-f]{64}$/.test(release.sha256) || !https(release.url)) continue;
     if (!signed(release) || tooNew(plugin, appRelease)) continue;
     const kept = newest.get(plugin.id);

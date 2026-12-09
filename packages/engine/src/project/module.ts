@@ -19,7 +19,7 @@ import { UPLOADS } from "../core/server.ts";
 import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { changeSettings, chosenCover, chosenIcon, chosenSymbol, COVER_IMAGE, findProject, PROJECT_FILE, PROJECT_FILE_TEXT, projectRoot, UNNAMED_FILE } from "./paths.ts";
-import { PLUGIN_NAME } from "../plugins/manifest.ts";
+import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
 import { PROJECT_SKILLS } from "../skills/library.ts";
 import { ProjectRegistry } from "./registry.ts";
@@ -302,7 +302,7 @@ export function projectModule(): EngineModule {
           const files = (await readdir(root)).filter((name) => name !== ".DS_Store").sort();
           await remember(await realpath(root), true);
           return {
-            text: `Made ${shown} from the ${template!.title} template: ${files.join(", ")}.\n${next}`,
+            text: `Made ${shown} from the ${wordsIn(template!.title)} template: ${files.join(", ")}.\n${next}`,
             data: { root: await realpath(root), template: template!.name, files },
           };
         },
@@ -374,7 +374,7 @@ export function projectModule(): EngineModule {
         async run() {
           const templates = (await allTemplates(home)).map(({ name, title, description, plugin }) => ({ name, title, description, ...(plugin ? { plugin } : {}), default: name === DEFAULT_TEMPLATE }));
           const width = Math.max(...templates.map((template) => template.name.length));
-          return { text: templates.map((template) => `${template.name.padEnd(width)}  ${template.title}${template.default ? " (default)" : ""}  ${template.description}`).join("\n"), data: { templates } };
+          return { text: templates.map((template) => `${template.name.padEnd(width)}  ${wordsIn(template.title)}${template.default ? " (default)" : ""}  ${wordsIn(template.description)}`).join("\n"), data: { templates } };
         },
       }),
     );

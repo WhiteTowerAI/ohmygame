@@ -1,6 +1,6 @@
 // TapTap Maker for OhMyGame Next: games in UrhoX and Lua on TapTap Maker, made with Maker's own CLI and MCP server
 // (@taptap/maker, pinned below). The CLI is downloaded once into the plugin's folder and checked against the
-// registry's hash, with a private Python environment for its Lua checks; it runs on the Node that runs Next. Its
+// registry's hash, with a private Python environment for its Lua checks; it runs on the Node that runs OhMyGame. Its
 // sign-in stays where Maker keeps it (~/.taptap-maker). A project is connected to a Maker project by Maker's `init`,
 // which makes the folder that project's Git repository and writes `.maker-mcp/config.json`. The game runs in Maker
 // Runtime's own window. Maker's tools (images, sounds, builds…) come from its MCP server, through `host.mcp`.

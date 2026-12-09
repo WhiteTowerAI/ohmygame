@@ -699,15 +699,20 @@ describe("with the engine", () => {
 
   test("plugins that come with OhMyGame: omg plugin list --all, omg plugin add <name>; the others are ohmygame/<name> in the index", () => {
     const listed = omg("plugin", "list", "--all", "--json");
-    const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; keyNotes: Record<string, string>; programs: { name: string; about: string }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
+    const { available } = (JSON.parse(listed.stdout) as { result: { data: { available: { name: string; description: unknown; categories?: string[]; try?: unknown[]; keyNotes: Record<string, unknown>; programs: { name: string; about: unknown }[]; templates: { name: string }[]; skills: string[] }[] } } }).result.data;
     expect(available.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "codebuddy-code", "command-code", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
-    expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: expect.any(String) }, programs: [], categories: ["gateway"] });
+    const both = { en: expect.any(String), "zh-CN": expect.any(String) };
+    expect(available.find((plugin) => plugin.name === "fal")).toMatchObject({ keyNotes: { apiKey: both }, programs: [], categories: ["gateway"] });
     // What each is for groups them on the plugins page; one that says nothing has no categories.
     expect(available.find((plugin) => plugin.name === "antigravity-cli")).toMatchObject({ displayName: "Antigravity CLI", categories: ["agent"] });
     expect(available.find((plugin) => plugin.name === "openai")).not.toHaveProperty("categories");
-    // Each says what to try it with (Try it on the plugins page), in English and Chinese; one that adds an agent is tried in a chat with it.
-    for (const plugin of available as { name: string; categories?: string[]; try?: { en: string; "zh-CN": string }[] }[]) if (!plugin.categories?.includes("agent")) expect(plugin.try?.[0], plugin.name).toMatchObject({ en: expect.any(String), "zh-CN": expect.any(String) });
-    expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with OhMyGame \(omg plugin add <name>\):\n {2}antigravity-cli {2}/);
+    // Each says what it is, and what to try it with (Try it on the plugins page), in English and Chinese; one that adds an
+    // agent is tried in a chat with it. The command line shows the English.
+    for (const plugin of available) {
+      expect(plugin.description, plugin.name).toMatchObject(both);
+      if (!plugin.categories?.includes("agent")) expect(plugin.try?.[0], plugin.name).toMatchObject(both);
+    }
+    expect(omg("plugin", "list", "--all").stdout).toMatch(/Come with OhMyGame \(omg plugin add <name>\):\n {2}antigravity-cli {2}Google's Antigravity CLI/);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "openrouter"));
     expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.1, which comes with OhMyGame: ") });
