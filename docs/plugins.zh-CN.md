@@ -110,7 +110,7 @@ const call = (entry, input = {}) =>
 
 ### OhMyGame 的组件
 
-不想自己写样式，就用 OhMyGame 的页面组件（npm 上的 [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) 2.39.0，和 OhMyGame 的插件页面同一套）：在 `<head>` 里写上和 OhMyGame 一样的两行，网页把这两个地址换成内联的样式和组件（只有写了的页面才加载，组件约 100 KB）。样式跟着上面的颜色变量和深浅色；它放在一个 CSS layer 里，页面自己写的样式盖过它。
+不想自己写样式，就用 OhMyGame 的页面组件（源码在 [`sdk/plugin-ui`](../sdk/plugin-ui/)，应用打包的就是这份；npm 上的 [`@ohmygame/plugin-ui`](https://www.npmjs.com/package/@ohmygame/plugin-ui) 从 0.1.0 起给编辑器用：组件的类型和上面消息的类型，2.x 是旧版应用的）：在 `<head>` 里写上和 OhMyGame 一样的两行，网页把这两个地址换成内联的样式和组件（只有写了的页面才加载，组件约 100 KB）。样式跟着上面的颜色变量和深浅色；它放在一个 CSS layer 里，页面自己写的样式盖过它。
 
 ```html
 <!doctype html>

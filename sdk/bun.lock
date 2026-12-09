@@ -43,7 +43,7 @@
     },
     "plugin-ui": {
       "name": "@ohmygame/plugin-ui",
-      "version": "2.39.0",
+      "version": "0.1.0",
     },
     "server": {
       "name": "@ohmygame/server",

@@ -1,10 +1,7 @@
 // Media: a picture, and a tile that shows one with its name.
 import "./overlays.js";
-import { connect } from "../../plugin-ui.js";
 import { OmgElement, css, define, text } from "./base.js";
-
-// Listens for the app's port from the start, for pictures of the project's files.
-const connection = connect();
+import { host } from "./bridge.js";
 
 /** The `blob:` address each picture of a project file was given, released once it is drawn or failed. */
 const addresses = new WeakMap();
@@ -59,7 +56,7 @@ const IMAGE = css(`
  * as its place.
  *
  * @attr {string} src - The picture's address: a file in the plugin's package, or a `data:` or `blob:` URL.
- * @attr {string} file - A picture in the project, by its path there, in place of `src`; the plugin needs the `project.files` capability. Set it again to show the file as it is now.
+ * @attr {string} file - A picture in the project, by its path there, in place of `src`; on a page in a project. Set it again to show the file as it is now.
  * @attr {string} alt - What it shows, for people who can't see it; leave it empty for a decoration.
  * @attr {string} ratio - The frame's shape, such as `16/9` or `1`; the picture's own by default.
  * @attr {"contain" | "cover"} fit - How the picture fills a frame of another shape: whole, or cropped to fill it. Whole by default.
@@ -155,9 +152,9 @@ class OmgImage extends OmgElement {
       next.src = src;
       return;
     }
-    void connection
+    void Promise.resolve()
       // A picture replaced by now, as setting several attributes at once does, has nothing to read.
-      .then((host) => (next === this.#image() ? host.files.url(file) : undefined))
+      .then(() => (next === this.#image() ? host.files.url(file) : undefined))
       .then(
         (address) => {
           if (address === undefined) return;
@@ -376,7 +373,7 @@ define("omg-tile", OmgTile);
  * It never changes a selection or uploads a file.
  *
  * @attr {string} src - Same sources as omg-image.
- * @attr {string} file - A project image; requires project.files and takes precedence over src.
+ * @attr {string} file - A project image, on a page in a project; takes precedence over src.
  * @attr {string} alt - Image description and default preview title.
  * @attr {string} label - Trigger's accessible name; defaults to alt or Preview image.
  * @attr {string} close-label - Close button name; defaults to Close.
