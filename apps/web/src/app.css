@@ -602,6 +602,10 @@ textarea.prompt-editor {
 .plugin-store-adds .plugin-capability-items > .plugin-mark-quiet {
   margin-left: var(--space-1);
 }
+/* A page's title, then where it shows. */
+.plugin-store-adds li > div > div > .plugin-mark-quiet {
+  margin-left: var(--space-2);
+}
 
 /* Home's new-project cards stay one row of three while each keeps room for its name (the cards' own rules shorten the
    hint as they narrow); in a narrow window they are short rows, one under another, so the projects stay on the first

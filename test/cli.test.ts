@@ -1459,7 +1459,7 @@ describe("with the engine", () => {
     }
   });
 
-  test("omg assets searches a plugin's asset source and adds a result after asking, with its credit", () => {
+  test("omg assets searches a plugin's asset source (plugin list names it) and adds a result after asking, with its credit", () => {
     const sourcesHome = path.join(home, "sources-home");
     const plugin = path.join(sourcesHome, "stock");
     const game = path.join(sourcesHome, "game");
@@ -1482,6 +1482,9 @@ describe("with the engine", () => {
     try {
       expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
       expect(there("assets", "sources")).toMatchObject({ code: 0, stdout: "Asset sources:\n  stock:pics  Stock pictures: image" });
+      // The plugins page says what it adds.
+      expect(there("plugin", "list")).toMatchObject({ code: 0, stdout: expect.stringContaining("stock 0.1.0  2 entries, 1 asset source") });
+      expect(JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins[0].sources).toEqual([{ id: "pics", title: "Stock pictures" }]);
       const found = there("assets", "search", "red");
       expect(found).toMatchObject({ code: 0, stdout: expect.stringContaining("ship-1  red ship, by Ada, CC BY 4.0") });
       expect(found.stdout).toContain("Add one with omg assets add stock:pics <id>");
