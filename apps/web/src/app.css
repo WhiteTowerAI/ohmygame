@@ -2686,6 +2686,62 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   border-radius: 4px;
 }
 
+/* The game's error under it, in the game panel (project-panels.tsx): a row of its own, as the desktop's game view
+   covers anything laid over the game. */
+.coding-workspace-preview-panel:has(> .game-error) {
+  flex-direction: column;
+}
+
+.game-error {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.game-error > svg {
+  flex: none;
+  color: var(--color-danger);
+}
+
+.game-error-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-error-text > code {
+  margin-left: var(--space-2);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+}
+
+/* The game at a device's size (More › Size): centred on the stage, which shows around it. */
+.viewer-stage-fit:has(> .preview-frame-wrap[style]) {
+  display: grid;
+  place-items: center;
+}
+
+/* Back to latest, over the chat's end while it is scrolled up; `bottom` keeps it above the question and composer. */
+.agent-pane {
+  position: relative;
+}
+.agent-pane > .chat-latest {
+  position: absolute;
+  left: 50%;
+  z-index: 6;
+  transform: translateX(-50%);
+  box-shadow: var(--shadow-float);
+}
+
 /* A community card's end: its likes, and on one's own page the game's menu, above the card's link. */
 .community-card-end {
   position: relative;

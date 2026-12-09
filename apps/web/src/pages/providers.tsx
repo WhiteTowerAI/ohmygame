@@ -7,7 +7,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { ChevronLeft, CirclePlus, ExternalLink, SettingsMinimal } from "../icons.ts";
+import { ChevronLeft, CirclePlus, ExternalLink, Search, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { failure, Group, KeyControl, Row, SettingsMark, useConfig } from "./settings.tsx";
@@ -190,7 +190,7 @@ function ProviderList() {
           {builtIn}
           {added.some(matches) ? <ProviderGroup title={t("settings.providerFilter.added")} providers={added.filter(matches)} /> : null}
           {rest.length ? <ProviderGroup title={added.length ? t("settings.providersMore") : t("settings.providers")} providers={rest} /> : null}
-          {!builtIn && !added.some(matches) && !rest.length ? <Empty title={t("settings.providerNoMatch")} /> : null}
+          {!builtIn && !added.some(matches) && !rest.length ? <Empty icon={<Search size="md" />} title={t("settings.providerNoMatch")} /> : null}
         </section>
       )}
     </>

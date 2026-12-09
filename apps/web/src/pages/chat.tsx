@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { onEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
+import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
 import { CopyCommand } from "./parts.tsx";
 import { openSignIn } from "./account.tsx";
 import { Alert, Button, Empty, IconButton } from "../ui/index.ts";
@@ -463,6 +463,10 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
   const { chats, agents, items, failed } = state;
   const body = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  // Scrolled up from the end: Back to latest shows, `lift` above the question and composer at the bottom.
+  const [behind, setBehind] = useState(false);
+  const [lift, setLift] = useState(0);
+  const measure = useRef(() => {});
   const timeline = useRef<HTMLDivElement>(null);
   const pick = useTextPick(timeline, t("chat.quote"), state.quoteText);
   useLayoutEffect(() => {
@@ -473,8 +477,15 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
   useEffect(() => {
     const element = body.current;
     if (!element) return;
+    measure.current = () => {
+      // What stays at the bottom as the chat scrolls: the question card and the composer, not a notice above them.
+      const stuck = element.contains(input) ? [...input.children].filter((child) => getComputedStyle(child).position === "sticky") : [];
+      const top = Math.min(...stuck.map((child) => child.getBoundingClientRect().top));
+      setLift(stuck.length ? Math.max(0, element.getBoundingClientRect().bottom - top) : 0);
+    };
     const sizes = new ResizeObserver(() => {
       if (following.current) element.scrollTop = element.scrollHeight;
+      measure.current();
     });
     const watch = () => {
       sizes.disconnect();
@@ -499,17 +510,13 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
         onScroll={(event) => {
           const element = event.currentTarget;
           following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+          setBehind(!following.current);
+          if (!following.current) measure.current();
         }}
       >
         <div ref={timeline} className="timeline" aria-live="polite" onMouseUp={pick.onMouseUp}>
           {pick.button}
-          {!items.length ? (
-            <div className="chat-start">
-              <Empty fill title={t("chat.startTitle")} />
-            </div>
-          ) : (
-            <Thread state={state} onOpenFile={onOpenFile} />
-          )}
+          {items.length ? <Thread state={state} onOpenFile={onOpenFile} /> : null}
           {failed && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
         <div
@@ -519,6 +526,17 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
           }}
         />
       </div>
+      {behind && items.length ? (
+        <Button
+          size="sm"
+          className="chat-latest"
+          style={{ bottom: lift + 12 }}
+          icon={<ArrowDown size="sm" />}
+          onClick={() => body.current?.scrollTo({ top: body.current.scrollHeight, behavior: "smooth" })}
+        >
+          {t("chat.latest")}
+        </Button>
+      ) : null}
     </section>
   );
 }

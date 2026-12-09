@@ -15,7 +15,8 @@ import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Search, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { GameIcon } from "../game-icon.tsx";
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startProject } from "./new-game.tsx";
@@ -418,7 +419,7 @@ export function Plugins({ selected }: { selected?: string }) {
               );
             })
           ) : (
-            <Empty fill title={t("plugins.noMatch")} />
+            <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />
           )}
         </div>
       </div>
@@ -429,8 +430,8 @@ export function Plugins({ selected }: { selected?: string }) {
   const installed = () => {
     const shown = (plugins ?? []).filter(matches).sort((left, right) => titleOf(left).localeCompare(titleOf(right)));
     const open = plugins?.find((plugin) => plugin.name === selected) ?? (narrow ? undefined : shown[0]);
-    if (!plugins?.length) return <Empty fill title={t("plugins.noneInstalled")} action={<Button onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button>} />;
-    if (!shown.length) return <Empty fill title={t("plugins.noMatch")} />;
+    if (!plugins?.length) return <Empty fill art={<GameIcon name="puzzle-01" tone="neutral" size={40} />} title={t("plugins.noneInstalled")} action={<Button onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button>} />;
+    if (!shown.length) return <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />;
     const groups = [
       { id: "updates", title: t("plugins.groupUpdates"), plugins: shown.filter((plugin) => plugin.update) },
       ...GROUPS.map((group) => ({
@@ -521,7 +522,7 @@ export function Plugins({ selected }: { selected?: string }) {
         {t("plugins.createWithAi")}
       </Button>
     );
-    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} action={local ? createButton : undefined} />;
+    if (!rows.length) return words ? <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} /> : <Empty fill art={<GameIcon name="puzzle-01" tone="neutral" size={40} />} title={t("plugins.noneMine")} action={local ? createButton : undefined} />;
     return (
       <div className="plugins-browse-main plugins-mine">
         <section className="plugins-section" aria-label={t("plugins.mineTab")}>
