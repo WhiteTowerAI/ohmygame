@@ -15,7 +15,7 @@ import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startProject } from "./new-game.tsx";
@@ -309,7 +309,7 @@ export function Plugins({ selected }: { selected?: string }) {
               );
             })
           ) : (
-            <Empty title={t("plugins.noMatch")} />
+            <Empty fill title={t("plugins.noMatch")} />
           )}
         </div>
       </div>
@@ -412,7 +412,7 @@ export function Plugins({ selected }: { selected?: string }) {
         {t("plugins.createWithAi")}
       </Button>
     );
-    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} description={t("plugins.noneMineHint")} action={local ? createButton : undefined} />;
+    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} action={local ? createButton : undefined} />;
     return (
       <div className="plugins-browse-main plugins-mine">
         <section className="plugins-section" aria-label={t("plugins.mineTab")}>
@@ -465,9 +465,18 @@ export function Plugins({ selected }: { selected?: string }) {
             <div className="plugins-toolbar">
               <SearchInput value={query} onChange={setQuery} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : tab === "mine" ? "plugins.searchMine" : "plugins.search")} label={t("plugins.searchLabel")} />
               {local ? (
-                <Button variant="primary" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
-                  {t("plugins.add")}
-                </Button>
+                <DropdownMenu
+                  placement="bottom-end"
+                  items={[
+                    { label: t("plugins.createWithAi"), icon: <Sparkles size="sm" />, disabled: creating, onSelect: () => void create() },
+                    { label: t("plugins.addFromSource"), icon: <Package size="sm" />, onSelect: () => setAdding(true) },
+                  ]}
+                  trigger={(props) => (
+                    <Button {...props} variant="primary" icon={<CirclePlus size="sm" />}>
+                      {t("plugins.add")}
+                    </Button>
+                  )}
+                />
               ) : null}
             </div>
           }
@@ -779,7 +788,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
         </div>
         <Information source={plugin.source} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={keys.length} />
       </div>
-      {trying ? <TryProject name={titleOf(plugin)} words={trying} onClose={() => setTrying(undefined)} /> : null}
+      {trying ? <TryProject label={t("plugins.tryName", { name: titleOf(plugin) })} description={t("plugins.promptAdded")} words={trying} query={{ try: trying }} onClose={() => setTrying(undefined)} /> : null}
       {confirmDialog}
     </div>
   );
@@ -802,8 +811,11 @@ function TryList({ tries, onTry }: { tries: string[]; onTry?: (words: string) =>
   );
 }
 
-/** Where to try a plugin, as OhMyGame's: a project (or a new one), whose new chat gets the words in its box. */
-function TryProject({ name, words, onClose }: { name: string; words: string; onClose: () => void }) {
+/**
+ * Where to start a new chat, as OhMyGame's: a project (or a new one). Trying a plugin puts its words in the chat's box
+ * (`query.try`); making a Skill starts the chat asking for one (`query.skill`).
+ */
+export function TryProject({ label, description, words, query: start, onClose }: { label: string; description: string; words?: string; query: Record<string, string>; onClose: () => void }) {
   const projects = useProjects();
   const [query, setQuery] = useState("");
   const [starting, setStarting] = useState(false);
@@ -814,7 +826,7 @@ function TryProject({ name, words, onClose }: { name: string; words: string; onC
   const fresh = async () => {
     setStarting(true);
     try {
-      await startProject("web", projects ?? [], words);
+      await startProject("web", projects ?? [], start);
     } catch (cause) {
       setFailed(failure(cause));
       setStarting(false);
@@ -827,21 +839,21 @@ function TryProject({ name, words, onClose }: { name: string; words: string; onC
       size="sm"
       className="plugin-try"
       title={t("plugins.chooseProject")}
-      description={t("plugins.promptAdded")}
+      description={description}
       footer={
         <Button icon={starting ? <Spinner size="sm" /> : <FolderPlus size="sm" />} disabled={starting} onClick={() => void fresh()}>
           {t("plugins.tryNewProject")}
         </Button>
       }
     >
-      <div className="plugin-try-body" aria-label={t("plugins.tryName", { name })}>
-        <blockquote className="plugin-try-words">{words}</blockquote>
+      <div className="plugin-try-body" aria-label={label}>
+        {words ? <blockquote className="plugin-try-words">{words}</blockquote> : null}
         <SearchInput value={query} onChange={setQuery} placeholder={t("projects.search")} label={t("projects.search")} />
         {failed ? <Alert tone="danger" title={failed} /> : null}
         <div className="plugin-try-projects">
           {!projects ? <Loading /> : null}
           {shown.map((project) => (
-            <button key={project.root} type="button" className="plugin-try-project" onClick={() => navigate(`${projectPath(project)}?${new URLSearchParams({ try: words })}`)}>
+            <button key={project.root} type="button" className="plugin-try-project" onClick={() => navigate(`${projectPath(project)}?${new URLSearchParams(start)}`)}>
               <ProjectCover project={project} className="plugin-try-project-cover" iconSize={14} mark />
               <span>{project.name}</span>
               <ChevronRight size="sm" />

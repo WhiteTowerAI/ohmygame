@@ -66,8 +66,8 @@ export function PluginBuilder({ client, root }: { client: Client; root: string }
   useEffect(() => onNewEvents((event) => (event.type === "plugin.changed" || event.type === "catalog.changed" || (event.type === "chat.status" && (event.data as { status?: string }).status === "idle")) && void load()), [load]);
 
   if (plugin === undefined) return failed ? <Empty fill tone="error" title={t("pluginBuilder.noPlugin")} description={failed} /> : <Loading />;
-  if (plugin === null) return <Empty title={t("pluginBuilder.noPlugin")} description={t("pluginBuilder.noPluginHint")} />;
-  if (plugin.problem) return <Empty title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
+  if (plugin === null) return <Empty fill title={t("pluginBuilder.noPlugin")} description={t("pluginBuilder.noPluginHint")} />;
+  if (plugin.problem) return <Empty fill title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
 
   const title = wordsIn(plugin.displayName ?? plugin.name);
   const pages = plugin.pages.filter((each) => each.place === "project" || each.place === "sidebar" || each.place === "settings" || each.place === "home");

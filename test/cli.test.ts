@@ -394,6 +394,15 @@ describe("with the engine", () => {
     const index = JSON.parse(readFileSync(path.join(game, ".ohmygame/canvas/index.json"), "utf8"));
     expect(index.documents).toEqual([{ id: expect.any(String), title: "Ship notes" }]);
     expect(readFileSync(path.join(game, ".ohmygame/canvas/documents", `${index.documents[0].id}.md`), "utf8")).toBe("# Ship\n\nThree lives.");
+    // --json gives the edits that undo a change, and the undo gives the ones that redo it.
+    const edits = (input: unknown[]) => JSON.parse(run({ home, cwd: game }, ["canvas", "edit", "--json", "--input", JSON.stringify({ edits: input })]).stdout).result.data.undo as unknown[];
+    const saved = () => [JSON.parse(readFileSync(path.join(game, ".ohmygame/canvas/index.json"), "utf8")).documents[0].title, readFileSync(path.join(game, ".ohmygame/canvas/documents", `${index.documents[0].id}.md`), "utf8")];
+    const redo = edits(edits([{ op: "document", id: documentNode, title: "Ship log", markdown: "# Log" }]));
+    expect(saved()).toEqual(["Ship notes", "# Ship\n\nThree lives."]);
+    const undo = edits(redo);
+    expect(saved()).toEqual(["Ship log", "# Log"]);
+    edits(undo);
+    expect(saved()).toEqual(["Ship notes", "# Ship\n\nThree lives."]);
     // The only document is the game's main design, which agents read by its id or as --main.
     expect(run({ home, cwd: game }, ["canvas", "documents", "--main"]).stdout).toBe("# Ship notes\n\n# Ship\n\nThree lives.");
     expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nFour lives."]).stdout).toBe(`Document ${index.documents[0].id} "Ship notes": saved.`);

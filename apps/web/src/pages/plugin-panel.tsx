@@ -5,6 +5,8 @@
 // yes here first to anything that spends, publishes or asks before it runs. A project's page reads its files with
 // `{ omg: "file", id, path }`, answered `{ omg: "result", id, result: { type, bytes } }`: no more than its entries
 // may (host.project), up to 20 MB, and never the project's chats.
+// Edit › Undo and Redo in the desktop shell reach a focused frame as `{ omg: "edit", command }`, which the script that
+// goes in with the tokens carries out in it.
 // The page's colours, fonts and radii go in as the same CSS variables, so a panel can look like the rest, and the language as `<html lang>`. A page that
 // links OhMyGame's page stylesheet or components, at the addresses OhMyGame's pages use, gets them inlined here.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
@@ -46,7 +48,7 @@ function tokens(): string {
   const style = getComputedStyle(document.documentElement);
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
   const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
-  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}"</script><style>:root{${values}color-scheme:${appearance}}</style>`;
+  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}";addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})</script><style>:root{${values}color-scheme:${appearance}}</style>`;
 }
 
 /**
@@ -181,6 +183,18 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
       removeEventListener("message", listen);
     };
   }, [client, root, page, plugin, confirm]);
+
+  // The desktop shell's Edit › Undo and Redo (`omg-edit`) while the panel has focus: its own text fields', in the frame.
+  useEffect(() => {
+    const edit = (event: Event) => {
+      const command = (event as CustomEvent<string>).detail;
+      if (!frame.current || document.activeElement !== frame.current) return;
+      event.preventDefault();
+      frame.current.contentWindow?.postMessage({ omg: "edit", command }, "*");
+    };
+    addEventListener("omg-edit", edit);
+    return () => removeEventListener("omg-edit", edit);
+  }, []);
 
   if (failed) return <Empty fill tone="error" title={t("plugins.panelFailed")} description={failed} />;
   if (!page) return <Loading />;

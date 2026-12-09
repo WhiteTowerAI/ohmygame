@@ -83,7 +83,8 @@ export default [
 let asked = 0;
 const waiting = new Map();
 addEventListener("message", (event) => {
-  const reply = event.data; // { omg: "result", id, result } 或 { omg: "error", id, message }
+  // { omg: "result", id, result } 或 { omg: "error", id, message }；别的消息（以后会加）不是回答，跳过
+  const reply = event.data;
   const done = waiting.get(reply?.id);
   if (!done) return;
   waiting.delete(reply.id);
