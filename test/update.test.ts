@@ -9,7 +9,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
-import { applyUpdate, installStaged, newer, newest, packageName, stageUpdate, TAR } from "../packages/engine/src/update/module.ts";
+import { applyUpdate, installStaged, newer, newest, packageName, stageUpdate } from "../packages/engine/src/update/module.ts";
+import { TAR } from "../packages/engine/src/core/process.ts";
 
 let temp: string;
 let root: string;

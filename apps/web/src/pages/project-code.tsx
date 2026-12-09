@@ -113,7 +113,7 @@ export function CodePanel({ root, files, folders, git, actions, selected, onSele
         {git && ("failed" in git || git.available) ? (
           <div className="file-explorer-views">
             {"failed" in git ? (
-              <span className="git-changes-note" role="alert" title={git.failed}>
+              <span className="git-changes-note" role="alert" data-tooltip={git.failed}>
                 {t("files.gitFailed")}
               </span>
             ) : (

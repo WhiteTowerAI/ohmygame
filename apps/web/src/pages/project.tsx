@@ -42,7 +42,7 @@ import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
-import { isKind, kindPlaceholder, kindStart, openNewGame } from "./new-game.tsx";
+import { isKind, kindPlaceholder, openNewGame } from "./new-game.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
@@ -97,7 +97,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
     forgetProject(name);
     return (
       <PageFrame active="projects">
-        <Empty title={t("project.notFound", { name })} />
+        <Empty fill title={t("project.notFound", { name })} />
       </PageFrame>
     );
   }
@@ -168,14 +168,16 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, []);
   // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
   // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
-  const [{ kind, tried }] = useState(() => {
+  // Skills › Add › Make with AI (`?skill=1`): a new chat that asks for a Skill.
+  const [{ kind, tried, makingSkill }] = useState(() => {
     const query = new URLSearchParams(location.search);
     const asked = query.get("kind");
     const words = query.get("try")?.trim().slice(0, 2000) || undefined;
-    if (asked || words) history.replaceState(null, "", location.pathname);
-    return { kind: isKind(asked) ? asked : undefined, tried: words };
+    const skill = query.get("skill") === "1";
+    if (asked || words || skill) history.replaceState(null, "", location.pathname);
+    return { kind: isKind(asked) ? asked : undefined, tried: words, makingSkill: skill };
   });
-  const chat = useChat(client, project.root, { fresh: Boolean(tried) });
+  const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill });
 
   const loadPlaytest = useCallback(
     () =>
@@ -233,11 +235,21 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
   const front: PanelId = kind === "plugin" ? "plugin" : kind === "assets" ? "canvas" : "game";
-  const [layout, setLayout] = useState<Layout>(() => loadLayout(project.root, defaultLayout(front)));
+  // A project opened for the first time starts from the latest layout and keeps a copy of its own at once, so
+  // arranging another project later doesn't move its panels.
+  const [firstOpen] = useState(() => Boolean(kind) || !hasOwnLayout(project.root));
+  const [layout, setLayout] = useState<Layout>(() => loadLayout(project.root, defaultLayout(front), Boolean(kind)));
+  // Whether the person arranged the panels since the page opened.
+  const arranged = useRef(false);
   const changeLayout = (next: Layout) => {
+    arranged.current = true;
     setLayout(next);
     saveLayout(project.root, next);
   };
+  useEffect(() => {
+    if (firstOpen) saveLayout(project.root, layout);
+    // Once, as it opened; changes are saved as they are made.
+  }, [firstOpen, project.root]);
   const [phoneActive, setPhoneActive] = useState<PanelId>(front);
   // A plugin project (its ohmygame.json names the plugin's folder) opens on its Plugin panel the first time.
   const [pluginProject, setPluginProject] = useState(kind === "plugin");
@@ -249,7 +261,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       .then((result) => {
         if (!(result.data as { plugin: unknown }).plugin) return;
         setPluginProject(true);
-        if (hasOwnLayout(project.root)) return;
+        if (!firstOpen || arranged.current) return;
         changeLayout(defaultLayout("plugin"));
         setPhoneActive("plugin");
       })
@@ -261,6 +273,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // Where panels open when they aren't in the layout, as the registry has it (plugin pages say so themselves).
   const homes = useRef(new Map<PanelId, AreaId>());
   const show = (id: PanelId) => {
+    arranged.current = true;
     setLayout((current) => {
       const next = showPanel(current, id, homes.current.get(id));
       saveLayout(project.root, next);
@@ -419,8 +432,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const floating = !narrow && chat.chats !== undefined && (chat.ready.length > 0 || chat.chats.length > 0) && !visiblePanels(layout, maximized).includes("chat");
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
-    plugin: () => <PluginBuilder client={client} />,
-    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} start={chatKind && kindStart(chatKind)} onOpenFile={openFile} />,
+    plugin: () => <PluginBuilder client={client} root={project.root} />,
+    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} error={previewError} onRetry={() => void loadPreview()} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
     ),
@@ -506,7 +519,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
-    ...(pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) => pluginPanel(page, () => <PluginPanel client={client} plugin={page.plugin} page={page.id} />)),
+    ...(pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) => pluginPanel(page, () => <PluginPanel client={client} root={project.root} plugin={page.plugin} page={page.id} />)),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
   return (
@@ -584,7 +597,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             placeholder={chatKind && kindPlaceholder(chatKind)}
             focus={canvasShown ? canvasFocus : undefined}
             picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
-            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked, ...(tried ? { draft: tried } : {}) }}
+            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked, ...(tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
           />,
           chatInput,
         )}

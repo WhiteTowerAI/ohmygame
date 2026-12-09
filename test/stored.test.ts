@@ -1,6 +1,7 @@
 // What the engine keeps, it never writes over when this version can't read it (docs/compatibility.zh-CN.md): each
 // store gets a file from another version and a damaged one, a change is refused or not written, and the file stays.
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -13,6 +14,7 @@ import { McpServers } from "../packages/engine/src/mcp/module.ts";
 import { ProviderKeys } from "../packages/engine/src/providers/module.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
+import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
 
 let home: string;
 beforeEach(() => {
@@ -79,3 +81,17 @@ describe.each([
   });
 });
 
+// Another program reading a store without letting it be deleted (an editor, a scan) holds a rename over it on Windows.
+test.runIf(process.platform === "win32")("a store held open for a moment is still written, without blocking the engine", async () => {
+  const file = path.join(home, "plugins.json");
+  writeFileSync(file, "{}\n");
+  const holder = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${file}', 'Open', 'Read', 'Read'); 'held'; Start-Sleep -Milliseconds 1200; $f.Close()`]);
+  await new Promise((held) => holder.stdout.once("data", held));
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 50);
+  await Promise.all([writeStoredAsync(file, { version: 1, first: true }), writeStoredAsync(file, { version: 1, second: true })]);
+  clearInterval(timer);
+  expect(ticks).toBeGreaterThan(5);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ version: 1 });
+  expect(readdirSync(home)).toEqual(["plugins.json"]);
+}, 20_000);

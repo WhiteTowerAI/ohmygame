@@ -13,12 +13,11 @@ import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
-import { wordsIn } from "./asset-sources.tsx";
 import { startProject } from "./new-game.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, Skeleton, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
@@ -32,12 +31,12 @@ interface Entry {
 
 interface Installed {
   name: string;
-  displayName?: string;
+  displayName?: Words;
   /** Its icon, as a data: URL. */
   icon?: string;
   version: string;
   source: string;
-  description?: string;
+  description?: Words;
   categories?: string[];
   network?: string[];
   /** Programs on this computer it starts (Godot). */
@@ -45,9 +44,9 @@ interface Installed {
   ui?: boolean;
   /** Entry names; their commands come from the catalog. */
   entries: string[];
-  templates?: { name: string; title: string }[];
+  templates?: { name: string; title: Words }[];
   keys: Record<string, boolean>;
-  keyNotes: Record<string, string>;
+  keyNotes: Record<string, Words>;
   /** Where each key is sent, and nowhere else. */
   keyHosts: Record<string, string[]>;
   uses?: Used[];
@@ -60,7 +59,6 @@ interface Installed {
 }
 
 /** Text, or language → text with "en" among them, as a manifest's `try`. */
-type Words = string | Record<string, string>;
 
 /** What `omg plugin update` would change, from its preview. */
 interface Update {
@@ -91,16 +89,16 @@ interface Available {
   repository?: string;
   /** Whether it has code that runs on this computer; one that comes with OhMyGame is taken to. */
   code?: boolean;
-  displayName?: string;
+  displayName?: Words;
   icon?: string;
   version: string;
-  description: string;
+  description: Words;
   categories?: string[];
-  keyNotes: Record<string, string>;
+  keyNotes: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses?: Used[];
-  programs: { name: string; about: string; found: boolean }[];
-  templates?: { name: string; title: string }[];
+  programs: { name: string; about: Words; found: boolean }[];
+  templates?: { name: string; title: Words }[];
   ui?: boolean;
   try?: Words[];
 }
@@ -109,13 +107,13 @@ interface Available {
 interface Indexed {
   id: string;
   name: string;
-  displayName?: string;
+  displayName?: Words;
   icon?: string;
   version: string;
   repository: string;
-  description: string;
+  description: Words;
   categories?: string[];
-  keyNotes: Record<string, string>;
+  keyNotes: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses: Used[];
   programs?: string[];
@@ -131,17 +129,17 @@ const fromIndex = (plugin: Indexed): Available => ({
 
 interface Preview {
   name: string;
-  displayName?: string;
+  displayName?: Words;
   version: string;
-  description: string;
+  description: Words;
   source: string;
   replaces?: string;
   programs?: string[];
-  keyNotes: Record<string, string>;
+  keyNotes: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses?: Used[];
   code: boolean;
-  templates?: { name: string; title: string }[];
+  templates?: { name: string; title: Words }[];
 }
 
 /** One card on Discover: installed or not. */
@@ -149,7 +147,7 @@ type Listed = { name: string; title: string; icon?: string; description: string;
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 /** The name people read: the manifest's displayName, else the command's word. */
-const titleOf = (plugin: { name: string; displayName?: string }) => plugin.displayName ?? plugin.name;
+const titleOf = (plugin: { name: string; displayName?: Words }) => (plugin.displayName ? wordsIn(plugin.displayName) : plugin.name);
 const needsKey = (plugin: Installed) => Object.values(plugin.keys).some((set) => !set);
 
 /** OhMyGame's Discover groups, in its order. */
@@ -237,11 +235,13 @@ export function Plugins({ selected }: { selected?: string }) {
   }, [selected]);
 
   const words = query.trim().toLowerCase();
-  const matches = (plugin: { name: string; displayName?: string; title?: string; description?: string }) => !words || `${plugin.name} ${plugin.title ?? plugin.displayName ?? ""} ${plugin.description ?? ""}`.toLowerCase().includes(words);
+  // In every language it's written in, so a search in English finds it on a Chinese page too.
+  const every = (value: Words | undefined) => (value === undefined ? "" : typeof value === "string" ? value : Object.values(value).join(" "));
+  const matches = (plugin: { name: string; displayName?: Words; title?: string; description?: Words }) => !words || `${plugin.name} ${plugin.title ?? ""} ${every(plugin.displayName)} ${every(plugin.description)}`.toLowerCase().includes(words);
   const updates = (plugins ?? []).filter((plugin) => plugin.update);
   const listed: Listed[] = [
-    ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description ?? "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, installed: plugin })),
-    ...available.map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description, categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length, available: plugin })),
+    ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description ? wordsIn(plugin.description) : "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, installed: plugin })),
+    ...available.map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: wordsIn(plugin.description), categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length, available: plugin })),
   ].sort((left, right) => left.title.localeCompare(right.title));
 
   const updateAll = async () => {
@@ -257,7 +257,7 @@ export function Plugins({ selected }: { selected?: string }) {
 
   // Discover: All has a few of each group and the way into the rest; a group has all of it.
   const discover = () => {
-    const shown = listed.filter(matches);
+    const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row));
     const inGroup = (group: Group) => shown.filter((plugin) => groupOf(plugin) === group);
     const present = GROUPS.filter((group) => listed.some((plugin) => groupOf(plugin) === group.id));
     const sections = present.filter((group) => shelf === "all" || shelf === group.id).filter((group) => inGroup(group.id).length);
@@ -309,7 +309,7 @@ export function Plugins({ selected }: { selected?: string }) {
               );
             })
           ) : (
-            <Empty title={t("plugins.noMatch")} />
+            <Empty fill title={t("plugins.noMatch")} />
           )}
         </div>
       </div>
@@ -357,7 +357,7 @@ export function Plugins({ selected }: { selected?: string }) {
                         </span>
                         {plugin.description ? (
                           <span className="installed-plugin-meta">
-                            <span className="discover-row-text">{plugin.description}</span>
+                            <span className="discover-row-text">{wordsIn(plugin.description)}</span>
                           </span>
                         ) : null}
                       </span>
@@ -401,18 +401,18 @@ export function Plugins({ selected }: { selected?: string }) {
     const rows = [
       ...made.map((project) => {
         const plugin = linkedTo(project);
-        return { key: project.root, title: plugin ? titleOf(plugin) : project.name, icon: plugin?.icon, about: plugin?.description || t("plugins.pluginProject"), open: () => navigate(projectPath(project)) };
+        return { key: project.root, title: plugin ? titleOf(plugin) : project.name, icon: plugin?.icon, about: plugin?.description ? wordsIn(plugin.description) : t("plugins.pluginProject"), open: () => navigate(projectPath(project)) };
       }),
       ...(plugins ?? [])
         .filter((plugin) => plugin.dev && !made.some((project) => linkedTo(project) === plugin))
-        .map((plugin) => ({ key: plugin.name, title: titleOf(plugin), icon: plugin.icon, about: plugin.description || t("plugins.inDevelopment"), open: () => navigate(`/plugins/${encodeURIComponent(plugin.name)}`) })),
+        .map((plugin) => ({ key: plugin.name, title: titleOf(plugin), icon: plugin.icon, about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"), open: () => navigate(`/plugins/${encodeURIComponent(plugin.name)}`) })),
     ].filter((row) => matches({ name: row.title, description: row.about }));
     const createButton = (
       <Button icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating || !local} onClick={() => void create()}>
         {t("plugins.createWithAi")}
       </Button>
     );
-    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} description={t("plugins.noneMineHint")} action={local ? createButton : undefined} />;
+    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} action={local ? createButton : undefined} />;
     return (
       <div className="plugins-browse-main plugins-mine">
         <section className="plugins-section" aria-label={t("plugins.mineTab")}>
@@ -465,9 +465,18 @@ export function Plugins({ selected }: { selected?: string }) {
             <div className="plugins-toolbar">
               <SearchInput value={query} onChange={setQuery} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : tab === "mine" ? "plugins.searchMine" : "plugins.search")} label={t("plugins.searchLabel")} />
               {local ? (
-                <Button variant="primary" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
-                  {t("plugins.add")}
-                </Button>
+                <DropdownMenu
+                  placement="bottom-end"
+                  items={[
+                    { label: t("plugins.createWithAi"), icon: <Sparkles size="sm" />, disabled: creating, onSelect: () => void create() },
+                    { label: t("plugins.addFromSource"), icon: <Package size="sm" />, onSelect: () => setAdding(true) },
+                  ]}
+                  trigger={(props) => (
+                    <Button {...props} variant="primary" icon={<CirclePlus size="sm" />}>
+                      {t("plugins.add")}
+                    </Button>
+                  )}
+                />
               ) : null}
             </div>
           }
@@ -528,7 +537,7 @@ export function Plugins({ selected }: { selected?: string }) {
 }
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
-function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { title: string }[]; ui?: boolean }) {
+function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { name: string; title: Words }[]; ui?: boolean }) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
@@ -560,7 +569,7 @@ function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { 
           ] as [string, ReactNode],
         ]
       : []),
-    ...(templates?.length ? [[t("plugins.addsTemplate"), templates.map((template) => <div key={template.title}>{template.title}</div>)] as [string, ReactNode]] : []),
+    ...(templates?.length ? [[t("plugins.addsTemplate"), templates.map((template) => <div key={template.name}>{wordsIn(template.title)}</div>)] as [string, ReactNode]] : []),
     ...(ui ? [[t("plugins.addsPanel"), <div key="panel">{t("plugins.panelHint")}</div>] as [string, ReactNode]] : []),
   ];
   if (!rows.length) return null;
@@ -580,8 +589,8 @@ function AddsList({ entries, templates, ui }: { entries: Entry[]; templates?: { 
 }
 
 /** What a key is, and the only hosts it is sent to. */
-export const keyNote = (plugin: { keyNotes: Record<string, string>; keyHosts?: Record<string, string[]> }, key: string) =>
-  [plugin.keyNotes[key], plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
+export const keyNote = (plugin: { keyNotes: Record<string, Words>; keyHosts?: Record<string, string[]> }, key: string) =>
+  [plugin.keyNotes[key] ? wordsIn(plugin.keyNotes[key]) : "", plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
 
 /** What a plugin asks for, as OhMyGame's PluginCapabilityList: its own code first (which can use the internet), then programs. */
 export function AsksList({ code, programs, uses }: { code: boolean; programs: string[]; uses: string[] }) {
@@ -712,7 +721,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           <h1>
             <span>{titleOf(plugin)}</span>
           </h1>
-          {plugin.description ? <p>{plugin.description}</p> : null}
+          {plugin.description ? <p>{wordsIn(plugin.description)}</p> : null}
         </div>
         {local ? (
           <div className="plugin-head-actions">
@@ -779,7 +788,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
         </div>
         <Information source={plugin.source} name={plugin.name} categories={plugin.categories} version={plugin.version} keys={keys.length} />
       </div>
-      {trying ? <TryProject name={titleOf(plugin)} words={trying} onClose={() => setTrying(undefined)} /> : null}
+      {trying ? <TryProject label={t("plugins.tryName", { name: titleOf(plugin) })} description={t("plugins.promptAdded")} words={trying} query={{ try: trying }} onClose={() => setTrying(undefined)} /> : null}
       {confirmDialog}
     </div>
   );
@@ -802,8 +811,11 @@ function TryList({ tries, onTry }: { tries: string[]; onTry?: (words: string) =>
   );
 }
 
-/** Where to try a plugin, as OhMyGame's: a project (or a new one), whose new chat gets the words in its box. */
-function TryProject({ name, words, onClose }: { name: string; words: string; onClose: () => void }) {
+/**
+ * Where to start a new chat, as OhMyGame's: a project (or a new one). Trying a plugin puts its words in the chat's box
+ * (`query.try`); making a Skill starts the chat asking for one (`query.skill`).
+ */
+export function TryProject({ label, description, words, query: start, onClose }: { label: string; description: string; words?: string; query: Record<string, string>; onClose: () => void }) {
   const projects = useProjects();
   const [query, setQuery] = useState("");
   const [starting, setStarting] = useState(false);
@@ -814,7 +826,7 @@ function TryProject({ name, words, onClose }: { name: string; words: string; onC
   const fresh = async () => {
     setStarting(true);
     try {
-      await startProject("web", projects ?? [], words);
+      await startProject("web", projects ?? [], start);
     } catch (cause) {
       setFailed(failure(cause));
       setStarting(false);
@@ -827,21 +839,21 @@ function TryProject({ name, words, onClose }: { name: string; words: string; onC
       size="sm"
       className="plugin-try"
       title={t("plugins.chooseProject")}
-      description={t("plugins.promptAdded")}
+      description={description}
       footer={
         <Button icon={starting ? <Spinner size="sm" /> : <FolderPlus size="sm" />} disabled={starting} onClick={() => void fresh()}>
           {t("plugins.tryNewProject")}
         </Button>
       }
     >
-      <div className="plugin-try-body" aria-label={t("plugins.tryName", { name })}>
-        <blockquote className="plugin-try-words">{words}</blockquote>
+      <div className="plugin-try-body" aria-label={label}>
+        {words ? <blockquote className="plugin-try-words">{words}</blockquote> : null}
         <SearchInput value={query} onChange={setQuery} placeholder={t("projects.search")} label={t("projects.search")} />
         {failed ? <Alert tone="danger" title={failed} /> : null}
         <div className="plugin-try-projects">
           {!projects ? <Loading /> : null}
           {shown.map((project) => (
-            <button key={project.root} type="button" className="plugin-try-project" onClick={() => navigate(`${projectPath(project)}?${new URLSearchParams({ try: words })}`)}>
+            <button key={project.root} type="button" className="plugin-try-project" onClick={() => navigate(`${projectPath(project)}?${new URLSearchParams(start)}`)}>
               <ProjectCover project={project} className="plugin-try-project-cover" iconSize={14} mark />
               <span>{project.name}</span>
               <ChevronRight size="sm" />
@@ -880,7 +892,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
             <h1>
               <span>{titleOf(plugin)}</span>
             </h1>
-            <p>{plugin.description}</p>
+            <p>{wordsIn(plugin.description)}</p>
           </div>
           {local ? (
             <div className="plugin-head-actions">
@@ -891,7 +903,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
           ) : null}
         </header>
         {failed ? <Alert tone="danger" title={failed} /> : null}
-        {missing.length ? <Alert tone="info" title={t("plugins.needsProgram", { name: missing.join(", ") })}>{plugin.programs.filter((program) => !program.found).map((program) => program.about).join(" ")}</Alert> : null}
+        {missing.length ? <Alert tone="info" title={t("plugins.needsProgram", { name: missing.join(", ") })}>{plugin.programs.filter((program) => !program.found).map((program) => wordsIn(program.about)).join(" ")}</Alert> : null}
         <div className="plugin-layout">
           <div className="plugin-main">
             {plugin.try?.length ? (
@@ -1045,7 +1057,7 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
       onClose={onClose}
       size={preview ? "sm" : "md"}
       title={preview ? `${titleOf(preview)} ${preview.version}` : t("plugins.addTitle")}
-      description={preview ? preview.description : undefined}
+      description={preview ? wordsIn(preview.description) : undefined}
       footer={
         <>
           <Button variant="ghost" onClick={preview ? () => (setPreview(undefined), setFailed(undefined)) : onClose}>
@@ -1085,7 +1097,7 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
             {preview.templates?.length ? (
               <>
                 <dt>{t("plugins.templates")}</dt>
-                <dd>{preview.templates.map((template) => template.title).join(", ")}</dd>
+                <dd>{preview.templates.map((template) => wordsIn(template.title)).join(", ")}</dd>
               </>
             ) : null}
           </dl>

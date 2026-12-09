@@ -138,7 +138,7 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
           ))}
         </ul>
       ) : (
-        <Empty title={t("skills.noMatch")} />
+        <Empty fill title={t("skills.noMatch")} />
       )}
       {openCollection ? (
         <ModalPanel label={openCollection.title} onClose={() => setOpen(undefined)}>
@@ -383,7 +383,8 @@ function MarketCover({ cover, motion, large = false }: { cover?: string; motion?
 }
 
 /** Add: Skills from a GitHub address, or a folder or ZIP on this computer, shown before they install. */
-export function AddSkill({ projects, onClose, onInstalled }: { projects: Project[]; onClose: () => void; onInstalled: (name: string, target: Target) => void }) {
+/** `from`: a GitHub repository's address, or a folder or ZIP on this computer by its path. */
+export function AddSkill({ from, projects, onClose, onInstalled }: { from: "github" | "computer"; projects: Project[]; onClose: () => void; onInstalled: (name: string, target: Target) => void }) {
   const [source, setSource] = useState("");
   const [place, setPlace] = useState("global");
   const [preview, setPreview] = useState<{ source: string; folder: string; skills: { name: string; description: string; scripts: boolean; replaces: boolean }[] }>();
@@ -420,8 +421,7 @@ export function AddSkill({ projects, onClose, onInstalled }: { projects: Project
       open
       onClose={onClose}
       size="sm"
-      title={t("skillAdd.title")}
-      description={preview ? undefined : t("skillAdd.description")}
+      title={t(from === "github" ? "skills.addFromGitHub" : "skills.addFromComputer")}
       footer={
         <>
           <Button variant="ghost" onClick={preview ? () => (setPreview(undefined), setFailed(undefined)) : onClose}>
@@ -475,8 +475,8 @@ export function AddSkill({ projects, onClose, onInstalled }: { projects: Project
             if (typed) void review();
           }}
         >
-          <Field label={t("skillAdd.source")} hint={t("skillAdd.sourceHint")} error={failed}>
-            {(field) => <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder="https://github.com/owner/repo" spellCheck={false} />}
+          <Field label={t(from === "github" ? "skillAdd.github" : "skillAdd.path")} error={failed}>
+            {(field) => <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder={from === "github" ? "https://github.com/owner/repo" : t("skillAdd.pathPlaceholder")} spellCheck={false} />}
           </Field>
           <Field label={t("skillAdd.to")}>
             {({ id }) => <Select id={id} label={t("skillAdd.to")} value={place} onChange={setPlace} options={[{ value: "global", label: t("skills.everyProject") }, ...projects.map((project) => ({ value: project.root, label: project.name }))]} />}

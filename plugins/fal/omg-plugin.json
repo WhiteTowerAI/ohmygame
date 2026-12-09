@@ -2,12 +2,12 @@
   "name": "fal",
   "displayName": "fal",
   "version": "0.1.1",
-  "description": "fal.ai pictures, video, 3D models and sound, on your fal.ai account",
+  "description": {"en": "fal.ai pictures, video, 3D models and sound, on your fal.ai account", "zh-CN": "fal.ai 的图片、视频、3D 模型和声音，使用你的 fal.ai 账号"},
   "try": [{"en": "Make a looping 5-second video of the title screen's background.", "zh-CN": "把标题画面的背景做成一段 5 秒的循环视频。"}],
   "icon": "assets/icon.svg",
   "categories": ["gateway"],
   "secrets": {
-    "apiKey": { "about": "fal.ai API key, from fal.ai/dashboard/keys", "hosts": ["queue.fal.run"] }
+    "apiKey": { "about": {"en": "fal.ai API key, from fal.ai/dashboard/keys", "zh-CN": "fal.ai API 密钥，在 fal.ai/dashboard/keys 获取"}, "hosts": ["queue.fal.run"] }
   },
   "entries": "./entries.mjs"
 }

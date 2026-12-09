@@ -1,8 +1,8 @@
 {
   "name": "douyin-minigame",
-  "displayName": "Douyin Mini Games",
-  "version": "2.0.0",
-  "description": "Preview and upload Douyin mini games with Douyin's own command line (tmg): a QR code to try it, or an upload to the developer platform, from the project or an engine's mini-game build",
+  "displayName": {"en": "Douyin Mini Games", "zh-CN": "抖音小游戏"},
+  "version": "0.1.0",
+  "description": {"en": "Preview and upload Douyin mini games with Douyin's own command line (tmg): a QR code to try it, or an upload to the developer platform, from the project or an engine's mini-game build", "zh-CN": "用抖音官方命令行（tmg）预览和上传抖音小游戏：从项目或引擎的小游戏构建生成试玩二维码，或上传到开发者平台"},
   "try": [
     {
       "en": "Make a QR code so I can try this Douyin mini game on my phone.",
@@ -16,13 +16,13 @@
   ],
   "programs": {
     "node": {
-      "about": "The Node that runs OhMyGame, which runs tmg: so tmg works when no Node of yours is on the app's PATH",
+      "about": {"en": "The Node that runs OhMyGame, which runs tmg: so tmg works when no Node of yours is on the app's PATH", "zh-CN": "运行 OhMyGame 的 Node，用来运行 tmg：这样应用的 PATH 上没有你自己的 Node 也能用"},
       "find": [
         "@node"
       ]
     },
     "tmg": {
-      "about": "Douyin's mini game command line: npm install -g tt-minigame-ide-cli, then sign in once in a terminal with tmg login",
+      "about": {"en": "Douyin's mini game command line: npm install -g tt-minigame-ide-cli, then sign in once in a terminal with tmg login", "zh-CN": "抖音小游戏命令行：npm install -g tt-minigame-ide-cli，然后在终端运行一次 tmg login 登录"},
       "find": [
         "/opt/homebrew/lib/node_modules/tt-minigame-ide-cli/bin/tmg.js",
         "/usr/local/lib/node_modules/tt-minigame-ide-cli/bin/tmg.js",

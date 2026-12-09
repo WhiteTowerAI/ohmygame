@@ -219,7 +219,7 @@ export function TokenUsage() {
                       <span
                         key={cell.date}
                         className={`usage-heatmap-cell is-level-${cell.level}${cell.future ? " is-future" : ""}${start && cell.date >= start && !cell.future ? " is-in-range" : ""}`}
-                        title={cell.future ? undefined : cell.tokens ? t("usage.dayTokens", { date: dayName(cell.date), tokens: whole(cell.tokens) }) : t("usage.dayNone", { date: dayName(cell.date) })}
+                        data-tooltip={cell.future ? undefined : cell.tokens ? t("usage.dayTokens", { date: dayName(cell.date), tokens: whole(cell.tokens) }) : t("usage.dayNone", { date: dayName(cell.date) })}
                       />
                     ))}
                   </div>

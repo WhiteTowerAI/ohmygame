@@ -21,8 +21,8 @@ export function openCommandMenu(): void {
 export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
 /** The platform's modifier before a key, as the menus show shortcuts. */
-export function shortcut(key: string): string {
-  return isMac() ? `⌘${key.toUpperCase()}` : `Ctrl+${key.toUpperCase()}`;
+export function shortcut(key: string, shift = false): string {
+  return isMac() ? `${shift ? "⇧" : ""}⌘${key.toUpperCase()}` : `Ctrl+${shift ? "Shift+" : ""}${key.toUpperCase()}`;
 }
 
 /** A dialog in the way keeps its keys: the menu waits until it closes rather than open over it. */

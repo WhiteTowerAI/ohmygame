@@ -8,7 +8,8 @@ import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Columns2, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Type, Undo2, Upload } from "../icons.ts";
+import { Box, ChevronDown, Columns2, Copy, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { shortcut } from "../command-menu.tsx";
 import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel, MediaNode, OtherNode, type PortMenu, type Shown, TextNode, WIDTH } from "./canvas-nodes.tsx";
@@ -182,7 +183,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
       setFailed(undefined);
       try {
         const result = await client.run("canvas_edit", { ...(current ? { board: current } : {}), edits });
-        return (result.data as { added: string[] }).added;
+        return result.data as { added: string[]; undo: unknown[] };
       } catch (cause) {
         say(cause);
         void load();
@@ -191,45 +192,89 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     },
     [client, current, say, load],
   );
-  // What this page changed, newest last, as the edits that change it back. `canvas edit` doesn't return its
-  // reverse, so the page works it out from the board before the change. An agent's changes aren't here.
-  const history = useRef<unknown[][]>([]);
-  const [undoable, setUndoable] = useState(0);
-  const change = useCallback(
-    async (edits: unknown[], undo: unknown[]) => {
-      const added = await edit(edits);
-      if (added) {
-        history.current.push(added.length ? [...added.map((id) => ({ op: "remove", id })), ...undo] : undo);
-        if (history.current.length > 100) history.current.shift();
-        setUndoable(history.current.length);
-      }
-      return added;
+  // What this page changed, newest last, as the edits `canvas edit` gave back to change it back; undoing one gives
+  // the edits that redo it. An agent's changes aren't here. One board's, replaced when another is shown; changes and
+  // steps go one at a time, so an answer that comes late lands in the history it was asked from, in order.
+  type History = { undo: unknown[][]; redo: unknown[][] };
+  const history = useRef<History>({ undo: [], redo: [] });
+  const [steps, setSteps] = useState({ undo: 0, redo: 0 });
+  const counted = useCallback(() => setSteps({ undo: history.current.undo.length, redo: history.current.redo.length }), []);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const serial = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
+    const next = queue.current.then(work, work);
+    queue.current = next.catch(() => undefined);
+    return next;
+  }, []);
+  const record = useCallback(
+    (log: History, undo: unknown[]) => {
+      if (!undo.length) return;
+      log.undo = [...log.undo, undo].slice(-100);
+      log.redo = [];
+      counted();
     },
-    [edit],
+    [counted],
   );
-  const undo = useCallback(async () => {
-    const edits = history.current.pop();
-    setUndoable(history.current.length);
-    if (edits?.length) await edit(edits);
-  }, [edit]);
+  const change = useCallback(
+    (edits: unknown[]) => {
+      const log = history.current;
+      return serial(async () => {
+        const result = await edit(edits);
+        if (result) record(log, result.undo);
+        return result?.added;
+      });
+    },
+    [serial, edit, record],
+  );
+  const step = useCallback(
+    (from: "undo" | "redo") => {
+      const log = history.current;
+      return serial(async () => {
+        const edits = log[from].pop();
+        counted();
+        if (!edits) return;
+        const result = await edit(edits);
+        if (result?.undo.length) log[from === "undo" ? "redo" : "undo"].push(result.undo);
+        counted();
+      });
+    },
+    [serial, edit, counted],
+  );
+  const undo = useCallback(() => step("undo"), [step]);
+  const redo = useCallback(() => step("redo"), [step]);
   // A new board starts a new history.
   useEffect(() => {
-    history.current = [];
-    setUndoable(0);
-  }, [current]);
+    history.current = { undo: [], redo: [] };
+    counted();
+  }, [current, counted]);
   useEffect(() => {
     if (phone) return;
+    // Text fields undo their own typing; a canvas out of sight isn't the one meant.
+    // A frame (a plugin's panel) keeps its own.
+    const mine = (target: Element | null) => !target?.closest("input, textarea, [contenteditable], iframe") && Boolean(surface.current?.offsetParent);
+    let keyed = 0;
+    // ⌘Z undoes, ⇧⌘Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too).
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== "z") return;
-      const target = event.target as HTMLElement;
-      // Text fields undo their own typing; a canvas out of sight isn't the one meant.
-      if (target.closest("input, textarea, [contenteditable]") || !surface.current?.offsetParent) return;
+      const key = event.key.toLowerCase();
+      const which = key === "z" ? (event.shiftKey ? "redo" : "undo") : key === "y" && event.ctrlKey && !event.shiftKey ? "redo" : undefined;
+      if (!(event.metaKey || event.ctrlKey) || !which || !mine(event.target as Element)) return;
       event.preventDefault();
-      void undo();
+      keyed = Date.now();
+      void step(which);
+    };
+    // The desktop shell's Edit › Undo and Redo (main.rs), which have the keys on macOS; once, when the page saw them too.
+    const onEdit = (event: Event) => {
+      const which = (event as CustomEvent<string>).detail;
+      if ((which !== "undo" && which !== "redo") || !mine(document.activeElement)) return;
+      event.preventDefault();
+      if (Date.now() - keyed > 300) void step(which);
     };
     addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
-  }, [undo, phone]);
+    addEventListener("omg-edit", onEdit);
+    return () => {
+      removeEventListener("keydown", onKey);
+      removeEventListener("omg-edit", onEdit);
+    };
+  }, [step, phone]);
 
   const [mediaModels, setMediaModels] = useState<Record<string, MediaModel[] | "loading" | "failed">>({});
   const models = useCallback((media: string) => mediaModels[media] ?? "loading", [mediaModels]);
@@ -323,7 +368,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     const title = type === "image" ? t("canvas.newImage") : type === "table" || type === "document" ? t(`canvas.kind.${type}`) : undefined;
     const edits: unknown[] = [{ op: "add", id, type, ...(title ? { title } : {}), position: { x: Math.round(position.x), y: Math.round(position.y) }, ...(anchor?.parentId ? { parentId: anchor.parentId } : {}) }];
     if (from) edits.push(from.port === "source" ? { op: "connect", from: from.node, to: id } : { op: "connect", from: id, to: from.node });
-    const added = await change(edits, []);
+    const added = await change(edits);
     if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
   };
   const addItems = (at?: { x: number; y: number }, from?: PortMenu): MenuEntry[] => {
@@ -354,14 +399,17 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     const where = at ?? flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
     setImporting(true);
     setFailed(undefined);
+    const log = history.current;
     try {
       // A folder goes packed as a ZIP, its name ending in / (canvas import unpacks it).
       const paths = await Promise.all(files.map(async (file) => (file instanceof File ? upload(file, file.name) : "path" in file ? file.path : upload(await zipFiles(await filesInEntry(file.entry)), `${file.folder}.zip`))));
-      const result = await client.run("canvas_import", { files: paths, names: files.map((file) => (file instanceof File ? file.name : "path" in file ? "" : `${file.folder}/`)), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
+      const result = await serial(async () => {
+        const result = await client.run("canvas_import", { files: paths, names: files.map((file) => (file instanceof File ? file.name : "path" in file ? "" : `${file.folder}/`)), x: Math.round(where.x - WIDTH / 2), y: Math.round(where.y), ...(current ? { board: current } : {}) });
+        record(log, (result.data as { added: string[] }).added.map((id) => ({ op: "remove", id })));
+        return result;
+      });
       const added = (result.data as { board: string; added: string[] }).added;
       if (!current) setBoardId((result.data as { board: string }).board);
-      history.current.push(added.map((id) => ({ op: "remove", id })));
-      setUndoable(history.current.length);
       await load();
       setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
       // Open space may be out of sight: then the view moves to show them, no closer than it is.
@@ -386,16 +434,19 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     async (from: string, paths: string[]) => {
       const node = flow.getNode(from);
       const x = Math.round((node?.position.x ?? 0) + (node?.measured?.width ?? WIDTH) + 60);
-      const result = await client.run("canvas_import", { files: paths, x, y: Math.round(node?.position.y ?? 0), ...(current ? { board: current } : {}) });
-      const added = (result.data as { added: string[] }).added;
-      history.current.push(added.map((id) => ({ op: "remove", id })));
-      setUndoable(history.current.length);
+      const log = history.current;
+      const added = await serial(async () => {
+        const result = await client.run("canvas_import", { files: paths, x, y: Math.round(node?.position.y ?? 0), ...(current ? { board: current } : {}) });
+        const added = (result.data as { added: string[] }).added;
+        record(log, added.map((id) => ({ op: "remove", id })));
+        return added;
+      });
       await load();
       setNodes((list) => list.map((each) => ({ ...each, selected: added.includes(each.id) })));
       // Both in sight, the video and the part kept from it, no closer than the view is.
       requestAnimationFrame(() => void flow.fitView({ nodes: [{ id: from }, ...added.map((id) => ({ id }))], maxZoom: flow.getZoom(), padding: FIT_PADDING }));
     },
-    [flow, client, current, load, setNodes],
+    [flow, client, current, load, setNodes, serial, record],
   );
 
   const mainDocument = data?.mainDocument;
@@ -411,10 +462,48 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain]);
-  // As OhMyGame's: right-click on a picture offers to save the selected pictures' style as a Skill.
-  const [styleMenu, setStyleMenu] = useState<{ x: number; y: number }>();
-  // The board as its file has it, for working out how to undo a change.
+  // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
+  // ones (a picture's style saved as a Skill among them).
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown }>();
+  // The board as its file has it.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
+  // Copies of the nodes beside them, selected; Undo takes them off.
+  const duplicate = async (ids: string[]) => {
+    const copies = ids.flatMap((id) => {
+      const before = saved(id);
+      if (!before) return [];
+      const { type, title, description, position, width, height, parentId, data: fields } = before;
+      return [{ op: "add", id: `${type}-${crypto.randomUUID().slice(0, 8)}`, type, position: { x: position.x + 40, y: position.y + 40 }, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(parentId ? { parentId } : {}) }];
+    });
+    const added = copies.length ? await change(copies) : undefined;
+    if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
+  };
+  const contextItems = (menu: { at?: { x: number; y: number }; node?: Shown }): MenuEntry[] => {
+    if (!menu.node)
+      return [
+        { heading: t("canvas.addNode") },
+        ...addItems(menu.at),
+        "separator",
+        { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
+        { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
+        "separator",
+        { label: t("canvas.undo"), icon: <Undo2 size="sm" />, shortcut: shortcut("Z"), disabled: !steps.undo, onSelect: () => void undo() },
+        { label: t("canvas.redo"), icon: <Redo2 size="sm" />, shortcut: shortcut("Z", true), disabled: !steps.redo, onSelect: () => void redo() },
+      ];
+    const chosen = menu.node.selected ? nodes.filter((node) => node.selected) : [menu.node];
+    // A document's, a table's or a group's copy would share what it holds; those aren't duplicated.
+    const copyable = chosen.every((node) => !["document", "table", "group"].includes(node.data.node.type));
+    const one = chosen.length === 1 ? chosen[0] : undefined;
+    const running = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
+    const pictures = onSaveStyle && chosen.every((node) => node.data.node.type === "image" && node.data.file);
+    return [
+      ...running,
+      ...(copyable ? [{ label: t("canvas.duplicate"), icon: <Copy size="sm" />, onSelect: () => void duplicate(chosen.map((node) => node.id)) }] : []),
+      ...(pictures ? [{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle() }] : []),
+      "separator",
+      { label: t("canvas.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void flow.deleteElements({ nodes: chosen.map((node) => ({ id: node.id })) }) },
+    ];
+  };
   const empty = data && !data.board?.nodes.length;
   const board = data?.boards.find((option) => option.id === current);
   // What the chat tells the agent: the board and, as OhMyGame's, the nodes selected on it.
@@ -460,44 +549,26 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
           nodeTypes={NODE_TYPES}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
-          onNodeDragStop={(_event, _node, moved) =>
-            void change(
-              moved.map((node) => ({ op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } })),
-              moved.flatMap((node) => {
-                const before = saved(node.id);
-                return before ? [{ op: "update", id: node.id, position: before.position }] : [];
-              }),
-            )
-          }
+          onNodeDragStop={(_event, _node, moved) => void change(moved.map((node) => ({ op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } })))}
           onNodeContextMenu={(event, node) => {
-            if (!onSaveStyle || phone || node.data.node.type !== "image" || !node.data.file) return;
+            // A field being written in keeps the browser's own menu (cut, copy, paste).
+            if (phone || (event.target as Element).closest("input:not([readonly]), textarea:not([readonly]), [contenteditable=true]")) return;
             event.preventDefault();
             if (!node.selected) setNodes((list) => list.map((each) => (each.selected === (each.id === node.id) ? each : { ...each, selected: each.id === node.id })));
-            setStyleMenu({ x: event.clientX, y: event.clientY });
+            setContextMenu({ x: event.clientX, y: event.clientY, node });
           }}
-          onConnect={(connection: Connection) => void change([{ op: "connect", from: connection.source, to: connection.target }], [{ op: "disconnect", from: connection.source, to: connection.target }])}
-          onNodesDelete={(gone) => {
-            const ids = new Set(gone.map((node) => node.id));
-            // Back under their own ids, then their lines.
-            const restore = [
-              ...gone.flatMap((node) => {
-                const before = saved(node.id);
-                if (!before) return [];
-                const { id, type, title, description, position, width, height, parentId, data: fields } = before;
-                return [{ op: "add", id, type, position, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(parentId ? { parentId } : {}) }];
-              }),
-              ...lines(data?.board).filter((line) => ids.has(line.source) || ids.has(line.target)).map((line) => ({ op: "connect", from: line.source, to: line.target })),
-            ];
-            void change(gone.map((node) => ({ op: "remove", id: node.id })), restore);
+          onPaneContextMenu={(event) => {
+            if (phone || panning) return;
+            event.preventDefault();
+            setContextMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
           }}
+          onConnect={(connection: Connection) => void change([{ op: "connect", from: connection.source, to: connection.target }])}
+          onNodesDelete={(gone) => void change(gone.map((node) => ({ op: "remove", id: node.id })))}
           onEdgesDelete={(gone) => {
             // Removing a node takes its lines too; only lines removed alone are disconnects.
             const left = gone.filter((line) => nodes.some((node) => node.id === line.source) && nodes.some((node) => node.id === line.target) && !nodes.some((node) => node.selected && (node.id === line.source || node.id === line.target)));
             if (left.length)
-              void change(
-                left.map((line) => ({ op: "disconnect", from: line.source, to: line.target })),
-                left.map((line) => ({ op: "connect", from: line.source, to: line.target })),
-              );
+              void change(left.map((line) => ({ op: "disconnect", from: line.source, to: line.target })));
           }}
           nodesDraggable={!phone && !panning}
           nodesConnectable={!phone && !panning}
@@ -516,7 +587,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
             if (phone || panning || !(event.target as Element).classList.contains("react-flow__pane")) return;
             setAddMenu({ x: event.clientX, y: event.clientY, at: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
           }}
-          onMoveStart={() => (setAddMenu(undefined), setPortMenu(undefined))}
+          onMoveStart={() => (setAddMenu(undefined), setPortMenu(undefined), setContextMenu(undefined))}
           deleteKeyCode={phone ? null : ["Backspace", "Delete"]}
           minZoom={0.1}
           maxZoom={2}
@@ -529,7 +600,6 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
           {empty && (
             <div className="canvas-flow-empty" role="note">
               <strong>{t(data.boards.length ? "canvas.emptyBoard" : "canvas.noCanvas")}</strong>
-              <span>{t(phone ? "canvas.emptyHintPhone" : "canvas.emptyHint")}</span>
             </div>
           )}
           {offerBatch && (
@@ -557,8 +627,11 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
                     </button>
                   )}
                 />
-                <button type="button" aria-label={t("canvas.undo")} data-tooltip={t("canvas.undo")} disabled={!undoable} onClick={() => void undo()}>
+                <button type="button" aria-label={t("canvas.undo")} data-tooltip={t("canvas.undo")} disabled={!steps.undo} onClick={() => void undo()}>
                   <Undo2 size="md" />
+                </button>
+                <button type="button" aria-label={t("canvas.redo")} data-tooltip={t("canvas.redo")} disabled={!steps.redo} onClick={() => void redo()}>
+                  <Redo2 size="md" />
                 </button>
                 <span className="canvas-toolbar-separator" aria-hidden="true" />
                 <button className={mode === "pointer" ? "is-active" : undefined} type="button" data-tooltip={t("canvas.select")} aria-label={t("canvas.select")} aria-pressed={mode === "pointer"} onClick={() => setMode("pointer")}>
@@ -586,7 +659,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
           items={portMenu ? [{ heading: t(portMenu.port === "source" ? "canvas.continueFromNode" : "canvas.addContext") }, ...addItems(undefined, portMenu)] : []}
           onClose={() => setPortMenu(undefined)}
         />
-        <MenuAtPoint point={styleMenu} items={[{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle?.() }]} onClose={() => setStyleMenu(undefined)} />
+        <MenuAtPoint point={contextMenu} items={contextMenu ? contextItems(contextMenu) : []} onClose={() => setContextMenu(undefined)} />
         {picking && (
           <MediaPicker
             title={t("mediaPicker.fromAssets")}

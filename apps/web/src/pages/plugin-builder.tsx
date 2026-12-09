@@ -6,7 +6,7 @@ import type { EntryDescriptor } from "@omg/protocol";
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { onNewEvents, type projectClient } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
 import { CircleCheck, ExternalLink, Play, Plug, Spinner, Upload } from "../icons.ts";
 import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Tabs, Textarea, useConfirm } from "../ui/index.ts";
 import { PluginPanel } from "./plugin-panel.tsx";
@@ -21,15 +21,15 @@ interface ProjectPlugin {
   /** The manifest doesn't read; nothing else is known. */
   problem?: string;
   name: string;
-  displayName?: string;
+  displayName?: Words;
   version: string;
-  description: string;
+  description: Words;
   icon?: string;
-  keyNotes: Record<string, string>;
+  keyNotes: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses: { name: string; command?: string }[];
   programs: string[];
-  pages: { id: string; place: string; title?: string }[];
+  pages: { id: string; place: string; title?: Words }[];
   linked: boolean;
   installedFrom?: string;
   entries: string[];
@@ -40,7 +40,7 @@ type Schema = { type?: string | string[]; enum?: unknown[]; description?: string
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
-export function PluginBuilder({ client }: { client: Client }) {
+export function PluginBuilder({ client, root }: { client: Client; root: string }) {
   const [plugin, setPlugin] = useState<ProjectPlugin | null>();
   const [commands, setCommands] = useState<EntryDescriptor[]>([]);
   const [busy, setBusy] = useState<"check" | "use">();
@@ -66,10 +66,10 @@ export function PluginBuilder({ client }: { client: Client }) {
   useEffect(() => onNewEvents((event) => (event.type === "plugin.changed" || event.type === "catalog.changed" || (event.type === "chat.status" && (event.data as { status?: string }).status === "idle")) && void load()), [load]);
 
   if (plugin === undefined) return failed ? <Empty fill tone="error" title={t("pluginBuilder.noPlugin")} description={failed} /> : <Loading />;
-  if (plugin === null) return <Empty title={t("pluginBuilder.noPlugin")} description={t("pluginBuilder.noPluginHint")} />;
-  if (plugin.problem) return <Empty title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
+  if (plugin === null) return <Empty fill title={t("pluginBuilder.noPlugin")} description={t("pluginBuilder.noPluginHint")} />;
+  if (plugin.problem) return <Empty fill title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
 
-  const title = plugin.displayName ?? plugin.name;
+  const title = wordsIn(plugin.displayName ?? plugin.name);
   const pages = plugin.pages.filter((each) => each.place === "project" || each.place === "sidebar" || each.place === "settings" || each.place === "home");
   const shownPage = pages.find((each) => each.id === page) ?? pages[0];
 
@@ -108,7 +108,7 @@ export function PluginBuilder({ client }: { client: Client }) {
               <span>{title}</span>
               <span className="plugins-mono plugin-builder-version">v{plugin.version}</span>
             </h1>
-            <p>{plugin.description}</p>
+            <p>{wordsIn(plugin.description)}</p>
           </div>
           <div className="plugin-head-actions">
             <Button icon={busy === "check" ? <Spinner size="sm" /> : <CircleCheck size="sm" />} disabled={!!busy} onClick={() => void check()}>
@@ -160,9 +160,9 @@ export function PluginBuilder({ client }: { client: Client }) {
             {pages.length && plugin.linked ? (
               <section className="plugins-section" aria-label={t("pluginBuilder.pages")}>
                 <h2>{t("pluginBuilder.pages")}</h2>
-                {pages.length > 1 ? <Tabs label={t("pluginBuilder.pages")} value={shownPage!.id} tabs={pages.map((each) => ({ value: each.id, label: each.title ?? title }))} onChange={setPage} /> : null}
+                {pages.length > 1 ? <Tabs label={t("pluginBuilder.pages")} value={shownPage!.id} tabs={pages.map((each) => ({ value: each.id, label: each.title ? wordsIn(each.title) : title }))} onChange={setPage} /> : null}
                 <div className="plugin-builder-page">
-                  <PluginPanel key={shownPage!.id} client={client} plugin={plugin.name} page={shownPage!.id} />
+                  <PluginPanel key={shownPage!.id} client={client} root={root} plugin={plugin.name} page={shownPage!.id} />
                 </div>
               </section>
             ) : null}
@@ -383,7 +383,7 @@ function PublishPlugin({ client, plugin, onClose }: { client: Client; plugin: Pr
         {published ? (
           <div className="plugin-publish-done">
             <CircleCheck size="lg" className="skill-publish-done-icon" />
-            <strong>{t("pluginBuilder.published", { name: plugin.displayName ?? plugin.name, version: plugin.version })}</strong>
+            <strong>{t("pluginBuilder.published", { name: wordsIn(plugin.displayName ?? plugin.name), version: plugin.version })}</strong>
             <p>{t("pluginBuilder.publishedHint", { id: published.id })}</p>
           </div>
         ) : !account ? (

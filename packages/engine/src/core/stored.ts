@@ -1,7 +1,10 @@
 // Files and keychain entries the engine keeps. One rule for all of them (docs/compatibility.zh-CN.md): what this
 // version can't read (from another version, or damaged) is read as empty and never written over.
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { EngineError } from "./errors.ts";
 
 export interface Stored<T> {
@@ -67,18 +70,45 @@ export function writeStored(file: string, value: unknown, mode?: number): void {
   replaceWith(temporary, file);
 }
 
+/** `writeStored` for a caller that can wait: the engine goes on while Windows holds the file. */
+export async function writeStoredAsync(file: string, value: unknown): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  // A name of its own: another write of the same file may be under way.
+  const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
+    await replaceFile(temporary, file);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
 /**
- * Renames `temporary` over `file`. Windows refuses for a moment while another program (an antivirus scan, the search
- * indexer) has the file open, so there it tries again for up to half a second.
+ * Whether Windows refused to replace a file only for now: another program (an antivirus scan, the search indexer,
+ * an editor reading it) has it open without letting it be deleted.
  */
+const heldOpen = (cause: unknown): boolean => process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes((cause as NodeJS.ErrnoException).code ?? "");
+
+/** Renames `temporary` over `file`, trying again for up to half a second while Windows holds `file`. It blocks. */
 export function replaceWith(temporary: string, file: string): void {
   for (let tries = 0; ; tries++) {
     try {
       return renameSync(temporary, file);
     } catch (cause) {
-      const code = (cause as NodeJS.ErrnoException).code;
-      if (process.platform !== "win32" || tries >= 20 || !(code === "EPERM" || code === "EACCES" || code === "EBUSY")) throw cause;
+      if (tries >= 20 || !heldOpen(cause)) throw cause;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+}
+
+/** `replaceWith` without blocking, so it can wait longer: up to three seconds. */
+export async function replaceFile(temporary: string, file: string): Promise<void> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await rename(temporary, file);
+    } catch (cause) {
+      if (tries >= 60 || !heldOpen(cause)) throw cause;
+      await delay(50);
     }
   }
 }
