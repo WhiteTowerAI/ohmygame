@@ -143,6 +143,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi }: { home: s
           input: spec.input as never,
           ...(spec.positional ? { positional: spec.positional as never[] } : {}),
           ...(spec.provides ? { provides: spec.provides } : {}),
+          ...(spec.agents === false ? { agents: false as const } : {}),
           // What the person says yes to before a public entry runs: what it does, and with what.
           ...(spec.risk === "public"
             ? { preview: async (input: Record<string, unknown>) => ({ text: `${manifest.displayName ? wordsIn(manifest.displayName) : name}: ${spec.summary}${Object.keys(input).length ? ` (${JSON.stringify(input)})` : ""}.`, data: { plugin: name, entry: spec.name, input } }) as never }

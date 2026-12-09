@@ -58,7 +58,7 @@ export default [
 ];
 ```
 
-`input` 是 JSON Schema，引擎在调用前校验、补默认值。`examples`（最多 10 个）是给 `omg plugin check` 的：每个的 `input` 先对 schema 校验，`risk: "read"` 的再真跑一遍。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
+`input` 是 JSON Schema，引擎在调用前校验、补默认值。`agents: false` 的条目只给页面用（比如存页面自己的文件），不进 Agent 的 MCP 工具，也不在面板对话里列给 Agent。`examples`（最多 10 个）是给 `omg plugin check` 的：每个的 `input` 先对 schema 校验，`risk: "read"` 的再真跑一遍。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
 
 ### host
 
@@ -91,7 +91,7 @@ export default [
 插件用的是这个人自己的 Agent（新对话用的那个），花他的订阅或额度，不另配 key：
 
 - `ai_answer`：一问一答，`host.call("ai_answer", { prompt })` 回 `{ text }`。在引擎的一个空文件夹里问，不进项目、什么都不改也不留（Claude Code 不带工具，Codex 只读），适合起名字、写一段文字、出几个点子、返回一小段 JSON。最长等 3 分钟。命令行是 `omg ai answer "<问题>"`。
-- 面板自己的对话：页面调 `chat_start`、`chats` 时，OhMyGame 替它加上 `panel: "<插件>/<页面>"`。这样的对话不进项目的对话列表，也不给项目起名；页面用 `chats` 列自己的，用 `chat_send`（`{ chat, text }`，等这一轮做完，回 Agent 的回复）和 `chat_show` 收发。Agent 在这里和普通对话一样能改项目、用工具、问人。
+- 面板自己的对话：页面调 `chat_start`、`chats` 时，OhMyGame 替它加上 `panel: "<插件>/<页面>"`。这样的对话不进项目的对话列表，也不给项目起名；页面用 `chats` 列自己的，用 `chat_send`（`{ chat, text }`，等这一轮做完，回 Agent 的回复）和 `chat_show` 收发。Agent 在这里和普通对话一样能改项目、用工具、问人；每条消息都告诉它是在哪个页面旁边、`omg panels` 能读到页面显示什么，以及这个插件的命令（`agents: false` 的不算）。
 
 这几个条目（描述里带 `ai: true`）插件第一次用时问一次人：「允许 Pixel FX 使用你的 AI？」。在页面上弹确认框，点「允许」就记住；条目里 `host.call` 的，在对话里弹确认卡，不在对话里就拒绝，说去插件页打开。插件页的「设置」里有「使用你的 AI」开关，`omg plugin ai <插件> [--allow | --no-allow]` 一样。卸载插件就忘掉。
 
@@ -164,7 +164,6 @@ const call = (entry, input = {}) =>
 
 - 组件的名字、属性和例子见包里的 `ui/1/custom-elements.json`（编辑器能用它补全）和 `ui/1/index.d.ts`：布局（`omg-page`、`omg-section`、`omg-stack`、`omg-grid`、`omg-card`、`omg-list`）、表单（`omg-input`、`omg-textarea`、`omg-select`、`omg-switch`、`omg-checkbox`、`omg-slider`……）、按钮、状态、空状态、表格、标签页、弹出层。
 - `<omg-command-button command="<条目>">` 点了就跑那个条目（本插件的或 `uses` 里的，规则同上），旁边显示它的进度，结果在 `omg-command-result` 事件的 `detail.result` 里。
-- 页面脚本不能用 `src` 引别的文件（页面没有源），自己的脚本写在页面里。
 - `<omg-image file="<路径>">` 显示项目里的图片（读法同上，只在项目里的页面）。
 - 旧版的桥（`connect()`、`host.request`）现在没有：组件只用上面这几种请求。
 

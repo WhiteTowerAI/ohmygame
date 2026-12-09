@@ -1625,7 +1625,7 @@ describe("with the engine", () => {
     }
   });
 
-  test("a plugin uses the person's AI once they let it, keeps its panel's chats apart, gives agents its MCP server, and runs a program where the person points", () => {
+  test("a plugin uses the person's AI once they let it, keeps its panel's chats apart and tells their agent of the panel, gives agents its MCP server, and runs a program where the person points", () => {
     const aiHome = path.join(home, "ai-home");
     const plugin = path.join(aiHome, "helper");
     const game = path.join(aiHome, "game");
@@ -1641,6 +1641,7 @@ describe("with the engine", () => {
       `export default [
         { name: "idea", summary: "An idea", risk: "read", run: async (_input, host) => (await host.call("ai_answer", { prompt: "a name for a cat" })).text },
         { name: "where", summary: "Where the tool is", risk: "read", run: async (_input, host) => String(await host.which("tool")) },
+        { name: "keep", summary: "Keep the page's notes", risk: "write", scope: "project", agents: false, run: async () => "kept" },
       ];\n`,
     );
     const there = (...args: string[]) => run({ home: aiHome, cwd: game }, args);
@@ -1660,6 +1661,10 @@ describe("with the engine", () => {
       const started = JSON.parse(there("chat", "start", "--panel", "helper/board", "--json").stdout).result.data.id as string;
       expect(there("chat", "list").stdout).not.toContain(started);
       expect(there("chat", "list", "--panel", "helper/board").stdout).toContain(started);
+      // Its agent hears which panel it is beside and the plugin's commands, but not those only its pages call.
+      const told = there("chat", "send", "--chat", started, "hi").stdout;
+      expect(told).toContain("This chat is beside the plugin helper's page helper/board, which the person sees; `omg panels` says what it shows now. Its commands: `omg helper idea` (An idea); `omg helper where` (Where the tool is).");
+      expect(JSON.parse(there("schema", "helper_keep").stdout)).toMatchObject({ agents: false });
       // Every chat's agent gets its MCP server.
       expect(there("chat", "instructions", "--chat", started).stdout).toMatch(/MCP servers: helper-tools$/);
       // Its program where the person points, looked for where the plugin says once they take that back.

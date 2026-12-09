@@ -14,16 +14,18 @@ OhMyGame's addresses rather than loading them from this package:
 <omg-image file="assets/hero.png" ratio="1"></omg-image>
 ```
 
-A page's own script goes in the page: it has no address to load other files
-from. `<omg-command-button>` runs one of the plugin's entries and shows its
-progress; `<omg-image file>` shows a picture of the project, on a page in a
-project. A page's own script talks to OhMyGame with `postMessage`; the
+A page loads its own scripts, styles and pictures by relative address, from
+its folder in the plugin. `<omg-command-button>` runs one of the plugin's
+entries and shows its progress; `<omg-image file>` shows a picture of the
+project, on a page in a project. A page's own script talks to OhMyGame with
+`postMessage`: it calls entries, reads the project's files, keeps values in the
+plugin's store, says what it shows for agents and hears when files change. The
 plugin guide in the repository describes the messages.
 
 Install the package for its types and for editor support:
 
 - `@ohmygame/plugin-ui` types the messages: `PageRequest`, `PageReply`,
-  `CallResult`.
+  `PageEvent`, `CallResult`.
 - `@ohmygame/plugin-ui/ui/1` types the page components and their attributes.
 - `ui/1/custom-elements.json` is a Custom Elements Manifest, which editors
   read for completions.

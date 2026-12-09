@@ -2160,21 +2160,24 @@ try {
   // The button inside: the element is as wide as the section.
   await tinter.getByRole("button", { name: "Say hello" }).click();
   await tinter.locator("#said:has-text('Hello, Ada!')").waitFor();
+  // Its script, saved again with the page as it was, comes in a new frame, which shows the greeting it kept.
+  const tinterScript = path.join(work, "tinter", "pages", "panel.js");
+  writeFileSync(tinterScript, `${readFileSync(tinterScript, "utf8")}document.body.dataset.saved = "again";\n`);
+  await tinter.locator("body[data-saved=again] #said:has-text('Hello, Ada!')").waitFor();
+  if (!omg(["panels"], path.join(work, "second")).includes("Tinter (tinter/panel): Hello, Ada!")) throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
   const tinterPage = path.join(work, "tinter", "pages", "panel.html");
-  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("Not yet", "Saved again"));
-  await tinter.locator("#said:has-text('Saved again')").waitFor();
   // `omg plugin shot`: the page drawn as OhMyGame shows it, light and dark, with what went wrong on it. Run in a
   // project, the pictures go in the project and its calls run there.
   const shot = JSON.parse(omg(["plugin", "shot", "tinter", "--width", "420", "--json"], path.join(work, "first"))).result.data;
   if (shot.files.length !== 2 || !shot.files.every((file: string) => file.startsWith(path.join(realpathSync(path.join(work, "first")), ".ohmygame", "shots")) && existsSync(file)) || shot.problems.length)
     throw new Error(`omg plugin shot: ${JSON.stringify(shot)}`);
-  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("</body>", `<script>parent.postMessage({ omg: "call", id: "x", entry: "openai_image" }, "*"); missing();</script></body>`));
-  await tinter.locator("#said:has-text('Saved again')").waitFor();
+  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("<body>", "<body data-broken>").replace("</body>", `<script>parent.postMessage({ omg: "call", id: "x", entry: "openai_image" }, "*"); missing();</script></body>`));
+  await tinter.locator("body[data-broken]").waitFor();
   const broken = JSON.parse(omg(["plugin", "shot", "tinter", "--appearance", "dark", "--json"])).result.data;
   if (broken.files.length !== 1 || !broken.problems.some((line: string) => line.includes("missing is not defined")) || !broken.problems.some((line: string) => line.includes("openai_image failed")))
     throw new Error(`omg plugin shot on a broken page: ${JSON.stringify(broken)}`);
   omg(["plugin", "remove", "tinter", "--yes"]);
-  step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which shows anew when its file is saved; omg plugin shot draws it light and dark and reports its script errors and refused calls");
+  step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which keeps its greeting, says it for agents and shows anew when its script is saved; omg plugin shot draws it light and dark and reports its script errors and refused calls");
   // A plugin project, from Plugins › Mine's Create with AI: the Plugin panel in front; once in use, its command runs
   // from a form made from its schema and its page shows; Publish asks to sign in to GitHub first.
   const beforePluginProject = page.url();

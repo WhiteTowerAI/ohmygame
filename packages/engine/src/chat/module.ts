@@ -142,6 +142,14 @@ export function mentionContext(text: string, home: string, project: string, entr
   return lines.length ? `\n\n(The person names these with @:\n${lines.join("\n")})` : "";
 }
 
+/** For a plugin page's own chat: the page the person talks beside, where to read what it shows, and the plugin's commands. */
+function panelContext(panel: string, entries: EntryDescriptor[]): string {
+  const plugin = panel.split("/")[0]!;
+  const commands = entries.filter((entry) => entry.command[0] === plugin && entry.agents !== false);
+  const listed = commands.length ? ` Its commands: ${commands.map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`).join("; ")}.` : "";
+  return `\n\n(This chat is beside the plugin ${plugin}'s page ${panel}, which the person sees; \`omg panels\` says what it shows now.${listed})`;
+}
+
 /**
  * Keeps the pictures sent with a message in the chat's folder, `.ohmygame/chats/<id>/files/`: a `data:` URL (from
  * a browser) or a file (from `omg chat send --images`, relative to `cwd`). Returns where they are now.
@@ -610,7 +618,8 @@ export function chatModule(options: ChatOptions): EngineModule {
             const picked = input.elements?.length ? elementContext(input.elements) : undefined;
             if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
             const sent = input.document ? await documentContext(root, input.document) : undefined;
-            const mentioned = mentionContext(input.text, call.home, root, catalog.document().entries);
+            const entries = catalog.document().entries;
+            const mentioned = mentionContext(input.text, call.home, root, entries) + (chat.meta.panel ? panelContext(chat.meta.panel, entries) : "");
             const context = (await designContext(chat)) + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
             const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;

@@ -119,7 +119,11 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 /** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
 export function PluginPanel({ client, root, plugin, page: pageId }: { client: EngineClient; root?: string; plugin: string; page?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [page, setPage] = useState<{ html: string; base: string; page: string; entries: string[]; uses?: string[] }>();
+  // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
+  const [page, setPage] = useState<{ html: string; base: string; page: string; entries: string[]; uses?: string[]; load: number }>();
+  // The page loaded now, which answers go to.
+  const loaded = useRef(page);
+  loaded.current = page;
   // This frame, for what it says it shows: the same page open twice says what each shows.
   const [instance] = useState(() => crypto.randomUUID());
   // The events the page asked for (`subscribe`).
@@ -144,7 +148,7 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
       .then((loaded) => {
         // A page loaded anew asks again for the events it wants.
         heard.current = new Set();
-        setPage(loaded);
+        setPage((last) => ({ ...loaded, load: (last?.load ?? 0) + 1 }));
       }, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
   }, [client, plugin, pageId, reloads]);
 
@@ -157,7 +161,6 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
 
   useEffect(() => {
     if (!page) return;
-    let live = true;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
       const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown };
@@ -173,8 +176,9 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
         return;
       }
       if (message.id === undefined) return;
-      // Not to the page loaded after it (a plugin in development saved), whose requests have the same ids again.
-      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => live && window.postMessage({ ...body, id: message.id }, "*", transfer);
+      // Not to the page loaded after it (a plugin in development saved), whose requests have the same ids again; but
+      // still when this listener was replaced while it worked (the panel drawn again), or the page would wait for good.
+      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => loaded.current === page && window.postMessage({ ...body, id: message.id }, "*", transfer);
       if (message.omg === "file") {
         setCalls((count) => count + 1);
         try {
@@ -254,7 +258,6 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
     };
     addEventListener("message", listen);
     return () => {
-      live = false;
       removeEventListener("message", listen);
     };
   }, [client, root, page, plugin, confirm, instance]);
@@ -300,7 +303,7 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
   if (!page) return <Loading />;
   return (
     <>
-      <iframe key={appearance} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html, page.base)} />
+      <iframe key={`${appearance} ${page.load}`} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html, page.base)} />
       {confirmDialog}
     </>
   );

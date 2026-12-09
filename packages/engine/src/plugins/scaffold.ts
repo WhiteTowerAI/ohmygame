@@ -54,13 +54,14 @@ An OhMyGame plugin.
 `,
     ".gitignore": "node_modules/\n",
   };
-  if (options.page)
+  if (options.page) {
     files["pages/panel.html"] = `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
     <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
     <script type="module" src="/_ohmygame/ui/1/index.js"></script>
+    <script type="module" src="panel.js"></script>
   </head>
   <body>
     <omg-page>
@@ -69,12 +70,41 @@ An OhMyGame plugin.
         <omg-status id="said">Not yet</omg-status>
       </omg-section>
     </omg-page>
-    <script>
-      addEventListener("omg-command-result", (event) => (document.getElementById("said").textContent = event.detail.result.text));
-    </script>
   </body>
 </html>
 `;
+    files["pages/panel.js"] = `// The panel's script, loaded from beside the page. It keeps the last greeting in the plugin's store, so the panel
+// shows it again when it opens, and says what it shows, which agents read with \`omg panels\`.
+let asked = 0;
+/** Asks OhMyGame something (a call, a file, the store) and waits for its answer. */
+const ask = (message) =>
+  new Promise((resolve, reject) => {
+    const id = \`panel-\${++asked}\`;
+    addEventListener("message", function answer(event) {
+      if (event.data?.id !== id) return;
+      removeEventListener("message", answer);
+      if (event.data.omg === "result") resolve(event.data.result);
+      else reject(new Error(event.data.message));
+    });
+    parent.postMessage({ ...message, id }, "*");
+  });
+
+function show(text) {
+  document.getElementById("said").textContent = text;
+  parent.postMessage({ omg: "state", summary: text }, "*");
+}
+
+// A greeting got while the last one is read back stays.
+let greeted = false;
+addEventListener("omg-command-result", (event) => {
+  greeted = true;
+  show(event.detail.result.text);
+  void ask({ omg: "store", key: "last", value: event.detail.result.text });
+});
+const { value } = await ask({ omg: "store", key: "last" });
+if (value && !greeted) show(value);
+`;
+  }
   if (options.skill)
     files[`skills/${name}/SKILL.md`] = `---
 name: ${name}
@@ -147,12 +177,18 @@ A plugin is a folder with \`omg-plugin.json\` at its top. Installed, its entries
 - \`uses\`: other entries its code or pages call, by full name (\`"canvas_gen"\`). \`programs\`: programs on this computer
   \`host.run\` may start: \`{ "godot": { "about": "...", "find": ["godot", "/Applications/Godot.app/Contents/MacOS/Godot"] } }\`.
 - \`skills\`: a folder of Skills every chat's agent gets while it is installed. \`templates\`: a folder of \`omg new\` templates.
+- \`on\`: events to an entry of its own that runs after them: \`{ "job.finished": "tidy" }\` (an entry that changes
+  something finished; input \`{ event, data: { entry, status, subject?, files } }\`) or \`"chat.finished"\`. The entry is
+  \`read\` or \`write\`, \`scope: "project"\`.
+- \`mcp\`: MCP servers (stdio) every chat's agent gets while it is installed: \`[{ "name", "program", "args" }]\`, \`program\`
+  one of \`programs\` (\`"find": ["@node"]\` for one written in JavaScript), \`./\` args in the plugin's folder.
 
 ## Entries
 
 The module's default export is a list. \`input\` is a JSON Schema the engine checks before \`run\`; put limits and
 choices in it (\`enum\`, \`minimum\`, \`default\`). \`risk\` is \`read\`, \`write\` or \`paid\`; \`scope: "project"\` for entries
 that work on the project. \`examples\` are what \`omg plugin check\` tries. Return text, or \`{ text, data?, files? }\`.
+\`agents: false\` keeps an entry only its pages call (saving a page's own files) out of agents' tools.
 
 \`host\` in \`run(input, host)\`:
 - \`host.fetch(url, init)\`: fetch through the engine, https only (this computer may be http). Put \`{{secret:apiKey}}\` in a
@@ -162,14 +198,17 @@ that work on the project. \`examples\` are what \`omg plugin check\` tries. Retu
 - \`host.data\`: the plugin's own folder for downloads and caches. \`host.progress(text, fraction?)\`, \`host.signal\`.
 - \`host.run(program, args, { timeoutMs?, background?, cwd? })\`, \`host.which(program)\`: programs the manifest lists.
 - \`host.call(entry, input)\`: its own entries and those in \`uses\`; spending or publishing asks the person first.
+  \`ai_answer\` (\`{ prompt }\` → \`{ text }\`, a question to the person's own agent, nothing changed) and the chat entries
+  use the person's AI: the first time, the person is asked whether the plugin may.
 
 Plugin code runs in its own Node process: it reads only its folder and \`host.data\`, and the project it runs in; it
 can't start processes or read the engine's environment.
 
 ## Pages
 
-Self-contained HTML in a sandboxed frame with no origin: scripts and styles go inside the page (nothing loads from
-\`src\` or \`href\` but the two lines below). Put these two lines in \`<head>\` for OhMyGame's components and styles:
+HTML in a sandboxed frame with no origin. Its own scripts, styles, pictures and wasm load by relative address from
+the page's folder in the plugin (\`<script type="module" src="panel.js">\`). Put these two lines in \`<head>\` for
+OhMyGame's components and styles:
 
 \`\`\`html
 <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
@@ -203,6 +242,17 @@ From a script, call an entry with \`parent.postMessage({ omg: "call", id, entry,
 plugin's entries and those in \`uses\` only. Add \`progress: true\` to also get \`{ omg: "progress", progress: { message,
 fraction } }\` while it runs (what the entry passes to \`host.progress\`). A project's page reads a project file with \`{ omg: "file", id, path }\`:
 \`{ omg: "result", result: { type, bytes } }\` (an ArrayBuffer, up to 20 MB); \`<omg-image file="<path>">\` shows one.
+A page writes files through its plugin's entries (\`host.write\`). Three more requests:
+- \`{ omg: "store", id, key, value? }\` keeps a value (any JSON) for the plugin, or reads it (\`{ value }\`); \`remove: true\`
+  takes it out. Entries read the same values in \`host.data\`'s \`store.json\`.
+- \`{ omg: "state", summary, state? }\` (no id, no answer) says what the page shows; agents read it with \`omg panels\`, so
+  "the frame I picked" means something to them. Say it again when it changes.
+- \`{ omg: "subscribe", events: ["job.finished", "chat.finished"] }\` (no id) sends \`{ omg: "event", type, data }\` as
+  they happen: an entry changed something (\`data.files\`), an agent's turn ended. Follow what agents do here.
+
+A page's own chat with the person's agent: \`chat_start\` and \`chats\` (in \`uses\`) give it chats of its own, out of the
+project's list; \`chat_send\` (\`{ chat, text, images? }\`) waits for the turn and \`chat_show\` reads it. The agent is
+told which page it is beside, and the plugin's commands.
 
 To try a page: once the plugin is in use (\`omg plugin dev plugin\`), the Plugin panel shows it, reloaded on every
 save. To see it yourself, \`omg plugin shot <name>\` draws it with OhMyGame's components, light and dark, saves PNGs
@@ -228,6 +278,12 @@ pages/panel.html:
 
 \`\`\`html
 ${example["pages/panel.html"]!.trim()}
+\`\`\`
+
+pages/panel.js:
+
+\`\`\`js
+${example["pages/panel.js"]!.trim()}
 \`\`\`
 `;
 }
