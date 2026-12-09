@@ -257,7 +257,7 @@ export function Plugins({ selected }: { selected?: string }) {
 
   // Discover: All has a few of each group and the way into the rest; a group has all of it.
   const discover = () => {
-    const shown = listed.filter(matches);
+    const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row));
     const inGroup = (group: Group) => shown.filter((plugin) => groupOf(plugin) === group);
     const present = GROUPS.filter((group) => listed.some((plugin) => groupOf(plugin) === group.id));
     const sections = present.filter((group) => shelf === "all" || shelf === group.id).filter((group) => inGroup(group.id).length);
@@ -891,7 +891,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
           ) : null}
         </header>
         {failed ? <Alert tone="danger" title={failed} /> : null}
-        {missing.length ? <Alert tone="info" title={t("plugins.needsProgram", { name: missing.join(", ") })}>{plugin.programs.filter((program) => !program.found).map((program) => program.about).join(" ")}</Alert> : null}
+        {missing.length ? <Alert tone="info" title={t("plugins.needsProgram", { name: missing.join(", ") })}>{plugin.programs.filter((program) => !program.found).map((program) => wordsIn(program.about)).join(" ")}</Alert> : null}
         <div className="plugin-layout">
           <div className="plugin-main">
             {plugin.try?.length ? (

@@ -93,7 +93,7 @@ export async function publishPlugin(github: GitHubApi, root: string, manifest: M
   // The manifest goes first, so a publish stopped after it finds the repository the plugin's.
   const first = committed.find((file) => file.path === MANIFEST)!;
   const commit = await commitFiles(github, repo, branch, parent, committed, `${manifest.name} ${manifest.version}`, ours, first, wait);
-  const release = await github.ok("POST", `${repo}/releases`, { tag_name: tag, target_commitish: commit, name: `${manifest.displayName ? wordsIn(manifest.displayName) : manifest.name} ${manifest.version}`, body: manifest.description });
+  const release = await github.ok("POST", `${repo}/releases`, { tag_name: tag, target_commitish: commit, name: `${manifest.displayName ? wordsIn(manifest.displayName) : manifest.name} ${manifest.version}`, body: wordsIn(manifest.description) });
   return attach(release);
 }
 

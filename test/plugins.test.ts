@@ -234,7 +234,7 @@ describe("installing", () => {
     const folder = path.join(home, "kit");
     writePlugin(folder, { name: "kit", version: "1.0.0", description: "Starts", templates: "./starts" }, "export default [];");
     mkdirSync(path.join(folder, "starts/godot-2d"), { recursive: true });
-    writeFileSync(path.join(folder, "starts/godot-2d/template.json"), JSON.stringify({ title: "Godot 2D", description: "A Godot project" }));
+    writeFileSync(path.join(folder, "starts/godot-2d/template.json"), JSON.stringify({ title: "Godot 2D", description: { en: "A Godot project", "zh-CN": "一个 Godot 项目" } }));
     writeFileSync(path.join(folder, "starts/godot-2d/project.godot"), "config_version=5\n");
     symlinkSync(path.join(home, "plugins.json"), path.join(folder, "starts/godot-2d/elsewhere"));
     mkdirSync(path.join(folder, "starts/no-manifest"));
@@ -247,6 +247,10 @@ describe("installing", () => {
     expect(listed.templates.map((template) => template.name)).toEqual(["canvas", "phaser", "three", "kit/godot-2d"]);
     const made = await client(home).run("project_new", { folder: "made", template: "kit/godot-2d" });
     expect(made.data).toMatchObject({ template: "kit/godot-2d", files: ["ohmygame.json", "project.godot"] });
+    // One whose words don't read is said by the check, not dropped quietly.
+    mkdirSync(path.join(folder, "starts/zh-only"));
+    writeFileSync(path.join(folder, "starts/zh-only/template.json"), JSON.stringify({ title: "Only Chinese", description: { "zh-CN": "只有中文" } }));
+    await expect(client(home).run("plugin_check", { folder })).rejects.toThrow('starts/zh-only/template.json needs "title"');
   });
 
   test("a plugin's Skills show before it installs, reach every chat while it is installed, and go with it", async () => {

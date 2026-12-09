@@ -26,8 +26,9 @@ export async function readTemplate(folder: string, name: string): Promise<Templa
   try {
     const manifest = JSON.parse(await readFile(path.join(folder, "template.json"), "utf8")) as Partial<Record<keyof Template, unknown>>;
     const title = words(manifest.title, 60);
-    if (!title) return undefined;
-    return { name, title, description: words(manifest.description, 500) ?? "", folder, vendor: manifest.vendor && typeof manifest.vendor === "object" ? (manifest.vendor as Record<string, string>) : {} };
+    const description = manifest.description === undefined ? "" : words(manifest.description, 500);
+    if (!title || description === undefined) return undefined;
+    return { name, title, description, folder, vendor: manifest.vendor && typeof manifest.vendor === "object" ? (manifest.vendor as Record<string, string>) : {} };
   } catch {
     return undefined;
   }
