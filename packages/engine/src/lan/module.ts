@@ -4,13 +4,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import type { IncomingMessage, Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import qrcode from "qrcode-generator";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { listenHttp, rememberedHttpPort } from "../core/listen.ts";
 import { readStored } from "../core/stored.ts";
 import { browserMayAsk, readCookie } from "../core/web.ts";
 
@@ -243,23 +243,19 @@ export class Lan implements LanAccess {
     if (this.#server) return this.url!;
     const address = this.#findAddress();
     if (!address) throw new EngineError("unavailable", "This computer isn't on a local network (no private IPv4 address). Join the same Wi-Fi as the phone.");
-    const listen = (server: Server, port: number) =>
-      new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(port, address, () => resolve());
-      });
     let server = this.#makeServer();
+    let port: number;
     try {
-      await listen(server, this.devices.port ?? 0);
+      port = await listenHttp(server, address, rememberedHttpPort(this.devices.port));
     } catch (cause) {
       // The port phones know is taken: a new one, and phones scan again.
       if ((cause as NodeJS.ErrnoException).code !== "EADDRINUSE") throw cause;
       server = this.#makeServer();
-      await listen(server, 0);
+      port = await listenHttp(server, address);
     }
     this.#server = server;
     this.#address = address;
-    this.#port = (server.address() as AddressInfo).port;
+    this.#port = port;
     this.devices.port = this.#port;
     for (const listener of this.#listeners) listener();
     return this.url!;
