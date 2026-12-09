@@ -1,5 +1,6 @@
 // The engine as a web server: the app, browser sign-in, and GET /v1/files.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -101,11 +102,41 @@ describe("web UI", () => {
     // Node's fetch may first try its connection to the engine that stopped, as a browser does before it retries.
     const read = () => fetch(`${engine.url}/v1/catalog`, { headers: { cookie } });
     expect((await read().catch(read)).status).toBe(200);
+    // Taken by something else, another port for this run only: the next start has its own again.
+    await engine.close();
+    const squatter = createServer();
+    await new Promise<void>((listening) => squatter.listen(Number(new URL(url).port), "127.0.0.1", listening));
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(engine.url).not.toBe(url);
+    await engine.close();
+    await new Promise((closed) => squatter.close(closed));
+    engine = await startEngine({ home, port: "last", modules: [projectModule()] });
+    expect(engine.url).toBe(url);
     // Only the cookie's hash is kept, readable by its owner only.
     const kept = readFileSync(path.join(home, "web.json"), "utf8");
     expect(kept).not.toContain(cookie.split("=")[1]);
     // Windows files have no Unix modes; only this user can read their profile anyway.
     if (process.platform !== "win32") expect(statSync(path.join(home, "web.json")).mode & 0o777).toBe(0o600);
+  });
+
+  test("the first start takes the port it is given, or any free one when that's taken; that one is kept", async () => {
+    await engine.close();
+    const squatter = createServer();
+    await new Promise<void>((listening) => squatter.listen(0, "127.0.0.1", listening));
+    const taken = (squatter.address() as { port: number }).port;
+    await new Promise((closed) => squatter.close(closed));
+    engine = await startEngine({ home, port: "last", firstPort: taken, modules: [projectModule()] });
+    expect(new URL(engine.url).port).toBe(String(taken));
+    await engine.close();
+    rmSync(path.join(home, "web.json"));
+    await new Promise<void>((listening) => squatter.listen(taken, "127.0.0.1", listening));
+    engine = await startEngine({ home, port: "last", firstPort: taken, modules: [projectModule()] });
+    const other = engine.url;
+    expect(new URL(other).port).not.toBe(String(taken));
+    await engine.close();
+    await new Promise((closed) => squatter.close(closed));
+    engine = await startEngine({ home, port: "last", firstPort: taken, modules: [projectModule()] });
+    expect(engine.url).toBe(other);
   });
 
   test("a remembered HTTP-blocked port is replaced on restart", async () => {

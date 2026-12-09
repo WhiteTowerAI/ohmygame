@@ -6,8 +6,9 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { listenHttp } from "../packages/engine/src/core/listen.ts";
+import { listenSteadily } from "../packages/engine/src/core/listen.ts";
 import { killProgram } from "../packages/engine/src/core/process.ts";
+import { readText, writeStored } from "../packages/engine/src/core/stored.ts";
 import { openBrowser } from "../packages/engine/src/core/web.ts";
 import { PRODUCTION_CLOUD } from "../packages/engine/src/share/sdk.ts";
 
@@ -78,8 +79,12 @@ try {
   const signIn = new URL((JSON.parse(run(omg, ["open", "--no-start", "--no-browser", "--json"])) as { result: { data: { url: string } } }).result.data.url);
   if (signIn.origin !== engineUrl) throw new Error("The engine changed before sign-in.");
 
+  // Reuse the browser's origin when possible, so it finds its saved preferences.
+  const portFile = path.join(home, "dev-web-port");
+  const saved = Number(readText(portFile));
+  const remembered = Number.isInteger(saved) && saved > 0 && saved <= 65_535 ? saved : undefined;
   const socket = createServer();
-  const port = await listenHttp(socket, "127.0.0.1");
+  const { port, keep } = await listenSteadily(socket, "127.0.0.1", remembered);
   await new Promise<void>((closed) => socket.close(() => closed()));
   if (stopping) await stopping;
 
@@ -90,6 +95,7 @@ try {
   }), "The web UI dev server");
   const page = await ready(vite, "The web UI dev server");
   if (stopping) await stopping;
+  if (keep && port !== remembered) writeStored(portFile, port);
 
   if (values.desktop) {
     say("Building and starting the desktop shell");

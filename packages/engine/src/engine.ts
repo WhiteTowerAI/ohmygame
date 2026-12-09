@@ -17,7 +17,7 @@ import { Jobs } from "./core/jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan/module.ts";
 import type { Check, EngineModule } from "./core/module.ts";
 import { networkEntries, useProxy } from "./core/network.ts";
-import { listenHttp, rememberedHttpPort } from "./core/listen.ts";
+import { listenHttp, listenSteadily } from "./core/listen.ts";
 import { EngineError } from "./core/errors.ts";
 import type { AskInChat } from "./core/consent.ts";
 import { createEngineServer, type RouteHandler } from "./core/server.ts";
@@ -35,6 +35,8 @@ export interface EngineOptions {
   home: string;
   /** 0 (the default) picks a free port; "last" the one it had last time when that's free (see WebAccess), as `omg serve` does. */
   port?: number | "last";
+  /** With "last", the port to start on when there is none yet (DEFAULT_PORT in the usual home); any free one when left out. */
+  firstPort?: number;
   /** Stop after this long with no requests and no running jobs. */
   idleTimeoutMs?: number;
   /** Register the `test_*` entries. */
@@ -182,19 +184,18 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const checks: CheckSource[] = [
     () => [{ name: "Engine", status: "ok", detail: `${version} on ${process.platform}-${process.arch} (Node ${process.versions.node}); its data is in ${home}`, code: "engine", values: { version, platform: `${process.platform}-${process.arch}`, node: process.versions.node, home } }],
   ];
-  const requested = options.port === "last" ? rememberedHttpPort(web.port) : options.port;
   let port: number;
   try {
-    // The port it had before, so a page left open finds it again; any free one when that's taken.
-    port = await listenHttp(server, "127.0.0.1", requested).catch((cause: NodeJS.ErrnoException) => {
-      if (options.port === "last" && requested && cause.code === "EADDRINUSE") return listenHttp(server, "127.0.0.1");
-      throw cause;
-    });
+    // The port it had before, so a page left open finds it again and keeps its choices (they are kept for its address).
+    if (options.port === "last") {
+      const steady = await listenSteadily(server, "127.0.0.1", web.port, options.firstPort);
+      port = steady.port;
+      if (steady.keep) web.listening(port);
+    } else port = await listenHttp(server, "127.0.0.1", options.port);
   } catch (cause) {
     releaseLock();
     throw cause;
   }
-  if (options.port === "last") web.listening(port);
   url = `http://127.0.0.1:${port}`;
   syncPi();
   syncMedia();
