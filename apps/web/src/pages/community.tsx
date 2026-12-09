@@ -13,6 +13,7 @@ import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, ExternalLink, Eye, Gamepad2, Heart, Maximize, MessageCircle, Play, Search, Spinner, Trash2, TriangleAlert } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
+import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { follow, PageFrame } from "../shell.tsx";
 import { Badge, Button, Empty, FilterChips, IconButton, SearchInput, Select, Skeleton, Textarea } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
@@ -447,6 +448,17 @@ export function CommunityCreator({ id }: { id: string }) {
   );
 }
 
+/** The game in the desktop shell on macOS: the shell's own view over this box (native-game.tsx), as the project's. */
+function NativePlayer({ url, title }: { url: string; title: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const still = useNativeGame(box, url, 0);
+  return (
+    <div ref={box} className="community-player-native" role="region" aria-label={title}>
+      {still ? <img className="preview-frame-still" src={still} alt="" /> : null}
+    </div>
+  );
+}
+
 /**
  * A game's page (/community/<id>): it plays here, under its title, maker, views and likes, then its comments, as on
  * OhMyGame's. The play button gives it a window of its own (the desktop shell's) or a tab (a browser), and the page
@@ -467,8 +479,29 @@ export function CommunityGame({ id }: { id: string }) {
   const player = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(() => !!game && poppedOut.has(game.playUrl));
   const [windowFailed, setWindowFailed] = useState<string>();
-  // The loading screen covers the player until its game's page has loaded.
+  // The loading screen covers the player until its game's page has loaded (the frame's, or the shell's view's).
   const [loaded, setLoaded] = useState<string>();
+  useEffect(() => {
+    const heard = (event: Event) => setLoaded((event as CustomEvent<{ url: string }>).detail.url);
+    addEventListener("omg-game-loaded", heard);
+    return () => removeEventListener("omg-game-loaded", heard);
+  }, []);
+  // In the shell's view the game fills the window in full screen; Escape or the window's control ends it.
+  const [filling, setFilling] = useState(false);
+  useEffect(() => {
+    if (!filling) return;
+    const ended = () => setFilling(false);
+    addEventListener("omg-game-fullscreen", ended);
+    return () => {
+      removeEventListener("omg-game-fullscreen", ended);
+      void shellInvoke("game_fullscreen", { on: false }).catch(() => {});
+    };
+  }, [filling]);
+  const fullscreen = () => {
+    if (!nativeGame()) return void player.current?.requestFullscreen().catch(() => {});
+    setFilling(true);
+    void shellInvoke("game_fullscreen", { on: true }).catch(() => setFilling(false));
+  };
   useEffect(() => {
     setAway(!!game && poppedOut.has(game.playUrl));
     const heard = (event: Event) => {
@@ -514,7 +547,7 @@ export function CommunityGame({ id }: { id: string }) {
           </State>
         ) : (
           <div className="community-game">
-            <div className="community-player" ref={player}>
+            <div className={`community-player${filling ? " is-filling" : ""}`} ref={player}>
               <div className="community-player-stage">
                 {game && away ? (
                   <div className="community-player-away" role="status">
@@ -528,6 +561,8 @@ export function CommunityGame({ id }: { id: string }) {
                       ) : null}
                     </div>
                   </div>
+                ) : game && nativeGame() ? (
+                  <NativePlayer url={game.playUrl} title={game.title} />
                 ) : game ? (
                   <iframe
                     src={game.playUrl}
@@ -561,7 +596,7 @@ export function CommunityGame({ id }: { id: string }) {
                   <IconButton label={t("community.openWindow")} disabled={away} onClick={() => void popOut()}>
                     <Play size="sm" />
                   </IconButton>
-                  <IconButton label={t("community.fullscreen")} disabled={away} onClick={() => void player.current?.requestFullscreen().catch(() => {})}>
+                  <IconButton label={t("community.fullscreen")} disabled={away} onClick={fullscreen}>
                     <Maximize size="sm" />
                   </IconButton>
                   <IconButton label={t("community.openPage")} onClick={() => window.open(game.url, "_blank", "noopener,noreferrer")}>
