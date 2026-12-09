@@ -6,9 +6,10 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { writePicture, writeZip } from "../packages/engine/src/index.ts";
+import { claudeDriver, codexDriver, flagName, piDriver, writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { packageName, TAR } from "../packages/engine/src/update/module.ts";
+import type { Catalog } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, programFile, writeProgram } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -254,6 +255,45 @@ describe("with the engine", () => {
     // One line a group: its commands are under `omg <group>`.
     expect(omg("help").stdout).toMatch(/^ {2}test <command> +.*\becho\b/m);
     expect(omg("test").stdout).toContain("test echo");
+  });
+
+  test("the built-in Skill and the agents' instructions name only commands, flags and tools there are", () => {
+    expect(omg("status").code).toBe(0);
+    const catalog = JSON.parse(readFileSync(path.join(home, "catalog.json"), "utf8")) as Catalog;
+    // The CLI's own commands (crates/omg/src/main.rs) and the flags every command has (RESERVED_FLAGS in catalog.ts).
+    const builtins = new Set(["call", "schema", "job", "serve", "mcp", "setup", "claude", "codex", "completion", "help"]);
+    const everyCommand = new Set(["json", "yes", "wait", "no-start", "help", "version", "input"]);
+    const texts = {
+      "skills/ohmygame/SKILL.md": readFileSync(path.join(root, "skills/ohmygame/SKILL.md"), "utf8"),
+      "Claude Code's instructions": claudeDriver().instructions!,
+      "Pi's instructions": piDriver().instructions!,
+    };
+    const wrong: string[] = [];
+    let checked = 0;
+    for (const [where, text] of Object.entries(texts)) {
+      // Code spans and indented code lines; in them, each `omg` with its command's words and the flags after them.
+      const code = [...text.matchAll(/`([^`\n]+)`/g)].map((match) => match[1]!).concat(text.split("\n").filter((line) => /^ {4}\S/.test(line)));
+      for (const match of code.flatMap((span) => [...span.matchAll(/(?:^|[\s(])omg((?: +[^\s`]+)*)/g)])) {
+        const tokens = match[1]!.trim().split(/ +/).filter(Boolean);
+        const end = tokens.findIndex((token) => !/^[a-z0-9][a-z0-9-]*$/.test(token));
+        const words = end < 0 ? tokens : tokens.slice(0, end);
+        if (!words.length || builtins.has(words[0]!)) continue;
+        checked++;
+        // The longest command the words start with (the rest are its arguments), or a group they name.
+        const entry = catalog.entries.filter((candidate) => candidate.command.every((word, index) => words[index] === word)).sort((a, b) => b.command.length - a.command.length)[0];
+        if (!entry && !catalog.entries.some((candidate) => words.every((word, index) => candidate.command[index] === word))) wrong.push(`${where}: omg${match[1]}`);
+        const flags = Object.keys((entry?.input as { properties?: object } | undefined)?.properties ?? {}).map(flagName);
+        for (const token of tokens.filter((token) => token.startsWith("--"))) {
+          const flag = token.slice(2).replace(/=.*/, "");
+          if (!everyCommand.has(flag) && !flags.includes(flag)) wrong.push(`${where}: --${flag} in omg${match[1]}`);
+        }
+      }
+    }
+    // Codex can't run omg in its sandbox and is told about MCP tools, named as entries are.
+    const names = new Set(catalog.entries.map((entry) => entry.name));
+    for (const [, tool] of codexDriver().instructions!.matchAll(/`([a-z][a-z_]*)`/g)) if (tool !== "omg" && !names.has(tool!)) wrong.push(`Codex's instructions: ${tool}`);
+    expect(wrong).toEqual([]);
+    expect(checked).toBeGreaterThan(20);
   });
 
   test("flags and positionals become typed input", () => {
