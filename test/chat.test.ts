@@ -331,6 +331,21 @@ describe("chats", () => {
     // The stream replays from the start: the second slow reply's first line is this turn's.
     let slowStarts = 0;
     await eventsUntil((event) => event.type === "chat.delta" && (event.data as { text: string }).text.startsWith("1\n") && ++slowStarts > 1);
+    // A queued message with a picture doesn't show up as a change of the turn still running.
+    const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const withPic = (await client.call("chat_send", { text: "look at this", images: [picture] }, { wait: 0 })) as { job: JobState };
+    for (let tries = 0; tries < 500 && (await queued())?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await client.run("chat_stop");
+    await finished(again);
+    expect((await finished(withPic.job)).status).toBe("succeeded");
+    const afterPic = ((await client.run("chat_show")).data as Turn).items;
+    expect(afterPic.filter((item) => item.kind === "changes")).toEqual([]);
+    const sentPic = afterPic.find((item) => item.kind === "user" && item.text === "look at this");
+    expect(sentPic?.kind === "user" && sentPic.images?.length && existsSync(path.join(project, sentPic.images[0]!))).toBe(true);
+
+    // Cancelling a queued message's job takes it out too.
+    const thirdSlow = await sendLater("slow once more");
+    await eventsUntil((event) => event.type === "chat.delta" && (event.data as { text: string }).text.startsWith("1\n") && ++slowStarts > 2);
     const dropped = await sendLater("never mind");
     for (let tries = 0; tries < 500 && (await queued())?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
     expect(await queued()).toEqual([expect.stringMatching(/ never mind$/)]);
@@ -338,7 +353,7 @@ describe("chats", () => {
     expect((await finished(dropped)).status).toBe("cancelled");
     expect(await queued()).toBeUndefined();
     await client.run("chat_stop");
-    await finished(again);
+    await finished(thirdSlow);
   });
 
   test("a project can't be renamed while its agent works; after, its chats go with it", async () => {

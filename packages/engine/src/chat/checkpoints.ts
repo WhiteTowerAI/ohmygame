@@ -1,7 +1,7 @@
 // What a chat turn changed in the project, so it can be taken back (`omg chat undo`) and put again (`omg chat redo`).
 // Before each turn the engine notes every project file's content (as `omg project files` lists them: not .git,
-// node_modules, dist, .vite or .ohmygame), the canvas's (.ohmygame/canvas), the media it shows (.ohmygame/media) and
-// their record (.ohmygame/assets.json), and again after it; contents are kept once each, by their SHA-256, in
+// node_modules, dist, .vite or .ohmygame), the canvas's (.ohmygame/canvas), the media it shows (.ohmygame/media),
+// their record (.ohmygame/assets.json) and the pictures sent in chats (.ohmygame/chats/<id>/files), and again after it; contents are kept once each, by their SHA-256, in
 // .ohmygame/checkpoints/objects/ (large ones as clones, where the disk can make them), and a turn's two lists in
 // .ohmygame/checkpoints/<id>.json. Undoing puts back what the turn changed, but only files still as the turn left
 // them: one edited since is a conflict, and the person chooses to keep it or overwrite it. OhMyGame keeps a git-like
@@ -16,6 +16,7 @@ import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
 import { replaceFile } from "../core/stored.ts";
 import { filesUnder, MEDIA_FOLDER, type ProjectFile, projectFiles } from "../project/contents.ts";
 import { ASSETS_FILE, CANVAS_FOLDER } from "../canvas/store.ts";
+import { CHATS_FOLDER } from "./store.ts";
 
 export const CHECKPOINTS_FOLDER = path.join(".ohmygame", "checkpoints");
 /** Larger files aren't kept, so a turn's change to one can't be undone. */
@@ -101,6 +102,13 @@ async function keep(file: string, source: string, size: number): Promise<void> {
   }
 }
 
+/** The pictures and files sent with chats' messages (`.ohmygame/chats/<id>/files/`), not the chats' records. */
+async function chatFiles(root: string): Promise<ProjectFile[]> {
+  const chats = await readdir(path.join(root, CHATS_FOLDER), { withFileTypes: true }).catch(() => []);
+  const lists = await Promise.all(chats.filter((entry) => entry.isDirectory()).map((entry) => filesUnder(root, [...CHATS_FOLDER.split(path.sep), entry.name, "files"].join("/"))));
+  return lists.flat();
+}
+
 /** The asset registry, when the project has one. */
 async function assetsRecord(root: string): Promise<ProjectFile[]> {
   const info = await lstat(path.join(root, ASSETS_FILE)).catch(() => undefined);
@@ -108,16 +116,17 @@ async function assetsRecord(root: string): Promise<ProjectFile[]> {
 }
 
 /**
- * Notes the project's files, the canvas's, its media and their record, and keeps any content not kept yet: undoing a
- * turn undoes its canvas edits too, and puts back a picture it deleted with the record the canvas shows it by.
+ * Notes the project's files, the canvas's, its media and their record, and the files sent in chats, and keeps any
+ * content not kept yet: undoing a turn undoes its canvas edits too, and puts back a picture it deleted, with the record
+ * the canvas shows it by, or one the person sent.
  */
-export async function snapshot(root: string): Promise<Snapshot> {
+export async function snapshot(root: string, ignore?: ReadonlySet<string>): Promise<Snapshot> {
   // Every file, not the first MAX_FILES a list shows: a change past them would have no undo.
-  const files = [...(await projectFiles(root, Infinity)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/"))), ...(await filesUnder(root, MEDIA_FOLDER)), ...(await assetsRecord(root))];
+  const files = [...(await projectFiles(root, Infinity)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/"))), ...(await filesUnder(root, MEDIA_FOLDER)), ...(await assetsRecord(root)), ...(await chatFiles(root))];
   const result: Snapshot = {};
   const missing = new Map<string, { source: string; size: number }>();
   for (const file of files) {
-    if (file.size > MAX_FILE_BYTES) continue;
+    if (ignore?.has(file.path) || file.size > MAX_FILE_BYTES) continue;
     const sha = await currentHash(root, file.path).catch(() => undefined);
     if (!sha) continue;
     if (!missing.has(sha) && !(await lstat(objectFile(root, sha)).catch(() => undefined))) missing.set(sha, { source: path.join(root, file.path), size: file.size });

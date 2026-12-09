@@ -126,7 +126,7 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 ### 撤销：每轮前后各记一份文件清单，不做版本库（2026-12-09）
 
-记项目文件（排除 .git、node_modules、dist、.vite、.ohmygame；画布、`.ohmygame/media` 和素材登记 `.ohmygame/assets.json` 除外）的 SHA-256，内容按哈希存在 `.ohmygame/checkpoints/`。媒体和登记也记，是因为 Agent 删掉画布上的图片时，撤销要能把文件和登记一起放回。撤销只动还是这轮留下样子的文件，之后又改过的先列出来让人选。逐行差异由引擎算（旧版的 `line-diff.ts`），二进制和超过 1 MB 的只说大小。旧版为此写了约 4,000 行的类 git 存储，这里约 200 行。文件历史一直留，人自己清或设成自动清（`files.historyDays`）。
+记项目文件（排除 .git、node_modules、dist、.vite、.ohmygame；画布、`.ohmygame/media`、素材登记 `.ohmygame/assets.json` 和对话里发的文件 `.ohmygame/chats/<id>/files` 除外）的 SHA-256，内容按哈希存在 `.ohmygame/checkpoints/`。媒体、登记和对话附件也记，是因为 Agent 删掉画布上的图片或人发来的图时，撤销要能把文件和登记一起放回。文件没了，登记照留，画布和 `canvas read` 标明「文件不在了」：删了登记，撤销放回文件也对不上。撤销只动还是这轮留下样子的文件，之后又改过的先列出来让人选。逐行差异由引擎算（旧版的 `line-diff.ts`），二进制和超过 1 MB 的只说大小。旧版为此写了约 4,000 行的类 git 存储，这里约 200 行。文件历史一直留，人自己清或设成自动清（`files.historyDays`）。
 
 ### 改消息、重来、分支：让 Agent 从那一轮接着；记不到的开新会话交接（2026-12-06）
 
