@@ -10,7 +10,7 @@ import { claudeDriver, codexDriver, flagName, piDriver, writePicture, writeZip }
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
-import type { Catalog } from "../packages/protocol/src/index.ts";
+import { ENDPOINT_FILE, type Catalog, type Endpoint } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, programFile, writeProgram } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -257,6 +257,22 @@ describe("with the engine", () => {
     expect(omg("help").stdout).toMatch(/^ {2}test <command> +.*\becho\b/m);
     expect(omg("test").stdout).toContain("test echo");
   });
+
+  test("starting development with an occupied home leaves that engine running", () => {
+    expect(omg("status").code).toBe(0);
+    const pid = () => (JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint).pid;
+    const original = pid();
+    const attempt = spawnSync(process.execPath, [path.join(root, "scripts/dev.ts")], {
+      cwd: root,
+      env: { ...process.env, OMG_HOME: home, OMG_NODE: process.execPath, OMG_NO_BROWSER: "1", OMG_KEYCHAIN: "file", OMG_LAN_ADDRESS: "127.0.0.1", OMG_PLUGINS_URL: "off" },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(attempt.status).toBe(1);
+    expect(attempt.stderr).toContain("An engine is already running for this home");
+    expect(pid()).toBe(original);
+    expect(omg("status", "--no-start").code).toBe(0);
+  }, 45_000);
 
   test("the built-in Skill and the agents' instructions name only commands, flags and tools there are", () => {
     expect(omg("status").code).toBe(0);
