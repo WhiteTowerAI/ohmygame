@@ -1,6 +1,6 @@
 // Settings' Agents section and About's diagnostics: each agent's state, the instructions every chat gets, and what this
 // computer has.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isLocal } from "../engine.ts";
@@ -56,6 +56,7 @@ interface AgentRow {
   program?: string | null;
   programSet?: string | null;
   programFixed?: boolean;
+  identifyAsOhMyGame?: boolean;
 }
 
 /** "2.1.337 (Claude Code)" or "codex-cli 0.172.0" as OhMyGame shows them: v2.1.337. */
@@ -186,6 +187,16 @@ function ChatSettings() {
 /** One agent's page: signing in, its usage windows, whether pickers show it, and where its program is. */
 function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; limits: AgentLimit[]; hiddenNames: string[]; state: ReturnType<typeof useAgents> }) {
   const { failed, run } = state;
+  const savingClaudeClient = useRef(false);
+  const changeClaudeClient = async (enabled: boolean) => {
+    if (savingClaudeClient.current) return;
+    savingClaudeClient.current = true;
+    try {
+      await run(() => engine.run("config_set", { key: "chat.claude.identifyAsOhMyGame", value: enabled ? "on" : "off" }, { yes: true }));
+    } finally {
+      savingClaudeClient.current = false;
+    }
+  };
   const hide = (on: boolean) => {
     const next = on ? [...hiddenNames, agent.name] : hiddenNames.filter((name) => name !== agent.name);
     return run(() => (next.length ? engine.run("config_set", { key: "chat.hidden", value: next.join(",") }, { yes: true }) : engine.run("config_unset", { key: "chat.hidden" }, { yes: true })));
@@ -242,6 +253,11 @@ function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; lim
         <Row title={t("settings.agentShown")} description={t("settings.agentShownHint")}>
           <Switch checked={!agent.hidden} label={t("settings.agentShown")} onChange={(on) => void hide(!on)} />
         </Row>
+        {agent.identifyAsOhMyGame !== undefined ? (
+          <Row title={t("settings.claudeClient")} description={t("settings.claudeClientHint")}>
+            <Switch checked={agent.identifyAsOhMyGame} label={t("settings.claudeClient")} onChange={(on) => void changeClaudeClient(on)} />
+          </Row>
+        ) : null}
         {agent.program !== undefined ? (
           <Row
             title={t("settings.agentProgram")}

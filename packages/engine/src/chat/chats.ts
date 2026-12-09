@@ -131,7 +131,7 @@ export class Chat {
   queued = 0;
   /** A queued message let go that hasn't started its turn yet: nothing else may start meanwhile. */
   handoff = false;
-  /** A provider key changed during the turn: the agent starts again once it ends. */
+  /** A launch setting changed during the turn: the agent starts again once it ends. */
   restart = false;
   /** Messages being got ready to send (pictures saved, context read), and whether a stop came meanwhile: the turn they
    * start stops at once. */
@@ -187,10 +187,11 @@ export class Chats {
     this.#awake = new KeepAwake(() => context.config.get("power.keepAwake").value !== "off");
     const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
     // Changed MCP connections reach every agent: its process starts over, now or after its turn.
-    const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAll());
+    const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAgents());
     // The person's own instructions reach agents as they start: each starts over, now or after its turn.
     context.config.onChange((changed) => {
-      if (changed === "chat.instructions") this.#restartAll();
+      if (changed === "chat.instructions") this.#restartAgents();
+      if (changed === "chat.claude.identifyAsOhMyGame") this.#restartAgents((agent) => agent === "claude");
     });
     this.#unwatch = () => {
       unwatchKeys();
@@ -198,10 +199,10 @@ export class Chats {
     };
   }
 
-  /** Every agent starts over: idle ones now (the next message starts them), working ones after their turn. */
-  #restartAll(): void {
+  /** Affected agents start over: idle ones now (the next message starts them), working ones after their turn. */
+  #restartAgents(matches: (agent: string) => boolean = () => true): void {
     for (const chat of this.#chats.values()) {
-      if (!chat.agent) continue;
+      if (!chat.agent || !matches(chat.meta.agent)) continue;
       if (chat.turn) chat.restart = true;
       else void this.#closeAgent(chat);
     }
@@ -210,12 +211,9 @@ export class Chats {
   /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
   #keysChanged(id: string): void {
     // OhMyGame's models are in every agent's list.
-    for (const [agent, driver] of Object.entries(this.#drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
-    for (const chat of this.#chats.values()) {
-      if (!chat.agent || !this.#drivers[chat.meta.agent]?.providerKeys) continue;
-      if (chat.turn) chat.restart = true;
-      else void this.#closeAgent(chat);
-    }
+    const drivers = this.#drivers;
+    for (const [agent, driver] of Object.entries(drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
+    this.#restartAgents((agent) => drivers[agent]?.providerKeys === true);
   }
 
   /** Every agent chats can use now: the engine's own, then the ones plugins declare. */
@@ -230,6 +228,10 @@ export class Chats {
 
   get agents(): string[] {
     return Object.keys(this.#drivers);
+  }
+
+  get identifyClaudeAsOhMyGame(): boolean {
+    return this.#context.config.get("chat.claude.identifyAsOhMyGame").value !== "off";
   }
 
   /** Whether an agent's program is on this computer now. */
@@ -1138,6 +1140,7 @@ export class Chats {
         ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
+        ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
         mcp: mcpServers(this.#context.home).forAgents(),
         ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
@@ -1211,7 +1214,7 @@ export class Chats {
           if (outcome.signedOut) this.#signedIn.set(chat.meta.agent, { at: Date.now(), value: false });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
-          // Let go before the turn ends, so a queued message starts the agent again with the new key.
+          // Let go before the turn ends, so a queued message starts the agent again with the new settings.
           if (chat.restart) this.#letGo(chat);
           else this.#status(chat, "idle");
           // Cut short by the limit, not a turn that finished as a window filled up.

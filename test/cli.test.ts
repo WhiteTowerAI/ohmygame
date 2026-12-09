@@ -234,6 +234,52 @@ describe("before the engine runs", () => {
     }
   });
 
+  test("Claude Code reports OhMyGame by default and changing it resumes the same chat on the next turn", async () => {
+    const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-cli-claude-client-")));
+    const claude = programFile(path.join(other, "claude"));
+    const argsFile = path.join(other, "claude-args.json");
+    const game = path.join(other, "game");
+    const env = { OMG_CLAUDE: claude, FAKE_CLAUDE_ARGS: argsFile, CLAUDE_CODE_ENTRYPOINT: "sdk-ts", CLAUDE_CODE_DISABLE_ARTIFACT: "parent" };
+    const there = (args: string[]) => run({ home: other, cwd: game, env }, args);
+    const recorded = () => JSON.parse(readFileSync(`${argsFile}.env`, "utf8"));
+    const key = "chat.claude.identifyAsOhMyGame";
+    try {
+      writeProgram(claude, path.join(root, "test/fixtures/fake-claude.ts"));
+      mkdirSync(game);
+      writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+      expect(there(["chat", "models", "--agent", "claude"]).code).toBe(0);
+      expect(recorded()).toEqual({});
+      expect(there(["chat", "send", "remember this", "--agent", "claude"])).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: remember this") });
+      expect(recorded()).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: "ohmygame", CLAUDE_CODE_DISABLE_ARTIFACT: "1" });
+
+      const active = runAsync({ home: other, cwd: game, env }, ["chat", "send", "run the cleanup"]);
+      let question: string | undefined;
+      for (let tries = 0; tries < 100 && !question; tries++) {
+        const show = JSON.parse(there(["chat", "show", "--json"]).stdout).result.data;
+        question = (show.items as { id: string; kind: string }[]).find((item) => item.kind === "confirm")?.id;
+        if (!question) await pause(50);
+      }
+      expect(question).toBeDefined();
+      expect(there(["config", "set", key, "off", "--yes"]).code).toBe(0);
+      expect(recorded()).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: "ohmygame" });
+      expect(there(["chat", "answer", question!, "no"]).code).toBe(0);
+      expect(await active).toMatchObject({ code: 0, stdout: expect.stringContaining("Denied") });
+      expect(there(["chat", "send", "recall"])).toMatchObject({ code: 0, stdout: expect.stringContaining("remember this") });
+      expect(recorded()).toEqual({});
+      expect(JSON.parse(readFileSync(argsFile, "utf8"))).toContain("--resume");
+
+      expect(there(["stop", "--no-start"]).code).toBe(0);
+      expect(there(["chat", "send", "recall"])).toMatchObject({ code: 0, stdout: expect.stringContaining("remember this") });
+      expect(recorded()).toEqual({});
+      expect(there(["config", "set", key, "on", "--yes"]).code).toBe(0);
+      expect(there(["chat", "send", "recall"])).toMatchObject({ code: 0, stdout: expect.stringContaining("remember this") });
+      expect(recorded()).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: "ohmygame", CLAUDE_CODE_DISABLE_ARTIFACT: "1" });
+    } finally {
+      run({ home: other }, ["stop", "--no-start"]);
+      rmSync(other, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
   test("--no-start fails as unavailable, and so does an agent's sandbox in a chat, without starting an engine", () => {
     const result = omg("status", "--no-start");
     expect(result.code).toBe(3);

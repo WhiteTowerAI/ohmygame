@@ -102,6 +102,8 @@ export interface StartOptions {
   fork?: { session: string; through?: string; before?: string };
   /** Added to the agent's environment. */
   env: Record<string, string>;
+  /** Claude Code only: report OhMyGame as the client for this chat. */
+  identifyAsOhMyGame?: boolean;
   /** The model to start with, by the agent's id; its default when absent. */
   model?: string;
   /**
@@ -193,7 +195,7 @@ export interface AnswerOptions {
 export async function runOnce(
   program: string,
   args: (out: string) => string[],
-  options: AnswerOptions & { title: string },
+  options: Omit<AnswerOptions, "env"> & { title: string; env: NodeJS.ProcessEnv },
   read: (stdout: string, out: string) => Promise<string> | string,
 ): Promise<string> {
   await mkdir(options.cwd, { recursive: true });
@@ -210,15 +212,15 @@ export async function runOnce(
 }
 
 /** The first line `program ...args` prints, for a version; undefined if it fails or takes over 5 seconds. */
-export async function programVersion(program: string, args: string[]): Promise<string | undefined> {
-  const ran = await execProgram(program, args, { timeout: 5000 }).catch(() => undefined);
+export async function programVersion(program: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const ran = await execProgram(program, args, { timeout: 5000, env }).catch(() => undefined);
   const line = ran?.code === 0 ? ran.stdout.split("\n").find((each) => each.trim())?.trim() : undefined;
   return line ? line.slice(0, 80) : undefined;
 }
 
 /** What `program args` prints, stdout then stderr, and whether it exited 0; undefined when it couldn't run in 10 s. */
-export async function programOutput(program: string, args: string[]): Promise<{ text: string; ok: boolean } | undefined> {
-  const ran = await execProgram(program, args, { timeout: 10_000 }).catch(() => undefined);
+export async function programOutput(program: string, args: string[], env?: NodeJS.ProcessEnv): Promise<{ text: string; ok: boolean } | undefined> {
+  const ran = await execProgram(program, args, { timeout: 10_000, env }).catch(() => undefined);
   return ran && ran.code !== null ? { text: `${ran.stdout}\n${ran.stderr}`, ok: ran.code === 0 } : undefined;
 }
 

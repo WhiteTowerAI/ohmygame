@@ -413,7 +413,8 @@ export function chatModule(options: ChatOptions): EngineModule {
               const needs = await needsOf(name);
               // Where its program is, and whether Settings may say (`chat_program`): not when the environment does.
               const program = driver?.program ? { program: installed ? driver.program() : null, programSet: programs[name] ?? null, programFixed: programFromEnv(name) } : {};
-              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...program };
+              const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...program, ...client };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.

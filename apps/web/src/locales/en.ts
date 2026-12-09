@@ -355,6 +355,8 @@ export default {
     agentSignInCopy: "Run this in a terminal.",
     agentSignInOpen: "Sign in in Terminal",
     agentOptions: "Options",
+    claudeClient: "Report OhMyGame as the client",
+    claudeClientHint: "May slow Claude Code's 5-hour quota use (unconfirmed by Anthropic). Applies from the next message.",
     agentShown: "Show in pickers",
     agentShownHint: "Off: it's left out of new chats and the model menu.",
     agentProgram: "Program",
