@@ -240,7 +240,7 @@ const call = (entry, input = {}) =>
 | --- | --- |
 | 两边都有 | antigravity-cli、aseprite、blender、codebuddy-code、command-code、elevenlabs、fal、fish-audio、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator、wechat-minigame、douyin-minigame、bilibili-minigame；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
 | 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode、xiaohongshu |
-| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
+| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：面板 pixelfx（发在 [dogxii/pixelfx](https://github.com/dogxii/pixelfx)）、level-editor 由维护者用自己的账号发，不算官方 |
 | 不写 | doubao-voice（豆包语音的凭据和方舟不是一套）、gpt-sovits、comfyui（本机服务）、pixellab、taptap（TapTap 商店由 taptap-maker 的 `taptap-release` Skill 管） |
 | 不要了 | modelscope、siliconflow-cn（自定义服务商就是这个）、computer-use（Agent 自己有）、game-tests（`omg play` 和试玩记录；存下来的测试还没有，有人要再说）、feishu（手机配对代替，有人要再说） |
 

@@ -70,7 +70,9 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     if (!repo || repo.private) return json(404, { message: "Not Found" });
     const part = rest.join("/");
     if (route === `GET /repos/${owner}/${name}`) return json(200, view(repo));
-    if (part === `git/ref/heads/${repo.default_branch}`) return repo.head ? json(200, { object: { sha: repo.head } }) : json(409, { message: "Git Repository is empty." });
+    // Like GitHub, an empty repository answers any ref lookup with 409.
+    if (method === "GET" && part.startsWith("git/ref/") && !repo.head) return json(409, { message: "Git Repository is empty." });
+    if (part === `git/ref/heads/${repo.default_branch}`) return json(200, { object: { sha: repo.head } });
     if (method === "GET" && part.startsWith("git/ref/tags/")) {
       const tagged = repo.releases.find((release) => release.tag === part.slice("git/ref/tags/".length));
       return tagged ? json(200, { object: { sha: tagged.commit ?? "tagged" } }) : json(404, { message: "Not Found" });
@@ -91,19 +93,17 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       objects.set(key, value);
       return json(201, { sha: key });
     };
-    if (route.endsWith("/git/blobs")) {
-      if (settling) {
-        settling = false;
-        return json(409, { message: "Git Repository is empty." });
-      }
-      return made(Buffer.from(body.content, "base64"));
+    if (settling && (part.startsWith("git/commits/") || part.startsWith("git/trees") || part === "git/blobs")) {
+      settling = false;
+      return json(409, { message: "Git Repository is empty." });
     }
-    // A tree is the files it holds: its base tree's, then its own.
+    if (route.endsWith("/git/blobs")) return made(Buffer.from(body.content, "base64"));
+    // A tree is the files it holds: its base tree's, then its own, by blob or as text.
     if (route.endsWith("/git/trees")) {
       const files = new Map(body.base_tree ? (objects.get(body.base_tree) as Map<string, Buffer>) : []);
-      for (const item of body.tree as { path: string; sha: string | null }[])
+      for (const item of body.tree as { path: string; sha?: string | null; content?: string }[])
         if (item.sha === null) files.delete(item.path);
-        else files.set(item.path, objects.get(item.sha) as Buffer);
+        else files.set(item.path, item.content === undefined ? (objects.get(item.sha!) as Buffer) : Buffer.from(item.content, "utf8"));
       return made(files);
     }
     if (method === "GET" && part.startsWith("git/trees/"))
