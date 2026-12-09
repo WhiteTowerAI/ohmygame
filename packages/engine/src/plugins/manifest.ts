@@ -246,6 +246,8 @@ export interface EntrySpec {
   input: Record<string, unknown>;
   positional?: string[];
   provides?: (typeof MEDIA)[number];
+  /** Only its pages call it (writing their own files): left out of agents' MCP tools and a panel chat's list. */
+  agents?: false;
   /** Inputs `omg plugin check` checks against the schema, and runs for entries that only read. */
   examples?: { input: Record<string, unknown>; about?: string }[];
 }
@@ -440,6 +442,7 @@ export function checkEntry(value: unknown): EntrySpec | string {
     input: input as Record<string, unknown>,
     ...(Array.isArray(spec.positional) ? { positional: spec.positional.filter((item): item is string => typeof item === "string") } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(spec.agents === false ? { agents: false as const } : {}),
     ...(examples.length ? { examples: examples.map(({ input, about }) => ({ input, ...(about ? { about } : {}) })) } : {}),
   };
 }
