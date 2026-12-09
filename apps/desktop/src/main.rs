@@ -197,10 +197,11 @@ fn same_origin(a: &Url, b: &Url) -> bool {
 
 /// Shows the main window, making it (and starting the engine) when there is none.
 fn show(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN) {
+    // A window with a game child is no longer a WebviewWindow in Tauri's lookup.
+    if let Some(window) = app.get_window(MAIN) {
         let _ = window.show();
         let _ = window.unminimize();
-        game_view::sync_window_views(&window.as_ref().window());
+        game_view::sync_window_views(&window);
         let _ = window.set_focus();
         return;
     }
