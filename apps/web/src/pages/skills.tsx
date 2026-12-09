@@ -107,7 +107,6 @@ export function Skills() {
   const global = (listed?.skills ?? []).filter((skill) => skill.scope === "global" && matches(skill));
   const projects = (listed?.projects ?? []).map((project) => ({ ...project, skills: project.skills.filter(matches) })).filter((project) => project.skills.length);
   const bundled = (listed?.skills ?? []).filter((skill) => (skill.scope === "plugin" || skill.scope === "builtin") && matches(skill));
-  const installedAny = !!listed && (listed.skills.some((skill) => skill.scope === "global") || listed.projects.length > 0);
   // The ones that come with plugins and OhMyGame are folded until opened, or while a search finds some.
   const bundledShown = bundledOpen ?? (!!words && bundled.length > 0);
 
@@ -145,11 +144,10 @@ export function Skills() {
   );
 
   const installed = () => {
-    if (!global.length && !projects.length && !bundled.length) return words ? <Empty fill title={t("skills.noMatch")} /> : <Empty fill title={t("skills.none")} description={t("skills.noneHint")} />;
+    if (!global.length && !projects.length && !bundled.length) return words ? <Empty fill title={t("skills.noMatch")} /> : <Empty fill title={t("skills.none")} />;
     return (
       <div className="installed-plugins" data-compact={narrow || undefined}>
         <aside className="installed-plugin-inventory scroll-on-hover" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>
-          {!installedAny && !words ? <p className="skills-from-plugins-hint">{t("skills.noneHint")}</p> : null}
           {global.length ? group("global", t("skills.everyProject"), global.map((skill) => row(skill))) : null}
           {projects.map((project) => group(project.root, project.name, project.skills.map((skill) => row(skill, project.root))))}
           {bundled.length ? (

@@ -787,7 +787,7 @@ try {
   step("Chat: a page left open catches up by itself after the network comes back and after the engine restarts, in every tab, nothing twice, what's typed kept");
 
   await page.click("button[aria-label='New conversation']");
-  await page.waitForSelector("text=Say what you want; the agent works in this project.");
+  await page.waitForSelector(".chat-start:has-text('What should we make?')");
   await page.fill(field, "a second chat");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");

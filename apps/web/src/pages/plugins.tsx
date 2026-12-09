@@ -412,7 +412,7 @@ export function Plugins({ selected }: { selected?: string }) {
         {t("plugins.createWithAi")}
       </Button>
     );
-    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} description={t("plugins.noneMineHint")} action={local ? createButton : undefined} />;
+    if (!rows.length) return words ? <Empty fill title={t("plugins.noMatch")} /> : <Empty fill title={t("plugins.noneMine")} action={local ? createButton : undefined} />;
     return (
       <div className="plugins-browse-main plugins-mine">
         <section className="plugins-section" aria-label={t("plugins.mineTab")}>

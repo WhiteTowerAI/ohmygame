@@ -2573,12 +2573,6 @@
 .skills-from-plugins-toggle[aria-expanded="true"] .skills-from-plugins-caret {
   transform: rotate(90deg);
 }
-.skills-from-plugins-hint {
-  margin: var(--space-1) 0 var(--space-2);
-  padding-inline-start: calc(var(--space-1) + 12px);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-}
 .skills-panel {
   display: flex;
   flex-direction: column;
