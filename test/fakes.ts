@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { agentSetting } from "../packages/engine/src/chat/acp.ts";
 import { writeZip } from "../packages/engine/src/share/pack.ts";
+import { TAR } from "../packages/engine/src/core/process.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -786,7 +787,7 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, ...needs, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
     writeFileSync(path.join(folder, "entries.mjs"), `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
     const archive = path.join(work, `${name}-${version}.tar.gz`);
-    execFileSync("tar", ["-czf", archive, "-C", path.dirname(folder), name]);
+    execFileSync(TAR, ["-czf", archive, "-C", path.dirname(folder), name]);
     const bytes = readFileSync(archive);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     files.set(`/plugins/mirror/${id}/${version}.tar.gz`, bytes);
