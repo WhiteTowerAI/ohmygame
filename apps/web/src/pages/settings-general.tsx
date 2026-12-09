@@ -85,9 +85,6 @@ export function General() {
             }}
           />
         </Row>
-        <Row title={t("settings.general.autoChats")} description={t("settings.general.autoChatsHint")}>
-          <Switch checked={config.value("chat.auto") === "on"} label={t("settings.general.autoChats")} onChange={(on) => void config.change("chat.auto", on ? "on" : "")} />
-        </Row>
       </Group>
       <Group title={t("settings.general.projects")}>
         <Row title={t("settings.general.projectLocation")} description={folder ?? t("settings.general.projectLocationDefault")}>

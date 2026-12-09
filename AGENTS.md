@@ -23,9 +23,10 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   Never share test games to the real cloud: sharing lists them in the
   community. Use the fake cloud in `test/fakes.ts`.
 - Everything a frontend does goes through the catalog. A private route is a
-  bug, except for shell capabilities such as windows and dialogs, and the
-  page's own display state (`/v1/ui`), which no other frontend uses. Secrets
-  never appear in output, logs or `--json`.
+  bug, except for the page's own display state (`/v1/ui`), which no other
+  frontend uses. What only a desktop can do (windows, dialogs, a terminal)
+  goes in the shell, not the engine. Secrets never appear in output, logs or
+  `--json`.
 - Record decisions and their reasons in `docs/decisions.md`.
 - Code, comments and commit messages in English, and these guides:
   `README.md` (`README.zh-CN.md` and `README.ja.md` follow it),

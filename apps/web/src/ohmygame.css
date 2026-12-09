@@ -3266,7 +3266,7 @@
   font-size: var(--text-title);
   font-weight: var(--weight-semibold);
 }
-/* A page one step into a section (a provider): the way back, its mark, name and actions. */
+/* A page one step into a section (a provider, an agent): the way back, its mark, name and actions. */
 .settings-detail-head {
   display: flex;
   align-items: center;
@@ -3301,7 +3301,7 @@
   width: 32px;
   height: 32px;
 }
-.settings-body .settings-provider-detail {
+.settings-body :is(.settings-provider-detail, .settings-agent-detail) {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);

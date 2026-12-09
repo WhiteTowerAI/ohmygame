@@ -2,14 +2,15 @@
 // computer has.
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
+import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { CircleCheck, CircleX, RefreshCw, TriangleAlert } from "../icons.ts";
-import { Alert, Badge, Button, Empty, IconButton, Loading, Textarea } from "../ui/index.ts";
+import { ChevronLeft, ChevronRight, CircleCheck, CircleX, RefreshCw, TriangleAlert } from "../icons.ts";
+import { Alert, Badge, Button, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
-import { AgentUsageInline } from "./agent-usage.tsx";
+import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
 import type { AgentLimit } from "@omg/protocol";
-import { failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
+import { failure, Group, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
 
 export interface Check {
   name: string;
@@ -46,10 +47,15 @@ interface AgentRow {
   title: string;
   installed: boolean;
   default: boolean;
+  hidden: boolean;
   version?: string;
   install?: { command: string; url: string; signIn: string };
   /** What it needs before its own models answer: its program signed in, or (Pi) a language model's key. */
   needs?: "signIn" | "key";
+  /** Where its program is (null: not found), the path set in Settings, and whether the environment fixes it; absent for Pi. */
+  program?: string | null;
+  programSet?: string | null;
+  programFixed?: boolean;
 }
 
 /** "2.1.337 (Claude Code)" or "codex-cli 0.172.0" as OhMyGame shows them: v2.1.337. */
@@ -58,11 +64,10 @@ const shortVersion = (version?: string) => {
   return number ? `v${number}` : version;
 };
 
-/** The coding agents chats use (`omg chat agents`): which are here, their versions, and the one new chats start with. */
-export function Agents() {
+/** The agents (`omg chat agents`) and their subscription windows (`omg chat limits`), listed again when the page comes back into view. */
+function useAgents() {
   const [agents, setAgents] = useState<AgentRow[]>();
   const [failed, setFailed] = useState<string>();
-  /** Claude Code's and Codex's subscription windows (`omg chat limits`), by agent; shown once known. */
   const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
   const load = useCallback(async () => {
     try {
@@ -78,69 +83,182 @@ export function Agents() {
   }, []);
   useEffect(() => {
     void load();
-    // Installed in a terminal meanwhile: seen when the person comes back.
+    // Installed or signed in in a terminal meanwhile: seen when the person comes back.
     addEventListener("focus", load);
     return () => removeEventListener("focus", load);
   }, [load]);
-  const choose = async (name: string) => {
+  const run = async (work: () => Promise<unknown>) => {
     try {
-      await engine.run("config_set", { key: "chat.agent", value: name }, { yes: true });
+      await work();
       await load();
     } catch (cause) {
       setFailed(failure(cause));
     }
   };
+  return { agents, failed, limits, load, run };
+}
+
+/** "v2.1.337 · Not signed in": an agent's version and what it still needs. */
+const stateOf = (agent: AgentRow) => [shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ");
+
+/** Settings › Agent: the agents on this computer, each opening its page (`detail`); how chats go; the person's instructions. */
+export function Agents({ detail }: { detail?: string }) {
+  const state = useAgents();
+  const { agents, failed, limits, load } = state;
   // Asking each agent's program for its version and sign-in takes a moment the first time.
   if (!agents) return failed ? <Empty fill tone="error" icon={<CircleX size="md" />} title={t("settings.agentsFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} /> : <Loading />;
-  // Only the agents on this computer, as OhMyGame's: each one's mark, name and state, the default marked; what it still
-  // needs under its name. One not installed is a plugin's or a program to install, which the chat says how to when no
-  // agent is here; the last row says where they come from.
-  const here = agents.filter((agent) => agent.installed);
+  if (detail) {
+    const agent = agents.find((each) => each.name === detail);
+    return agent ? <AgentPage agent={agent} limits={limits[agent.name] ?? []} hiddenNames={agents.filter((each) => each.hidden).map((each) => each.name)} state={state} /> : <Empty title={t("settings.agentMissing")} action={<Button onClick={() => navigate("/settings/agents")}>{t("settings.nav.agents")}</Button>} />;
+  }
+  // Only the agents on this computer (or pointed to in Settings), as OhMyGame's; one not installed is a plugin's or a
+  // program to install, which the chat says how to when no agent is here; the last row says where they come from.
+  const here = agents.filter((agent) => agent.installed || agent.programSet);
   return (
     <>
-    <Group
-      title={t("settings.agentsHere")}
-      actions={
-        <IconButton size="sm" label={t("settings.agentsRescan")} onClick={() => void load()}>
-          <RefreshCw size="sm" />
+      <Group
+        title={t("settings.agentsHere")}
+        actions={
+          <IconButton size="sm" label={t("settings.agentsRescan")} onClick={() => void load()}>
+            <RefreshCw size="sm" />
+          </IconButton>
+        }
+      >
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+        {here.map((agent) => (
+          <Row
+            key={agent.name}
+            className="settings-agent-row"
+            icon={<SettingsMark id={agent.name} name={agent.title} />}
+            title={
+              <>
+                {agent.title}
+                {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
+                {agent.hidden ? <Badge tone="outline">{t("settings.agentHidden")}</Badge> : null}
+              </>
+            }
+            description={agent.installed ? stateOf(agent) : t("settings.agentNotFound")}
+            onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
+          >
+            {limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} compact /> : null}
+            <IconButton size="sm" label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
+              <ChevronRight size="md" />
+            </IconButton>
+          </Row>
+        ))}
+        <Row title={t("settings.agentsOther")} description={t("settings.agentsOtherHint")}>
+          <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
+            {t("settings.agentsOtherOpen")}
+          </Button>
+        </Row>
+      </Group>
+      <ChatSettings />
+      <AgentInstructions />
+    </>
+  );
+}
+
+/** How every chat goes: auto (moved here from General), questions answered by themselves, and going on after a usage limit. */
+function ChatSettings() {
+  const config = useConfig();
+  return (
+    <Group title={t("settings.chats")}>
+      {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+      <Row title={t("settings.autoChats")} description={t("settings.autoChatsHint")}>
+        <Switch checked={config.value("chat.auto") === "on"} label={t("settings.autoChats")} onChange={(on) => void config.change("chat.auto", on ? "on" : "")} />
+      </Row>
+      <Row title={t("settings.answerAfter")} description={t("settings.answerAfterHint")}>
+        <Select
+          size="sm"
+          label={t("settings.answerAfter")}
+          value={config.value("chat.answerAfter") ?? ""}
+          onChange={(value) => void config.change("chat.answerAfter", value)}
+          options={[{ value: "", label: t("settings.answerAfterOff") }, ...["60", "180", "300"].map((value) => ({ value, label: t("settings.answerAfterMinutes", { count: Number(value) / 60 }) }))]}
+        />
+      </Row>
+      <Row title={t("settings.autoContinue")} description={t("settings.autoContinueHint")}>
+        <Switch checked={config.value("chat.autoContinue") === "on"} label={t("settings.autoContinue")} onChange={(on) => void config.change("chat.autoContinue", on ? "on" : "")} />
+      </Row>
+    </Group>
+  );
+}
+
+/** One agent's page: signing in, its usage windows, whether pickers show it, and where its program is. */
+function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; limits: AgentLimit[]; hiddenNames: string[]; state: ReturnType<typeof useAgents> }) {
+  const { failed, run } = state;
+  const hide = (on: boolean) => {
+    const next = on ? [...hiddenNames, agent.name] : hiddenNames.filter((name) => name !== agent.name);
+    return run(() => (next.length ? engine.run("config_set", { key: "chat.hidden", value: next.join(",") }, { yes: true }) : engine.run("config_unset", { key: "chat.hidden" }, { yes: true })));
+  };
+  // A program set in Settings may not be on the PATH: sign in with it.
+  const signIn = agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
+  return (
+    <div className="settings-agent-detail">
+      <header className="settings-detail-head">
+        <IconButton label={t("settings.nav.agents")} onClick={() => navigate("/settings/agents")}>
+          <ChevronLeft size="md" />
         </IconButton>
-      }
-    >
-      {failed ? <Alert tone="danger" title={failed} /> : null}
-      {here.map((agent) => (
-        <Row
-          key={agent.name}
-          className="settings-agent-row"
-          icon={<SettingsMark id={agent.name} name={agent.title} />}
-          title={
-            <>
-              {agent.title}
-              {agent.default ? <Badge tone="outline">{t("settings.agentDefault")}</Badge> : null}
-            </>
-          }
-          description={
-            <>
-              {[shortVersion(agent.version), agent.needs === "signIn" ? t("settings.agentSignedOut") : agent.needs === "key" ? t("settings.agentNoKey") : undefined].filter(Boolean).join(" · ")}
-              {agent.needs === "signIn" && agent.install ? <CopyCommand command={agent.install.signIn} /> : null}
-            </>
-          }
-        >
-          {limits[agent.name]?.length ? <AgentUsageInline limits={limits[agent.name]!} agent={agent.name} compact /> : null}
-          {!agent.default ? (
-            <Button size="sm" onClick={() => void choose(agent.name)}>
+        <span className="settings-detail-mark">
+          <SettingsMark id={agent.name} name={agent.title} />
+        </span>
+        <div className="settings-detail-title">
+          <h1>{agent.title}</h1>
+          <p>{agent.installed ? shortVersion(agent.version) : t("settings.agentNotFound")}</p>
+        </div>
+        <div className="settings-detail-actions">
+          {agent.default ? (
+            <Badge tone="outline">{t("settings.agentDefault")}</Badge>
+          ) : agent.installed && !agent.hidden ? (
+            <Button size="sm" onClick={() => void run(() => engine.run("config_set", { key: "chat.agent", value: agent.name }, { yes: true }))}>
               {t("settings.agentUse")}
             </Button>
           ) : null}
+        </div>
+      </header>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      {agent.needs === "signIn" && signIn ? (
+        <Group title={t("settings.agentSignIn")}>
+          <Row title={t("settings.agentSignedOutTitle")} description={inShell() ? t("settings.agentSignInShell") : t("settings.agentSignInCopy")}>
+            {inShell() ? <Button size="sm" variant="primary" onClick={() => void shellInvoke("open_terminal", { command: signIn }).catch(() => {})}>{t("settings.agentSignInOpen")}</Button> : null}
+          </Row>
+          <div className="settings-agent-command">
+            <CopyCommand command={signIn} />
+          </div>
+        </Group>
+      ) : null}
+      {agent.needs === "key" ? (
+        <Group title={t("settings.agentModel")}>
+          <Row title={t("settings.agentNoKey")}>
+            <Button size="sm" onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>
+          </Row>
+        </Group>
+      ) : null}
+      {limits.length ? (
+        <Group title={t("agentUsage.title")}>
+          <AgentUsageRows limits={limits} agent={agent.name} />
+        </Group>
+      ) : null}
+      <Group title={t("settings.agentOptions")}>
+        <Row title={t("settings.agentShown")} description={t("settings.agentShownHint")}>
+          <Switch checked={!agent.hidden} label={t("settings.agentShown")} onChange={(on) => void hide(!on)} />
         </Row>
-      ))}
-      <Row title={t("settings.agentsOther")} description={t("settings.agentsOtherHint")}>
-        <Button size="sm" variant="ghost" onClick={() => navigate("/plugins")}>
-          {t("settings.agentsOtherOpen")}
-        </Button>
-      </Row>
-    </Group>
-    <AgentInstructions />
-    </>
+        {agent.program !== undefined ? (
+          <Row
+            title={t("settings.agentProgram")}
+            description={agent.programFixed ? t("settings.agentProgramEnv", { name: `OMG_${agent.name.toUpperCase().replaceAll("-", "_")}` }) : (agent.program ?? t("settings.agentNotFound"))}
+          >
+            {isLocal() && !agent.programFixed ? (
+              <TextControl
+                label={t("settings.agentProgram")}
+                placeholder={`/usr/local/bin/${agent.name}`}
+                value={agent.programSet ?? undefined}
+                onChange={(next) => run(() => engine.run("chat_program", next ? { agent: agent.name, path: next } : { agent: agent.name }, { yes: true }))}
+              />
+            ) : null}
+          </Row>
+        ) : null}
+      </Group>
+    </div>
   );
 }
 

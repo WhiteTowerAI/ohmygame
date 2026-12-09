@@ -885,10 +885,12 @@ const drafts = new Map<string, { index: number; picked: ChatQuestionAnswers; own
  * The agent's questions with choices, as OhMyGame's questionnaire card: one at a time with previous and next, options
  * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
  */
-export function Questions({ item, onAnswer }: { item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean> }) {
+export function Questions({ item, onAnswer, onHold }: { item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
   const [draft, setDraft] = useState(() => drafts.get(item.id) ?? { index: 0, picked: {}, own: {}, writing: {} });
   const [sending, setSending] = useState(false);
   const update = (next: typeof draft) => {
+    // Touching the card stops the recommended answers going in by themselves (chat.answerAfter).
+    if (item.answerAt) onHold?.(item.id);
     drafts.set(item.id, next);
     setDraft(next);
   };
@@ -992,6 +994,7 @@ export function Questions({ item, onAnswer }: { item: ChatItem & { kind: "questi
         ) : null}
       </div>
       <footer>
+        {item.answerAt ? <AnswersAt at={item.answerAt} /> : null}
         <div className="questionnaire-actions">
           <button type="button" className="questionnaire-skip" disabled={sending} onClick={() => void send(true)}>
             {t("questionnaire.skip")}
@@ -1009,13 +1012,24 @@ export function Questions({ item, onAnswer }: { item: ChatItem & { kind: "questi
   );
 }
 
+/** "Recommended answers in 2:41", counting down to when the engine picks them. */
+function AnswersAt({ at }: { at: string }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.ceil((Date.parse(at) - now) / 1000));
+  return <span className="questionnaire-hint">{t("questionnaire.autoIn", { time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` })}</span>;
+}
+
 /** Questions answered or skipped, in the chat: folded, opening to each question and its answer, as OhMyGame's. */
 function QuestionsOutcome({ item }: { item: ChatItem & { kind: "questions" } }) {
   return (
     <details className="questionnaire-outcome">
       <summary className={`timeline-event timeline-event-expandable${item.answers ? "" : " timeline-event-muted"}`}>
         <ChatSquare size="sm" aria-hidden="true" />
-        <span>{t(item.answers ? "questionnaire.answered" : "questionnaire.notAnswered")}</span>
+        <span>{t(item.auto ? "questionnaire.answeredAuto" : item.answers ? "questionnaire.answered" : "questionnaire.notAnswered")}</span>
         <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
       </summary>
       <dl className="questionnaire-answers">

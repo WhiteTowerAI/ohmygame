@@ -1354,6 +1354,8 @@ describe("with the engine", () => {
       expect(omg("chat", "send", "your instructions").stdout).toContain("You are a fake agent in a test, working on the game in the current folder.\n\nThe person's own instructions for you:\nReply in haiku.");
       const id = JSON.parse(omg("chat", "list", "--json").stdout).result.data.chats[0].id as string;
       expect(omg("chat", "instructions").stdout).toMatch(/^OhMyGame's instructions for Fake agent:\nYou are a fake agent in a test[^\n]*\n\nYours \(chat\.instructions\):\nReply in haiku\.\n\nSkills: .+\n\nMCP servers: none$/);
+      expect(omg("chat", "program", "claude", process.execPath)).toMatchObject({ code: 0, stdout: `Claude Code runs ${process.execPath}.` });
+      expect(omg("chat", "program", "claude")).toMatchObject({ code: 0, stdout: "Claude Code is looked for again on this computer." });
       expect(omg("chat", "rename", "Haiku chat")).toMatchObject({ code: 0, stdout: `Renamed chat ${id}: Haiku chat` });
       // Only an archived chat can go for good, and only when asked twice.
       expect(omg("chat", "delete", "--chat", id)).toMatchObject({ code: 1, stderr: expect.stringContaining("archive it first") });

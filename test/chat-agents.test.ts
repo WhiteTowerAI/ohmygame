@@ -1374,21 +1374,21 @@ test("a Claude Code call's step says what it does for the page to word", () => {
   expect(toolStep("NotebookEdit", {}, "/game")).toEqual({ action: "other", name: "NotebookEdit" });
 });
 
-test("omg chat agents says which agents are here and their versions; chat.agent picks the one new chats use", async () => {
+test("omg chat agents says which agents are here and their versions; chat.agent picks the one new chats use, chat.hidden leaves one out, and chat program points to one", async () => {
   const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-agents-")));
   const game = path.join(temp, "game");
   mkdirSync(game);
   writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
   const fake = (name: string) => [process.execPath, path.join(root, "test/fixtures", name)];
-  const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }), other: { ...claudeDriver(), title: "Other", installed: () => false } };
+  const drivers: Record<string, AgentDriver> = { claude: claudeDriver({ command: fake("fake-claude.ts") }), codex: codexDriver({ command: fake("fake-codex.ts") }), other: acpDriver({ id: "other", title: "Other", driver: "acp", command: "omg-no-such-agent", install: { command: "install other", url: "https://example.com", signIn: "other login" } }) };
   const running = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), providersModule(), chatModule({ drivers })] });
   try {
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
     const listed = await client.run("agents", {});
     expect((listed.data as { agents: unknown[] }).agents).toEqual([
-      { name: "claude", title: "Claude Code", installed: true, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }) },
-      { name: "codex", title: "Codex", installed: true, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }) },
-      { name: "other", title: "Other", installed: false, default: false, install: expect.any(Object) },
+      { name: "claude", title: "Claude Code", installed: true, hidden: false, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }), program: process.execPath, programSet: null, programFixed: false },
+      { name: "codex", title: "Codex", installed: true, hidden: false, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }), program: process.execPath, programSet: null, programFixed: false },
+      { name: "other", title: "Other", installed: false, hidden: false, default: false, install: expect.any(Object), program: null, programSet: null, programFixed: false },
     ]);
     expect(listed.text.split("\n")[0]).toBe("claude  Claude Code  2.9.0 (Claude Code)  (new chats)");
     expect(listed.text.split("\n")[2]).toMatch(/^other   Other  not installed: /);
@@ -1399,6 +1399,15 @@ test("omg chat agents says which agents are here and their versions; chat.agent 
     // One that isn't installed falls back to the first that is.
     await client.run("config_set", { key: "chat.agent", value: "other" }, { yes: true });
     expect(((await client.run("agents", {})).data as { agents: { name: string; default: boolean }[] }).agents.find((agent) => agent.default)?.name).toBe("claude");
+    // A hidden one isn't the default and the chat's agents say so.
+    await client.run("config_set", { key: "chat.hidden", value: "claude" }, { yes: true });
+    expect(((await client.run("chats", {})).data as { agents: { name: string; default: boolean; hidden?: boolean }[] }).agents.slice(0, 2)).toMatchObject([{ name: "claude", hidden: true, default: false }, { name: "codex", default: true }]);
+    // Where an agent's program is: kept as OMG_<AGENT> (one the engine started with wins); a path that isn't there is refused.
+    await client.run("chat_program", { agent: "other", path: process.execPath }, { yes: true });
+    expect(((await client.run("agents", {})).data as { agents: { name: string }[] }).agents.find((agent) => agent.name === "other")).toMatchObject({ installed: true, program: process.execPath, programSet: process.execPath });
+    expect(await client.run("chat_program", { agent: "other", path: path.join(temp, "nothing") }, { yes: true }).catch((error: { body: unknown }) => error.body)).toMatchObject({ code: "invalid_input" });
+    await client.run("chat_program", { agent: "other" }, { yes: true });
+    expect(((await client.run("agents", {})).data as { agents: { name: string }[] }).agents.find((agent) => agent.name === "other")).toMatchObject({ installed: false, programSet: null });
   } finally {
     await running.close();
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });

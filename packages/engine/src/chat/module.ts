@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
+import os from "node:os";
 import path from "node:path";
 import type { ChatCommand, ChatLaterEvent, ChatModel, EntryDescriptor } from "@omg/protocol";
 import { type Static, Type } from "typebox";
@@ -15,6 +16,7 @@ import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
 import { type AgentInstall, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
+import { agentPrograms, programFromEnv, setAgentProgram, useAgentPrograms } from "./agents.ts";
 import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
@@ -267,6 +269,10 @@ export function chatModule(options: ChatOptions): EngineModule {
       options.laterTickMs,
     );
     later.start();
+    useAgentPrograms(context.home);
+    chats.onLimit = (chat, at) => {
+      if (!later.list(chat.project, chat.meta.id).some((item) => item.afterLimit && !item.missed)) later.add(chat.project, chat.meta.id, CONTINUE, at, true);
+    };
     // Whether Claude Code and Codex are signed in, known before the first chat picks its agent.
     for (const agent of chats.agents) void chats.signedIn(agent);
     // omg doctor: which agents are here, asked fresh as the chat page does.
@@ -376,10 +382,11 @@ export function chatModule(options: ChatOptions): EngineModule {
           const needs = await Promise.all(chats.agents.map((name) => needsOf(name)));
           // The default once every agent has said whether it is signed in: one asked later may change it.
           const chosen = chats.defaultAgent;
+          const hidden = chats.hidden;
           const agents = chats.agents.map((name, index) => {
             const install: AgentInstall | undefined = chats.drivers[name]?.install;
             const need = needs[index];
-            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chosen, ...(install ? { install } : {}), ...(chats.drivers[name]?.steers ? { steers: true } : {}), ...(chats.drivers[name]?.plans ? { plans: true } : {}), ...(need ? { needs: need } : {}) };
+            return { name, title: titleOf(name), installed: chats.installed(name), default: name === chosen, ...(hidden.has(name) ? { hidden: true } : {}), ...(install ? { install } : {}), ...(chats.drivers[name]?.steers ? { steers: true } : {}), ...(chats.drivers[name]?.plans ? { plans: true } : {}), ...(need ? { needs: need } : {}) };
           });
           const missing = agents.filter((agent) => !agent.installed);
           const notes = !missing.length ? "" : missing.length === agents.length ? `\n\nNo coding agent is installed. ${missing.flatMap((agent) => (agent.install ? [`${agent.title}: ${agent.install.command}`] : [])).join("; ")}.` : "";
@@ -396,13 +403,17 @@ export function chatModule(options: ChatOptions): EngineModule {
         scope: "global",
         input: Type.Object({}),
         async run() {
+          const hidden = chats.hidden;
+          const programs = agentPrograms(context.home);
           const found = await Promise.all(
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
               const installed = chats.installed(name);
               const version = installed ? await driver?.version?.().catch(() => undefined) : undefined;
               const needs = await needsOf(name);
-              return { name, title: titleOf(name), installed, ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}) };
+              // Where its program is, and whether Settings may say (`chat_program`): not when the environment does.
+              const program = driver?.program ? { program: installed ? driver.program() : null, programSet: programs[name] ?? null, programFixed: programFromEnv(name) } : {};
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...program };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.
@@ -414,6 +425,25 @@ export function chatModule(options: ChatOptions): EngineModule {
             .map((agent) => `${agent.name.padEnd(width)}  ${agent.title}${agent.installed ? `${agent.version ? `  ${agent.version}` : ""}${agent.default ? "  (new chats)" : ""}${needed(agent)}` : `  not installed${agent.install ? `: ${agent.install.command}` : ""}`}`)
             .join("\n");
           return { text: text || "No agents.", data: { agents, setting: context.config.get("chat.agent").value ?? null } };
+        },
+      }),
+      defineEntry({
+        name: "chat_program",
+        command: ["chat", "program"],
+        agents: false,
+        summary: "Say where an agent's program is, when OhMyGame doesn't find it; without a path, look for it again",
+        description: "For Claude Code, Codex and the agents plugins add (not Pi, which comes with OhMyGame). An OMG_<AGENT> variable the engine started with wins.",
+        risk: "write",
+        scope: "global",
+        positional: ["agent", "path"],
+        input: Type.Object({ agent: Type.String({ minLength: 1, description: "The agent, as `omg chat agents` names it" }), path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })) }),
+        async run(input) {
+          if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
+          const typed = input.path?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
+          if (typed !== undefined && !(path.isAbsolute(typed) && existsSync(typed))) throw new EngineError("invalid_input", `${input.path} isn't a program on this computer: give its absolute path.`);
+          setAgentProgram(context.home, input.agent, typed);
+          const title = titleOf(input.agent);
+          return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
         },
       }),
       defineEntry({
@@ -817,11 +847,16 @@ export function chatModule(options: ChatOptions): EngineModule {
           answer: Type.Optional(Type.Union([Type.Literal("yes"), Type.Literal("always"), Type.Literal("no")], { description: "For a yes-or-no question: yes, always (don't ask again for this), or no" })),
           answers: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String({ maxLength: 4000 }), { maxItems: 20 }), { description: "For questions with choices: each question's id to the labels picked or the person's own words" })),
           skip: Type.Boolean({ default: false, description: "For questions with choices: skip them" }),
+          hold: Type.Boolean({ default: false, description: "For questions with choices: don't take the recommended answers by themselves (chat.answerAfter); answer later" }),
           chat: chatInput,
         }),
         async run(input, call) {
           if (call.chat) throw new EngineError("unauthorized", "Only the person answers questions in a chat; an agent in one can't.");
           const chat = await named(call.cwd, input.chat);
+          if (input.hold) {
+            if (chat.items.get(input.question)?.kind !== "questions") throw new EngineError("invalid_input", `${input.question} isn't questions with choices.`);
+            return { text: "Waiting for your answers.", data: { item: chats.holdQuestions(chat, input.question) } };
+          }
           if (chat.items.get(input.question)?.kind === "questions") {
             if (input.answer || (input.answers ? input.skip : !input.skip)) throw new EngineError("invalid_input", `${input.question} is questions with choices: give --answers or --skip.`);
             const item = chats.answerQuestions(chat, input.question, input.skip ? undefined : { ...input.answers });

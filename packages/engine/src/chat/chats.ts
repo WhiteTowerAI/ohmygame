@@ -115,6 +115,8 @@ export class Chat {
   readonly confirms = new Map<string, (answer: ChatAnswer) => void>();
   /** Questions items waiting for answers: item id → what takes them (undefined: skipped). */
   readonly questions = new Map<string, (answers: ChatQuestionAnswers | undefined) => void>();
+  /** Questions items whose recommended answers go in by themselves (`answerAt`), by item id. */
+  readonly answerTimers = new Map<string, NodeJS.Timeout>();
   /** Agent replies still being written: our item id → text so far. */
   readonly open = new Map<string, string>();
   idle?: NodeJS.Timeout;
@@ -262,13 +264,24 @@ export class Chats {
    * the first installed, else the first; Pi last.
    */
   get defaultAgent(): string | undefined {
+    const hidden = this.hidden;
     const chosen = this.#context.config.get("chat.agent").value;
-    if (chosen && this.agents.includes(chosen) && this.installed(chosen)) return chosen;
+    if (chosen && this.agents.includes(chosen) && this.installed(chosen) && !hidden.has(chosen)) return chosen;
     // Pi, listed first, is always here but answers only with a model's key or OhMyGame's sign-in: an agent the person
-    // installed comes before it.
-    const agents = [...this.agents.filter((agent) => agent !== "pi"), ...this.agents.filter((agent) => agent === "pi")];
-    return agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? agents.find((agent) => this.installed(agent)) ?? agents[0];
+    // installed comes before it. Hidden ones only when no other is installed.
+    const pick = (agents: string[]) => agents.find((agent) => this.installed(agent) && !this.signedOut(agent)) ?? agents.find((agent) => this.installed(agent));
+    const shown = this.agents.filter((agent) => !hidden.has(agent));
+    const order = [...shown.filter((agent) => agent !== "pi"), ...shown.filter((agent) => agent === "pi")];
+    return pick(order) ?? pick(this.agents.filter((agent) => hidden.has(agent))) ?? order[0] ?? this.agents[0];
   }
+
+  /** The agents the chat.hidden setting leaves out of pickers. */
+  get hidden(): Set<string> {
+    return new Set(this.#context.config.get("chat.hidden").value?.split(",") ?? []);
+  }
+
+  /** A turn ended at its agent's usage limit with chat.autoContinue on: the module sets a message for when it resets. */
+  onLimit?: (chat: Chat, at: number) => void;
 
   /** What to do about an agent that isn't installed: its official install command, then signing in. */
   #notInstalled(agent: string): EngineError {
@@ -993,7 +1006,11 @@ export class Chats {
   askQuestions(chat: Chat, questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined> {
     if (!chat.turn) return Promise.resolve(undefined);
     this.#flush(chat);
-    const item = this.#add(chat, { kind: "questions", questions });
+    // The chat.answerAfter setting: each question's one recommended option, picked once no one has answered in time.
+    const after = Number(this.#context.config.get("chat.answerAfter").value ?? 0) * 1000;
+    const picks = after ? recommended(questions) : undefined;
+    const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}) });
+    if (picks) chat.answerTimers.set(item.id, setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after));
     this.#status(chat, "waiting");
     chat.turn.progress(`Waiting for answers: ${oneLine(questions[0]!.question, 80)} (omg chat answer ${item.id} --answers '{…}' --chat ${chat.meta.id})`);
     return new Promise((resolve) => chat.questions.set(item.id, resolve));
@@ -1019,10 +1036,20 @@ export class Chats {
     return this.#answerQuestions(chat, id, answers);
   }
 
-  #answerQuestions(chat: Chat, id: string, answers: ChatQuestionAnswers | undefined): ChatItem {
+  /** The person is answering: the recommended answers don't go in by themselves. */
+  holdQuestions(chat: Chat, id: string): ChatItem {
+    if (!chat.questions.has(id)) throw new EngineError("conflict", `Questions ${id} are no longer waiting.`);
+    clearTimeout(chat.answerTimers.get(id));
+    chat.answerTimers.delete(id);
+    return this.#change(chat, id, (item) => ({ ...item, answerAt: undefined }) as ChatItem);
+  }
+
+  #answerQuestions(chat: Chat, id: string, answers: ChatQuestionAnswers | undefined, auto = false): ChatItem {
     const resolve = chat.questions.get(id)!;
     chat.questions.delete(id);
-    const item = this.#change(chat, id, (item) => ({ ...item, ...(answers ? { answers } : { skipped: true }) }) as ChatItem);
+    clearTimeout(chat.answerTimers.get(id));
+    chat.answerTimers.delete(id);
+    const item = this.#change(chat, id, (item) => ({ ...item, answerAt: undefined, ...(answers ? { answers } : { skipped: true }), ...(auto ? { auto } : {}) }) as ChatItem);
     if (chat.turn && chat.confirms.size === 0 && chat.questions.size === 0) this.#status(chat, "working");
     resolve(answers);
     return item;
@@ -1187,6 +1214,9 @@ export class Chats {
           // Let go before the turn ends, so a queued message starts the agent again with the new key.
           if (chat.restart) this.#letGo(chat);
           else this.#status(chat, "idle");
+          // Cut short by the limit, not a turn that finished as a window filled up.
+          const resets = outcome.error && !outcome.stopped && this.#context.config.get("chat.autoContinue").value === "on" ? this.limitAt(chat.meta.agent) : undefined;
+          if (resets !== undefined) this.onLimit?.(chat, resets);
           chat.turn?.done(outcome.error);
           if (chat.agent) this.#idleLater(chat);
         },
@@ -1365,6 +1395,20 @@ function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
   const { id, agent, model, effort, title, createdAt, archived, auto } = meta;
   return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}) };
+}
+
+/**
+ * Each question's recommended option, as the agent marks it in its label ("(Recommended)", Claude Code's and Codex's
+ * convention); undefined unless every question takes one answer and has exactly one.
+ */
+function recommended(questions: ChatQuestion[]): ChatQuestionAnswers | undefined {
+  const picks: ChatQuestionAnswers = {};
+  for (const question of questions) {
+    const marked = question.options.filter((option) => /\((?:recommended|推荐)\)|（推荐）/i.test(option.label));
+    if (question.multiple || marked.length !== 1) return undefined;
+    picks[question.id] = [marked[0]!.label];
+  }
+  return picks;
 }
 
 /** Each of the project's own Skills by folder name, with its SKILL.md, to tell which a turn wrote. */
