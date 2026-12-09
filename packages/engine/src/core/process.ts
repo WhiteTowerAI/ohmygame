@@ -78,6 +78,16 @@ export function inheritedPath(): string | undefined {
   return [current, ...cachedWindowsPath.filter((folder) => !seen.has(folder.toLowerCase()))].filter(Boolean).join(";");
 }
 
+/**
+ * `file` as TAR is to be given it, run in `cwd`: relative to that folder. Windows' tar reads its arguments in the ANSI
+ * code page, so an absolute path under a folder named outside it (a Cyrillic user name on English Windows, a Chinese
+ * one on Russian Windows) reaches it as `????` and nothing unpacks (libarchive/libarchive#2092); the working folder
+ * reaches it whole. A file on another drive stays absolute.
+ */
+export function tarPath(cwd: string, file: string): string {
+  return path.relative(cwd, file) || ".";
+}
+
 /** The file `name` names in `folder`, if there is one (on Windows trying PATHEXT's extensions). */
 export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
   const extensions = platform === "win32" && !path.extname(name) ? (envValue(env, "PATHEXT", platform) ?? WINDOWS_PROGRAM_EXTENSIONS).split(";").filter(Boolean) : [""];
