@@ -30,6 +30,7 @@ import { publishPlugin } from "./publish.ts";
 import { sourceEntries } from "./sources.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { relativePath } from "../core/relative.ts";
+import { editedSince } from "../core/watch.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 /** What a plugin's keys are and where each goes, for lists and previews. */
@@ -390,9 +391,12 @@ export function pluginsModule(): EngineModule {
           log(`plugin ${name}: ${problem}`);
           publish("plugin.changed", { name, version: loaded.get(name)?.manifest.version ?? "", problems: [problem] });
         });
-      const watcher = watch(root, { recursive: true }, (_event, file) => {
-        const parts = String(file ?? "").split(/[\\/]/);
-        if (parts.some((part) => part.startsWith(".") || part === "node_modules")) return;
+      const edited = editedSince(root);
+      const watcher = watch(root, { recursive: true }, (event, file) => {
+        if (file) {
+          const parts = file.split(/[\\/]/);
+          if (parts.some((part) => part.startsWith(".") || part === "node_modules") || !edited(event, file)) return;
+        }
         clearTimeout(timer);
         timer = setTimeout(() => void reload(), 200);
       });
