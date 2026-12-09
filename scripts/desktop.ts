@@ -51,6 +51,7 @@ function firstPage(extra: Record<string, string>): { page: string; appearance?: 
   const result = spawnSync(shell, [], { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
   if (result.status !== 0) throw new Error(`The shell failed (${result.status ?? result.signal}):\n${result.stderr}`);
   const lines = result.stdout.split("\n");
+  if (extra.OMG_DESKTOP_SMOKE_TRAY && !lines.some((line) => line.trimEnd() === "checked game view in the tray")) throw new Error("The shell did not finish the tray check.");
   const line = lines.find((text) => text.startsWith("loaded "));
   if (!line) throw new Error(`The shell loaded nothing (${result.status ?? result.signal}):\n${result.stdout}${result.stderr}`);
   const appearance = lines.find((text) => text.startsWith("appearance "))?.slice("appearance ".length);

@@ -344,7 +344,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                 let tray = (std::env::var_os("OMG_DESKTOP_SMOKE_TRAY").is_some()
                     && window.label() == MAIN
                     && payload.url().path() == "/login"
-                    && loopback(payload.url())).then(|| (window.clone(), payload.url().clone()));
+                    && loopback(payload.url())).then(|| (window.as_ref().clone(), payload.url().clone()));
                 std::thread::spawn(move || {
                     #[cfg(windows)]
                     if let Some((page, address)) = tray {
@@ -353,6 +353,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
                             app.exit(1);
                             return;
                         }
+                        println!("checked game view in the tray");
                     }
                     // OMG_DESKTOP_SMOKE_HOLD: milliseconds more on screen, for a screenshot.
                     let hold = std::env::var("OMG_DESKTOP_SMOKE_HOLD").ok().and_then(|ms| ms.parse().ok()).unwrap_or(500);
