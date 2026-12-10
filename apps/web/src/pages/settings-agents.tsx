@@ -1,12 +1,12 @@
 // Settings' Agents section and About's diagnostics: each agent's state, the instructions every chat gets, and what this
 // computer has.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, RefreshCw, TriangleAlert } from "../icons.ts";
-import { Alert, Badge, Button, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
+import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
 import type { AgentLimit } from "@omg/protocol";
@@ -34,13 +34,14 @@ export function checkWords(check: Check): { detail: string; fix?: string } {
 }
 
 /** A check's name in the page's language; the engine's own words for one it doesn't know. */
-export function checkTitle(name: string): string {
+function checkTitle(name: string): string {
   if (name.startsWith("Plugin ")) return t("settings.check.plugin", { name: name.slice("Plugin ".length) });
   const key = { Engine: "engine", Agents: "agents", Playtests: "playtests", Plugins: "plugins", "Local network": "network", Account: "account", Updates: "updates" }[name];
   return key ? t(`settings.check.${key}`) : name;
 }
 
 const MARKS = { ok: CircleCheck, warn: TriangleAlert, fail: CircleX };
+const SEVERITY: Record<Check["status"], number> = { fail: 0, warn: 1, ok: 2 };
 
 interface AgentRow {
   name: string;
@@ -56,6 +57,7 @@ interface AgentRow {
   program?: string | null;
   programSet?: string | null;
   programFixed?: boolean;
+  identifyAsOhMyGame?: boolean;
 }
 
 /** "2.1.337 (Claude Code)" or "codex-cli 0.172.0" as OhMyGame shows them: v2.1.337. */
@@ -186,6 +188,16 @@ function ChatSettings() {
 /** One agent's page: signing in, its usage windows, whether pickers show it, and where its program is. */
 function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; limits: AgentLimit[]; hiddenNames: string[]; state: ReturnType<typeof useAgents> }) {
   const { failed, run } = state;
+  const savingClaudeClient = useRef(false);
+  const changeClaudeClient = async (enabled: boolean) => {
+    if (savingClaudeClient.current) return;
+    savingClaudeClient.current = true;
+    try {
+      await run(() => engine.run("config_set", { key: "chat.claude.identifyAsOhMyGame", value: enabled ? "on" : "off" }, { yes: true }));
+    } finally {
+      savingClaudeClient.current = false;
+    }
+  };
   const hide = (on: boolean) => {
     const next = on ? [...hiddenNames, agent.name] : hiddenNames.filter((name) => name !== agent.name);
     return run(() => (next.length ? engine.run("config_set", { key: "chat.hidden", value: next.join(",") }, { yes: true }) : engine.run("config_unset", { key: "chat.hidden" }, { yes: true })));
@@ -242,6 +254,11 @@ function AgentPage({ agent, limits, hiddenNames, state }: { agent: AgentRow; lim
         <Row title={t("settings.agentShown")} description={t("settings.agentShownHint")}>
           <Switch checked={!agent.hidden} label={t("settings.agentShown")} onChange={(on) => void hide(!on)} />
         </Row>
+        {agent.identifyAsOhMyGame !== undefined ? (
+          <Row title={t("settings.claudeClient")} description={t("settings.claudeClientHint")}>
+            <Switch checked={agent.identifyAsOhMyGame} label={t("settings.claudeClient")} onChange={(on) => void changeClaudeClient(on)} />
+          </Row>
+        ) : null}
         {agent.program !== undefined ? (
           <Row
             title={t("settings.agentProgram")}
@@ -319,6 +336,13 @@ export function Diagnostics() {
   const [checks, setChecks] = useState<Check[]>();
   const [failed, setFailed] = useState<string>();
   const [checking, setChecking] = useState(false);
+  const openLogs = async () => {
+    try {
+      await engine.run("doctor_logs", {});
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
   const check = useCallback(async () => {
     setChecking(true);
     setFailed(undefined);
@@ -332,51 +356,81 @@ export function Diagnostics() {
     }
   }, []);
   useEffect(() => void check(), [check]);
+  const problems = checks?.filter((item) => item.status !== "ok") ?? [];
+  const worst = problems.some((item) => item.status === "fail") ? "fail" : problems.length ? "warn" : "ok";
+  const SummaryMark = MARKS[worst];
+  const summaryTitle = problems.length ? t(problems.length === 1 ? "settings.checksOneProblem" : "settings.checksProblems", { count: problems.length }) : t("settings.checksAllOk");
+  // Surface problems at the top of the expanded list; keep the engine's order within each severity.
+  const ordered = checks ? [...checks].sort((a, b) => SEVERITY[a.status] - SEVERITY[b.status]) : [];
   return (
     <Group
-        title={t("settings.diagnosticsTitle")}
-        description={t(local ? "settings.computerHintLocal" : "settings.computerHint")}
-        actions={
-          <>
-            <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check()}>
-              {t("settings.checkAgain")}
-            </Button>
-            {local ? (
+      title={t("settings.diagnosticsTitle")}
+      description={t(local ? "settings.computerHintLocal" : "settings.computerHint")}
+      actions={
+        <>
+          <Button size="sm" variant="ghost" disabled={checking} onClick={() => void check()}>
+            {t("settings.checkAgain")}
+          </Button>
+          {local ? (
+            <>
+              <Button size="sm" variant="ghost" onClick={() => void openLogs()}>
+                {t("settings.openLogs")}
+              </Button>
               <Button size="sm" variant="ghost" onClick={() => (location.href = "/v1/doctor-bundle")}>
                 {t("settings.diagnostics")}
               </Button>
-            ) : null}
-          </>
-        }
-      >
-        {failed ? <Alert tone="danger" title={failed} /> : !checks ? <Loading /> : null}
-        {checks?.map((item) => {
-          const Mark = MARKS[item.status];
-          const words = checkWords(item);
-          return (
-            <Row
-              key={item.name}
-              title={
-                <span className={`settings-check is-${item.status}`}>
-                  <Mark size="md" aria-label={t(`settings.status.${item.status}`)} />
-                  {checkTitle(item.name)}
-                </span>
-              }
-              description={
-                <>
-                  {words.detail}
-                  {words.fix ? <span className="settings-check-fix">{words.fix}</span> : null}
-                  {item.commands?.map((each) => (
-                    <span key={each.command} className="settings-check-command">
-                      {each.label ? <span>{each.label}</span> : null}
-                      <CopyCommand command={each.command} />
+            </>
+          ) : null}
+        </>
+      }
+    >
+      {failed ? (
+        <Alert tone="danger" title={failed} />
+      ) : !checks ? (
+        <Row title={t("common.loading")} />
+      ) : (
+        <Collapsible
+          key={worst === "fail" ? "open" : "closed"}
+          defaultOpen={worst === "fail"}
+          title={
+            <span className={`settings-check is-${worst}`}>
+              <SummaryMark size="md" aria-label={t(`settings.status.${worst}`)} />
+              {summaryTitle}
+            </span>
+          }
+          meta={t("settings.checksCount", { count: checks.length })}
+        >
+          <div className="settings-diagnostics-checks">
+            {ordered.map((item) => {
+              const Mark = MARKS[item.status];
+              const words = checkWords(item);
+              return (
+                <Row
+                  key={item.name}
+                  title={
+                    <span className={`settings-check is-${item.status}`}>
+                      <Mark size="md" aria-label={t(`settings.status.${item.status}`)} />
+                      {checkTitle(item.name)}
                     </span>
-                  ))}
-                </>
-              }
-            />
-          );
-        })}
+                  }
+                  description={
+                    <>
+                      {words.detail}
+                      {words.fix ? <span className="settings-check-fix">{words.fix}</span> : null}
+                      {item.commands?.map((each) => (
+                        <span key={each.command} className="settings-check-command">
+                          {each.label ? <span>{each.label}</span> : null}
+                          <CopyCommand command={each.command} />
+                        </span>
+                      ))}
+                    </>
+                  }
+                />
+              );
+            })}
+          </div>
+        </Collapsible>
+      )}
     </Group>
   );
 }

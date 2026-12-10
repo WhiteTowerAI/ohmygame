@@ -3,12 +3,10 @@
 // column id); .ohmygame/canvas/index.json lists each table's id and title. A table node's data names its table (`tableId`).
 // Agents give a table as column titles and rows of cells; ids are made here, and kept for what stays.
 import { randomUUID } from "node:crypto";
-import type { CanvasCell, CanvasTable } from "@omg/protocol";
+import { type CanvasCell, type CanvasTable, parseDelimited, TABLE_LIMITS } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 
-export const MAX_ROWS = 1000;
-export const MAX_COLUMNS = 100;
-const MAX_CELL = 10_000;
+const { rows: MAX_ROWS, columns: MAX_COLUMNS, cell: MAX_CELL } = TABLE_LIMITS;
 const MAX_TITLE = 200;
 const ID = /^[a-zA-Z0-9_-]{1,100}$/;
 const TYPES = new Set(["text", "number", "boolean"]);
@@ -139,57 +137,15 @@ export function changeTable(previous: CanvasTable, edit: { title?: unknown; colu
   return next;
 }
 
-/** A CSV or a spreadsheet's TSV: rows of fields, with quoted commas, newlines and doubled quotes. */
-export function parseDelimited(text: string, delimiter: "," | "\t"): string[][] {
-  text = text.replace(/^﻿/, "");
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let quoted = false;
-  let closed = false;
-  const finish = () => {
-    row.push(field);
-    field = "";
-    closed = false;
-    if (row.length > MAX_COLUMNS) throw fail(`Tables have at most ${MAX_COLUMNS} columns`);
-  };
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at]!;
-    if (quoted) {
-      if (char !== '"') field += char;
-      else if (text[at + 1] === '"') {
-        field += '"';
-        at++;
-      } else {
-        quoted = false;
-        closed = true;
-      }
-    } else if (char === delimiter) finish();
-    else if (char === "\n" || char === "\r") {
-      finish();
-      rows.push(row);
-      row = [];
-      if (char === "\r" && text[at + 1] === "\n") at++;
-      if (rows.length > MAX_ROWS + 1) throw fail(`Tables have at most ${MAX_ROWS.toLocaleString("en-US")} rows`);
-    } else if (char === '"' && !field && !closed) quoted = true;
-    else {
-      if (closed) throw fail("Unexpected text after a quoted cell");
-      field += char;
-    }
-    if (field.length > MAX_CELL) throw fail(`Cells have at most ${MAX_CELL.toLocaleString("en-US")} characters`);
-  }
-  if (quoted) throw fail("A quoted cell is missing its closing quote");
-  if (field || row.length || closed || !rows.length) {
-    finish();
-    rows.push(row);
-  }
-  if (rows.length > MAX_ROWS + 1) throw fail(`Tables have at most ${MAX_ROWS.toLocaleString("en-US")} rows`);
-  return rows;
-}
-
 /** A CSV's or TSV's first row as the column titles and the rest as text rows, as the app imports one. */
 export function tableFromDelimited(text: string, delimiter: "," | "\t"): { columns: string[]; rows: string[][] } {
-  const [header = [], ...data] = parseDelimited(text, delimiter);
+  let parsed: string[][];
+  try {
+    parsed = parseDelimited(text, delimiter);
+  } catch (cause) {
+    throw fail(cause instanceof Error ? cause.message : String(cause));
+  }
+  const [header = [], ...data] = parsed;
   const count = Math.max(1, header.length, ...data.map((row) => row.length));
   return { columns: Array.from({ length: count }, (_, at) => header[at]?.slice(0, MAX_TITLE) || `Column ${at + 1}`), rows: data.map((row) => Array.from({ length: count }, (_, at) => row[at] ?? "")) };
 }

@@ -4,7 +4,7 @@
 // the repository as it is, or the folder an address names. A Skill goes to the engine's `skills/` (every project) or
 // a project's `.agents/skills/`, as the folder its name says. `skills.json` keeps where each came from.
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,10 +13,11 @@ import { TAR } from "../core/process.ts";
 import { netFetch } from "../core/network.ts";
 import { unzip } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
-import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, withLinks } from "./market.ts";
+import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, type MarketSkill, withLinks } from "./market.ts";
 import { relativePath } from "../core/relative.ts";
 
 const MAX_FILES = 5_000;
+const SCRIPT_FILE = /\.(sh|py|js|mjs|cjs|ts|rb|ps1|bat)$/i;
 
 /** A Skill found in a source, ready to install. */
 export interface FoundSkill {
@@ -54,6 +55,62 @@ function findSkills(root: string, depth = 5): string[] {
     .flatMap((entry) => findSkills(path.join(root, entry.name), depth - 1));
 }
 
+/** Walks a Skill folder to measure size, file count, and whether it contains executable scripts. */
+export function folderStats(folder: string): { files: number; size: number; scripts: boolean } {
+  let files = 0;
+  let size = 0;
+  let scripts = false;
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = path.join(dir, entry);
+      const info = lstatSync(full);
+      if (info.isSymbolicLink()) continue;
+      if (info.isDirectory()) walk(full);
+      else {
+        files++;
+        size += info.size;
+        if (SCRIPT_FILE.test(entry) || info.mode & 0o111) scripts = true;
+      }
+    }
+  };
+  try {
+    walk(folder);
+  } catch {
+    // Missing or unreadable folder reports zeroes.
+  }
+  return { files, size, scripts };
+}
+
+/** Content hash of a Skill folder (sorted relative paths + file contents), for detecting local edits before updates. */
+function hashSkillFolder(folder: string): string {
+  const hash = createHash("sha256");
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir).sort()) {
+      const full = path.join(dir, entry);
+      const info = lstatSync(full);
+      if (info.isSymbolicLink()) continue;
+      if (info.isDirectory()) walk(full);
+      else {
+        hash.update(`${relativePath(folder, full)}\0`);
+        hash.update(readFileSync(full));
+        hash.update("\0");
+      }
+    }
+  };
+  walk(folder);
+  return hash.digest("hex");
+}
+
+/** Whether a Skill's files on disk differ from (or lack) the hash recorded when it was installed. */
+export function isSkillModified(folder: string, recordedSha256: string | undefined): boolean {
+  if (!recordedSha256) return true;
+  try {
+    return hashSkillFolder(folder) !== recordedSha256;
+  } catch {
+    return true;
+  }
+}
+
 /** Refuses links and too much, anywhere in a Skill; says whether it has scripts. */
 function checkFolder(folder: string, name: string): boolean {
   let files = 0;
@@ -68,7 +125,7 @@ function checkFolder(folder: string, name: string): boolean {
       else {
         files++;
         bytes += info.size;
-        if (/\.(sh|py|js|mjs|cjs|ts|rb|ps1|bat)$/i.test(entry) || info.mode & 0o111) scripts = true;
+        if (SCRIPT_FILE.test(entry) || info.mode & 0o111) scripts = true;
       }
     }
   };
@@ -127,6 +184,15 @@ async function fromGitHub(owner: string, repo: string, ref: string | undefined, 
   return { root, source: `github:${owner}/${repo}${at ? `@${at}` : ""}${sub ? `/${sub}` : ""}` };
 }
 
+/** Downloads and unpacks one signed market Skill archive into `dir`, checking its single-folder shape and safety limits. */
+async function unpackMarketSkill(dir: string, skill: MarketSkill): Promise<FoundSkill> {
+  const out = path.join(dir, skill.id.replace("/", "--"));
+  await unzip(await downloadSkill(skill), out, { maxFiles: MAX_FILES, maxBytes: MAX_SKILL_BYTES });
+  const folder = path.join(out, skill.name);
+  if (!existsSync(path.join(folder, "SKILL.md")) || readdirSync(out).length !== 1) throw new EngineError("invalid_input", `${skill.id}'s archive doesn't hold just ${skill.name}`);
+  return { name: skill.name, description: skill.description, folder, scripts: checkFolder(folder, skill.name), id: skill.id, version: skill.release.version };
+}
+
 /**
  * Unpacks `source` into a folder of its own and finds its Skills. `market` is the market's index when it could be
  * read: an `owner/name` it lists comes from there.
@@ -154,13 +220,7 @@ export async function stageSource(home: string, source: string, cwd: string | un
     const index = id && !github ? await market?.() : undefined;
     if (id && index?.skills.some((skill) => skill.id === source)) {
       const skills: FoundSkill[] = [];
-      for (const skill of withLinks(index, [source])) {
-        const out = path.join(dir, skill.id.replace("/", "--"));
-        await unzip(await downloadSkill(skill), out, { maxFiles: MAX_FILES, maxBytes: MAX_SKILL_BYTES });
-        const folder = path.join(out, skill.name);
-        if (!existsSync(path.join(folder, "SKILL.md")) || readdirSync(out).length !== 1) throw new EngineError("invalid_input", `${skill.id}'s archive doesn't hold just ${skill.name}`);
-        skills.push({ name: skill.name, description: skill.description, folder, scripts: checkFolder(folder, skill.name), id: skill.id, version: skill.release.version });
-      }
+      for (const skill of withLinks(index, [source])) skills.push(await unpackMarketSkill(dir, skill));
       return { skills, source: `market:${source}`, done };
     }
     const repo = github ?? /^([\w.-]+)\/([\w.-]+)$/.exec(source);
@@ -176,10 +236,23 @@ export async function stageSource(home: string, source: string, cwd: string | un
   }
 }
 
-interface Record_ {
+/** Stages a single market Skill archive alone (without linked Skills), for updating an installed market Skill. */
+export async function stageMarketSkill(home: string, skill: MarketSkill): Promise<Staged> {
+  const dir = stagingDir(home);
+  const done = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    return { skills: [await unpackMarketSkill(dir, skill)], source: `market:${skill.id}`, done };
+  } catch (cause) {
+    done();
+    throw cause;
+  }
+}
+
+export interface Record_ {
   source: string;
   id?: string;
   version?: string;
+  sha256?: string;
   at: string;
 }
 
@@ -220,6 +293,15 @@ export function recordOf(home: string, place: Place, name: string): Record_ | un
   }
 }
 
+/** All recorded Skills at `place`, by name. */
+export function recordsAt(home: string, place: Place): Record<string, Record_> {
+  try {
+    return { ...readRecords(home).places[placeKey(place)] };
+  } catch {
+    return {};
+  }
+}
+
 /** The market ids of the Skills OhMyGame installed from the market, anywhere. */
 export function installedIds(home: string): Set<string> {
   try {
@@ -251,9 +333,11 @@ export function install(home: string, place: Place, staged: Staged, skills: Foun
     // Copied beside it first, so a Skill is either the old one or the whole new one.
     const temporary = path.join(folder, `.ohmygame-staging-${randomBytes(4).toString("hex")}`);
     cpSync(skill.folder, temporary, { recursive: true });
-    rmSync(path.join(folder, skill.name), { recursive: true, force: true });
-    renameSync(temporary, path.join(folder, skill.name));
-    (records.places[placeKey(place)] ??= {})[skill.name] = { source: staged.source, ...(skill.id ? { id: skill.id, version: skill.version! } : {}), at: new Date().toISOString() };
+    const installedFolder = path.join(folder, skill.name);
+    rmSync(installedFolder, { recursive: true, force: true });
+    renameSync(temporary, installedFolder);
+    const sha256 = skill.id ? hashSkillFolder(installedFolder) : undefined;
+    (records.places[placeKey(place)] ??= {})[skill.name] = { source: staged.source, ...(skill.id ? { id: skill.id, version: skill.version!, ...(sha256 ? { sha256 } : {}) } : {}), at: new Date().toISOString() };
   }
   writeRecords(home, records);
   return skills.map((skill) => path.join(folder, skill.name));

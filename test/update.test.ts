@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
-import { applyUpdate, bySetup, findStaged, installStaged, newer, newest, packageName, setupName, stageUpdate } from "../packages/engine/src/update/module.ts";
+import { applyUpdate, bySetup, findStaged, installStaged, newer, newest, packageName, setupName, stageUpdate, startSetup } from "../packages/engine/src/update/module.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
 let temp: string;
@@ -138,16 +138,24 @@ describe("applying an update", () => {
     await expect(stageUpdate(root, release)).rejects.toMatchObject({ code: "failed", message: expect.stringContaining("SHA-256 doesn't match") });
     offer("the installer");
     const staged = await stageUpdate(root, release);
+    const cache = path.dirname(staged.folder);
+    const otherRoot = path.join(temp, "other", "omg");
+    layout(otherRoot, "0.1.0");
+    writeFileSync(path.join(otherRoot, "uninstall.exe"), "");
     try {
       expect(staged.version).toBe("0.2.0");
-      expect(path.dirname(staged.folder)).toBe(path.join(os.tmpdir(), "OhMyGame Update"));
+      expect(staged.source).toBe(release);
+      expect(path.dirname(cache)).toBe(path.join(os.tmpdir(), "OhMyGame Update"));
+      expect(findStaged(otherRoot)).toBeUndefined();
       expect(readFileSync(path.join(staged.folder, "setup.exe"), "utf8")).toBe("the installer");
       expect(findStaged(root)).toEqual(staged);
+      // The bytes are valid by the release checksum but Windows can't launch them.
+      await expect(startSetup(root, staged, true)).rejects.toThrow();
       // Nothing beside the install, which is the installer's to change.
       expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
       expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
     } finally {
-      rmSync(staged.folder, { recursive: true, force: true });
+      rmSync(cache, { recursive: true, force: true });
     }
   });
 });
@@ -199,6 +207,22 @@ describe("omg update", () => {
     expect(readdirSync(path.dirname(root))).toEqual(["omg"]);
     await engine.closed;
     expect(engine.relaunch).toBe(path.join(root, "bin", omg));
+
+    // update.auto = on stages a new release in the background and installs it on clean exit.
+    process.env.OMG_DOWNLOAD_URL = release;
+    publish("0.3.0");
+    engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
+    client = new EngineClient({ url: engine.url, token: engine.token });
+    await client.run("config_set", { key: "update.auto", value: "on" }, { yes: true });
+    await client.run("update", { check: true });
+    for (let tries = 0; tries < 60; tries++) {
+      const status = (await client.run("status", {})).data as { updateDownloaded?: string };
+      if (status.updateDownloaded === "0.3.0") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect((await client.run("status", {})).data).toMatchObject({ updateDownloaded: "0.3.0" });
+    await engine.close();
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.3.0\n");
 
     process.env.OMG_DOWNLOAD_URL = release;
     const source = await startEngine({ home: path.join(temp, "home"), installRoot: undefined });

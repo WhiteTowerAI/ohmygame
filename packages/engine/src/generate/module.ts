@@ -5,6 +5,7 @@ import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CallResult, EntryDescriptor } from "@omg/protocol";
 import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
@@ -17,6 +18,8 @@ import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting 
 import { CANVAS_FOLDER, chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import type { Board, Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
+import { disabledProviderOwners } from "../providers/module.ts";
+import { readHiddenModels } from "../providers/custom.ts";
 
 export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
 export type GenMedia = (typeof GEN_MEDIA)[number];
@@ -28,12 +31,30 @@ export interface Model {
   description?: string;
   /** The entry that runs it. */
   entry: string;
-  aspectRatios?: string[];
+  /** What can be set for it beyond the prompt and pictures (aspectRatio, seconds, its own inputs), as JSON Schema. */
+  settings: Properties;
   default?: boolean;
 }
 
 type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
-const propertiesOf = (descriptor: EntryDescriptor) => ((descriptor.input as { properties?: Properties }).properties ?? {}) as Properties;
+type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: { properties?: Properties } }[] };
+/**
+ * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
+ * adds (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } } }`).
+ */
+function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
+  const input = descriptor.input as Input;
+  const properties = { ...input.properties };
+  for (const part of input.allOf ?? []) {
+    const when = part.if?.properties;
+    if (!when || Object.keys(when).join() !== "model" || !part.then?.properties || id === undefined) continue;
+    if (when.model!.const === undefined ? !when.model!.enum?.includes(id) : when.model!.const !== id) continue;
+    for (const [key, value] of Object.entries(part.then.properties)) properties[key] = { ...properties[key], ...value };
+  }
+  return properties;
+}
+/** What a model has set by `gen` itself, not shown as its settings. */
+const GIVEN = new Set(["prompt", "model", "images"]);
 const choices = (property: Properties[string] | undefined): string[] | undefined => {
   const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
   return values?.every((value) => typeof value === "string") ? (values as string[]) : undefined;
@@ -48,12 +69,15 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
     .document()
     .entries.filter((entry) => entry.provides === media)
     .flatMap((entry) => {
-      const properties = propertiesOf(entry);
+      const properties = inputsOf(entry);
       const owner = entry.command[0]!;
-      const ids = choices(properties.model) ?? [entry.command.slice(1).join("-")];
-      const aspectRatios = choices(properties.aspectRatio);
+      const named = choices(properties.model);
+      const ids = named ?? [entry.command.slice(1).join("-")];
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
-      return ids.map((id) => ({ name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), ...(aspectRatios ? { aspectRatios } : {}) }));
+      return ids.map((id) => {
+        const settings = Object.fromEntries(Object.entries(inputsOf(entry, named ? id : undefined)).filter(([key]) => !GIVEN.has(key)));
+        return { name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), settings };
+      });
     });
 }
 
@@ -109,7 +133,7 @@ function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: st
   const asked = named && own(named);
   const pick = (found: Model): Choice => {
     const entry = catalog.get(found.entry)!;
-    const id = choices(propertiesOf(entry.descriptor).model) ? found.name.slice(found.name.indexOf("/") + 1) : undefined;
+    const id = choices(inputsOf(entry.descriptor).model) ? found.name.slice(found.name.indexOf("/") + 1) : undefined;
     return { model: found.name, entry, ...(id ? { id } : {}) };
   };
   if (asked) {
@@ -138,7 +162,6 @@ const input = (media: GenMedia) =>
     ...(media === "image" || media === "video" ? { aspectRatio: Type.Optional(Type.String({ minLength: 1, description: "Width to height, e.g. 16:9, if the model takes one" })) } : {}),
     ...(media !== "audio" ? { resolution: Type.Optional(Type.String({ minLength: 1, description: "e.g. 1K or 720p, if the model takes one" })) } : {}),
     ...(media === "video" || media === "audio" ? { seconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "How long, if the model takes it" })) } : {}),
-    ...(media === "audio" ? { kind: Type.Optional(Type.Union([Type.Literal("speech"), Type.Literal("sound-effect"), Type.Literal("music")], { description: "Picks the default model for it" })) } : {}),
     images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference pictures in the project" })),
     options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "The model's own inputs, beyond these, as `omg models` and the model's command list them" })),
     saveAs: Type.Optional(Type.String({ minLength: 1, description: "Also copy the result to this path in the project, e.g. assets/player.png" })),
@@ -146,7 +169,7 @@ const input = (media: GenMedia) =>
     node: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Make a new version of this canvas node instead of adding a node" })),
     title: Type.Optional(Type.String({ maxLength: 200, description: "The canvas node's title" })),
   });
-type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number; kind?: string };
+type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number };
 
 /** The node a run puts its file on, and what the canvas shows meanwhile. */
 interface Placing {
@@ -156,7 +179,7 @@ interface Placing {
 
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
 function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
-  const properties = propertiesOf(choice.entry.descriptor);
+  const properties = inputsOf(choice.entry.descriptor, choice.id);
   const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images };
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
   for (const [key, item] of Object.entries(asked)) {
@@ -207,7 +230,7 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
  */
 async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
   const root = await projectRoot(context.cwd ?? process.cwd());
-  const params = { ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(media === "video" && value.seconds ? { duration: value.seconds } : {}) };
+  const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
   let run: NodeRun | undefined;
   let note = "";
@@ -312,6 +335,8 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
     throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
   });
   const params = (data.params ?? {}) as Json;
+  // The model's own inputs are kept beside the ones every model may have, by their names.
+  const options = Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key)));
   const model = data.model as { provider?: string; id?: string } | undefined;
   return {
     ...(prompt ? { prompt } : {}),
@@ -319,18 +344,18 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
     ...(images.length ? { images } : {}),
     ...(typeof params.aspectRatio === "string" && params.aspectRatio !== "adaptive" ? { aspectRatio: params.aspectRatio } : {}),
     ...(typeof params.resolution === "string" ? { resolution: params.resolution } : {}),
-    ...(node.type === "video" && typeof params.duration === "number" ? { seconds: params.duration } : {}),
+    ...(typeof params.duration === "number" ? { seconds: params.duration } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
   } as GenInput;
 }
 
-/** The settings a model has no place for: a node keeps them all, a model reads what it takes. */
+/** Without the settings a model has no place for: a node keeps them all, a model reads what it takes. */
 function fitted(choice: Choice, value: GenInput): GenInput {
-  const properties = propertiesOf(choice.entry.descriptor);
+  const properties = inputsOf(choice.entry.descriptor, choice.id);
+  const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
-  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) {
-    const allowed = choices(properties[key]);
-    if (!(key in properties) || (allowed && typeof kept[key] === "string" && !allowed.includes(kept[key]))) delete kept[key];
-  }
+  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
+  if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => fits(key, item)));
   return kept as GenInput;
 }
 
@@ -347,18 +372,32 @@ export interface GenerateOptions {
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
-  return ({ catalog, config, publish }) => {
+  return ({ home, catalog, config, publish }) => {
     // Looked for each time: Codex installed while the engine runs counts at once.
     const codex = () => codexFound(options.codex ?? {});
     const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
     // A default or the Codex Image switch changed on this computer: pages listing models mark them anew.
     config.onChange((key) => key.startsWith("gen.") && publish("providers.changed", { setting: key }));
     /** The models there are for `media`, in the order the default is taken from. */
-    const listed = (media: GenMedia) =>
-      entryModels(catalog, media)
-        .filter((model) => model.name !== CODEX_IMAGE || codexOn())
+    const listed = (media: GenMedia, includeHidden = false) => {
+      const disabledOwners = disabledProviderOwners(home, "plugin");
+      const hidden = includeHidden ? undefined : readHiddenModels(home);
+      return entryModels(catalog, media)
+        .filter((model) => {
+          if (model.name === CODEX_IMAGE && !codexOn()) return false;
+          const owner = model.name.slice(0, model.name.indexOf("/"));
+          if (owner && disabledOwners.has(owner)) return false;
+          if (hidden?.has(model.name)) return false;
+          return true;
+        })
         .sort((one, other) => rank(one) - rank(other));
-    const chooseFor = async (media: GenMedia, model: string | undefined, cwd: string | undefined) => choose(catalog, listed(media), media, model, model ? undefined : await chosenDefault(config, media, cwd));
+    };
+    const chooseFor = async (media: GenMedia, model: string | undefined, cwd: string | undefined) => {
+      const saved = model ? undefined : await chosenDefault(config, media, cwd);
+      // Explicit models and saved defaults still resolve even when hidden from pickers; automatic fallback uses visible models.
+      const pool = model || saved ? listed(media, true) : listed(media, false);
+      return choose(catalog, pool, media, model, saved);
+    };
     // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
     const running = new Set<Promise<unknown>>();
     const onCanvas: typeof runOnCanvas = (...args) => {
@@ -509,13 +548,15 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         positional: ["media"],
         input: Type.Object({
           media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "Only this kind; all when left out" })),
+          all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
         }),
         async run(value, context) {
           const lists = [];
+          const hidden = value.all ? readHiddenModels(home) : undefined;
           for (const media of value.media ? [value.media] : GEN_MEDIA) {
             const set = await chosenDefault(config, media, context.cwd);
-            const models = listed(media).map((model) => ({ ...model, node: nodeModel(model.name), default: !!set && model.name === own(set.name) }));
-            if (!set && models[0]) models[0].default = true;
+            const models = listed(media, Boolean(value.all)).map((model) => ({ ...model, node: nodeModel(model.name), default: !!set && model.name === own(set.name), ...(hidden?.has(model.name) ? { hidden: true } : {}) }));
+            if (!set && models.find((model) => !("hidden" in model))) models.find((model) => !("hidden" in model))!.default = true;
             // What it would be without the project's: for "this computer's" in a project's settings.
             const computer = set?.project ? (config.get(`gen.${media}` as ConfigKey).value ?? models[0]?.name) : models.find((model) => model.default)?.name;
             lists.push({ media, models, ...(set?.project ? { project: set.name } : {}), ...(computer ? { computer: own(computer) } : {}) });

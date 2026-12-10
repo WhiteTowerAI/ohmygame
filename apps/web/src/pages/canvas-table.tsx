@@ -1,9 +1,12 @@
-// The canvas's table node: a sheet the person edits cell by cell, kept in `.ohmygame/canvas/tables/`.
-import type { CanvasCell, CanvasTable } from "@omg/protocol";
+// The canvas's table node: a sheet the person edits cell by cell, kept in `.ohmygame/canvas/tables/`. Cells pasted from a
+// spreadsheet fill from the chosen one; a CSV comes in in its place (the engine reads it) and goes out as one.
+import { type CanvasCell, type CanvasTable, parseDelimited, TABLE_LIMITS } from "@omg/protocol";
 import type { NodeProps } from "@xyflow/react";
 import { memo, useContext, useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
-import { Columns2, Plus, Trash2 } from "../icons.ts";
+import { isComposing } from "../keys.ts";
+import { Columns2, Download, Plus, Trash2, Upload } from "../icons.ts";
+import { download } from "../download.ts";
 import { Actions, handles, Resizer, type Shown } from "./canvas-nodes.tsx";
 
 /** Rows a table node draws; the rest are said as a count. */
@@ -17,6 +20,16 @@ function typedCell(text: string, type: CanvasTable["columns"][number]["type"]): 
   if (!text.trim()) return null;
   if (type === "number") return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text.trim()) ? Number(text) : text;
   return /^(true|yes|1)$/i.test(text.trim()) ? true : /^(false|no|0)$/i.test(text.trim()) ? false : text;
+}
+
+/** A CSV of the table, its first row the column titles. */
+function csvOf(table: CanvasTable): string {
+  const field = (value: CanvasCell | undefined) => {
+    const text = String(value ?? "");
+    return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  };
+  const lines = [table.columns.map((column) => field(column.title)), ...table.rows.map((row) => table.columns.map((column) => field(row.cells[column.id])))];
+  return `${lines.map((line) => line.join(",")).join("\r\n")}\r\n`;
 }
 
 /**
@@ -90,6 +103,42 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
     if (row === spot.row && column === spot.column) close();
     else open({ row, column });
   };
+  /** Cells copied from a spreadsheet (tab-separated lines), from the chosen cell on; rows and columns added as needed. */
+  const paste = (text: string) => {
+    if (!local || !spot || spot.row === "head") return false;
+    let grid: string[][];
+    try {
+      grid = parseDelimited(text.replace(/\r?\n$/, ""), "\t");
+    } catch {
+      return false;
+    }
+    if (grid.length < 2 && grid[0]!.length < 2) return false;
+    const startColumn = local.columns.findIndex((column) => column.id === spot.column);
+    const startRow = local.rows.findIndex((row) => row.id === spot.row);
+    const columns = [...local.columns];
+    const width = Math.max(...grid.map((line) => line.length));
+    while (columns.length < Math.min(TABLE_LIMITS.columns, startColumn + width)) columns.push({ id: freshId(), title: t("canvas.newColumn", { index: columns.length + 1 }), type: "text" });
+    const rows = [...local.rows];
+    while (rows.length < Math.min(TABLE_LIMITS.rows, startRow + grid.length)) rows.push({ id: freshId(), cells: {} });
+    grid.forEach((line, down) => {
+      const row = rows[startRow + down];
+      if (!row) return;
+      const cells = { ...row.cells };
+      line.forEach((value, across) => {
+        const column = columns[startColumn + across];
+        if (column) cells[column.id] = typedCell(value, column.type);
+      });
+      rows[startRow + down] = { ...row, cells };
+    });
+    close();
+    save({ ...local, columns, rows });
+    return true;
+  };
+  const csvInput = useRef<HTMLInputElement>(null);
+  const importCsv = async (file: File) => {
+    close();
+    await change([{ op: "table", id: node.id, csv: await file.text() }]);
+  };
   const rename = () => {
     const next = name.trim();
     if (!next) setName(title);
@@ -107,12 +156,16 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
       value={draft}
       maxLength={10_000}
       onChange={(event) => setDraft(event.target.value)}
+      onPaste={(event) => {
+        if (paste(event.clipboardData.getData("text/plain"))) event.preventDefault();
+      }}
       onBlur={() => {
         if (mine !== turn.current) return;
         commit();
         close();
       }}
       onKeyDown={(event) => {
+        if (isComposing(event)) return;
         if (event.key === "Enter" || event.key === "Tab") {
           event.preventDefault();
           move(event.key === "Enter" ? (event.shiftKey ? -1 : 1) : 0, event.key === "Tab" ? (event.shiftKey ? -1 : 1) : 0);
@@ -136,6 +189,7 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
               onChange={(event) => setName(event.target.value)}
               onBlur={rename}
               onKeyDown={(event) => {
+                if (isComposing(event)) return;
                 if (event.key === "Enter") event.currentTarget.blur();
                 else if (event.key === "Escape") {
                   setName(title);
@@ -203,6 +257,25 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
               <Plus size={14} aria-hidden="true" />
               <span>{t("canvas.addColumn")}</span>
             </button>
+            <button type="button" title={t("canvas.importCsvHint")} onClick={() => csvInput.current?.click()}>
+              <Upload size={14} aria-hidden="true" />
+              <span>{t("canvas.importCsv")}</span>
+            </button>
+            <button type="button" onClick={() => download(new Blob([csvOf(local)], { type: "text/csv" }), `${title}.csv`)}>
+              <Download size={14} aria-hidden="true" />
+              <span>{t("canvas.exportCsv")}</span>
+            </button>
+            <input
+              ref={csvInput}
+              type="file"
+              accept=".csv,.tsv,text/csv,text/tab-separated-values"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void importCsv(file);
+              }}
+            />
             {spot && spot.row !== "head" && (
               <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => (close(), save({ ...local, rows: local.rows.filter((row) => row.id !== spot.row) }))}>
                 <Trash2 size={14} aria-hidden="true" />

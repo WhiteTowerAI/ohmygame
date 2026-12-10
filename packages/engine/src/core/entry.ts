@@ -1,4 +1,4 @@
-import type { CallResult, ConfirmBody, EntryDescriptor, Provides, Risk, Scope } from "@omg/protocol";
+import type { CallResult, ConfirmBody, EntryDescriptor, Provides, Risk, Scope, Tool } from "@omg/protocol";
 import type { Static, TObject } from "typebox";
 
 /** What an entry gets besides its input. */
@@ -27,8 +27,13 @@ interface EntrySpecBase<S extends TObject> {
   input: S;
   experimental?: boolean;
   provides?: Provides;
+  tool?: Tool;
   /** Only a person does it: left out of agents' MCP tools (see EntryDescriptor). Keys to set are left out anyway. */
   agents?: false;
+  /** It has the person's agent answer or work: plugins need their yes first (see EntryDescriptor). */
+  ai?: true;
+  /** Refused on the LAN listener (paired phones/tablets): only available on this computer. */
+  localOnly?: true;
   run(input: Static<S>, context: CallContext): Promise<CallResult>;
 }
 
@@ -53,6 +58,7 @@ export type EntrySpec<S extends TObject> =
 export interface Entry {
   descriptor: EntryDescriptor;
   schema: TObject;
+  localOnly?: true;
   run(input: unknown, context: CallContext): Promise<CallResult>;
   preview?(input: unknown, context: CallContext): Promise<ConfirmBody | undefined>;
   cost?(input: unknown, context: CallContext): Promise<Cost | undefined>;
@@ -70,11 +76,14 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
     input: spec.input as unknown as Record<string, unknown>,
     ...(spec.experimental ? { experimental: true } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(spec.tool ? { tool: spec.tool } : {}),
     ...(spec.agents === false ? { agents: false as const } : {}),
+    ...(spec.ai ? { ai: true as const } : {}),
   };
   return {
     descriptor,
     schema: spec.input,
+    ...(spec.localOnly ? { localOnly: true } : {}),
     run: (input, context) => spec.run(input as Static<S>, context),
     ...(spec.preview ? { preview: (input: unknown, context: CallContext) => spec.preview!(input as Static<S>, context) } : {}),
     ...(spec.risk === "paid" && spec.cost ? { cost: (input: unknown, context: CallContext) => spec.cost!(input as Static<S>, context) } : {}),

@@ -4,6 +4,7 @@ import {
   CWD_HEADER,
   EVENTS_BOOT_HEADER,
   EVENTS_OLDEST_HEADER,
+  PAGE_HEADER,
   WEB_HEADER,
   type CallResponse,
   type CallResult,
@@ -29,6 +30,8 @@ export interface CallOptions {
   wait?: number;
   /** Do public actions instead of previewing them. */
   yes?: boolean;
+  /** The plugin page it comes from (`<plugin>/<page>`), held to what that plugin may call. */
+  page?: string;
   signal?: AbortSignal;
 }
 
@@ -66,8 +69,8 @@ export class EngineClient {
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
-  async #request<T>(method: string, pathname: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    const headers: Record<string, string> = { "content-type": "application/json", ...this.#auth() };
+  async #request<T>(method: string, pathname: string, body?: unknown, signal?: AbortSignal, more: Record<string, string> = {}): Promise<T> {
+    const headers: Record<string, string> = { "content-type": "application/json", ...this.#auth(), ...more };
     if (this.#cwd) headers[CWD_HEADER] = encodeURIComponent(this.#cwd);
     const response = await this.#fetch(`${this.url}${pathname}`, {
       method,
@@ -99,7 +102,7 @@ export class EngineClient {
     const query = new URLSearchParams();
     if (options.wait !== undefined) query.set("wait", String(options.wait));
     if (options.yes) query.set("yes", "1");
-    return this.#request("POST", `/v1/call/${encodeURIComponent(entry)}?${query}`, input, options.signal);
+    return this.#request("POST", `/v1/call/${encodeURIComponent(entry)}?${query}`, input, options.signal, options.page ? { [PAGE_HEADER]: options.page } : {});
   }
 
   async job(id: string, wait = 0, signal?: AbortSignal): Promise<CallResponse> {

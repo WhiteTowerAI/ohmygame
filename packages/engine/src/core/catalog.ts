@@ -16,6 +16,17 @@ export function flagName(property: string): string {
   return property.replace(/[A-Z]/g, (letter, index: number) => (index ? "-" : "") + letter.toLowerCase()).replaceAll("_", "-");
 }
 
+type Issue = { instancePath: string; message: string };
+const at = (from: unknown, pointer: string) => pointer.split("/").slice(1).reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key.replaceAll("~1", "/").replaceAll("~0", "~")], from);
+/** `input`'s problems; a failed `if` (one model's own limits) says what in its `then` failed, not only that it did. */
+function explained(schema: unknown, input: unknown): Issue[] {
+  return [...Errors(schema as never, input)].flatMap((error): Issue[] => {
+    const part = error.keyword === "if" ? at(at(schema, error.schemaPath.slice(1)), `/${(error.params as { failingKeyword: string }).failingKeyword}`) : undefined;
+    if (!part) return [error];
+    return explained(part, at(input, error.instancePath)).map((inner) => ({ ...inner, instancePath: error.instancePath + inner.instancePath }));
+  });
+}
+
 /** Every capability the engine offers, in one place: the CLI, MCP, SDK and UI all read it. */
 export class EntryCatalog {
   readonly #entries = new Map<string, Entry>();
@@ -99,7 +110,7 @@ export class EntryCatalog {
 
   /** Checks input against the entry's schema, reporting every problem at once. */
   validate(entry: Entry, input: unknown): void {
-    const issues: InputIssue[] = [...Errors(entry.schema, input)].map((error) => ({
+    const issues: InputIssue[] = explained(entry.schema, input).map((error) => ({
       path: error.instancePath || "/",
       message: error.message,
     }));

@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_INVALID_PARAMETER, HANDLE, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
@@ -35,6 +35,7 @@ pub const NAME: &str = "OhMyGame";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OhMyGame";
 const UNINSTALLER: &str = "uninstall.exe";
 const DESKTOP_APP: &str = r"bin\omg-desktop.exe";
+const SHORTCUT: &str = "OhMyGame (Engine).lnk";
 const NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -67,10 +68,11 @@ pub struct Options {
 pub enum Failure {
     /// The folder has other things in it.
     NotEmpty(String),
+    /// The installer already manages an installation that would overlap or be orphaned.
+    ExistingInstall(String),
+    Cancelled,
     /// Something still holds the installed files.
     InUse(String),
-    /// The Electron OhMyGame (its version) didn't uninstall.
-    Electron(String),
     Io(String),
 }
 
@@ -84,20 +86,26 @@ fn hive(scope: Scope) -> RegKey {
     RegKey::predef(if scope == Scope::Machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER })
 }
 
-/// The OhMyGame this computer has, yours before everyone's.
-pub fn installed() -> Option<Installed> {
-    [Scope::User, Scope::Machine].into_iter().find_map(|scope| {
-        let key = hive(scope).open_subkey_with_flags(UNINSTALL_KEY, KEY_READ).ok()?;
-        let dir: String = key.get_value("InstallLocation").ok()?;
-        let flag = |name: &str| key.get_value::<u32, _>(name).map(|value| value != 0);
-        Some(Installed {
-            dir: PathBuf::from(dir),
-            version: key.get_value("DisplayVersion").unwrap_or_default(),
-            scope,
-            desktop: flag("OmgDesktopShortcut").unwrap_or(false),
-            path: flag("OmgPath").unwrap_or(true),
-        })
-    })
+/// The registration for one scope. A missing key is the only uninstalled state.
+pub fn installed(scope: Scope) -> io::Result<Option<Installed>> {
+    let key = match hive(scope).open_subkey_with_flags(UNINSTALL_KEY, KEY_READ) {
+        Ok(key) => key,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let dir: String = key.get_value("InstallLocation")?;
+    let flag = |name: &str| key.get_value::<u32, _>(name).map(|value| value != 0);
+    Ok(Some(Installed {
+        dir: PathBuf::from(dir),
+        version: key.get_value("DisplayVersion").unwrap_or_default(),
+        scope,
+        desktop: flag("OmgDesktopShortcut").unwrap_or(false),
+        path: flag("OmgPath").unwrap_or(true),
+    }))
+}
+
+pub fn matches_dir(one: &Path, other: &Path) -> bool {
+    same_dir(&real(one).to_string_lossy(), &real(other))
 }
 
 fn known_folder(id: &windows::core::GUID, flags: KNOWN_FOLDER_FLAG) -> PathBuf {
@@ -111,7 +119,13 @@ fn known_folder(id: &windows::core::GUID, flags: KNOWN_FOLDER_FLAG) -> PathBuf {
 
 pub fn default_dir(scope: Scope) -> PathBuf {
     let base = if scope == Scope::Machine { &FOLDERID_ProgramFiles } else { &FOLDERID_UserProgramFiles };
-    known_folder(base, KF_FLAG_CREATE).join(NAME)
+    let base = known_folder(base, KF_FLAG_CREATE);
+    let dir = base.join(NAME);
+    // Electron used this folder too. Keep the old app usable during migration.
+    if dir.is_dir() && !is_package(&dir) && fs::read_dir(&dir).map_or(true, |mut files| files.next().is_some()) {
+        return base.join("OhMyGame Engine");
+    }
+    dir
 }
 
 fn programs(scope: Scope) -> PathBuf {
@@ -139,7 +153,7 @@ fn is_package(dir: &Path) -> bool {
 /// Stops what runs from `dir`: the engine as `omg stop` asks, then whatever is left (the desktop app, a Node).
 fn stop(dir: &Path) {
     let omg = dir.join(r"bin\omg.exe");
-    if omg.is_file() {
+    if !elevated() && omg.is_file() {
         if let Ok(mut child) = Command::new(&omg).arg("stop").creation_flags(NO_WINDOW).spawn() {
             let until = Instant::now() + Duration::from_secs(10);
             while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
@@ -175,12 +189,16 @@ pub fn app_running(dir: &Path) -> bool {
     found
 }
 
-/// Waits up to `limit` for the process `pid` to end (at once if it already has).
-pub fn wait_for(pid: u32, limit: Duration) {
+/// Waits for the engine to release its files. Access errors and timeouts leave the install alone.
+pub fn wait_for(pid: u32, limit: Duration) -> bool {
     unsafe {
-        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            WaitForSingleObject(process, limit.as_millis() as u32);
-            let _ = CloseHandle(process);
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(process) => {
+                let stopped = WaitForSingleObject(process, limit.as_millis() as u32) == WAIT_OBJECT_0;
+                let _ = CloseHandle(process);
+                stopped
+            }
+            Err(error) => error.code() == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0),
         }
     }
 }
@@ -245,12 +263,6 @@ fn remove_patiently(dir: &Path) -> io::Result<()> {
     }
 }
 
-fn sibling(dir: &Path, suffix: &str) -> PathBuf {
-    let mut name = dir.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    dir.with_file_name(name)
-}
-
 fn shortcut(link: &Path, target: &Path) -> windows::core::Result<()> {
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
@@ -277,7 +289,7 @@ fn same_dir(one: &str, other: &Path) -> bool {
 /// Puts `bin` on the PATH (last) or takes it off, keeping the rest as it is, %VARIABLES% and all.
 fn set_path(scope: Scope, bin: &Path, add: bool) -> io::Result<()> {
     let key = environment(scope)?;
-    let current = key.get_raw_value("Path").ok();
+    let current = optional(key.get_raw_value("Path"))?;
     let text = current
         .as_ref()
         .map(|value| String::from_utf16_lossy(&value.bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect::<Vec<_>>()))
@@ -294,11 +306,23 @@ fn set_path(scope: Scope, bin: &Path, add: bool) -> io::Result<()> {
     }
     let bytes = parts.join(";").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
     key.set_raw_value("Path", &RegValue { bytes, vtype: current.map_or(RegType::REG_EXPAND_SZ, |value| value.vtype) })?;
+    broadcast_environment();
+    Ok(())
+}
+
+fn broadcast_environment() {
     let environment = HSTRING::from("Environment");
     unsafe {
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(environment.as_ptr() as isize), SMTO_ABORTIFHUNG, 2000, None);
     }
-    Ok(())
+}
+
+fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn folder_size(dir: &Path) -> u64 {
@@ -334,126 +358,196 @@ fn register(options: &Options, version: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// install.ps1's install, which this one replaces: its folder, its PATH entry and its Start menu shortcut.
-// compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Moves installs from install.ps1, which releases no longer offer.
-fn retire_script_install(options: &Options) {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
-    let old = PathBuf::from(local).join("omg");
-    if !is_package(&old) || same_dir(&old.to_string_lossy(), &options.dir) {
+// compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Moves the old script install off the user's PATH.
+fn retire_script_path(options: &Options) {
+    if elevated() || options.scope != Scope::User || !options.path {
         return;
     }
-    stop(&old);
-    let _ = set_path(Scope::User, &old.join("bin"), false);
-    if options.scope == Scope::Machine {
-        let _ = fs::remove_file(programs(Scope::User).join(format!("{NAME}.lnk")));
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let old = PathBuf::from(local).join("omg");
+    if is_package(&old) && !matches_dir(&old, &options.dir) {
+        let _ = set_path(Scope::User, &old.join("bin"), false);
     }
-    let _ = fs::remove_dir_all(&old);
 }
 
-/// The Electron builds of OhMyGame (0.0.0-beta.5.14 and before), which electron-builder installed into the folder
-/// this one defaults to and registered under the key its appId names.
-// compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Uninstalls the Electron builds this one replaces.
+// compat: since 0.0.0-beta.6, remove from 0.1.0 and 2027-06-01. Tells users when an Electron install is still present.
 const ELECTRON_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\02bcc9af-3963-57aa-9c5c-41dea4f96551";
 
-pub struct Electron {
-    pub version: String,
-    scope: Scope,
-    uninstaller: PathBuf,
-    arguments: Vec<String>,
-}
-
-/// The Electron OhMyGame this setup will uninstall first: yours, or everyone's when it runs as an administrator.
-pub fn electron() -> Option<Electron> {
-    let scopes = if elevated() { vec![Scope::User, Scope::Machine] } else { vec![Scope::User] };
-    scopes.into_iter().find_map(|scope| {
+pub fn electron_version() -> Option<String> {
+    [Scope::User, Scope::Machine].into_iter().find_map(|scope| {
         let key = hive(scope).open_subkey_with_flags(ELECTRON_KEY, KEY_READ).ok()?;
-        // "C:\...\Uninstall OhMyGame.exe" /currentuser /S
-        let quiet: String = key.get_value("QuietUninstallString").ok()?;
-        let (uninstaller, arguments) = match quiet.strip_prefix('"') {
-            Some(rest) => rest.split_once('"')?,
-            None => quiet.split_once(' ').unwrap_or((&quiet, "")),
-        };
-        Some(Electron {
-            version: key.get_value("DisplayVersion").unwrap_or_default(),
-            scope,
-            uninstaller: PathBuf::from(uninstaller),
-            arguments: arguments.split_whitespace().map(String::from).collect(),
-        })
+        key.get_value("DisplayVersion").ok()
     })
 }
 
-/// Uninstalls the Electron OhMyGame, quietly with its own uninstaller, keeping its data as that does.
-fn retire_electron() -> Result<(), Failure> {
-    let Some(old) = electron() else { return Ok(()) };
-    if let Some(dir) = old.uninstaller.parent() {
-        each_process_in(dir, |process| unsafe {
-            let _ = TerminateProcess(process, 1);
-            WaitForSingleObject(process, 5000);
-        });
+/// Where a failed activation can put the Windows entries back.
+struct Registration {
+    links: [(PathBuf, Option<Vec<u8>>); 2],
+    path: Option<RegValue<'static>>,
+    values: Option<Vec<(String, RegValue<'static>)>>,
+}
+
+impl Registration {
+    fn read(scope: Scope) -> io::Result<Self> {
+        let start = programs(scope).join(SHORTCUT);
+        let desktop = desktop(scope).join(SHORTCUT);
+        let values = optional(hive(scope).open_subkey(UNINSTALL_KEY))?
+            .map(|key| key.enum_values().collect::<io::Result<_>>())
+            .transpose()?;
+        Ok(Self {
+            links: [(start.clone(), optional(fs::read(start))?), (desktop.clone(), optional(fs::read(desktop))?)],
+            path: optional(environment(scope)?.get_raw_value("Path"))?,
+            values,
+        })
     }
-    let _ = Command::new(&old.uninstaller).args(&old.arguments).status();
-    // NSIS's uninstaller runs a copy of itself from %TEMP% and returns at once: it's done when its key is gone.
-    let until = Instant::now() + Duration::from_secs(120);
-    while hive(old.scope).open_subkey(ELECTRON_KEY).is_ok() {
-        if Instant::now() > until {
-            return Err(Failure::Electron(old.version));
+
+    fn apply(&self, options: &Options, version: &str) -> Result<(), Failure> {
+        let app = options.dir.join(DESKTOP_APP);
+        for (index, (link, _)) in self.links.iter().enumerate() {
+            if index == 0 || options.desktop {
+                shortcut(link, &app).map_err(|error| Failure::Io(error.message()))?;
+            } else {
+                optional(fs::remove_file(link))?;
+            }
         }
-        thread::sleep(Duration::from_millis(250));
+        set_path(options.scope, &options.dir.join("bin"), options.path)?;
+        register(options, version)?;
+        Ok(())
+    }
+
+    fn restore(self, scope: Scope) -> io::Result<()> {
+        let restore_values = || -> io::Result<()> {
+            let registry = hive(scope);
+            optional(registry.delete_subkey_all(UNINSTALL_KEY))?;
+            if let Some(values) = self.values {
+                let (key, _) = registry.create_subkey(UNINSTALL_KEY)?;
+                for (name, value) in values {
+                    key.set_raw_value(name, &value)?;
+                }
+            }
+            Ok(())
+        };
+        let restore_path = || -> io::Result<()> {
+            let key = environment(scope)?;
+            if let Some(value) = self.path {
+                key.set_raw_value("Path", &value)?;
+            } else {
+                optional(key.delete_value("Path"))?;
+            }
+            broadcast_environment();
+            Ok(())
+        };
+        let mut result = restore_values().and(restore_path());
+        for (link, bytes) in self.links {
+            let restored = match bytes {
+                Some(bytes) => fs::write(link, bytes),
+                None => optional(fs::remove_file(link)).map(|_| ()),
+            };
+            result = result.and(restored);
+        }
+        result
+    }
+}
+
+fn other_scope(scope: Scope) -> Scope {
+    match scope {
+        Scope::User => Scope::Machine,
+        Scope::Machine => Scope::User,
+    }
+}
+
+fn overlap(one: &Path, other: &Path) -> bool {
+    let (one, other) = (real(one), real(other));
+    same_dir(&one.to_string_lossy(), &other) || inside(&one, &other) || inside(&other, &one)
+}
+
+/// Conflicting registrations and unknown contents must be resolved before we move any files.
+pub fn validate_target(options: &Options) -> Result<(), Failure> {
+    let dir = &options.dir;
+    if !dir.is_absolute() || dir.file_name().is_none() {
+        return Err(Failure::Io(format!("{} is not an install folder", dir.display())));
+    }
+    let current = installed(options.scope)?;
+    if let Some(current) = &current {
+        if !matches_dir(&current.dir, dir) {
+            return Err(Failure::ExistingInstall(current.dir.display().to_string()));
+        }
+    }
+    if installed(other_scope(options.scope))?.is_some_and(|current| overlap(&current.dir, dir)) {
+        return Err(Failure::ExistingInstall(dir.display().to_string()));
+    }
+    if dir.exists() && (current.is_none() || !is_package(dir)) && fs::read_dir(dir)?.next().is_some() {
+        return Err(Failure::NotEmpty(dir.display().to_string()));
     }
     Ok(())
 }
 
-/// Installs, or upgrades in place. `progress` hears the step and how far along it is, 0 to 1.
+/// Each swap owns a private same-volume directory. A failed rollback keeps the backup for recovery.
+fn activate(dir: &Path, work: tempfile::TempDir, integrate: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
+    let backup = work.path().join("previous");
+    let staged = work.path().join("package");
+    let had_install = dir.exists();
+    if had_install {
+        stop(dir);
+        rename_patiently(dir, &backup).map_err(|error| Failure::InUse(error.to_string()))?;
+    }
+    let mut swapped = false;
+    let result = rename_patiently(&staged, dir).map_err(Failure::from).and_then(|()| {
+        swapped = true;
+        integrate()
+    });
+    if let Err(failure) = result {
+        let restore = (|| {
+            if swapped {
+                rename_patiently(dir, &staged)?;
+            }
+            if had_install {
+                rename_patiently(&backup, dir)?;
+            }
+            Ok::<_, io::Error>(())
+        })();
+        return match restore {
+            Ok(()) => Err(failure),
+            Err(error) => Err(Failure::Io(format!("{failure:?}. Could not restore the previous installation: {error}. Files are in {}.", work.keep().display()))),
+        };
+    }
+    Ok(())
+}
+
+/// Installs, or upgrades in place. Stage the entire package before changing the current installation.
 pub fn install(exe: &Path, payload: &Payload, options: &Options, mut progress: impl FnMut(&str, f64) + Send + Clone + 'static) -> Result<(), Failure> {
-    // Registered, linked and put on the PATH where it really is, so a junction's other name can't hide it later.
     let options = &Options { dir: real(&options.dir), ..options.clone() };
     let dir = &options.dir;
     progress("prepare", 0.0);
-    // A folder, not a drive's root: the new copy is unpacked beside it, and the old one moved beside it.
-    if !dir.is_absolute() || dir.file_name().is_none() {
-        return Err(Failure::Io(format!("{} is not a folder OhMyGame can be installed in", dir.display())));
-    }
-    retire_electron()?;
-    if dir.exists() && !is_package(dir) && fs::read_dir(dir)?.next().is_some() {
-        return Err(Failure::NotEmpty(dir.display().to_string()));
-    }
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let staging = sibling(dir, ".installing");
-    let old = sibling(dir, ".old");
-    let _ = fs::remove_dir_all(&staging);
-    let _ = fs::remove_dir_all(&old);
-    fs::create_dir_all(&staging)?;
+    validate_target(options)?;
+    let parent = dir.parent().expect("validated install directory");
+    fs::create_dir_all(parent)?;
+    let work = tempfile::Builder::new().prefix(".ohmygame-setup-").tempdir_in(parent)?;
+    let staged = work.path().join("package");
+    fs::create_dir(&staged)?;
 
     let mut unpacking = progress.clone();
-    payload::unpack(exe, payload, &staging, move |done| unpacking("unpack", 0.02 + done * 0.88))?;
+    payload::unpack(exe, payload, &staged, move |done| unpacking("unpack", 0.02 + done * 0.88))?;
+    let version = fs::read_to_string(staged.join(r"lib\omg\VERSION"))?;
+    if version.trim() != payload.meta.version || !staged.join(DESKTOP_APP).is_file() || !staged.join(r"bin\omg.exe").is_file() {
+        return Err(Failure::Io("The installer package is incomplete.".into()));
+    }
+    payload::write_program(exe, payload, &staged.join(UNINSTALLER))?;
+    let registration = Registration::read(options.scope)?;
 
+    validate_target(options)?;
     progress("swap", 0.91);
-    if dir.exists() {
-        stop(dir);
-        rename_patiently(dir, &old).map_err(|error| Failure::InUse(error.to_string()))?;
-    }
-    if let Err(error) = rename_patiently(&staging, dir) {
-        let _ = fs::rename(&old, dir);
-        return Err(error.into());
-    }
-    let _ = fs::remove_dir_all(&old);
-    payload::write_program(exe, payload, &dir.join(UNINSTALLER))?;
-
-    progress("shortcuts", 0.95);
-    let app = dir.join(DESKTOP_APP);
-    let link = format!("{NAME}.lnk");
-    shortcut(&programs(options.scope).join(&link), &app).map_err(|error| Failure::Io(error.message()))?;
-    let on_desktop = desktop(options.scope).join(&link);
-    if options.desktop {
-        shortcut(&on_desktop, &app).map_err(|error| Failure::Io(error.message()))?;
-    } else {
-        let _ = fs::remove_file(on_desktop);
-    }
-    set_path(options.scope, &dir.join("bin"), options.path)?;
-    register(options, &payload.meta.version)?;
-    retire_script_install(options);
+    activate(dir, work, || {
+        progress("shortcuts", 0.95);
+        if let Err(failure) = registration.apply(options, &payload.meta.version) {
+            return match registration.restore(options.scope) {
+                Ok(()) => Err(failure),
+                Err(error) => Err(Failure::Io(format!("{failure:?}. Could not restore Windows registration: {error}"))),
+            };
+        }
+        Ok(())
+    })?;
+    retire_script_path(options);
     progress("done", 1.0);
     Ok(())
 }
@@ -461,32 +555,42 @@ pub fn install(exe: &Path, payload: &Payload, options: &Options, mut progress: i
 /// Uninstalls what `installed` says, and ~\.ohmygame too if asked. Games are never touched.
 pub fn uninstall(installed: &Installed, remove_data: bool, mut progress: impl FnMut(&str, f64)) -> Result<(), Failure> {
     progress("prepare", 0.0);
-    stop(&installed.dir);
+    if self::installed(other_scope(installed.scope))?.is_some_and(|current| overlap(&current.dir, &installed.dir)) {
+        return Err(Failure::ExistingInstall(installed.dir.display().to_string()));
+    }
     progress("remove", 0.3);
-    let link = format!("{NAME}.lnk");
-    let _ = fs::remove_file(programs(installed.scope).join(&link));
-    let _ = fs::remove_file(desktop(installed.scope).join(&link));
-    set_path(installed.scope, &installed.dir.join("bin"), false)?;
     if is_package(&installed.dir) {
-        move_self_out(&installed.dir);
+        stop(&installed.dir);
+        move_self_out(&installed.dir)?;
         remove_patiently(&installed.dir).map_err(|error| Failure::InUse(error.to_string()))?;
     }
-    for leftover in [".installing", ".old"] {
-        let _ = fs::remove_dir_all(sibling(&installed.dir, leftover));
-    }
-    let _ = hive(installed.scope).delete_subkey_all(UNINSTALL_KEY);
+    optional(fs::remove_file(programs(installed.scope).join(SHORTCUT)))?;
+    optional(fs::remove_file(desktop(installed.scope).join(SHORTCUT)))?;
+    set_path(installed.scope, &installed.dir.join("bin"), false)?;
+    optional(hive(installed.scope).delete_subkey_all(UNINSTALL_KEY))?;
     if remove_data {
         progress("data", 0.8);
-        let _ = remove_patiently(&data_dir());
+        remove_user_data()?;
     }
     progress("done", 1.0);
+    Ok(())
+}
+
+pub fn remove_user_data() -> Result<(), Failure> {
+    remove_patiently(&data_dir())?;
     Ok(())
 }
 
 /// Opens the desktop app, as you and not as the administrator this may be running as.
 pub fn launch(dir: &Path) {
     let app = dir.join(DESKTOP_APP);
-    let _ = if elevated() { Command::new("explorer.exe").arg(&app).spawn() } else { Command::new(&app).current_dir(dir).spawn() };
+    let _ = if elevated() {
+        use windows::Win32::UI::Shell::FOLDERID_Windows;
+        let windows = known_folder(&FOLDERID_Windows, KNOWN_FOLDER_FLAG(0));
+        Command::new(windows.join("explorer.exe")).current_dir(windows).arg(&app).spawn()
+    } else {
+        Command::new(&app).current_dir(dir).spawn()
+    };
 }
 
 /// Where uninstall.exe went when it moved out of the folder it was deleting.
@@ -495,22 +599,25 @@ static MOVED: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Windows won't delete a running program but will rename it: uninstall.exe moves beside the folder (the same disk)
 /// so the folder can go, and `forget_self` deletes it once it has exited. Running it from there, rather than from a
 /// copy in the temp folder, keeps its exit code the uninstall's, as winget needs.
-fn move_self_out(dir: &Path) {
-    let Ok(exe) = std::env::current_exe() else { return };
-    if !inside(&real(&exe), &real(dir)) {
-        return;
+fn move_self_out(dir: &Path) -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    if inside(&real(&exe), &real(dir)) {
+        let work = tempfile::Builder::new().prefix(".ohmygame-uninstall-").tempdir_in(dir.parent().expect("registered install directory"))?;
+        fs::rename(exe, work.path().join(UNINSTALLER))?;
+        *MOVED.lock().unwrap() = Some(work.keep());
     }
-    let moved = sibling(dir, &format!(".uninstall-{}.exe", std::process::id()));
-    if fs::rename(&exe, &moved).is_ok() {
-        *MOVED.lock().unwrap() = Some(moved);
-    }
+    Ok(())
 }
 
 /// Deletes uninstall.exe, moved by `move_self_out`, a moment after this process has exited.
 pub fn forget_self() {
     if let Some(moved) = MOVED.lock().unwrap().take() {
-        let _ = Command::new("cmd.exe")
-            .raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"", moved.display()))
+        use windows::Win32::UI::Shell::FOLDERID_System;
+        let system = known_folder(&FOLDERID_System, KNOWN_FOLDER_FLAG(0));
+        let _ = Command::new(system.join("cmd.exe"))
+            .current_dir(&system)
+            .env("OHMYGAME_UNINSTALL_WORK", moved)
+            .raw_arg(r#"/d /v:off /c ".\ping.exe -n 3 127.0.0.1 >nul & del /q "%OHMYGAME_UNINSTALL_WORK%\uninstall.exe" & rd "%OHMYGAME_UNINSTALL_WORK%""#)
             .creation_flags(NO_WINDOW)
             .spawn();
     }
@@ -560,7 +667,7 @@ pub fn take_turn() -> Option<HANDLE> {
 
 /// Starts this program again as an administrator with `arguments`. With `wait`, gives its exit code once it has
 /// finished; without, 0 once it has started. None if it couldn't start: the prompt was refused.
-pub fn run_elevated(arguments: &str, wait: bool) -> Option<u32> {
+pub fn run_elevated(arguments: &str, wait: bool, started: impl FnOnce()) -> Option<u32> {
     let exe = HSTRING::from(std::env::current_exe().ok()?.as_os_str());
     let (verb, parameters) = (HSTRING::from("runas"), HSTRING::from(arguments));
     let mut info = SHELLEXECUTEINFOW {
@@ -574,15 +681,19 @@ pub fn run_elevated(arguments: &str, wait: bool) -> Option<u32> {
     };
     unsafe {
         ShellExecuteExW(&mut info).ok()?;
-        let mut code = 0;
-        if !info.hProcess.is_invalid() {
-            if wait {
-                WaitForSingleObject(info.hProcess, INFINITE);
-                let _ = GetExitCodeProcess(info.hProcess, &mut code);
-            }
-            let _ = CloseHandle(info.hProcess);
+        if info.hProcess.is_invalid() {
+            return None;
         }
-        Some(code)
+        started();
+        let mut code = 0;
+        let result = if wait {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            GetExitCodeProcess(info.hProcess, &mut code).ok().map(|()| code)
+        } else {
+            Some(0)
+        };
+        let _ = CloseHandle(info.hProcess);
+        result
     }
 }
 
@@ -647,6 +758,39 @@ mod tests {
         let bin = Path::new(r"C:\OhMyGame\bin");
         assert!(same_dir(r" c:\ohmygame\BIN\ ", bin));
         assert!(!same_dir(r"C:\OhMyGame", bin));
+    }
+
+    #[test]
+    fn activation_restores_the_previous_files_and_preserves_sibling_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(NAME);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("version"), "old").unwrap();
+        for name in ["OhMyGame.installing", "OhMyGame.old"] {
+            let sibling = dir.path().join(name);
+            fs::create_dir(&sibling).unwrap();
+            fs::write(sibling.join("keep"), "someone else's files").unwrap();
+        }
+
+        for should_fail in [true, false] {
+            let work = tempfile::tempdir_in(dir.path()).unwrap();
+            let staged = work.path().join("package");
+            fs::create_dir(&staged).unwrap();
+            fs::write(staged.join("version"), "new").unwrap();
+            let result = activate(&root, work, || {
+                assert_eq!(fs::read_to_string(root.join("version")).unwrap(), "new");
+                if should_fail {
+                    Err(Failure::Io("registration failed".into()))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result.is_err(), should_fail);
+            assert_eq!(fs::read_to_string(root.join("version")).unwrap(), if should_fail { "old" } else { "new" });
+        }
+        for name in ["OhMyGame.installing", "OhMyGame.old"] {
+            assert_eq!(fs::read_to_string(dir.path().join(name).join("keep")).unwrap(), "someone else's files");
+        }
     }
 
     #[test]

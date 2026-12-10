@@ -106,6 +106,39 @@
   display: contents;
 }
 
+/* A sound's play button over its tile, as the tile's badge. */
+.asset-listen.ui-icon-button {
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-app) 78%, transparent);
+}
+
+/* A model's still shows all of it; a picture fills the tile. */
+.ui-media-preview > img.model-still {
+  object-fit: contain;
+}
+
+.model-still-mark {
+  display: inline-flex;
+}
+
+/* What's known of an asset, under it in its viewer. */
+.asset-facts {
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.asset-facts-prompt {
+  display: block;
+  max-height: 6lh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.audio-dialog-player {
+  display: block;
+  width: 100%;
+}
+
 .asset-job {
   display: flex;
   align-items: center;
@@ -410,6 +443,11 @@ textarea.prompt-editor {
   height: min(560px, calc(100dvh - 200px));
   border-radius: var(--radius-lg);
   background: var(--color-stage);
+}
+
+/* Room for the facts under it. */
+.model-dialog .model-view:has(+ .asset-facts) {
+  height: min(480px, calc(100dvh - 360px));
 }
 
 .canvas-media-file {
@@ -731,6 +769,304 @@ textarea.prompt-editor {
   border-radius: var(--radius-md);
 }
 
+.plugin-builder-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  max-width: 440px;
+}
+
+.plugin-builder-starters.is-inline {
+  justify-content: flex-start;
+  max-width: none;
+}
+
+.installed-plugin-row.is-disabled .installed-plugin-open {
+  opacity: 0.65;
+}
+
+.plugin-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.plugin-template-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.plugin-skill-chip {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.plugin-skill-chip:hover code,
+.plugin-skill-chip:focus-visible code {
+  border-color: var(--color-border-strong);
+  background: var(--color-hover);
+}
+
+.plugin-skill-preview {
+  max-height: 60vh;
+  overflow: auto;
+  padding-right: var(--space-2);
+}
+
+.plugin-sources-form,
+.plugin-add-form,
+.plugin-uninstall-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.plugin-add-source-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.plugin-add-source-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.plugin-add-dev {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.plugin-add-dev-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-sm);
+}
+
+.plugin-add-dev-text small {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.plugin-logs-footer {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.plugin-logs-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.plugin-logs-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 55vh;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.plugin-log-entry {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.plugin-log-entry + .plugin-log-entry {
+  border-top: 1px solid var(--color-border);
+}
+
+.plugin-log-time {
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.plugin-log-level {
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+  font-size: 10px;
+}
+
+.plugin-log-entry.is-error .plugin-log-level,
+.plugin-log-entry.is-error .plugin-log-text {
+  color: var(--color-danger);
+}
+
+.plugin-log-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+}
+
+.skill-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  color: inherit;
+  text-decoration: none;
+}
+
+.skill-source-link:hover {
+  text-decoration: underline;
+}
+
+.skill-source-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-files-media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background: var(--color-fill);
+  border-radius: var(--radius-sm);
+}
+
+.skill-files-media img {
+  max-width: 100%;
+  max-height: 480px;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+}
+
+.skill-add-check-item {
+  padding: var(--space-2) var(--space-3);
+}
+
+.skill-add-check-item .skills-open-row {
+  padding: 0;
+}
+
+.project-skills-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.project-skills-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.project-skills-section h3 {
+  margin: 0;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--color-text-secondary);
+}
+
+.project-skills-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.project-skill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
+}
+
+.project-skill-row + .project-skill-row {
+  border-top: 1px solid var(--color-border);
+}
+
+.project-skill-open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-3);
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.project-skill-row.project-skill-open {
+  padding: var(--space-2) var(--space-3);
+}
+
+.project-skill-open:hover strong {
+  text-decoration: underline;
+}
+
+.project-skill-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.project-skill-text strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.project-skill-text small {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-skills-footer {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.project-skills-count {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.project-skills-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 @container (max-width: 720px) {
   .plugin-builder .plugin-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -941,6 +1277,15 @@ a.settings-nav-item {
 }
 
 /* This computer (settings): a check's mark and name, then what to do about it. */
+.settings-diagnostics-checks .settings-row {
+  min-height: 0;
+  padding: var(--space-2) 0;
+}
+
+.settings-diagnostics-checks .settings-row + .settings-row {
+  border-top: 1px solid var(--color-border);
+}
+
 .settings-check {
   display: inline-flex;
   align-items: center;
@@ -1078,16 +1423,6 @@ button.project-name > svg {
 /* What an update changes, one fact a line, in its confirm. */
 .plugin-update-line {
   display: block;
-}
-
-/* A shared game's title opens its page; it reads as the row's title until pointed at. */
-.settings-share-link {
-  color: inherit;
-  text-decoration: none;
-}
-
-.settings-share-link:hover {
-  text-decoration: underline;
 }
 
 /* Run selected: over the nodes picked together, as OhMyGame's group toolbar. */
@@ -1652,6 +1987,12 @@ a.project-row-open {
   margin: 0;
 }
 
+/* Its AI and Programs groups under Keys: headed as Keys is. */
+.plugin-settings > .settings-group h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
 /* A plugin's agent on its page: what it is, and the way to its Settings. */
 .plugin-agent {
   display: flex;
@@ -1940,10 +2281,10 @@ a.project-row-open {
   background: color-mix(in srgb, var(--color-text) 7%, transparent);
 }
 
-.usage-heatmap-cell.is-level-1 { background: color-mix(in srgb, var(--color-accent) 30%, transparent); }
-.usage-heatmap-cell.is-level-2 { background: color-mix(in srgb, var(--color-accent) 55%, transparent); }
-.usage-heatmap-cell.is-level-3 { background: color-mix(in srgb, var(--color-accent) 80%, transparent); }
-.usage-heatmap-cell.is-level-4 { background: var(--color-accent); }
+.usage-heatmap-cell.is-level-1 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 30%, transparent); }
+.usage-heatmap-cell.is-level-2 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 55%, transparent); }
+.usage-heatmap-cell.is-level-3 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 80%, transparent); }
+.usage-heatmap-cell.is-level-4 { background: var(--usage-color, var(--color-accent)); }
 .usage-heatmap-cell.is-future { visibility: hidden; }
 
 /* The chosen period stands out; days before it fade back. */
@@ -2010,7 +2351,7 @@ a.project-row-open {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--color-accent);
+  background: var(--usage-color, var(--color-accent));
 }
 
 .usage-row-tokens {
@@ -2262,6 +2603,8 @@ a.project-row-open {
 .design-doc-panel > .ui-spinner { margin: auto; }
 .design-doc-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .design-doc { display: flex; flex: 1; min-width: 0; min-height: 0; }
+/* Above the document, while the person picks which text to keep. */
+.design-doc-notice { flex: none; padding: var(--space-2) var(--space-3) 0; }
 .design-doc-outline {
   display: flex;
   flex: 0 0 220px;
@@ -2688,4 +3031,388 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   width: 16px;
   height: 16px;
   border-radius: 4px;
+}
+
+/* The game's error under it, in the game panel (project-panels.tsx): a row of its own, as the desktop's game view
+   covers anything laid over the game. */
+.coding-workspace-preview-panel:has(> .game-error) {
+  flex-direction: column;
+}
+
+.game-error {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.game-error > svg {
+  flex: none;
+  color: var(--color-danger);
+}
+
+.game-error-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-error-text > code {
+  margin-left: var(--space-2);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+}
+
+/* The game at a device's size (More › Size): centred on the stage, which shows around it. */
+.viewer-stage-fit:has(> .preview-frame-wrap[style]) {
+  display: grid;
+  place-items: center;
+}
+
+/* Back to latest, over the chat's end while it is scrolled up; `bottom` keeps it above the question and composer. */
+.agent-pane {
+  position: relative;
+}
+.agent-pane > .chat-latest {
+  position: absolute;
+  left: 50%;
+  z-index: 6;
+  transform: translateX(-50%);
+  box-shadow: var(--shadow-float);
+}
+
+/* A community card's end: its likes, and on one's own page the game's menu, above the card's link. */
+.community-card-end {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The Browser panel (browser-panel.tsx): an address row, then the engine's browser tab, shown at the panel's size. */
+.browser-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-surface);
+}
+
+.browser-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 var(--space-2) var(--space-2);
+}
+
+.browser-address {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0 var(--space-1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-stage);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.browser-address:hover {
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+
+.browser-address:focus {
+  box-shadow: inset 0 0 0 1px var(--color-text-tertiary);
+}
+
+.browser-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-stage);
+  touch-action: none;
+}
+
+.browser-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top left;
+  user-select: none;
+}
+
+/* Where typing goes: out of sight, focused when the page is clicked, so input methods and pasting work. */
+.browser-typing {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  resize: none;
+}
+
+/* A media node's prompt: a button at its corner makes it a dialog (canvas-nodes.tsx), the same form made big. */
+.canvas-media-composer {
+  position: relative;
+}
+.canvas-media-composer > .canvas-media-expand {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  opacity: 0;
+}
+.canvas-media-composer:is(:hover, :focus-within) > .canvas-media-expand {
+  opacity: 1;
+}
+.canvas-media-composer:not(.is-expanded) > textarea {
+  padding-right: 24px;
+}
+.canvas-media-composer.is-expanded {
+  margin: 0;
+  box-shadow: none;
+}
+/* A model's settings for a canvas node: a name over its choices, number or switch. */
+.canvas-settings { display: grid; gap: var(--space-3); width: 264px; padding: var(--space-3); }
+.canvas-setting { display: grid; gap: 6px; font-size: 12px; color: var(--color-text-secondary); }
+.canvas-setting:has(> .ui-switch) { grid-template-columns: 1fr auto; align-items: center; }
+
+/* Settings › Providers: disabled state, model visibility controls, and fetched model picker. */
+.settings-provider-row.is-disabled > .settings-row-icon,
+.settings-provider-row.is-disabled > .settings-row-text {
+  opacity: 0.55;
+}
+
+.provider-models-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.provider-models-bulk {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.provider-fetch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.provider-fetch-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.provider-fetch-bulk {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.provider-fetch-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.provider-fetch-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.provider-fetch-item:last-child {
+  border-bottom: 0;
+}
+
+.provider-fetch-item:hover {
+  background: var(--color-hover);
+}
+
+.provider-fetch-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-fetch-extra {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.provider-fetch-extra > .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Settings › MCP connections: inline probe status and remote OAuth box. */
+.mcp-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+}
+
+.mcp-auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface);
+}
+
+.mcp-auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mcp-auth-complete {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mcp-auth-complete > .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Settings › Usage: actions, heatmap color swatches, and share card dialog. */
+.usage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.usage-heatmap-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.usage-colors {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.usage-color-swatch {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--color-text) 18%, transparent);
+  border-radius: 50%;
+  background: var(--swatch, var(--color-accent));
+  cursor: pointer;
+}
+
+.usage-color-swatch.is-selected {
+  outline: 2px solid var(--color-text);
+  outline-offset: 2px;
+}
+
+.usage-color-swatch:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.usage-share-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.usage-share-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.usage-share-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-stage);
+  overflow: hidden;
+}
+
+.usage-share-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+}
+
+.usage-share-canvas.is-portrait {
+  max-height: 460px;
+  width: auto;
+}
+
+/* Settings › About: collapsible release notes. */
+.settings-changelog {
+  font-size: var(--text-sm);
+}
+
+.settings-changelog a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.settings-changelog a:hover {
+  text-decoration: underline;
+}
+
+.settings-changelog-empty {
+  color: var(--color-text-secondary);
 }

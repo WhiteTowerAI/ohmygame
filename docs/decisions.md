@@ -60,9 +60,9 @@ curl、浏览器、手机都能直接用；MCP 是 `omg mcp` 这个适配器（C
 
 macOS 用 `security`，Linux 用 `secret-tool`，会话从 stdin 传，不当参数（`ps` 看得到）；不带原生模块。每个引擎目录一项，测试目录碰不到真的。Windows 上放用户目录下的文件（默认只有本人能读），等有人要再接凭据管理器。机密不进输出、日志、`--json`。
 
-### 网络代理：一个设置，引擎的请求和它起的程序都走（2026-12-05）
+### 网络代理：一个设置，引擎的请求和它起的程序都走（2026-12-10）
 
-`network.proxy`（http/https 代理，可带账号密码，不做 SOCKS）。引擎往外的请求都经 `netFetch`；设置一变就写进引擎的 `HTTP(S)_PROXY`、`NO_PROXY`，之后起的 Agent、插件程序、游戏构建都继承。本机地址不走代理，密码不显示。不跟随系统代理（跟不了它的变化）；`omg network check` 试连一个地址、说花了多久，顺带读这台电脑设的代理（macOS 的 `scutil --proxy`、Windows 的 Internet 设置），设置页上一个按钮就用它，带密码的不读出来。（2026-12-08 加）
+`network.proxy`（http/https 代理，可带账号密码，不做 SOCKS）和 `network.bypass`（逗号或换行分隔的绕过主机/域名列表）。引擎往外的请求都经 `netFetch`；设置一变就写进引擎的 `HTTP(S)_PROXY`、`NO_PROXY`，之后起的 Agent、插件程序、游戏构建都继承。本机地址和 `network.bypass` 里的主机不走代理，密码不显示。不跟随系统代理（跟不了它的变化）；`omg network check` 试连一个地址、说花了多久，顺带读这台电脑设的代理（macOS 的 `scutil --proxy`、Windows 的 Internet 设置），设置页上一个按钮就用它，带密码的不读出来。
 
 ### 引擎的错误信息用英文，页面按 `code` 自己说（2026-12-06）
 
@@ -100,9 +100,9 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 包里带 Pi 的 CLI（+14 MB 解压、+3.3 MB 压缩），装好填个 key 就能聊。Pi 的设置、`models.json`、会话在 `<home>/pi`，不碰这个人的 `~/.pi`；key 只经环境变量给。每次启动 `--skill` 带上 `skills/ohmygame`。Pi 没有审批，OhMyGame 的扩展照 Codex 会问的去问：项目里的读写和单独一条 `omg` 命令直接放行，其余的问。会话只在同一个项目文件夹里续，否则重开。
 
-### 服务商：一家一个 key，语言模型给 Pi，媒体给随包插件；自定义的也一样（2026-12-05）
+### 服务商：一家一个 key，语言模型给 Pi，媒体给随包插件；自定义的也一样（2026-12-10）
 
-`providers.ts` 列出设置里能填的公司；key 和登录一样存，Pi 经环境变量拿，不写进它的文件；插件读服务商的 key 代替自己的机密，所以 `omg plugin config openai apiKey` 和 `omg provider key openai` 改的是同一个。key 一变，Pi 的进程重开（进程留着启动时的环境）。自定义服务商存在 `<home>/providers.json`：语言模型的写进 Pi 的 `models.json`（key 用 `$OMG_PROVIDER_KEY_<ID>`），图片的是引擎自己的一个条目，调 OpenAI 兼容的 `/images/generations`。
+`providers.ts` 列出设置里能填的公司；key 和登录一样存，Pi 经环境变量拿，不写进它的文件；插件读服务商的 key 代替自己的机密，所以 `omg plugin config openai apiKey` 和 `omg provider key openai` 改的是同一个。key 一变，Pi 的进程重开（进程留着启动时的环境）。`<home>/providers.json` 存自定义服务商（支持 OpenAI、Anthropic、Google 接口，可编辑和拉取/刷新模型：`provider update`、`provider fetch-models`）、内置语言服务商的自定义地址（`provider url`，只写进 Pi 的 `models.json`，不覆盖随包媒体插件绑定官方主机的机密）、停用列表（`provider enable`）和隐藏模型列表（`provider models`）；语言模型的同步进 Pi 的 `models.json`（key 用 `$OMG_PROVIDER_KEY_<ID>`），图片的是引擎自己的一个条目，调 OpenAI 兼容的 `/images/generations`。
 
 ### 随包的插件算装好的；设置只列已装插件添加的服务商；服务商有自己的页（2026-12-09）
 
@@ -150,17 +150,21 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 `@` 菜单列项目里有命令的插件和开着的 Skill，选了写 `@名字`。认 `@名字` 的是引擎（`chat_send`），告诉 Agent 那个插件的命令、让它用那个 Skill，所以命令行里写也一样；不是插件或 Skill 的 `@词` 原样留着（2026-12-09）。
 
-### 联网搜索给 Pi 用 Exa、Parallel 的公开 MCP；MCP 连接的值只走环境变量（2026-12-06）
+### 联网搜索给 Pi 用 Exa、Parallel 的公开 MCP；MCP 连接的值只走环境变量（2026-12-10）
 
-不带 key 也能搜，key 放机密；Claude Code、Codex 用自己的搜索。人加的 MCP 连接存在引擎目录，值在机密里，只在这次进程经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`），不改人自己的配置。
+不带 key 也能搜，key 放机密；Claude Code、Codex 用自己的搜索。人加的 MCP 连接存在引擎目录，值在机密里，只在这次进程经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`），不改人自己的配置。`omg mcp-server test` 对 HTTP 或 stdio 连接跑 `initialize` 与 `tools/list` 验证可用并数出工具数；远端 HTTP 服务返回 401 时，`omg mcp-server auth` / `auth-complete` 按 RFC 9728 / 8414 做 OAuth 2.1（PKCE + 本机临时回调，亦支持手动粘贴回调地址），换出的 Bearer 令牌写进该连接的机密请求头。
 
 ### Agent 拿到的 MCP 工具只留它用得上的（2026-12-07）
 
-原来给 129 个工具、约 2.4 万 token，Codex 每轮都带。现在不给：只有人做的（条目写 `agents: false`）、要填机密的、模型和素材来源（带 `provides`，经 `gen_*`、`assets_*` 用）。剩约 64 个。带 `provides` 的条目也不成命令、不进帮助，`omg call` 照样能调。外面的客户端要全部用 `omg mcp --all`。`omg mcp` 在 Rust 的 CLI 里，慢的调用给任务号等 `job_wait`（每次 45 秒，低于 Codex 的 60 秒）。
+原来给 129 个工具、约 2.4 万 token，Codex 每轮都带。现在不给：只有人做的（条目写 `agents: false`）、要填机密的、模型（带 `provides`，经 `gen_*` 用）。剩约 64 个。带 `provides` 的条目也不成命令、不进帮助，`omg call` 照样能调。外面的客户端要全部用 `omg mcp --all`。`omg mcp` 在 Rust 的 CLI 里，慢的调用给任务号等 `job_wait`（每次 45 秒，低于 Codex 的 60 秒）。
 
 ### 从旧版搬由旧版做，对话不搬（2026-12-08）
 
 维护者定的。旧版的最后一版（0.0.0-beta.5.15）用这边的公开命令把项目和设置搬过来：`omg init` 登记项目，`omg provider key` 和 `omg provider add` 搬密钥和自定义服务商，`omg config set` 搬代理；搬之前用旧版自己的代码把画布升到现在的格式、移进 `.ohmygame/canvas`。这边就不用一整套只跑一次的读旧数据的代码：`omg import`、`legacy/`、首页的提示和旧画布的转换都删了。对话不搬：旧版的会话有几种 Agent 的格式，搬过来也接不上原来的会话；旧版每段对话能复制成文字，贴进新的对话接着做。
+
+### 浏览器面板：引擎的一个 Chrome，人和所有 Agent 共用（2026-12-09）
+
+Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex 命令行和 Pi 各不相同，Pi 没有浏览器。所以浏览器放在引擎里：试玩找到的那个 Chrome 无界面地跑，浏览数据放在 `<home>/browser`，所有项目共用一份登录（登一次素材站哪个项目都能用），每个项目一个标签页。面板显示这个标签页的 JPEG 画面（有人看时才推，约 10 帧/秒），把人的点击、滚动、按键发回去；打字经一个看不见的文本框，输入法和粘贴都能用。网页、桌面和手机看到的一样，桌面壳不另开原生视图，否则人和 Agent 看的不是同一个页面。Agent 只多三个工具（`browser_open`、`browser_look`、`browser_act`），按快照里的编号操作，不用坐标，也不做 computer use。人和 Agent 同时操作不拦，不做「接管」：Agent 下一步会重新读页面。遇到登录、付款、密码，Agent 停下请人在面板里自己操作，这句写在工具说明里，内置 Skill 不另写。下载和普通浏览器一样进系统的「下载」文件夹，点击的结果里写下载到了哪里；不做专门的「存进项目、记署名」，Agent 要用自己复制。面板上不标「Agent 在用」，也不在页面上画操作框：工具调用本身就在对话里。面板默认不在布局里，从 + 加；项目的标签页一打开（不管谁开的）就自动加到游戏旁边，之后人关掉了不再弹。
 
 ## 生成和模型
 
@@ -184,6 +188,10 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 用到的扩展名照实际的来，不一样就说；项目外的目标拒绝。Agent 以前都自己手动复制文件。
 
+### 音频生成不分语音、音效、音乐的默认模型（2026-12-10）
+
+各家不都这么分：ElevenLabs 音效和音乐是两个条目，fal 的 Stable Audio、豆包 Seed Audio 一个条目都能做；语音是 `speak` 条目，本来就不走 `gen audio`。模型名已经说明它做什么（`elevenlabs/eleven_text_to_sound_v3`、`elevenlabs/music_v2_5`），想要哪种就选哪个模型。声明了却没人用的 `--kind` 删掉。
+
 ## 项目和分享
 
 ### 项目归引擎管；`ohmygame.json` 是 `{}`，只在插件项目里有 `plugin`（2026-12-07）
@@ -198,9 +206,11 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 目录和封面跟着引擎，固定在一个提交；游戏文件第一次用时下载，校验大小和 SHA-256，解到 `<home>/examples/<提交>/`。解压拒绝绝对路径、`..`、链接和 zip64。带构建脚本的项目，预览、`omg play`、分享都玩 `dist/`、`build/` 或 `out/`，改过就先构建（没装依赖先装，按锁文件选包管理器）；示例的构建好的游戏标成最新，建好就能玩。
 
-### 分享就是发布到社区，没有不公开的分享（2026-12-04）
+### 分享就是发布到社区，没有不公开的分享；分享过的游戏在「我的游戏」里管（2026-12-09）
 
-维护者定的：不公开的链接会让云变成免费托管。`omg share publish` 是 `public` 条目：不带 `--yes` 只预览（文件、大小、用哪个账号）。第一次建游戏，之后是同一个链接的新版本；每次分享都把列表放回去，网站上撤掉的游戏下一版又回来。标题和描述随分享一起发，`.ohmygame/share.json` 记着下次用。页面名是 `share rename`（也是 `public`，预览说名字能不能用）。`share list` 列账号在云上的游戏，`share remove` 删，从别的电脑也能删。
+维护者定的：不公开的链接会让云变成免费托管。`omg share publish` 是 `public` 条目：不带 `--yes` 只预览（文件、大小、用哪个账号）。第一次建游戏，之后是同一个链接的新版本；每次分享都把列表放回去，网站上撤掉的游戏下一版又回来。标题和描述随分享一起发，`.ohmygame/share.json` 记着下次用。页面名是 `share rename`（也是 `public`，预览说名字能不能用）。`share edit` 只改标题和描述，不重新上传。`share list` 列账号在云上的游戏，`share remove` 删，`edit` 和 `remove` 带 `--game` 从别的电脑也能用。
+
+网页照旧版：没有单独的分享列表（设置 › 账户里原来那块去掉了），社区「我的游戏」的每张卡片和自己游戏的页面上有「…」菜单：编辑游戏、打开项目（这台电脑上有来源项目时）、取消发布。游戏页对所有人有复制链接的按钮。
 
 ### 分享按 OhMyGame 的规则打包，zip 由引擎自己写（2026-12-04）
 
@@ -213,6 +223,10 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 ### `omg play` 用系统的 Chromium，macOS 上用 GPU 画 WebGL（2026-12-07）
 
 顺序：`OMG_BROWSER`、已下载的 Playwright 无头壳，再找装了的 Chrome、Chromium、Edge、Brave；都没有就说装 Chrome 或 Edge。每次自己起浏览器、跑完关掉，截图留最近 10 次。macOS 上用 `--use-angle=metal`：软件渲染时一个 three.js 场景 2.6 帧对 63 帧。步骤是一个有序列表，浏览器起之前就解析好。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio），要带 HTML 的用 `omg play --record`。
+
+### 预览：游戏的错误显示在它下面，尺寸是真实大小；导入的项目不再确认一次（2026-12-09）
+
+预览注入的桥把游戏没接住的错误（`error`、`unhandledrejection`，每次加载最多 5 条）发给页面，第一条显示在游戏下面，可以复制，也可以交给 Agent 修；没启动起来的游戏同样可以交给 Agent。游戏「更多」里选平板或手机时，游戏框就是那个 CSS 大小（放不下就小一些），不缩放：游戏要拿到真实的宽高，桌面壳的游戏视图也跟着框走。旧版把从 ZIP 或别的文件夹导入的项目先挡住、确认后才跑；新版不做，下载时人已经认过风险。
 
 ### 主设计文档用旧版的字段，只在变了时告诉 Agent 路径（2026-12-06）
 
@@ -227,6 +241,14 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 ### 网页画布用 React Flow（2026-12-04）
 
 旧版的编辑器就用它；平移、缩放、连线、选择不值得再写一遍。
+
+### 节点不标「过期」，右键「从这里开始运行」；设置照模型的输入 Schema 画；文件工具是带 `tool` 的条目（2026-12-10）
+
+旧版改了上游就把下游都标成过期：人常常只想重跑前面的，后面的却一直显示过期。现在不标，要连着重跑时右键「从这里开始运行」，跑这个节点和读它的（一层层往下），顺序和「运行所选」一样。
+
+节点的设置（比例、时长、模型自己的参数）照 `omg models` 给的每个模型的输入 Schema 画：选项、数字框、开关，存在节点的 `params` 里，换了模型不收的就不发。只对某个模型成立的限制用标准 JSON Schema 的 `allOf` + `if`/`then`，引擎校验也照它，不另加清单字段。
+
+抠图这类「拿一个文件做一个新文件」的工具，是条目上的 `tool: { media, title }`。画布节点的右键菜单和图片查看器的底栏列出这些工具，结果放在节点旁边。引擎自带的去除背景和插件的走同一个入口。不让插件加画布节点：入口只有这一处，工具本身仍是普通条目，命令行和 Agent 照样能用。维护者 2026-12-09 定的。
 
 ## 插件和 Skill
 
@@ -258,13 +280,39 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 页面的条目在 `host.project` 下本来就能读整个项目，所以页面读文件不多给插件权限，旧版的 `project.files` 声明不要了。只读、出不了项目、读不到对话、最大 20 MB；字节传进页面，地址在页面自己那边建（框架没有源，读不了外面的 blob 地址）。`<omg-image file>` 靠它显示项目里的图。
 
+### 插件是创作工具的平台，按五条原则长（2026-12-09）
+
+维护者要的是能长期用、人人能用的插件系统，体验和速度先于安全（[#1537](https://github.com/WhiteTowerAI/ohmygame/issues/1537)）。往后加能力都照这五条：
+
+1. 一个概念：插件加的都是条目，页面、Agent、命令行、别的插件用同一份目录。
+2. 先数据后代码：能写在清单里的（页面放哪、要哪些程序）不写成代码。
+3. 只通知，不拦截：插件听事件，不能拦下或改掉引擎正在做的事，所以插件坏了 OhMyGame 照常。
+4. 体验先，只留几乎不花代价的保护：key 只发往列出的主机、页面在沙箱里；不加权限弹窗和审核。
+5. 只加不改，每样新能力都要有一个真插件在用（Pixel FX）；没人用的先不做。
+
+所以页面这次加了：自己的文件（`<base>` 指向插件的文件夹）、一个存值的地方（`plugin_store`，插件数据文件夹里的 `store.json`，条目也读）、说它显示什么（`panel_state`，Agent 用 `omg panels` 读，不用截图）、听事件。事件先只有 `job.finished` 和 `chat.finished`：引擎里本来就有，不用另外盯文件。构建完成、文件改动等有插件要的时候再加。不做：画布节点、改游戏运行时、主题、排行和评分、能拦截的钩子。
+
+插件用 AI 用的是这个人自己的 Agent（`ai_answer` 一问一答，面板自己的对话用现有的对话条目，带 `panel` 不进列表），不另配 key、不另做模型调用：订阅和额度只有一份，换 Agent 插件跟着换。这类条目标 `ai`，插件第一次用时问一次、记住（插件页能关），而不是每次都弹框：问多了人会不看就点。插件的程序找不到时，人可以指定位置，和 Agent 的程序位置记在同一个 `programs.json` 里（Agent 用 id，插件用 `<插件>/<程序>`）。
+
+用这些重写 Pixel FX（验收，#1537 第 4 项）只多要了两样，都是小的加法：只给页面调的条目（存页面自己的文件）标 `agents: false`，不进 Agent 的工具；面板对话的每条消息告诉 Agent 它在哪个页面旁边、`omg panels`、这个插件的命令，所以页面不用把提示词塞进人的消息里。工具全部做成 Node 里的条目（旧版是面板接住 Agent 的工具调用），Agent 不开面板也能用，面板听 `job.finished` 跟上。另外修了 `plugin dev` 重新加载时 HTML 没变、框架就不换，等着的请求再也收不到回答：每次读到页面都换一个新的框架。
+
+2026-12-10 回头查这几次改动（发版前），按第 5 条删掉了没有插件在用的两样，下次有插件要时再做：清单的 `on`（没开页面时听事件跑条目）现在只有两件事、跑完的结果没处去，该等第一个要它的插件（多半是测试、检查类）连同「文件改了」和把结果报回对话一起设计；清单的 `mcp` 让插件的 MCP 工具只给 Agent 看、不走风险确认，绕开了「一切都是条目」，以后做成「MCP 服务器的工具变成条目」。`ai_answer` 留下：要的插件几乎一定有，它只是一个条目，和给项目起名走同一条路。同时把一件事两套的改成一套：页面调用的规则原来在网页里又写了一遍（`uses`、只改项目、花钱和公开先问、AI 先问），现在网页只带上是哪个页面（`x-omg-page`），由引擎照 `host.call` 的同一个 `mayCall` 查，要问的回预览，网页只弹框，别的前端也走不了旁路；页面听的事件由引擎算一次放上事件流（`plugin.event`），网页不再自己筛、不再为了知道哪些条目只读去读整份目录。
+
+页面的文件走 `GET /plugin-files/<秘密>/<插件>/<路径>`，在 `/v1` 外、不要登录，是目录之外的一条路由：沙箱框架没有源，带不上会话的 cookie，也不能把 token 给它。秘密每次引擎启动都换，只有 OhMyGame 的页面拿得到；只给插件文件夹里的文件，以 `.` 开头的不给。它只发文件，不做任何操作，所以不算私有路由。
+
 ### 插件发布到作者自己的 GitHub 仓库，不发 npm（2026-12-05）
 
 `omg plugin publish` 建仓库、加 topic、发 `v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一版本不重发。作者工具是条目（`omg plugin new|check|dev|publish`）；插件项目打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。页面组件的源码是 `sdk/plugin-ui`，应用直接打包它（发出去的就是测过的）；npm 上的 `@ohmygame/plugin-ui` 只给作者的编辑器用（组件和页面消息的类型），版本从 0.1.0 起、和应用的版本无关，2.x 留给旧版，换过来后标为弃用（2026-12-09）。
 
+### 插件项目与游戏项目分离；插件支持停用、日志与卸载留数据（2026-12-10）
+
+插件项目仍复用底层的项目引擎（对话、文件、检查点、Git），但与游戏项目在目录、列表和工作区上分离：未传目录的新建插件项目默认落在 `<home>/plugin-projects/`，不再混进 `~/Games`；`omg project list` 默认只列游戏项目（`--all` 列全部，`--plugins` 只列插件项目）；打开插件项目只保留对话、插件构建器、代码和浏览器面板，侧栏返回「插件 › 我的」并只切换插件项目，也不改写「打开上次项目」。
+
+已装插件（非内置）支持 `omg plugin enable <name> --enabled/--no-enabled` 停用和恢复：停用记在 `plugins.json` 的 `disabled: true`，卸载条目/页面/模板/Skill/Agent 并停掉开发监听，但保留文件夹、密钥和数据。`omg plugin remove --keep-data` 卸载时可选保留插件数据目录、密钥和 AI/程序偏好（前端卸载确认框默认不勾选）。`omg plugin logs <name> [--clear]`（`localOnly`）从内存环形缓冲（每插件最多 200 条）读取运行时日志，写入前自动将本插件及共享服务商密钥、Bearer/`sk-` 令牌替换为 `[redacted]`；`omg plugin open <name>`（`localOnly`）在系统文件管理器里打开插件目录。插件详情页里的 Skill 预览直接复用 `skill_show --scope plugin --plugin <name>`，不新增命令。
+
 ### Skill 的说明每一步都算 token，正文用到才算（2026-12-05）
 
-量过：Agent 每一步都带着所有 Skill 的名字和说明（短说明一个约 50 token，写满 1,000 字符的约 300）；正文只在用到时读。所以说明写一两句、300 字符内；细节放旁边的文件；只对一个游戏有用的装到项目（`.agents/skills`）。自带的 `ohmygame` 一直带着（不到 150 token）。写法见 [Skill](skills.zh-CN.md)。
+量过：Agent 每一步都带着所有 Skill 的名字和说明（短说明一个约 50 token，写满 1,000 字符的约 300）；正文只在用到时读。所以说明写一两句、300 字符内；细节放旁边的文件；只对一个游戏有用的装到项目（`.agents/skills`）。自带的 `ohmygame` 一直带着（不到 150 token）。`omg skill enable <name> --enabled/--no-enabled` 读写项目的 `ohmygame.json` 开关共享 Skill；`omg skill update` 按安装时记下的内容摘要提醒本地改动后再更新市场 Skill；`omg skill open`（`localOnly`）打开本地目录；`skill_show --file` 直接内联返回 5 MB 内的图片预览（不另开私有路由）。不做同名安装自动改名（「保留两者」），避免文件夹名与 `SKILL.md` 的 `name` 不一致。写法见 [Skill](skills.zh-CN.md)。
 
 ## 网页
 
@@ -292,9 +340,15 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 外观（跟随系统、浅色、深色）、配色、语言、对话字体，设置 › 通用的选择，侧栏的宽度和收起、快速访问，项目页的排序和视图，每个项目的面板布局和设计文档，最近用的模型，新游戏上次的类型：页面用 `PUT /v1/ui` 存进 `<home>/ui.json`，`ui.changed` 告诉每个打开的页面。这是页面自己怎么显示，不是引擎的能力，命令行和 Agent 用不上，所以和 `/v1/files`、`/v1/uploads` 一样是只给页面的路由，不进命令目录，也只在本机的监听上有。浏览器按地址存，换端口、清浏览器数据、桌面版和浏览器之间都会丢；Codex、VS Code、Jupyter 也都存在自己的文件里。localStorage 留一份副本，首屏在引擎回答前就按它画；引擎回答后以引擎的为准。第一个连上的浏览器把自己已有的选择交给引擎（记 `omg.choicesMoved`），之后的浏览器用引擎的。缓存（Agent 的模型列表）只在浏览器。手机的页面不连引擎的这份，各用各的。侧栏入口的排序和隐藏照旧在引擎设置 `ui.sidebar`。只有缩放，不做字号设置。切换外观的那一帧关掉过渡。
 
-### 素材来源由插件声明；从别处选来的文件复制进项目（2026-12-06）
+### 去掉插件 `sources` 特例，外部素材走标准条目与独立项目面板（2026-12-10，替换 2026-12-06 的 `sources`）
 
-插件的 `sources` 声明来源，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。媒体选择器里别的项目或电脑来的复制进 `.ohmygame/media/imported/`。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg，剪好的是新文件。用量不另存，从对话记录里算。
+照「一个概念」原则，删掉清单 `sources`、`omg assets sources/search/add` 和素材面板顶部的外部来源 tab：素材面板只管本项目素材，外部素材站（`pixel-sprites`、`sketchfab`）和别的创作工具一样，提供自己的条目和 `place: "project"` 独立面板，不再和素材面板重复，也不再为少数素材站维护一套专用浏览器。署名能力收口成 `host.save`/`host.write` 的可选 `credit` 参数，写进 `.ohmygame/assets.json` 并在非 CC0 时自动记入 `CREDITS.md`。媒体选择器里别的项目或电脑来的复制进 `.ohmygame/media/imported/`。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg，剪好的是新文件。用量不另存，从对话记录里算。
+
+同时补齐 Agent 发现插件的路径：`omg plugin list` 文本输出带上每个插件的一句话说明，`ohmygame` Skill 说明用 `omg plugin list` / `omg <plugin>` / `omg panels`，普通对话在有已装外部命令插件时带一行极短的已装插件摘要，`omg mcp` 在增删改插件后发 `notifications/tools/list_changed`。
+
+### 素材面板读画布的记录；生成的素材能改名、删除（2026-12-10）
+
+`project_assets` 给每个素材带上画布记录里的来源、提示词，和生成它的任务里的模型，素材详情和按提示词搜索都靠它，不另存一份。`.ohmygame/media` 里的文件能改名、删除、恢复（其余的 `.ohmygame` 照旧不让碰）；改名时 `assets.json` 里的路径跟着改，画布上的图不断。删除不动记录，恢复后照常显示。
 
 ### 社区的游戏在应用里玩，卡片上只有赞（2026-12-08，12-09 改）
 
@@ -302,9 +356,9 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 评论和作者页也搬进应用，和旧版一样（12-09 维护者要的）：评论是 `omg comment list/add/remove`，作者页是 `omg creator <id>`，不带 id 是自己的（「我的游戏」，未上架的也在，管理还在设置的账户里）。评论点赞不做：云端没有这个数据。读过的列表、作者页、游戏页在应用开着时留在内存里，再进来先显示旧的再刷新（`kept.ts`，按账户分开），技能、插件和首页的模板也一样；第一次加载显示卡片形状的骨架，不转圈。
 
-### 「这台电脑」并进关于（2026-12-08）
+### 「这台电脑」并进关于；首页只提示拦住对话的 Agent（2026-12-08，12-10 改）
 
-`omg doctor` 的检查和诊断包放在关于里版本下面，和旧版一样：出了问题去关于找，不用多一个设置项。
+`omg doctor` 的检查和诊断包放在关于里版本下面，和旧版一样：出了问题去关于找，不用多一个设置项。没有失败项时检查清单默认折起成一行摘要，有失败项时自动展开并把异常排在最前面；下载诊断包和打开日志常驻在标题栏。首页和项目页顶部的引导只针对拦住对话的 Agent（没装、没登录或没配 key），一律用平静的引导样式：坏插件只在「插件 › 已安装」标出，缺少无头试玩浏览器记为 `warn`，不再把它们当作“这台电脑缺东西”用红框压在首页顶部。
 
 ### 新对话用这个 Agent 上次选的模型；模型名先从浏览器里记的列表来（2026-12-09）
 
@@ -332,7 +386,7 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 ### 社区游戏也在壳的独立视图里；CEF 试过，暂不换（2026-12-09）
 
-macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只有 30 帧，页面一忙降到 20 帧。现在它和项目游戏一样，放在壳的独立视图里（`game_view.rs`），实测 60 帧，页面忙时也不掉。视图在页面加载完才显示，并通知页面（`omg-game-loaded`），加载动画不会被盖住。全屏改成窗口全屏、播放器铺满窗口（`game_fullscreen`）：WebKit 的元素全屏会把页面挪进另一个窗口，独立视图跟不过去。Esc、窗口的全屏按钮和菜单都能退出。视图只显示本机页面和社区游戏（`community_game`）；社区游戏不注入预览的桥，壳的命令也只对 127.0.0.1 开放。
+macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只有 30 帧，页面一忙降到 20 帧。现在它和项目游戏一样，放在壳的独立视图里（`game_view.rs`），实测 60 帧，页面忙时也不掉。页面加载完之前视图是透明的，加载完才看得见，并通知页面（`omg-game-loaded`），加载动画不会被盖住。不能先藏起来：WebKit 不画藏起来的视图，游戏要等显示后才开始跑，自己的加载动画放完会黑一阵，浏览器里没有这一下。全屏改成窗口全屏、播放器铺满窗口（`game_fullscreen`）：WebKit 的元素全屏会把页面挪进另一个窗口，独立视图跟不过去。Esc、窗口的全屏按钮和菜单都能退出。社区游戏不注入预览的桥。视图能去哪、有什么权限见下面「游戏视图只能回消息」。
 
 换 Tauri 3 的 CEF 试过（#1532）：帧率问题解决了，但 macOS 上它只能用 Alloy 样式，指针锁定全部被拒；内存从约 225 MB 涨到约 575 MB，下载多 138 MB，API 还在 alpha。等 Tauri 的 CEF 在 macOS 上能用 Chrome 样式，或者 Alloy 支持指针锁定，再试。
 
@@ -340,9 +394,25 @@ macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只
 
 WKWebView 把这几件事交给应用的 UIDelegate，wry 都没做：指针锁定一律拒绝（游戏不能藏鼠标、转视角），alert 什么也不显示，confirm 直接返回 false，prompt 返回 null。Chrome（Windows 的 WebView2、旧版 Electron）自己会做。`webkit.rs` 在每个新视图（窗口里的页面、游戏视图、社区游戏窗口）的 UIDelegate 上补这几个方法：指针锁定照浏览器的规矩答应（要点击或按键才会请求，Esc 退出），三种对话框用 NSAlert。等 wry 自己支持就删掉。
 
+### 游戏视图只能回消息；主页面留在自己的源，iframe 和带尺寸的弹窗随便去（2026-12-09）
+
+壳的命令原来按窗口授权，游戏视图在主窗口里，本机的项目游戏能调壳的所有命令，包括开终端跑命令。现在按视图授权：页面（`main`、`page-*`）照旧，游戏视图（`game-*`）只有 `game_tell`，也只认 127.0.0.1 上的页面（`capabilities/game.json`）。安全只守这一层。游戏主页面留在游戏自己的源，点外站链接交给浏览器（macOS 上在 `webkit.rs` 里区分主框架与子框架，Windows 的 WebView2 本来只问主框架），和旧版 Electron 一样；游戏里的 iframe 哪个 http(s) 地址都能去，别的协议交给系统。它用 `window.open` 带宽高开的窗口（登录弹窗就是这样）在壳里开、不限源、保留 opener，页面 `window.close()` 就关掉（macOS 上需要 `webkit.rs` 补 `webViewDidClose:`，否则窗口留在屏幕上）；只有这种弹窗能这样关，游戏视图自己关会关掉主窗口。普通的新标签页链接交给浏览器。社区游戏的独立窗口也一样。
+
+### macOS 游戏视图打开 WebGPU 和 `requestIdleCallback`，不开 2D 滤镜开关（2026-12-10）
+
+对社区全部 342 个游戏做系统 WebKit 与 Chromium 对照后，决定先留在 WebKit 并把 WebKit 当成要兼容的目标（iOS 玩家同样运行在 WebKit 上，换壳只能让创作者看不到问题）。嵌入式 WKWebView 默认关着 `WebGPUEnabled` 和 `RequestIdleCallbackEnabled`，现在在项目游戏视图和独立社区游戏窗口里一并打开；`CanvasFiltersEnabled` 在 WebKit 里仍属 Preview，实测会让部分 2D 游戏出现立绘半透明串底、掉帧（60 → 40 fps）和约 1 秒卡顿，保持关闭。
+
+### 试玩默认用 Chromium，按需提供 `--engine webkit`（2026-12-10）
+
+`omg play` 默认继续使用用户本机的 Chromium（覆盖约八成玩家，无需额外下载，也不额外消耗 Agent 的 token）；只有排查 Safari / iPhone / macOS 桌面版卡顿或兼容问题时才传入 `--engine webkit`，按需使用 Playwright 的 WebKit 并在报告里附带帧率、卡顿、缺失 WebGL 扩展、不支持媒体类型和 2D 画布热点。`--record` 依赖 Chromium 截帧协议，与 `--engine webkit` 互斥。
+
 ### Windows：包也是 `.tar.gz`，路径用 `/`，没有系统标题栏，开始菜单里叫 OhMyGame（2026-12-08）
 
 Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的会把 `C:` 当远程主机）。项目里的相对路径在哪个系统都用 `/`。窗口和旧版一样没有系统标题栏：页面顶行就是标题栏，可以拖动，右上角是页面自己画的最小化、最大化、关闭；菜单栏藏起来，快捷键照常（同事试用时要求和旧版一样）。引擎在 Windows 上启动的命令行程序一律不弹控制台窗口（`windowsHide`），只有 `detached` 启动的不藏，因为它可能是人要看的窗口。`install.ps1` 在开始菜单建 `OhMyGame` 快捷方式，接管旧版的同名快捷方式（同名同 id，系统当同一个应用）。测试在 GitHub Actions 的 Windows 机器上跑。
+
+### Windows 安装器按目录识别安装，升级失败可回滚（2026-12-10）
+
+用户级和全局安装各有自己的注册项。更新、卸载按目标目录找对应的注册项，阻止两份安装用同一个目录或互相嵌套。新版包、卸载器和旧版备份放在本次安装独占的同盘目录里，Windows 注册完成后再清理备份。新版和旧 Electron 可以并存，验证新版后由用户在系统设置中处理旧版，这样提权的安装器无需执行旧程序，安装失败时旧版也还能打开。引擎收到安装器确认（全局版包含用户同意提权）后才退出，让安装器替换文件。
 
 ### 编辑菜单的撤销先问页面（2026-12-09）
 
@@ -375,9 +445,9 @@ NTFS 更新访问时间也会发 `change`。预览、插件和画布共用元数
 
 维护者定的。签名和公证用旧版发布用的那几个密钥，工作流把 Apple ID 存成 notarytool 的配置（`OMG_NOTARY_PROFILE`）。打 tag 时包传到 R2 的 `desktop/omg/v<版本>/`，GitHub 上是草稿；维护者发布正式版后才复制到 `latest/`，先包后 `.version`。`install.sh`、`install.ps1`、`omg update` 先读镜像，连不上再读 GitHub：国内访问 GitHub 不稳。beta.6 标成正式的 latest（GitHub 的 latest 跳过预发布）。流程见 [maintaining](maintaining.md)。
 
-### 自己更新：和安装同一个地方，整个目录换掉；网页上照旧版的更新按钮（2026-12-08）
+### 自己更新：和安装同一个地方，整个目录换掉；网页上照旧版的更新按钮（2026-12-10）
 
-`omg update` 比 `lib/omg/VERSION` 新才下载，校验后解到安装目录旁边，两次改名换上，失败就原样不动。只换安装目录，游戏和 `~/.ohmygame` 不动；从源码跑的只报告。装好的引擎每天看一次，有新版发 `update.changed`。网页侧栏账户旁照旧版放一个强调色圆点：点了后台下载（`--download`，显示百分比），下好变「重启」。重启等正在跑的对话、生成和定时消息停下，换的那一刻起不接新活，然后用新的 `omg serve` 照原来的家目录、端口、空闲时间起来，网页看到新版本号自己刷新。下好的包引擎重启后还认得，没网也能装。只有本机的页面有这个按钮。不做增量包和回滚：包只有几十 MB。
+`omg update` 比 `lib/omg/VERSION` 新才下载，校验后解到安装目录旁边，两次改名换上，失败就原样不动。只换安装目录，游戏和 `~/.ohmygame` 不动；从源码跑的只报告。装好的引擎每天看一次，有新版发 `update.changed`。开启 `update.auto` 时发现新版会自动在后台下载并暂存，正常退出引擎时完成替换安装（默认关闭）。网页侧栏账户旁照旧版放一个强调色圆点：点了后台下载（`--download`，显示百分比），下好变「重启」。重启等正在跑的对话、生成和定时消息停下，换的那一刻起不接新活，然后用新的 `omg serve` 照原来的家目录、端口、空闲时间起来，网页看到新版本号自己刷新。下好的包引擎重启后还认得，没网也能装。只有本机的页面有这个按钮。不做增量包和回滚：包只有几十 MB。
 
 ### 旧版最后一版（beta.5.15）带人过来，旧版留着（2026-12-08）
 

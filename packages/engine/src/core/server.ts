@@ -5,10 +5,10 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
-import { askFirst, asksInChat, type AskInChat } from "./consent.ts";
+import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { UiChoices } from "./ui.ts";
@@ -51,12 +51,16 @@ export interface ServerOptions {
   webDirectory?: string;
   /** GET /v1/<name> routes from modules. */
   routes?: Map<string, RouteHandler>;
+  /** GET /<name>/… routes from modules that need no sign-in: files for sandboxed frames, behind a secret in the path. */
+  files?: Map<string, RouteHandler>;
   /** Set for the local network listener: paired devices, and the Host they must use. */
   lan?: Lan;
   /** The pages' choices (GET and PUT /v1/ui), on this computer's listener only. */
   ui?: UiChoices;
   /** Asks the person in the chat a paid or public call came from; true when they said yes. */
   askInChat?: AskInChat;
+  /** Holds calls from plugin pages to their plugin's rules. */
+  pageCalls?: PageCalls;
   /** Takes the browser back from signing in, at /auth/callback/<id>; this computer's listener only. */
   account?: Account;
   /** OhMyGame's model relay for agents, at /gateway/v1/; this computer's listener only. */
@@ -91,6 +95,8 @@ export function createEngineServer(options: ServerOptions): Server {
       response.on("close", () => clearInterval(busy));
       return options.gateway.handle(request, response, url);
     }
+    const files = request.method === "GET" && parts[0] ? options.files?.get(parts[0]) : undefined;
+    if (files) return files(url, response);
     if (parts[0] !== "v1") {
       if (request.method === "GET" && options.account && url.pathname.startsWith(CALLBACK_PATH)) return options.account.callback(url, response);
       if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
@@ -162,12 +168,22 @@ export function createEngineServer(options: ServerOptions): Server {
       entry = options.catalog.get(name);
     }
     if (!entry) return fail(response, new EngineError("not_found", `No entry ${name}`, { next: "omg help" }));
+    if (options.lan && entry.localOnly) return fail(response, new EngineError("invalid_input", "This action is only available on this computer."));
     const raw = await readBody(request);
     let input: unknown;
     try {
       input = raw.trim() ? JSON.parse(raw) : {};
     } catch {
       throw new EngineError("invalid_input", "The request body is not valid JSON");
+    }
+    const yes = url.searchParams.get("yes") === "1";
+    // From a plugin's page: what it may call, and what the person says yes to first.
+    const pageHeader = request.headers[PAGE_HEADER];
+    let page: Awaited<ReturnType<PageCalls>> | undefined;
+    if (typeof pageHeader === "string" && pageHeader) {
+      if (!options.pageCalls) throw new EngineError("invalid_input", "This engine has no plugin pages");
+      page = await options.pageCalls(pageHeader, entry, input);
+      input = page.input;
     }
     input = Default(entry.schema, input);
     options.catalog.validate(entry, input);
@@ -188,12 +204,16 @@ export function createEngineServer(options: ServerOptions): Server {
       options.onMcpClient?.([...client].filter((character) => character >= " ").join("").slice(0, 80) || "MCP client");
     }
     const inChat = chat && options.askInChat && asksInChat(entry) ? { chat, ask: options.askInChat } : undefined;
+    if (page?.confirm && yes) await page.confirmed?.();
+    const asked = page?.confirm && !yes ? page.confirm : undefined;
 
-    if (!inChat && entry.preview && url.searchParams.get("yes") !== "1") {
+    if (!inChat && (entry.preview || asked) && !yes) {
       // The preview stops when the caller goes away.
       const gone = new AbortController();
       response.once("close", () => gone.abort());
-      const confirm = await entry.preview(input, { ...base, signal: gone.signal, progress: () => {} });
+      const confirm = entry.preview ? await entry.preview(input, { ...base, signal: gone.signal, progress: () => {} }) : undefined;
+      // One question: the page's, with what the entry would do (`detail`).
+      if (asked) return send(response, HTTP_STATUS.confirm, { ok: false, confirm: confirm ? { text: `${asked.text}\n\n${confirm.text}`, data: { ...(asked.data as object), detail: confirm.text } } : asked } satisfies CallResponse);
       // Nothing to say yes to: it runs as it is.
       if (confirm) return send(response, HTTP_STATUS.confirm, { ok: false, confirm } satisfies CallResponse);
     }

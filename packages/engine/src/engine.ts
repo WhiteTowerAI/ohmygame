@@ -7,7 +7,7 @@ import { Account, accountEntries } from "./account/module.ts";
 import { EntryCatalog } from "./core/catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./core/config.ts";
 import { coreEntries, othersRunning } from "./core/status.ts";
-import { type CheckSource, doctorBundleRoute, doctorEntry } from "./core/doctor.ts";
+import { type CheckSource, doctorBundleRoute, doctorEntry, doctorLogsEntry } from "./core/doctor.ts";
 import { testEntries } from "./core/testing.ts";
 import { installedVersion, installRoot, updateEntries } from "./update/module.ts";
 import { ENGINE_VERSION } from "./core/version.ts";
@@ -20,7 +20,7 @@ import { networkEntries, useProxy } from "./core/network.ts";
 import { listenHttp, listenSteadily } from "./core/listen.ts";
 import { UiChoices } from "./core/ui.ts";
 import { EngineError } from "./core/errors.ts";
-import type { AskInChat } from "./core/consent.ts";
+import type { AskInChat, PageCalls } from "./core/consent.ts";
 import { createEngineServer, type RouteHandler } from "./core/server.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./core/web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
@@ -87,8 +87,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
 
   const config = new Config(home, options.defaults ?? builtInDefaults());
   // The proxy is the process's: requests out and the programs it starts.
-  useProxy(config.get("network.proxy").value);
-  config.onChange((key) => key === "network.proxy" && useProxy(config.get("network.proxy").value));
+  const syncProxy = () => useProxy(config.get("network.proxy").value, config.get("network.bypass").value);
+  syncProxy();
+  config.onChange((key) => (key === "network.proxy" || key === "network.bypass") && syncProxy());
   const pending = new Set<Promise<unknown>>();
   const loading = (work: Promise<unknown>) => {
     const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));
@@ -142,6 +143,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   };
   const web = new WebAccess(home);
   const routes = new Map<string, RouteHandler>();
+  const files = new Map<string, RouteHandler>();
   let url = "";
   catalog.register(...webEntries(web, () => url));
   catalog.register(pluginShotEntry(catalog, web, () => url));
@@ -152,7 +154,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let asker: AskInChat | undefined;
   // Without a chat module there is no one to ask.
   const askInChat: AskInChat = (request) => (asker ? asker(request) : Promise.resolve(false));
-  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, askInChat };
+  let pageRules: PageCalls | undefined;
+  const pageCalls: PageCalls = (page, entry, input) => (pageRules ? pageRules(page, entry, input) : Promise.reject(new EngineError("invalid_input", "This engine has no plugin pages")));
+  const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, pageCalls };
   const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
   // Pi's OhMyGame provider follows the account; its address follows this engine's.
   // Chats with Pi that wait start again with them, and the pages that list models read them again.
@@ -218,11 +222,14 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       log,
       loading,
       publish: (type, data) => void events.publish(type, data),
+      subscribe: (listener) => void events.subscribe(listener),
       activity: () => touch(),
       job: (entry, about, work) => void jobs.start(entry, (signal) => work(signal), about),
       onCall: (listener) => void callListeners.push(listener),
       route: (name, handler) => void routes.set(name, handler),
+      files: (name, handler) => void files.set(name, handler),
       askInChat: (handler) => void (asker = handler),
+      pageCalls: (rules) => void (pageRules = rules),
       ask: askInChat,
       lan,
       account,
@@ -251,7 +258,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     return found;
   });
   const doctor = { checks, config, version, home };
-  catalog.register(doctorEntry(doctor));
+  catalog.register(doctorEntry(doctor), doctorLogsEntry(home));
   routes.set("doctor-bundle", doctorBundleRoute(doctor));
   writeCatalog();
   catalog.onChange = () => {
@@ -272,6 +279,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id, "OhMyGame stopped before this finished. Run it again once OhMyGame is running.");
     await Promise.allSettled(modules.map((module) => module.stop()));
     await lan.stop();
+    if (!relaunch) await updates.installOnExit();
     useProxy(undefined);
     rmSync(path.join(home, ENDPOINT_FILE), { force: true });
     server.closeAllConnections();

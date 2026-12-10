@@ -59,7 +59,10 @@ always taken at the end. Click buttons by their text (`click text=Start`)
 rather than guessing coordinates. A step that can't be done stops the rest
 and the report says why; the last screenshot shows where it stopped. A heavy
 game may need more than the default second to load: `--settle 3000`. Mouse
-look in pointer-lock first-person games can't be playtested yet.
+look in pointer-lock first-person games can't be playtested yet. To debug
+Safari, iOS or macOS desktop lag or visual glitches, run
+`omg play --engine webkit` (WebKit renders Canvas 2D on CPU—cache repeated
+gradients/shadows offscreen and avoid `ctx.filter`).
 `omg preview` prints an address to open the game in a normal browser.
 
 Let the game report its own state, so a playtest can check more than
@@ -91,6 +94,13 @@ shared, with the same code:
 - Saves, leaderboards and player sign-in only: `omg sdk setup`.
 
 Both print how to use them; the SDK's guide is `ohmygame/AGENT_GUIDE.md`.
+
+## Plugins
+
+Installed plugins add commands under `omg <plugin> <command>` (or MCP tools
+`<plugin>_<command>`). Run `omg plugin list` to see installed plugins and what
+they do, `omg <plugin>` for a plugin's commands, and `omg panels` to read what
+open plugin panels currently show.
 
 ## Long work, results and errors
 

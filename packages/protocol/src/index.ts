@@ -7,9 +7,20 @@ export const PROTOCOL_VERSION = 1;
 export const RISKS = ["read", "write", "paid", "public", "secret"] as const;
 export type Risk = (typeof RISKS)[number];
 
-/** What a generation makes; `assets` finds ready-made ones. */
-export const PROVIDES = ["image", "video", "3d", "audio", "assets"] as const;
+/** What a generation makes. */
+export const PROVIDES = ["image", "video", "3d", "audio"] as const;
 export type Provides = (typeof PROVIDES)[number];
+/** The kinds of file a tool works on. */
+export const TOOL_MEDIA = ["image", "video", "audio", "3d"] as const;
+/**
+ * A tool for files of these kinds: it takes one as `file` (a path in the project), needs nothing else, and answers
+ * what it made as `files`. The canvas and the picture viewer offer it on such files, named `title` (text, or
+ * language → text with "en").
+ */
+export interface Tool {
+  media: (typeof TOOL_MEDIA)[number][];
+  title: string | Record<string, string>;
+}
 
 /** `project` entries act on the project the caller's working folder is in. */
 export type Scope = "global" | "project";
@@ -36,12 +47,18 @@ export interface EntryDescriptor {
   /** Not part of the stable contract yet; may change or go. */
   experimental?: boolean;
   /**
-   * What it makes, for `omg gen`, `omg assets` and the canvas: a model or an asset source, reached through those and
-   * by name (`omg call`), not a command of its own.
+   * What it makes, for `omg gen` and the canvas: a model reached through those and by name (`omg call`), not a
+   * command of its own.
    */
   provides?: Provides;
+  tool?: Tool;
   /** What only a person does (signing in, pairing a phone): agents don't get it as an MCP tool unless `omg mcp --all`. */
   agents?: false;
+  /**
+   * It has the person's agent answer or work (their subscription or credits): a plugin may call it only once the
+   * person let that plugin use their AI (`plugin_ai`).
+   */
+  ai?: true;
 }
 
 export interface Catalog {
@@ -125,6 +142,7 @@ export const EVENT_TYPES = [
   "job.finished",
   "catalog.changed",
   "chat.status",
+  "chat.finished",
   "chat.item",
   "chat.delta",
   "chat.queue",
@@ -132,8 +150,10 @@ export const EVENT_TYPES = [
   "chat.changed",
   "canvas.changed",
   "preview.changed",
+  "browser.changed",
   "project.renamed",
   "plugin.changed",
+  "plugin.event",
   "providers.changed",
   "update.changed",
   "ui.changed",
@@ -155,6 +175,40 @@ export interface UiChangedEvent {
 export interface ProjectRenamedEvent {
   from: string;
   to: string;
+}
+
+/** `job.finished`'s data: a job ended (succeeded, failed or cancelled), with the files it wrote when it succeeded. */
+export interface JobFinishedEvent {
+  id: string;
+  entry: string;
+  status: JobStatus;
+  /** The folder it was called from, for project entries. */
+  cwd?: string;
+  subject?: string;
+  /** Absolute paths. */
+  files?: string[];
+}
+
+/** `chat.finished`'s data: a chat's agent ended its turn and waits for the next message. */
+export interface ChatFinishedEvent {
+  chat: string;
+  project: string;
+}
+
+/** The events plugin pages may subscribe to (`{ omg: "subscribe", events }`). */
+export const PLUGIN_EVENTS = ["job.finished", "chat.finished"] as const;
+export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
+
+/**
+ * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. It is in
+ * `project`, and its files are relative to it. Of jobs, only those of entries that change something count.
+ */
+export interface PluginEventData {
+  event: PluginEvent;
+  /** The project's folder, absolute. */
+  project: string;
+  /** For job.finished: entry, status, subject?, files; for chat.finished: chat. */
+  data: Record<string, unknown>;
 }
 
 export interface EngineEvent {
@@ -186,6 +240,8 @@ export interface ChatSummary {
   queued?: ChatQueued[];
   /** When it was archived: out of the list until brought back (`chat_archive --restore`, or a message sent to it). */
   archivedAt?: string;
+  /** A plugin page's own chat (`<plugin>/<page>`), out of the project's list. */
+  panel?: string;
 }
 
 /** A message sent while the agent was busy: it goes when the turn ends, unless taken out first. */
@@ -494,6 +550,11 @@ export const HTTP_STATUS = {
 export const CWD_HEADER = "x-omg-cwd";
 /** Names the chat a coding agent runs in (its `OMG_CHAT`): paid and public calls wait for the person to answer there. */
 export const CHAT_HEADER = "x-omg-chat";
+/**
+ * Names the plugin page a call comes from (`<plugin>/<page>`): the engine holds it to what that plugin may call and
+ * asks the person, through a preview, before what it must; its chats are its own.
+ */
+export const PAGE_HEADER = "x-omg-page";
 /** Names the outside MCP client `omg mcp` serves (its `clientInfo.name`), percent-encoded: Settings › MCP Server lists them. */
 export const MCP_CLIENT_HEADER = "x-omg-mcp-client";
 /** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */
@@ -523,6 +584,16 @@ export interface PreviewChangedEvent {
   files: string[];
 }
 
+/** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
+export interface BrowserChangedEvent {
+  /** The project's folder. */
+  project: string;
+  open: boolean;
+  url?: string;
+  title?: string;
+  canGoBack?: boolean;
+}
+
 /**
  * A project's default icon library, as OhMyGame's: a project without a picture of its own shows one of these on one
  * of `PROJECT_TONES` backgrounds, its choice (`"symbol"` in ohmygame.json, `omg project icon --symbol`) or one picked
@@ -547,4 +618,60 @@ export function projectSymbol(name: string, chosen?: { icon?: string; tone?: num
     icon: icon ?? PROJECT_SYMBOLS[hash % PROJECT_SYMBOLS.length]!,
     tone: Number.isInteger(tone) && tone! >= 0 && tone! < PROJECT_TONES ? tone! : (hash >>> 16) % PROJECT_TONES,
   };
+}
+
+/** How big a canvas table can be. */
+export const TABLE_LIMITS = { rows: 1000, columns: 100, cell: 10_000 } as const;
+
+/**
+ * A CSV or a spreadsheet's TSV: rows of fields, with quoted commas, newlines and doubled quotes. Throws past a table's
+ * limits (a header row besides its rows) and on a quote left open. The engine imports tables with it, the page pastes
+ * cells.
+ */
+export function parseDelimited(text: string, delimiter: "," | "\t"): string[][] {
+  const { rows: most, columns, cell } = TABLE_LIMITS;
+  text = text.replace(/^﻿/, "");
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  let closed = false;
+  const finish = () => {
+    row.push(field);
+    field = "";
+    closed = false;
+    if (row.length > columns) throw new Error(`Tables have at most ${columns} columns`);
+  };
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at]!;
+    if (quoted) {
+      if (char !== '"') field += char;
+      else if (text[at + 1] === '"') {
+        field += '"';
+        at++;
+      } else {
+        quoted = false;
+        closed = true;
+      }
+    } else if (char === delimiter) finish();
+    else if (char === "\n" || char === "\r") {
+      finish();
+      rows.push(row);
+      row = [];
+      if (char === "\r" && text[at + 1] === "\n") at++;
+      if (rows.length > most + 1) throw new Error(`Tables have at most ${most.toLocaleString("en-US")} rows`);
+    } else if (char === '"' && !field && !closed) quoted = true;
+    else {
+      if (closed) throw new Error("Unexpected text after a quoted cell");
+      field += char;
+    }
+    if (field.length > cell) throw new Error(`Cells have at most ${cell.toLocaleString("en-US")} characters`);
+  }
+  if (quoted) throw new Error("A quoted cell is missing its closing quote");
+  if (field || row.length || closed || !rows.length) {
+    finish();
+    rows.push(row);
+  }
+  if (rows.length > most + 1) throw new Error(`Tables have at most ${most.toLocaleString("en-US")} rows`);
+  return rows;
 }

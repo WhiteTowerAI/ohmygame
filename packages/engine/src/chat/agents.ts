@@ -2,9 +2,11 @@
 // run nothing until a chat uses the agent), and the installed ones', which win. An "acp" agent gets the ACP driver;
 // the engine's own drivers (Claude Code, Codex, Pi) are given by main.ts and win over any plugin's of the same id.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { type AgentSpec, readAgents } from "../plugins/manifest.ts";
 import { bundledFolder } from "../plugins/bundled.ts";
+import { EngineError } from "../core/errors.ts";
 import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
 import { acpDriver, agentSetting } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
@@ -23,18 +25,31 @@ function agentsIn(folder: string): AgentSpec[] {
   }
 }
 
-/** The plugin folders to read, by name: bundled, then installed over them. */
+/** Installed plugin records in `home` (from plugins.json). */
+function installedState(home: string): Record<string, { disabled?: boolean }> {
+  try {
+    return (JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Active (non-disabled) installed plugin names in `home` (from plugins.json), sorted. */
+export function installedPlugins(home: string): string[] {
+  return Object.entries(installedState(home))
+    .filter(([, value]) => !value?.disabled)
+    .map(([name]) => name)
+    .sort();
+}
+
+/** The plugin folders to read, by name: bundled, then installed over them (excluding disabled plugins). */
 export function pluginFolders(home: string): Map<string, string> {
   const folders = new Map<string, string>();
   const bundled = bundledFolder();
   if (bundled) for (const name of readdirSync(bundled).sort()) if (existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
-  let installed: string[] = [];
-  try {
-    installed = Object.keys((JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, unknown> }).plugins ?? {});
-  } catch {
-    installed = [];
-  }
-  for (const name of installed.sort()) folders.set(name, path.join(home, "plugins", name));
+  const map = installedState(home);
+  for (const [name, value] of Object.entries(map)) if (value?.disabled) folders.delete(name);
+  for (const name of Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name).sort()) folders.set(name, path.join(home, "plugins", name));
   return folders;
 }
 
@@ -62,25 +77,38 @@ export function pluginAgents(home: string): Record<string, AgentDriver> {
 const started = new Set(Object.keys(process.env).filter((name) => name.startsWith("OMG_")));
 /** The variables set from Settings, to clear when one is taken out. */
 const fromSettings = new Set<string>();
-const programsFile = (home: string) => path.join(home, "agent-programs.json");
+const programsFile = (home: string) => path.join(home, "programs.json");
 
+/**
+ * Where the person said programs are, when OhMyGame didn't find them: an agent's by its id (Settings › Agent,
+ * `omg chat program`), a plugin's as `<plugin>/<program>` (its page in Plugins, `omg plugin program`).
+ */
 const readPrograms = (home: string) => readStored(programsFile(home), {}, ({ version, ...programs }) => (version === 1 ? stringsOf(programs) : undefined));
 
-/** Where the person said agents' programs are (Settings › Agent, `omg chat program`), by agent. */
-export const agentPrograms = (home: string): Record<string, string> => readPrograms(home).value;
+/** Where the person said agents' programs are, by agent. */
+export const agentPrograms = (home: string): Record<string, string> => Object.fromEntries(Object.entries(readPrograms(home).value).filter(([key]) => !key.includes("/")));
+
+/** Where the person said a plugin's program is. */
+export const pluginProgram = (home: string, plugin: string, program: string): string | undefined => readPrograms(home).value[`${plugin}/${program}`];
 
 /** Whether an agent's program comes from the environment the engine started with, which Settings can't change. */
 export const programFromEnv = (agent: string) => started.has(agentSetting(agent));
 
-/** Saves where an agent's program is (undefined: look for it again) and has drivers use it, as `OMG_<AGENT>`. */
-export function setAgentProgram(home: string, agent: string, file: string | undefined): void {
+/**
+ * Saves where a program is, as the person typed it (an absolute path, ~ for home; undefined: look for it again), by an
+ * agent's id or `<plugin>/<program>`; an agent's drivers use it as `OMG_<AGENT>`. Returns the path saved.
+ */
+export function setProgram(home: string, key: string, typed: string | undefined): string | undefined {
+  const file = typed?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
+  if (file !== undefined && !(path.isAbsolute(file) && existsSync(file))) throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give its absolute path.`);
   const stored = readPrograms(home);
   refuseUnreadable(stored, programsFile(home));
   const programs = { ...stored.value };
-  if (file === undefined) delete programs[agent];
-  else programs[agent] = file;
+  if (file === undefined) delete programs[key];
+  else programs[key] = file;
   writeStored(programsFile(home), { version: 1, ...programs });
-  useAgentPrograms(home);
+  if (!key.includes("/")) useAgentPrograms(home);
+  return file;
 }
 
 /** The drivers read `OMG_<AGENT>`: set from Settings where the engine wasn't started with one. */

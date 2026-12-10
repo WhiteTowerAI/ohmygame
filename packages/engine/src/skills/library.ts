@@ -130,7 +130,8 @@ function pluginFolder(root: string, folder: unknown): Found[] {
 function pluginSkills(home: string): (Found & { plugin: string })[] {
   let installed: string[];
   try {
-    installed = Object.keys((JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, unknown> }).plugins ?? {}).sort();
+    const map = (JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
+    installed = Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name).sort();
   } catch {
     return [];
   }
@@ -160,7 +161,7 @@ export function listSkills(home: string, project?: string): Skill[] {
   const winners = new Map<string, Found>();
   for (const skill of [...own, ...globals, ...plugins, ...builtins]) if (!winners.has(skill.name)) winners.set(skill.name, skill);
   const shared = (scope: "builtin" | "plugin" | "global") => (skill: Found & { plugin?: string }): Skill => {
-    const why = off.has(skill.name) ? ("turned-off" as const) : winners.get(skill.name) !== skill ? ("shadowed" as const) : undefined;
+    const why = winners.get(skill.name) !== skill ? ("shadowed" as const) : off.has(skill.name) ? ("turned-off" as const) : undefined;
     return { ...skill, scope, on: !why, ...(why ? { off: why } : {}), agents: EVERY_AGENT };
   };
   // Claude Code reads a project's .claude/skills itself (`omg setup claude` puts OhMyGame's there): listed, not handed over.

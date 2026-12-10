@@ -234,6 +234,22 @@ export async function registerAsset(root: string, asset: Asset): Promise<string>
   return id;
 }
 
+/** Records of `from` (a file, or a folder and what's in it; project-relative) follow it to `to`, so the canvas still finds them. */
+export async function moveAssets(root: string, from: string, to: string): Promise<void> {
+  await withCanvasLock(root, async () => {
+    // A record this version can't read is left as it is.
+    const assets = await readAssets(root).catch(() => undefined);
+    if (!assets) return;
+    let moved = false;
+    for (const asset of Object.values(assets)) {
+      if (asset.path !== from && !asset.path.startsWith(`${from}/`)) continue;
+      asset.path = to + asset.path.slice(from.length);
+      moved = true;
+    }
+    if (moved) await writeJson(assetsFile(root), { version: 2, assets });
+  });
+}
+
 export async function readJobs(root: string): Promise<JobRecord[]> {
   const names = await readdir(jobsFolder(root)).catch(() => [] as string[]);
   const jobs = await Promise.all(names.filter((name) => name.endsWith(".json")).map((name) => readJson(path.join(jobsFolder(root), name)).catch(() => undefined)));

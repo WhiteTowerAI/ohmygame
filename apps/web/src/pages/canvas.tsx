@@ -6,9 +6,10 @@ import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode } from "@omg/protocol";
 import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
+import { fileOfUrl, fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Columns2, Copy, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload } from "../icons.ts";
+import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
+import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
 import { DropdownMenu, MenuAtPoint, type MenuEntry, Spinner, useConfirm } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
@@ -16,7 +17,9 @@ import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, type MediaModel,
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
+import { pathName } from "../paths.ts";
 import { MediaPicker } from "./media-picker.tsx";
+import { type MediaTool, runTool, useMediaTools } from "../media-tools.ts";
 
 /** What "From assets" puts on the board at once, as many as canvas import takes. */
 const MAX_PICKED = 20;
@@ -26,7 +29,7 @@ interface Listed {
   name: string;
   label?: string;
   node: { provider: string; id: string };
-  aspectRatios?: string[];
+  settings: MediaModel["settings"];
   default?: boolean;
 }
 
@@ -61,6 +64,24 @@ function useSpacePan(target: React.RefObject<HTMLElement | null>): boolean {
     };
   }, [target]);
   return held;
+}
+
+/** `data` with each node it reads (`{ type: "node", nodeId }`) as `to` says: another id, or left out. */
+function readsOn(data: CanvasNode["data"], to: (id: string) => string | undefined): CanvasNode["data"] {
+  const walk = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(walk).filter((item) => item !== undefined);
+    if (!value || typeof value !== "object") return value;
+    const fields = value as Record<string, unknown>;
+    if (fields.type === "node" && typeof fields.nodeId === "string") {
+      const id = to(fields.nodeId);
+      return id ? { ...fields, nodeId: id } : undefined;
+    }
+    return Object.fromEntries(Object.entries(fields).flatMap(([key, item]) => {
+      const next = walk(item);
+      return next === undefined ? [] : [[key, next]];
+    }));
+  };
+  return walk(data) as CanvasNode["data"];
 }
 
 /** The lines a board shows, as OhMyGame draws them: what each node reads, and the board's own lines. */
@@ -104,6 +125,11 @@ const readType = (node: CanvasNode) => (node.type === "asset" ? String(node.data
 
 /** Sizes of the nodes people size, when the board doesn't say (the engine's RESIZABLE). */
 const SIZED: Record<string, { width: number; height: number }> = { text: { width: WIDTH, height: 120 }, group: { width: 480, height: 320 }, document: { width: 320, height: 360 }, table: { width: 640, height: 360 } };
+
+/** Nodes copied on a canvas, pasted on any board of the same project (their files are that project's). */
+let copied: { root: string; nodes: CanvasNode[] } | undefined;
+/** A document's, a table's or a group's copy would share what it holds; those aren't copied. */
+const copyable = (node: CanvasNode) => !["document", "table", "group"].includes(node.type);
 
 /** The board as React Flow draws it; what the person is dragging keeps the place they are giving it. */
 function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
@@ -197,6 +223,8 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   // steps go one at a time, so an answer that comes late lands in the history it was asked from, in order.
   type History = { undo: unknown[][]; redo: unknown[][] };
   const history = useRef<History>({ undo: [], redo: [] });
+  /** What ⌘C and ⌘V do, true when they did it; set below, once copying and pasting are. */
+  const clipboardKeys = useRef<{ copy: () => boolean; paste: () => boolean }>({ copy: () => false, paste: () => false });
   const [steps, setSteps] = useState({ undo: 0, redo: 0 });
   const counted = useCallback(() => setSteps({ undo: history.current.undo.length, redo: history.current.redo.length }), []);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -252,9 +280,14 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     // A frame (a plugin's panel) keeps its own.
     const mine = (target: Element | null) => !target?.closest("input, textarea, [contenteditable], iframe") && Boolean(surface.current?.offsetParent);
     let keyed = 0;
-    // ⌘Z undoes, ⇧⌘Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too).
+    // ⌘Z undoes, ⇧⌘Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too); ⌘C and ⌘V copy and paste nodes.
     const onKey = (event: globalThis.KeyboardEvent) => {
       const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && (key === "c" || key === "v") && mine(event.target as Element)) {
+        // Text selected on the page is the browser's to copy.
+        if (key === "c" ? clipboardKeys.current.copy() : clipboardKeys.current.paste()) event.preventDefault();
+        return;
+      }
       const which = key === "z" ? (event.shiftKey ? "redo" : "undo") : key === "y" && event.ctrlKey && !event.shiftKey ? "redo" : undefined;
       if (!(event.metaKey || event.ctrlKey) || !which || !mine(event.target as Element)) return;
       event.preventDefault();
@@ -291,7 +324,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         (result) => {
           if (latest.current.get(media) !== request) return;
           const listed = (result.data as { media: { models: Listed[] }[] }).media[0]?.models ?? [];
-          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, ...(model.aspectRatios ? { aspectRatios: model.aspectRatios } : {}), ...(model.default ? { default: true } : {}) }));
+          const shown = listed.map((model) => ({ ...model.node, name: model.label ?? model.name, settings: model.settings, ...(model.default ? { default: true } : {}) }));
           setMediaModels((list) => ({ ...list, [media]: shown }));
         },
         () => {
@@ -334,14 +367,20 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   const picked = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
   const batch = nodes.filter((node) => GEN_MEDIA[node.data.node.type] && (picked.has(node.id) || (node.parentId !== undefined && picked.has(node.parentId))));
   const offerBatch = !phone && (batch.length > 1 || (batch.length === 1 && !picked.has(batch[0]!.id)));
-  const runBatch = async () => {
-    if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: batch.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
+  const runBatch = async (list = batch) => {
+    if (!current || !(await confirm({ title: t("canvas.runSelectedTitle", { count: list.length }), description: t("canvas.runSelectedDescription"), confirmLabel: t("canvas.run") }))) return;
     setFailed(undefined);
     try {
-      await client.call("canvas_gen", { board: current, nodes: batch.map((node) => node.id) }, { wait: 0, yes: true });
+      await client.call("canvas_gen", { board: current, nodes: list.map((node) => node.id) }, { wait: 0, yes: true });
     } catch (cause) {
       say(cause);
     }
+  };
+  /** A node and the ones that read it, and those that read them: what runs again when it changed. */
+  const following = (id: string) => {
+    const found = new Set([id]);
+    for (const at of found) for (const edge of edges) if (edge.source === at) found.add(edge.target);
+    return nodes.filter((node) => found.has(node.id) && GEN_MEDIA[node.data.node.type]);
   };
 
   // A new node: in the middle of the view, where the board was double-clicked, or beside a node and connected to it.
@@ -461,23 +500,68 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     [client, say],
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
-  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, mainDocument, setMain]);
+  const tools = useMediaTools(root);
+  const applyTool = useCallback(
+    async (node: string, tool: string, path: string) => {
+      setFailed(undefined);
+      try {
+        await placeBeside(node, await runTool(root, tool, path));
+      } catch (cause) {
+        say(cause);
+      }
+    },
+    [root, placeBeside, say],
+  );
+  const actions = useMemo(() => ({ boardId: current ?? "", root, readOnly: phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain }), [current, root, phone, change, run, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain]);
   // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
   // ones (a picture's style saved as a Skill among them).
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown }>();
   // The board as its file has it.
   const saved = (id: string) => data?.board?.nodes.find((node) => node.id === id);
-  // Copies of the nodes beside them, selected; Undo takes them off.
-  const duplicate = async (ids: string[]) => {
-    const copies = ids.flatMap((id) => {
-      const before = saved(id);
-      if (!before) return [];
-      const { type, title, description, position, width, height, parentId, data: fields } = before;
-      return [{ op: "add", id: `${type}-${crypto.randomUUID().slice(0, 8)}`, type, position: { x: position.x + 40, y: position.y + 40 }, data: fields, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(parentId ? { parentId } : {}) }];
+  // Copies of nodes, selected; Undo takes them off. Beside the originals, or with the first where `at` says; in their
+  // group only while it is on this board. A copy reads the copy of a node copied with it, else the node on this board,
+  // else nothing.
+  const place = async (originals: CanvasNode[], at?: { x: number; y: number }) => {
+    const first = originals[0];
+    if (!first) return;
+    const shift = at ? { x: at.x - first.position.x, y: at.y - first.position.y } : { x: 40, y: 40 };
+    const ids = new Map(originals.map((node) => [node.id, `${node.type}-${crypto.randomUUID().slice(0, 8)}`]));
+    const copies = originals.map(({ id, type, title, description, position, width, height, parentId, data: fields }) => {
+      const kept = parentId && !at && saved(parentId) ? parentId : undefined;
+      const data = readsOn(fields, (read) => ids.get(read) ?? (saved(read) ? read : undefined));
+      return { op: "add", id: ids.get(id), type, position: { x: Math.round(position.x + shift.x), y: Math.round(position.y + shift.y) }, data, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(width ? { width } : {}), ...(height ? { height } : {}), ...(kept ? { parentId: kept } : {}) };
     });
-    const added = copies.length ? await change(copies) : undefined;
+    const added = await change(copies);
     if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: added.includes(node.id) })));
   };
+  const copy = (ids: string[]) => {
+    const chosen = ids.flatMap((id) => saved(id) ?? []).filter(copyable);
+    if (chosen.length) copied = { root, nodes: chosen };
+  };
+  // Asked when used: a copy with the keyboard doesn't draw the page again.
+  const pasteable = () => copied?.root === root;
+  const paste = (at?: { x: number; y: number }) => {
+    if (copied?.root !== root) return;
+    // Where they were, a little off, on the board they came from; in the middle of the view on another.
+    const here = copied.nodes.every((node) => saved(node.id));
+    const box = surface.current?.getBoundingClientRect();
+    void place(copied.nodes, at ?? (here ? undefined : flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 3, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 })));
+  };
+  clipboardKeys.current = {
+    copy: () => {
+      const chosen = nodes.filter((node) => node.selected);
+      if (!chosen.length || document.getSelection()?.toString()) return false;
+      copy(chosen.map((node) => node.id));
+      return true;
+    },
+    paste: () => {
+      if (!pasteable()) return false;
+      paste();
+      return true;
+    },
+  };
+  /** Grouped nodes share a group, or none, before they are grouped. */
+  const groupable = (chosen: Shown[]) => chosen.length > 1 && chosen.every((node) => node.parentId === chosen[0]!.parentId && !chosen.some((other) => other.id === node.parentId));
   const contextItems = (menu: { at?: { x: number; y: number }; node?: Shown }): MenuEntry[] => {
     if (!menu.node)
       return [
@@ -486,19 +570,35 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
         "separator",
         { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
         { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
+        { label: t("canvas.paste"), icon: <Clipboard size="sm" />, shortcut: shortcut("V"), disabled: !pasteable(), onSelect: () => paste(menu.at) },
         "separator",
         { label: t("canvas.undo"), icon: <Undo2 size="sm" />, shortcut: shortcut("Z"), disabled: !steps.undo, onSelect: () => void undo() },
         { label: t("canvas.redo"), icon: <Redo2 size="sm" />, shortcut: shortcut("Z", true), disabled: !steps.redo, onSelect: () => void redo() },
       ];
     const chosen = menu.node.selected ? nodes.filter((node) => node.selected) : [menu.node];
-    // A document's, a table's or a group's copy would share what it holds; those aren't duplicated.
-    const copyable = chosen.every((node) => !["document", "table", "group"].includes(node.data.node.type));
+    const copies = chosen.every((node) => copyable(node.data.node));
     const one = chosen.length === 1 ? chosen[0] : undefined;
-    const running = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
+    const files = chosen.flatMap((node) => (node.data.file ? [node.data.file] : []));
+    const running: MenuEntry[] = batch.length > 1 ? [{ label: t("canvas.runSelected", { count: batch.length }), icon: <Play size="sm" />, onSelect: () => void runBatch() }] : one && GEN_MEDIA[one.data.node.type] ? [{ label: t("canvas.run"), icon: <Play size="sm" />, disabled: one.data.run?.status === "running", onSelect: () => void run(one.id) }] : [];
+    const chain = one && batch.length <= 1 ? following(one.id) : [];
+    if (chain.length > 1 || (chain.length === 1 && chain[0] !== one)) running.push({ label: t("canvas.runFromHere"), icon: <Play size="sm" />, disabled: chain.some((node) => node.data.run?.status === "running"), onSelect: () => void runBatch(chain) });
+    const path = one?.data.file && fileOfUrl(one.data.file);
+    const kind = one && GEN_MEDIA[one.data.node.type];
+    const usable = path && kind ? tools.filter((tool) => tool.media.includes(kind as MediaTool["media"][number])) : [];
     const pictures = onSaveStyle && chosen.every((node) => node.data.node.type === "image" && node.data.file);
     return [
       ...running,
-      ...(copyable ? [{ label: t("canvas.duplicate"), icon: <Copy size="sm" />, onSelect: () => void duplicate(chosen.map((node) => node.id)) }] : []),
+      ...(copies
+        ? [
+            { label: t("canvas.copy"), icon: <Copy size="sm" />, shortcut: shortcut("C"), onSelect: () => copy(chosen.map((node) => node.id)) },
+            { label: t("canvas.duplicate"), icon: <Layers3 size="sm" />, onSelect: () => void place(chosen.flatMap((node) => saved(node.id) ?? [])) },
+          ]
+        : []),
+      ...(groupable(chosen) ? [{ label: t("canvas.group"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "group", ids: chosen.map((node) => node.id), name: t("canvas.group") }]) }] : []),
+      // A group taken away leaves what it held where it was.
+      ...(one?.data.node.type === "group" ? [{ label: t("canvas.ungroup"), icon: <WindowFrame size="sm" />, onSelect: () => void change([{ op: "remove", id: one.id }]) }] : []),
+      ...usable.map((tool) => ({ label: tool.title, icon: <WandSparkles size="sm" />, onSelect: () => void applyTool(one!.id, tool.name, path!) })),
+      ...(files.length ? [{ label: t("canvas.download"), icon: <Download size="sm" />, onSelect: () => files.forEach((file) => download(file, pathName(fileOfUrl(file) ?? "file"))) }] : []),
       ...(pictures ? [{ label: t("chat.saveStyleSkill"), icon: <Skill size="sm" />, onSelect: () => onSaveStyle() }] : []),
       "separator",
       { label: t("canvas.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void flow.deleteElements({ nodes: chosen.map((node) => ({ id: node.id })) }) },

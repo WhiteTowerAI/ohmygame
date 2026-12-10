@@ -7,10 +7,11 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { onNewEvents, type projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { CircleCheck, ExternalLink, Play, Plug, Spinner, Upload } from "../icons.ts";
+import { CircleCheck, ExternalLink, Play, Plug, RefreshCw, Spinner, Terminal, Upload, X } from "../icons.ts";
 import { Alert, Avatar, Button, Checkbox, Dialog, Empty, Field, Input, Loading, Select, Tabs, Textarea, useConfirm } from "../ui/index.ts";
+import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { AsksList, keyNote, PluginTile } from "./plugins.tsx";
+import { AsksList, keyNote, PluginTile, TryProject } from "./plugins.tsx";
 
 type Client = ReturnType<typeof projectClient>;
 
@@ -34,19 +35,25 @@ interface ProjectPlugin {
   installedFrom?: string;
   entries: string[];
   problems: string[];
+  errorCount?: number;
 }
+
+const STARTERS = ["panel", "command", "skill", "template"] as const;
 
 type Schema = { type?: string | string[]; enum?: unknown[]; description?: string; default?: unknown; properties?: Record<string, Schema>; required?: string[] };
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
-export function PluginBuilder({ client, root }: { client: Client; root: string }) {
+export function PluginBuilder({ client, root, onPrompt }: { client: Client; root: string; onPrompt?: (prompt: string) => void }) {
   const [plugin, setPlugin] = useState<ProjectPlugin | null>();
   const [commands, setCommands] = useState<EntryDescriptor[]>([]);
-  const [busy, setBusy] = useState<"check" | "use">();
+  const [busy, setBusy] = useState<"check" | "use" | "stop">();
   const [checked, setChecked] = useState<{ ok: boolean; text: string }>();
   const [failed, setFailed] = useState<string>();
   const [publishing, setPublishing] = useState(false);
+  const [trying, setTrying] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [previewReload, setPreviewReload] = useState(0);
   const [page, setPage] = useState<string>();
 
   const load = useCallback(async () => {
@@ -66,7 +73,25 @@ export function PluginBuilder({ client, root }: { client: Client; root: string }
   useEffect(() => onNewEvents((event) => (event.type === "plugin.changed" || event.type === "catalog.changed" || (event.type === "chat.status" && (event.data as { status?: string }).status === "idle")) && void load()), [load]);
 
   if (plugin === undefined) return failed ? <Empty fill tone="error" title={t("pluginBuilder.noPlugin")} description={failed} /> : <Loading />;
-  if (plugin === null) return <Empty fill title={t("pluginBuilder.noPlugin")} description={t("pluginBuilder.noPluginHint")} />;
+  if (plugin === null)
+    return (
+      <Empty
+        fill
+        title={t("pluginBuilder.noPlugin")}
+        description={t("pluginBuilder.noPluginHint")}
+        action={
+          onPrompt ? (
+            <div className="plugin-builder-starters">
+              {STARTERS.map((kind) => (
+                <Button key={kind} size="sm" variant="secondary" onClick={() => onPrompt(t(`pluginBuilder.starters.${kind}.prompt`))}>
+                  {t(`pluginBuilder.starters.${kind}.label`)}
+                </Button>
+              ))}
+            </div>
+          ) : undefined
+        }
+      />
+    );
   if (plugin.problem) return <Empty fill title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
 
   const title = wordsIn(plugin.displayName ?? plugin.name);
@@ -97,6 +122,19 @@ export function PluginBuilder({ client, root }: { client: Client; root: string }
     }
     setBusy(undefined);
   };
+  const stopUsing = async () => {
+    setBusy("stop");
+    setFailed(undefined);
+    try {
+      // Unlink the dev symlink while preserving saved keys and plugin data.
+      await client.run("plugin_remove", { name: plugin.name, keepData: true }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    setBusy(undefined);
+  };
+  const errorCount = plugin.errorCount ?? 0;
 
   return (
     <div className="plugin-builder scroll-on-hover">
@@ -114,7 +152,19 @@ export function PluginBuilder({ client, root }: { client: Client; root: string }
             <Button icon={busy === "check" ? <Spinner size="sm" /> : <CircleCheck size="sm" />} disabled={!!busy} onClick={() => void check()}>
               {t("pluginBuilder.check")}
             </Button>
-            {plugin.linked ? null : (
+            {plugin.linked ? (
+              <>
+                <Button icon={<Play size="sm" />} disabled={!!busy} onClick={() => setTrying(true)}>
+                  {t("pluginBuilder.tryInProject")}
+                </Button>
+                <Button icon={<Terminal size="sm" />} disabled={!!busy} onClick={() => setLogsOpen(true)}>
+                  {errorCount > 0 ? t("plugins.logsCount", { count: errorCount }) : t("plugins.viewLogs")}
+                </Button>
+                <Button variant="ghost" icon={busy === "stop" ? <Spinner size="sm" /> : <X size="sm" />} disabled={!!busy} onClick={() => void stopUsing()}>
+                  {t("pluginBuilder.stopUsing")}
+                </Button>
+              </>
+            ) : (
               <Button icon={busy === "use" ? <Spinner size="sm" /> : <Plug size="sm" />} disabled={!!busy} onClick={() => void use()}>
                 {t("pluginBuilder.use")}
               </Button>
@@ -156,13 +206,29 @@ export function PluginBuilder({ client, root }: { client: Client; root: string }
                   <p className="plugins-note">{t("pluginBuilder.noCommands")}</p>
                 )}
               </section>
+            ) : onPrompt ? (
+              <section className="plugins-section" aria-label={t("pluginBuilder.startersTitle")}>
+                <h2>{t("pluginBuilder.startersTitle")}</h2>
+                <div className="plugin-builder-starters is-inline">
+                  {STARTERS.map((kind) => (
+                    <Button key={kind} size="sm" variant="secondary" onClick={() => onPrompt(t(`pluginBuilder.starters.${kind}.prompt`))}>
+                      {t(`pluginBuilder.starters.${kind}.label`)}
+                    </Button>
+                  ))}
+                </div>
+              </section>
             ) : null}
             {pages.length && plugin.linked ? (
               <section className="plugins-section" aria-label={t("pluginBuilder.pages")}>
-                <h2>{t("pluginBuilder.pages")}</h2>
+                <div className="plugins-section-head">
+                  <h2>{t("pluginBuilder.pages")}</h2>
+                  <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} onClick={() => setPreviewReload((count) => count + 1)}>
+                    {t("pluginBuilder.refreshPreview")}
+                  </Button>
+                </div>
                 {pages.length > 1 ? <Tabs label={t("pluginBuilder.pages")} value={shownPage!.id} tabs={pages.map((each) => ({ value: each.id, label: each.title ? wordsIn(each.title) : title }))} onChange={setPage} /> : null}
                 <div className="plugin-builder-page">
-                  <PluginPanel key={shownPage!.id} client={client} root={root} plugin={plugin.name} page={shownPage!.id} />
+                  <PluginPanel key={shownPage!.id} client={client} root={root} plugin={plugin.name} page={shownPage!.id} reloadKey={previewReload} />
                 </div>
               </section>
             ) : null}
@@ -193,6 +259,24 @@ export function PluginBuilder({ client, root }: { client: Client; root: string }
         </div>
       </div>
       {publishing ? <PublishPlugin client={client} plugin={plugin} onClose={() => setPublishing(false)} /> : null}
+      {trying ? (
+        <TryProject
+          label={t("plugins.tryName", { name: title })}
+          description={t("plugins.promptAdded")}
+          words={t("pluginBuilder.tryPrompt", { name: title })}
+          query={{ try: t("pluginBuilder.tryPrompt", { name: title }) }}
+          onClose={() => setTrying(false)}
+        />
+      ) : null}
+      {logsOpen ? (
+        <PluginLogsDialog
+          plugin={plugin.name}
+          title={title}
+          onClose={() => setLogsOpen(false)}
+          onFixWithAi={onPrompt}
+          onChanged={() => void load()}
+        />
+      ) : null}
     </div>
   );
 }

@@ -47,7 +47,8 @@ const TEMPLATE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export async function pluginTemplates(home: string): Promise<Template[]> {
   let installed: string[];
   try {
-    installed = Object.keys((JSON.parse(await readFile(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, unknown> }).plugins ?? {});
+    const map = (JSON.parse(await readFile(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
+    installed = Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name);
   } catch {
     return [];
   }

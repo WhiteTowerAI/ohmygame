@@ -338,7 +338,6 @@ export default [
     summary: "Search 1.4 million 16×16 pixel sprites by meaning, e.g. red dragon",
     description: "English words, or common Chinese game words. Lists sprite ids and captions; add one with omg pixel-sprites add <id>.",
     risk: "read",
-    provides: "assets",
     positional: ["query"],
     input: {
       type: "object",
@@ -346,14 +345,13 @@ export default [
         query: { type: "string", default: "" },
         collection: { enum: Object.keys(COLLECTIONS), default: "all" },
         page: { type: "integer", minimum: 1, default: 1 },
-        cursor: { type: "string", pattern: "^[0-9]+$", description: "The page, as an asset source's next" },
         thumbnails: { type: "boolean", default: false, description: "Add each sprite as a 64×64 PNG data URL, for the panel" },
       },
     },
     run: async (input, host) => {
       const loaded = await load(host);
       const found = find(loaded, input.query, input.collection);
-      const number = input.cursor ? Math.max(1, Number(input.cursor)) : input.page;
+      const number = input.page;
       const start = (number - 1) * PAGE_SIZE;
       const sprites = found.slice(start, start + PAGE_SIZE);
       const items = await Promise.all(
@@ -371,41 +369,17 @@ export default [
     },
   },
   {
-    name: "fetch",
-    summary: "Download a sprite into the plugin's folder, for omg assets add",
-    description: "omg assets add pixel-sprites:sprites <id> adds it to the project; this gives the file that becomes.",
-    risk: "read",
-    positional: ["id"],
-    input: {
-      type: "object",
-      properties: { id: { type: "string", pattern: "^[0-9]+$" } },
-      required: ["id"],
-    },
-    run: async (input, host) => {
-      const loaded = await load(host);
-      const sprite = Number(input.id);
-      if (sprite >= loaded.total) throw new Error(`${input.id} isn't a Pixel Art Atlas sprite`);
-      const name = fileName(loaded.caption(sprite), sprite);
-      // One file for each sprite, so two downloads at once don't meet.
-      const file = path.join(host.data, "fetched", `${sprite}.png`);
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, spritePng(await pixels(host, loaded, sprite), 1));
-      return { text: `Downloaded ${name}`, data: { file, name, license: LICENSE } };
-    },
-  },
-  {
     name: "add",
     summary: "Add a sprite to the project as a sharp, transparent PNG",
     risk: "write",
     scope: "project",
-    provides: "assets",
     positional: ["id"],
     input: {
       type: "object",
       properties: {
         id: { type: "string", pattern: "^[0-9]+$", description: "From omg pixel-sprites search" },
         scale: { enum: [1, 4, 8], default: 1, description: "Each pixel as a 1, 4 or 8-pixel square" },
-        saveAs: { type: "string", description: "Where in the project, e.g. assets/sword.png; default assets/sprites/<caption>.png" },
+        saveAs: { type: "string", description: "Where in the project, e.g. assets/sword.png; saved to project assets when omitted" },
       },
       required: ["id"],
     },
@@ -414,8 +388,10 @@ export default [
       const sprite = Number(input.id);
       if (sprite >= loaded.total) throw new Error(`${input.id} isn't a Pixel Art Atlas sprite`);
       const name = fileName(loaded.caption(sprite), sprite).replace(/\.png$/, input.scale > 1 ? `@${input.scale}x.png` : ".png");
-      const file = await host.write(input.saveAs ?? `assets/sprites/${name}`, spritePng(await pixels(host, loaded, sprite), input.scale));
-      return { text: `Added ${loaded.caption(sprite)} (${SPRITE * input.scale}×${SPRITE * input.scale}) as ${file}. ${LICENSE}.`, files: [file] };
+      const png = spritePng(await pixels(host, loaded, sprite), input.scale);
+      const credit = { source: "Pixel Sprites", license: LICENSE };
+      const file = input.saveAs ? await host.write(input.saveAs, png, { credit }) : await host.save(name, png, { credit });
+      return { text: `Added ${loaded.caption(sprite)} (${SPRITE * input.scale}×${SPRITE * input.scale}) at ${file}. ${LICENSE}.`, files: [file] };
     },
   },
 ];

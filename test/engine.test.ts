@@ -300,6 +300,15 @@ describe("network.proxy", () => {
       expect((await call("update", { check: true })).body).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringContaining(`Requests go through the proxy http://pat:***@${address.host}; check it in Settings › Network.`) } });
       expect(proxy.seen).toEqual([`GET http://10.255.255.1/omg/${packageName()}.version`, "CONNECT updates.example.test:443"]);
 
+      // network.bypass adds hosts to NO_PROXY and skips the proxy for matching requests.
+      await call("config_set", { key: "network.bypass", value: "updates.example.test, .internal" });
+      expect(process.env.NO_PROXY).toContain("updates.example.test");
+      expect(process.env.NO_PROXY).toContain(".internal");
+      const seenBeforeBypass = proxy.seen.length;
+      await call("update", { check: true });
+      expect(proxy.seen).toHaveLength(seenBeforeBypass);
+      await call("config_unset", { key: "network.bypass" });
+
       await call("config_unset", { key: "network.proxy" });
       expect(process.env.HTTPS_PROXY).toBe(before);
     } finally {

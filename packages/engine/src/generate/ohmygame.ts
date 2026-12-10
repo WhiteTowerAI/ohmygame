@@ -167,15 +167,20 @@ function threeDEntry(gateway: Gateway, models: CloudModel[]): Entry {
     risk: "paid",
     scope: "project",
     provides: "3d",
-    input: Type.Object({
-      model: Type.Union(
-        models.map((model) => Type.Literal(model.id, { title: model.name })),
-        { default: models[0]!.id, description: "The free 3D model" },
-      ),
-      images: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: most, description: "Pictures of the object in the project, from its sides" }),
-      polycount: Type.Optional(Type.Integer({ minimum: 500, maximum: 2_000_000, description: "About how many faces" })),
-      pbr: Type.Optional(Type.Boolean({ description: "Physically based materials as well as the texture" })),
-    }),
+    input: Type.Object(
+      {
+        model: Type.Union(
+          models.map((model) => Type.Literal(model.id, { title: model.name })),
+          { default: models[0]!.id, description: "The free 3D model" },
+        ),
+        images: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: most, description: "Pictures of the object in the project, from its sides" }),
+        polycount: Type.Optional(Type.Integer({ minimum: 500, maximum: 2_000_000, description: "About how many faces" })),
+        pbr: Type.Optional(Type.Boolean({ description: "Physically based materials as well as the texture" })),
+      },
+      // Each model's own range of faces, as JSON Schema says one: `if` this model, `then` these limits.
+      // oxlint-disable-next-line unicorn/no-thenable
+      { allOf: models.flatMap((model) => (model.polycount ? [{ if: { properties: { model: { const: model.id } } }, then: { properties: { polycount: { minimum: model.polycount.min, maximum: model.polycount.max, default: model.polycount.default } } } }] : [])) },
+    ),
     async cost(input) {
       return { model: find(input.model).name, free: true };
     },
@@ -187,8 +192,6 @@ function threeDEntry(gateway: Gateway, models: CloudModel[]): Entry {
       if (given.length > (model.maxReferenceImages ?? 1)) throw new EngineError("invalid_input", `${model.name} takes at most ${model.maxReferenceImages ?? 1} pictures.`);
       if (given.some((picture) => picture.type === "webp")) throw new EngineError("invalid_input", "The free 3D takes PNG or JPEG pictures, not WebP.");
       const polycount = input.polycount ?? model.polycount?.default;
-      if (model.polycount && polycount !== undefined && (polycount < model.polycount.min || polycount > model.polycount.max))
-        throw new EngineError("invalid_input", `${model.name} makes ${model.polycount.min} to ${model.polycount.max} faces.`);
       const left = await quota(model, context.signal);
       if (left && left.availability !== "ready") throw new EngineError("failed", left.message ?? (left.availability === "personal_exhausted" ? "Today's free 3D is used up; it comes back tomorrow." : "OhMyGame's free 3D isn't available right now."), { retryable: false });
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(JOB_TIMEOUT_MS)]);

@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CanvasTable } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
-import { changeTable, isTable, newTable } from "./table.ts";
+import { changeTable, isTable, newTable, tableFromDelimited } from "./table.ts";
 
 export type Json = Record<string, any>;
 
@@ -326,9 +326,12 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const current = node(edit.id);
       const tableId = current.data?.tableId;
       if (current.type !== "table" || typeof tableId !== "string" || !/^[\w-]{1,100}$/.test(tableId)) throw fail(`Node ${String(edit.id)} isn't a table node`);
-      if (edit.title === undefined && edit.columns === undefined && edit.rows === undefined) throw fail("table takes a title, columns, rows or some of them");
+      if (edit.title === undefined && edit.columns === undefined && edit.rows === undefined && edit.csv === undefined) throw fail("table takes a title, columns, rows, csv or some of them");
+      if (edit.csv !== undefined && (typeof edit.csv !== "string" || edit.columns !== undefined || edit.rows !== undefined)) throw fail("table's csv is text, given instead of columns and rows");
+      // A CSV or a TSV (a tab in its first line): its first row the column titles, as importing one makes.
+      const sheet = typeof edit.csv === "string" ? tableFromDelimited(edit.csv, edit.csv.split("\n", 1)[0]!.includes("\t") ? "\t" : ",") : { columns: edit.columns, rows: edit.rows };
       const before = tables.get(tableId) ?? (await readTable(tableId)) ?? newTable(tableId, String(current.title ?? "Untitled table"));
-      const table = changeTable(before, { title: edit.title, columns: edit.columns, rows: edit.rows });
+      const table = changeTable(before, { title: edit.title, ...sheet });
       tables.set(tableId, table);
       if (edit.title !== undefined) update(current.id, { title: table.title });
     } else if (edit.op === "restore") {

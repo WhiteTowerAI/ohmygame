@@ -167,6 +167,10 @@ jobs:
             @{ Scope = "user"; Dir = "$env:LOCALAPPDATA\Programs\OhMyGame"; Key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OhMyGame"; Path = "User" },
             @{ Scope = "machine"; Dir = "$env:ProgramFiles\OhMyGame"; Key = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OhMyGame"; Path = "Machine" }
           )
+          $user = $cases[0]
+          $adjacent = "$($user.Dir).old"
+          New-Item -ItemType Directory -Path $adjacent | Out-Null
+          Set-Content -LiteralPath "$adjacent\keep.txt" -Value "A directory setup does not own"
           foreach ($case in $cases) {
             $p = Start-Process $setup -ArgumentList "--silent", "--scope", $case.Scope -PassThru -Wait
             if ($p.ExitCode) { throw "$($case.Scope): the installer exited with $($p.ExitCode)" }
@@ -182,15 +186,17 @@ jobs:
               node scripts/installed-shots.ts "$($case.Dir)\bin\omg.exe" "$env:RUNNER_TEMP\shots"
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
             }
+          }
+          # Removing the global install first must leave the user install intact.
+          foreach ($case in $cases[1], $cases[0]) {
             & "$($case.Dir)\bin\omg.exe" stop 2>&1 | Out-Null
             $p = Start-Process "$($case.Dir)\uninstall.exe" -ArgumentList "--silent" -PassThru -Wait
             if ($p.ExitCode) { throw "$($case.Scope): the uninstaller exited with $($p.ExitCode)" }
-            # It finishes from a copy of itself in the temp folder, so the folder goes a moment later.
-            $until = (Get-Date).AddSeconds(30)
-            while ((Get-Date) -lt $until -and ((Test-Path $case.Dir) -or (Test-Path $case.Key))) { Start-Sleep 1 }
             if (Test-Path $case.Dir) { throw "$($case.Scope): the uninstaller left $($case.Dir)" }
             if (Test-Path $case.Key) { throw "$($case.Scope): the uninstaller left $($case.Key)" }
             if ([Environment]::GetEnvironmentVariable("Path", $case.Path) -like "*$($case.Dir)\bin*") { throw "$($case.Scope): the uninstaller left $($case.Dir)\bin on the PATH" }
+            if ($case.Scope -eq "machine" -and (-not (Test-Path $user.Key) -or -not (Test-Path "$($user.Dir)\uninstall.exe"))) { throw "Machine uninstall removed the user installation" }
+            if (-not (Test-Path "$adjacent\keep.txt")) { throw "Setup removed a directory it does not own" }
             Write-Output "$($case.Scope): installed $version, ran omg, uninstalled"
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

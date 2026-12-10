@@ -3,16 +3,16 @@
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
 import { isOwnModel } from "../gateway/module.ts";
-import { OHMYGAME_PROVIDER } from "../providers/custom.ts";
+import { OHMYGAME_PROVIDER, readHiddenModels } from "../providers/custom.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent } from "@omg/protocol";
+import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
-import { providerKeys } from "../providers/module.ts";
+import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
@@ -24,6 +24,8 @@ import { type AgentDriver, type AgentLimit, type DriverSession } from "./driver.
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
+import { installedPlugins } from "./agents.ts";
+import { MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
 
 /** Without a message, an agent process stops after this long. */
 const IDLE_MS = 10 * 60_000;
@@ -131,7 +133,7 @@ export class Chat {
   queued = 0;
   /** A queued message let go that hasn't started its turn yet: nothing else may start meanwhile. */
   handoff = false;
-  /** A provider key changed during the turn: the agent starts again once it ends. */
+  /** A launch setting changed during the turn: the agent starts again once it ends. */
   restart = false;
   /** Messages being got ready to send (pictures saved, context read), and whether a stop came meanwhile: the turn they
    * start stops at once. */
@@ -163,7 +165,7 @@ export class Chats {
   readonly #builtIn: Record<string, AgentDriver>;
   readonly #more: ((home: string) => Record<string, AgentDriver>) | undefined;
   readonly #idleMs: number;
-  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">;
+  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog"> & Partial<Pick<ModuleContext, "subscribe">>;
   readonly #chats = new Map<string, Chat>();
   /** Names for projects their first message named while an agent was working there; taken when the work ends. */
   readonly #names = new Map<string, string>();
@@ -178,8 +180,9 @@ export class Chats {
   readonly #awake: KeepAwake;
   /** File history being cleared, by project: a turn's snapshot waits for it. */
   readonly #clearing = new Map<string, Promise<unknown>>();
+  #lastPlugins: string | undefined;
 
-  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
+  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog"> & Partial<Pick<ModuleContext, "subscribe">>) {
     this.#builtIn = options.drivers;
     this.#more = options.more;
     this.#idleMs = options.idleMs ?? IDLE_MS;
@@ -187,10 +190,20 @@ export class Chats {
     this.#awake = new KeepAwake(() => context.config.get("power.keepAwake").value !== "off");
     const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
     // Changed MCP connections reach every agent: its process starts over, now or after its turn.
-    const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAll());
+    const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAgents());
+    // Installed plugin changes reach agents as they start: restart only when the summary actually changed.
+    this.#lastPlugins = this.#pluginInstructions();
+    context.subscribe?.((event) => {
+      if (event.type !== "catalog.changed") return;
+      const next = this.#pluginInstructions();
+      if (next === this.#lastPlugins) return;
+      this.#lastPlugins = next;
+      this.#restartAgents();
+    });
     // The person's own instructions reach agents as they start: each starts over, now or after its turn.
     context.config.onChange((changed) => {
-      if (changed === "chat.instructions") this.#restartAll();
+      if (changed === "chat.instructions") this.#restartAgents();
+      if (changed === "chat.claude.identifyAsOhMyGame") this.#restartAgents((agent) => agent === "claude");
     });
     this.#unwatch = () => {
       unwatchKeys();
@@ -198,10 +211,10 @@ export class Chats {
     };
   }
 
-  /** Every agent starts over: idle ones now (the next message starts them), working ones after their turn. */
-  #restartAll(): void {
+  /** Affected agents start over: idle ones now (the next message starts them), working ones after their turn. */
+  #restartAgents(matches: (agent: string) => boolean = () => true): void {
     for (const chat of this.#chats.values()) {
-      if (!chat.agent) continue;
+      if (!chat.agent || !matches(chat.meta.agent)) continue;
       if (chat.turn) chat.restart = true;
       else void this.#closeAgent(chat);
     }
@@ -210,12 +223,9 @@ export class Chats {
   /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
   #keysChanged(id: string): void {
     // OhMyGame's models are in every agent's list.
-    for (const [agent, driver] of Object.entries(this.#drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
-    for (const chat of this.#chats.values()) {
-      if (!chat.agent || !this.#drivers[chat.meta.agent]?.providerKeys) continue;
-      if (chat.turn) chat.restart = true;
-      else void this.#closeAgent(chat);
-    }
+    const drivers = this.#drivers;
+    for (const [agent, driver] of Object.entries(drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
+    this.#restartAgents((agent) => drivers[agent]?.providerKeys === true);
   }
 
   /** Every agent chats can use now: the engine's own, then the ones plugins declare. */
@@ -230,6 +240,10 @@ export class Chats {
 
   get agents(): string[] {
     return Object.keys(this.#drivers);
+  }
+
+  get identifyClaudeAsOhMyGame(): boolean {
+    return this.#context.config.get("chat.claude.identifyAsOhMyGame").value !== "off";
   }
 
   /** Whether an agent's program is on this computer now. */
@@ -294,16 +308,31 @@ export class Chats {
     );
   }
 
-  /** The project's chats, newest first: the ones in use, or with `archived` the archived ones. */
-  list(project: string, archived = false): ChatSummary[] {
+  /**
+   * One answer to `prompt` from an agent's model (the one new chats use, unless `agent` says), with no tools, no
+   * project and nothing kept: naming a project, a plugin's `ai_answer`.
+   */
+  async answerOnce(prompt: string, options: { agent?: string; signal: AbortSignal }): Promise<{ agent: string; text: string }> {
+    const agent = options.agent ?? this.defaultAgent;
+    const driver = this.#driver(agent);
+    if (!driver.answer) {
+      const can = this.agents.filter((each) => this.#drivers[each]?.answer && this.installed(each)).map((each) => this.#drivers[each]!.title);
+      throw new EngineError("invalid_input", `${driver.title} can't give a single answer${can.length ? `; ${can.join(", ")} can` : ""}.`, { next: "omg chat agents" });
+    }
+    const text = await driver.answer({ prompt, cwd: path.join(this.#context.home, "answering"), env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: options.signal });
+    return { agent: agent!, text: text.trim() };
+  }
+
+  /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
+  list(project: string, archived = false, panel?: string): ChatSummary[] {
     const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
-    return stored.filter((chat) => !!chat.archivedAt === archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return stored.filter((chat) => !!chat.archivedAt === archived && chat.panel === panel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */
   find(project: string, id?: string): Chat | undefined {
     if (id === undefined) {
-      const latest = listChats(project).find((chat) => !chat.meta.archived);
+      const latest = listChats(project).find((chat) => !chat.meta.archived && !chat.meta.panel);
       return latest && this.find(project, latest.meta.id);
     }
     const known = this.#chats.get(key(project, id));
@@ -360,10 +389,12 @@ export class Chats {
   /** What OhMyGame tells the chat's agent, with the person's own instructions, and what else it gets (Skills, MCP servers). */
   instructions(chat: Chat): { agent: string; instructions?: string; own?: string; skills: string[]; mcp: string[] } {
     const own = this.#ownInstructions();
+    const plugins = this.#pluginInstructions();
     const driver = this.#drivers[chat.meta.agent];
+    const base = [driver?.instructions, plugins].filter(Boolean).join("\n\n") || undefined;
     return {
       agent: driver?.title ?? chat.meta.agent,
-      ...(driver?.instructions ? { instructions: driver.instructions } : {}),
+      ...(base ? { instructions: base } : {}),
       ...(own ? { own } : {}),
       skills: sessionSkills(this.#context.home, chat.project).map((folder) => path.basename(folder)),
       mcp: mcpServers(this.#context.home)
@@ -374,6 +405,35 @@ export class Chats {
 
   #ownInstructions(): string | undefined {
     return this.#context.config.get("chat.instructions").value?.trim() || undefined;
+  }
+
+  /** One-line summary of installed plugins that add agent-usable commands, so CLI agents know they exist. */
+  #pluginInstructions(): string | undefined {
+    const installed = installedPlugins(this.#context.home);
+    if (!installed.length) return undefined;
+    const byPlugin = new Map<string, string[]>();
+    for (const entry of this.#context.catalog.document().entries) {
+      if (entry.provides || entry.agents === false || entry.risk === "secret") continue;
+      const [group, ...rest] = entry.command;
+      if (!group || !rest.length) continue;
+      (byPlugin.get(group) ?? byPlugin.set(group, []).get(group)!).push(rest.join(" "));
+    }
+    const items: string[] = [];
+    for (const name of installed) {
+      const commands = byPlugin.get(name);
+      if (!commands?.length) continue;
+      let about = "";
+      try {
+        const raw = JSON.parse(readFileSync(path.join(this.#context.home, "plugins", name, MANIFEST), "utf8")) as { description?: unknown };
+        const parsed = words(raw.description, 500);
+        if (parsed) about = wordsIn(parsed).replace(/\s+/g, " ").trim().slice(0, 120);
+      } catch {
+        about = "";
+      }
+      items.push(`${name} (${commands.join(", ")}${about ? ` — ${about}` : ""})`);
+    }
+    if (!items.length) return undefined;
+    return `Installed plugins: ${items.join("; ")}. Run \`omg <plugin>\` for details, \`omg plugin list\` for all plugins, or \`omg panels\` for open plugin panels.`;
   }
 
   /**
@@ -412,16 +472,27 @@ export class Chats {
     this.#limitsAt.set(agent, Date.now());
   }
 
-  /** The agent's models, asked once in a while: listing starts the agent's program. */
-  models(agent: string): Promise<ChatModel[]> {
+  /** The agent's models, asked once in a while: listing starts the agent's program. Hidden models and disabled providers are omitted unless `all` is true. */
+  async models(agent: string, all = false): Promise<ChatModel[]> {
     const driver = this.#driver(agent);
-    const known = this.#models.get(agent);
-    if (known && Date.now() - known.at < MODELS_TTL_MS) return known.models;
-    const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
-    this.#models.set(agent, { at: Date.now(), models });
-    // A failure is asked again next time.
-    models.catch(() => this.#models.delete(agent));
-    return models;
+    let known = this.#models.get(agent);
+    if (!known || Date.now() - known.at >= MODELS_TTL_MS) {
+      const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+      known = { at: Date.now(), models };
+      this.#models.set(agent, known);
+      // A failure is asked again next time.
+      models.catch(() => this.#models.delete(agent));
+    }
+    const raw = await known.models;
+    if (!driver.providerKeys) return raw;
+    const disabledPi = disabledProviderOwners(this.#context.home, "pi");
+    const hidden = all ? undefined : readHiddenModels(this.#context.home);
+    return raw.filter((model) => {
+      const owner = model.id.slice(0, model.id.indexOf("/"));
+      if (owner && disabledPi.has(owner)) return false;
+      if (hidden?.has(model.id)) return false;
+      return true;
+    });
   }
 
   /** The `/` commands `agent` runs in `project`; none when its driver can't say. */
@@ -445,11 +516,11 @@ export class Chats {
   }
 
   /** Makes a chat and starts its agent, so the first message doesn't wait for the agent to start. */
-  start(project: string, agent = this.defaultAgent, title = "", model?: string): Chat {
+  start(project: string, agent = this.defaultAgent, title = "", model?: string, panel?: string): Chat {
     this.#driver(agent);
     const id = randomBytes(4).toString("hex");
     const auto = this.#context.config.get("chat.auto").value === "on";
-    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}) });
+    const meta = createChat(project, { id, agent: agent!, title, createdAt: new Date().toISOString(), ...(model ? { model } : {}), ...(auto ? { auto } : {}), ...(panel ? { panel } : {}) });
     const chat = new Chat(project, meta, [], meta.createdAt);
     this.#chats.set(key(project, id), chat);
     this.#ensureAgent(chat);
@@ -513,6 +584,12 @@ export class Chats {
       // Another model has levels of its own: it starts at its own unless the message says one.
       if (chat.meta.effort && message.effort === undefined) message = { ...message, effort: "default" };
     }
+    if (this.#drivers[chat.meta.agent]?.providerKeys && chat.meta.model?.includes("/")) {
+      const owner = chat.meta.model.slice(0, chat.meta.model.indexOf("/"));
+      if (disabledProviderOwners(this.#context.home, "pi").has(owner)) {
+        throw new EngineError("invalid_input", `Provider ${owner} is disabled in Settings › Providers. Enable it or choose another model.`);
+      }
+    }
     const effort = message.effort === "default" ? null : message.effort;
     if (effort !== undefined && effort !== (chat.meta.effort ?? null)) {
       chat.meta.effort = effort;
@@ -574,7 +651,7 @@ export class Chats {
       chat.meta.handoff = null;
       appendMeta(chat.project, chat.meta.id, { handoff: null });
     }
-    if (existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
+    if (!chat.meta.panel && existsSync(path.join(chat.project, UNNAMED_FILE))) void this.#nameProject(chat, text);
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
@@ -604,10 +681,9 @@ export class Chats {
   async #nameProject(chat: Chat, text: string): Promise<void> {
     const project = chat.project;
     rmSync(path.join(project, UNNAMED_FILE), { force: true });
-    const driver = this.#drivers[chat.meta.agent];
-    if (!driver) return;
+    if (!this.#drivers[chat.meta.agent]?.answer) return;
     try {
-      const name = await suggestName(driver, text, { home: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+      const name = await suggestName((prompt, signal) => this.answerOnce(prompt, { agent: chat.meta.agent, signal }).then((answer) => answer.text), text);
       if (!name) return this.#context.log(`${path.basename(project)}: the first message gave no name`);
       this.#names.set(project, name);
     } catch (cause) {
@@ -880,6 +956,7 @@ export class Chats {
       ...(chat.meta.model ? { model: chat.meta.model } : {}),
       ...(chat.meta.effort ? { effort: chat.meta.effort } : {}),
       ...(chat.meta.auto ? { auto: true } : {}),
+      ...(chat.meta.panel ? { panel: chat.meta.panel } : {}),
       ...(chat.allowed.size ? { allowed: [...chat.allowed] } : {}),
       ...from,
     });
@@ -1138,9 +1215,11 @@ export class Chats {
         ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
         ...(chat.meta.model ? { model: chat.meta.model } : {}),
         env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
+        ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
         mcp: mcpServers(this.#context.home).forAgents(),
         ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
+        ...(this.#pluginInstructions() ? { plugins: this.#pluginInstructions() } : {}),
       },
       {
         session: (id) => {
@@ -1211,7 +1290,7 @@ export class Chats {
           if (outcome.signedOut) this.#signedIn.set(chat.meta.agent, { at: Date.now(), value: false });
           if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
           if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
-          // Let go before the turn ends, so a queued message starts the agent again with the new key.
+          // Let go before the turn ends, so a queued message starts the agent again with the new settings.
           if (chat.restart) this.#letGo(chat);
           else this.#status(chat, "idle");
           // Cut short by the limit, not a turn that finished as a window filled up.
@@ -1338,9 +1417,11 @@ export class Chats {
 
   #status(chat: Chat, status: ChatStatus): void {
     if (chat.status === status) return;
+    const ended = status === "idle" && (chat.status === "working" || chat.status === "waiting");
     chat.status = status;
     this.#awake.set([...this.#chats.values()].some((each) => each.status === "working"));
     this.#context.publish("chat.status", { chat: chat.meta.id, project: chat.project, status } satisfies ChatStatusEvent);
+    if (ended) this.#context.publish("chat.finished", { chat: chat.meta.id, project: chat.project } satisfies ChatFinishedEvent);
   }
 }
 
@@ -1393,8 +1474,8 @@ function queuedOf({ id, text, images, files, at }: ChatQueued): ChatQueued {
 }
 
 function summaryOf(project: string, meta: ChatMeta, updatedAt: string): ChatSummary {
-  const { id, agent, model, effort, title, createdAt, archived, auto } = meta;
-  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}) };
+  const { id, agent, model, effort, title, createdAt, archived, auto, panel } = meta;
+  return { id, project, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), title, createdAt, updatedAt, status: "off", ...(auto ? { auto: true as const } : {}), ...(archived ? { archivedAt: archived } : {}), ...(panel ? { panel } : {}) };
 }
 
 /**

@@ -5,7 +5,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fileUrl, projectClient, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Check, Upload } from "../icons.ts";
+import { Check, Search, Upload } from "../icons.ts";
+import { GameIcon } from "../game-icon.tsx";
 import { useProjects } from "../shell.tsx";
 import { Button, CategoryMark, Dialog, Empty, Loading, MediaTile, SearchInput, Select, Tabs } from "../ui/index.ts";
 
@@ -149,7 +150,7 @@ export function MediaPicker({
         ) : !listing?.assets ? (
           <Loading />
         ) : !visible.length ? (
-          <Empty title={offered.length ? t("assets.noMatch") : t("mediaPicker.empty")} />
+          offered.length ? <Empty icon={<Search size="md" />} title={t("assets.noMatch")} /> : <Empty art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("mediaPicker.empty")} />
         ) : (
           <div className="media-picker-grid">
             {visible.map((asset) => (

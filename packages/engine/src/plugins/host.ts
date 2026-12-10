@@ -2,27 +2,31 @@
 // plugin's own process (runner.ts), and what that process asks of `host` is done here: `fetch` with the plugin's keys
 // filled in for their hosts only, `save`, `write`, `read` and `list` inside the project, `run` and `mcp` for the
 // programs its manifest lists, and `call` for the entries it "uses".
-import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { lstat, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CallResult, Risk } from "@omg/protocol";
 import { Default } from "typebox/value";
+import { registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { askFirst } from "../core/consent.ts";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { netFetch } from "../core/network.ts";
-import { findProject, projectRoot } from "../project/paths.ts";
-import { allowedHost, checkEntry, entryPrefix, type Manifest, wordsIn } from "./manifest.ts";
-import { environment, findProgram, findPrograms, runProgram } from "./programs.ts";
-import { type FetchAnswer, type FetchRequest, type PluginProcesses, toResult } from "./runner.ts";
+import { relativePath } from "../core/relative.ts";
+import { findProject, projectRoot, writeInside } from "../project/paths.ts";
+import { allowedHost, checkEntry, entryPrefix, type Manifest, type Program, wordsIn } from "./manifest.ts";
+import { environment, findProgram, findPrograms, programOf, runProgram } from "./programs.ts";
+import { type FetchAnswer, type FetchRequest, type PluginProcesses, type SaveCredit, toResult } from "./runner.ts";
 
 const MAX_RESPONSE = 100 * 1024 * 1024;
 const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
+export const CREDITS_FILE = "CREDITS.md";
+/** Licenses that ask for no credit. */
+const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
 
-export function pluginHost({ home, catalog, ask, readKeys }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>> }) {
+export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[] }) {
   /**
    * Any https site, or this computer over http; a secret only to the hosts the manifest names for it. The plugin
    * only ever wrote placeholders, which are filled in here.
@@ -88,31 +92,49 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
   };
 
   /**
-   * `host.call` from a plugin's entry: its own entries and those its manifest "uses" lists, nothing else. What only
-   * reads runs; what writes only in the project the plugin's entry runs in. Anything that does more than the
-   * plugin's own entry said it would (spends from an entry that said it reads or writes, publishes, or asks first
-   * as installing does) waits for the person in the chat the call came from, and outside a chat is refused.
+   * What a plugin may call, from its entries (`host.call`) or its pages: its own entries, and those its manifest
+   * "uses" that change at most a project. Says why the person must say yes first, if they must: it publishes, it
+   * spends what `agreed` (the risk the person already took) doesn't cover, or it has their agent answer or work and
+   * they haven't let the plugin use their AI.
+   */
+  const mayCall = (name: string, manifest: Manifest, wanted: string, agreed: (own: boolean, entry: Entry) => Risk | undefined, how: string): { entry: Entry; ask?: "public" | "paid" | "ai" } => {
+    // Its own: those it loaded, not any with its name's prefix (another plugin's may start the same, "board-x", and
+    // the engine's too, "config").
+    const own = ownEntries(name).includes(wanted);
+    if (!own && !manifest.uses?.includes(wanted)) throw new EngineError("invalid_input", `${how}: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
+    const entry = catalog.get(wanted);
+    if (!entry) throw new EngineError("not_found", `${how}: there is no entry ${wanted} in this engine`);
+    const { risk, scope, ai } = entry.descriptor;
+    if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
+    if (!own && risk === "write" && scope !== "project") throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
+    const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !allowsAi(name) ? "ai" : undefined;
+    return { entry, ...(ask ? { ask } : {}) };
+  };
+
+  /**
+   * `host.call` from a plugin's entry (mayCall). What runs in a project runs in the one the plugin's entry runs in.
+   * Anything the person must say yes to, or that asks first as installing does, waits for them in the chat the call
+   * came from, and outside a chat is refused.
    */
   const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined): Promise<CallResult> => {
-    const own = wanted.startsWith(`${entryPrefix(name)}_`);
-    if (!own && !manifest.uses?.includes(wanted)) throw new Error(`host.call: ${wanted} isn't in the plugin's "uses" (${manifest.uses?.join(", ") || "empty"})`);
-    const entry = catalog.get(wanted);
-    if (!entry) throw new Error(`host.call: there is no entry ${wanted}${own ? "" : " in this engine"}`);
-    const { risk, scope, command } = entry.descriptor;
-    if (risk === "write" && scope !== "project") throw new Error(`host.call: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
+    const { entry, ask: why } = mayCall(name, manifest, wanted, () => caller, "host.call");
+    const { scope, command } = entry.descriptor;
     if (scope === "project" && !project) throw new Error(`host.call: ${wanted} works on a project, and this call isn't in one`);
     const input = Default(entry.schema, given ?? {});
     catalog.validate(entry, input);
     const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress };
-    const beyond = risk === "public" || (risk === "paid" && caller !== "paid");
-    if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: beyond, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
-    else if (beyond || (entry.preview && (await entry.preview(input, inner))))
+    if (why === "ai" && !context.chat)
+      throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which has your agent answer or work; let ${name} use your AI first (omg plugin ai ${name} --allow, or on its page in Plugins).`, { next: `omg plugin ai ${name} --allow` });
+    if (context.chat) await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: why !== undefined, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
+    else if (why || (entry.preview && (await entry.preview(input, inner))))
       throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
     return entry.run(input, inner);
   };
 
   /** A plugin's own folder for downloads and caches (`host.data`). */
   const dataOf = (name: string) => path.join(home, "plugin-data", name);
+  /** Where a plugin's program is now: where the person pointed (`plugin_program`), else where its manifest says. */
+  const programAt = (name: string, program: string, spec: Program) => findProgram(programOf(home, name, program, spec), dataOf(name));
 
   const toEntries = (name: string, manifest: Manifest, runner: PluginProcesses, specs: unknown[]): { entries: Entry[]; problems: string[] } => {
     const entries: Entry[] = [];
@@ -138,6 +160,8 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
           input: spec.input as never,
           ...(spec.positional ? { positional: spec.positional as never[] } : {}),
           ...(spec.provides ? { provides: spec.provides } : {}),
+          ...(spec.tool ? { tool: spec.tool } : {}),
+          ...(spec.agents === false ? { agents: false as const } : {}),
           // What the person says yes to before a public entry runs: what it does, and with what.
           ...(spec.risk === "public"
             ? { preview: async (input: Record<string, unknown>) => ({ text: `${manifest.displayName ? wordsIn(manifest.displayName) : name}: ${spec.summary}${Object.keys(input).length ? ` (${JSON.stringify(input)})` : ""}.`, data: { plugin: name, entry: spec.name, input } }) as never }
@@ -148,8 +172,9 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
             const data = dataOf(name);
             /** Where one of its programs is, for `how` (host.run, host.mcp). */
             const programPlaces = (how: string, wanted: string) => {
-              const program = manifest.programs[wanted];
-              if (!program) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
+              const declared = manifest.programs[wanted];
+              if (!declared) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
+              const program = programOf(home, name, wanted, declared);
               const found = findPrograms(program, data);
               if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${wordsIn(program.about)}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
               return found;
@@ -160,13 +185,17 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
               ...(project ? { project } : {}),
               progress: context.progress,
               fetch: (request, signal) => pluginFetch(name, manifest, request, signal),
-              save: async (file, body) => {
-                const target = await writeInside(inProject(project, "host.save", file), path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
+              save: async (file, body, credit) => {
+                const root = inProject(project, "host.save", file);
+                const target = await writeInside(root, path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
+                if (credit) await recordCredit(root, target, manifest.displayName ? wordsIn(manifest.displayName) : name, credit);
                 saved.push(target);
                 return target;
               },
-              write: async (file, body) => {
-                const target = await writeInside(inProject(project, "host.write", file), path.normalize(file), body);
+              write: async (file, body, credit) => {
+                const root = inProject(project, "host.write", file);
+                const target = await writeInside(root, path.normalize(file), body);
+                if (credit) await recordCredit(root, target, manifest.displayName ? wordsIn(manifest.displayName) : name, credit);
                 saved.push(target);
                 return target;
               },
@@ -189,7 +218,7 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
               which: async (program, all) => {
                 const known = manifest.programs[program];
                 if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                return all ? findPrograms(known, data) : (findProgram(known, data) ?? null);
+                return all ? findPrograms(programOf(home, name, program, known), data) : (programAt(name, program, known) ?? null);
               },
               read: async (file) => {
                 const root = inProject(project, "host.read", file);
@@ -223,7 +252,13 @@ export function pluginHost({ home, catalog, ask, readKeys }: { home: string; cat
     return { entries, problems };
   };
 
-  return { dataOf, toEntries };
+  /**
+   * A call from the plugin's page (mayCall): the person is there, and its own entries spend as its buttons say; what
+   * it uses spends or publishes once they say yes on the page.
+   */
+  const pageCall = (name: string, manifest: Manifest, wanted: string) => mayCall(name, manifest, wanted, (own, entry) => (own ? entry.descriptor.risk : undefined), `The ${name} page`);
+
+  return { dataOf, programAt, toEntries, pageCall };
 }
 
 
@@ -257,18 +292,43 @@ async function folderInside(root: string, relative: string): Promise<string> {
   return real;
 }
 
-/** Writes `relative` under `root`, refusing a path that a link leads out of it. */
-async function writeInside(root: string, relative: string, body: Uint8Array): Promise<string> {
-  const target = path.join(root, relative);
-  // Check the deepest folder that exists before making any.
-  let existing = path.dirname(target);
-  while (!existsSync(existing)) existing = path.dirname(existing);
-  const real = await realpath(existing);
-  const rootReal = await realpath(root);
-  if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`${relative} is outside the project`);
-  if (existsSync(target) && (await lstat(target)).isSymbolicLink()) throw new Error(`${relative} is a link`);
-  await mkdir(path.dirname(target), { recursive: true });
-  await writeFile(target, body);
-  return target;
-}
+const cleanText = (value: unknown, max: number) => (typeof value === "string" && value.trim() ? value.replace(/[\r\n\t]+/g, " ").trim().slice(0, max) : undefined);
+const httpsUrl = (value: unknown) => (typeof value === "string" && value.startsWith("https://") && value.length <= 2000 ? value : undefined);
 
+/** Records a saved asset's credit in .ohmygame/assets.json and, when its license asks for it, adds a line to CREDITS.md. */
+async function recordCredit(root: string, target: string, fallbackSource: string, given: SaveCredit): Promise<void> {
+  const source = cleanText(given.source, 100) ?? fallbackSource;
+  const author = cleanText(given.author, 200);
+  const license = cleanText(given.license, 100);
+  const url = httpsUrl(given.url);
+  const relative = relativePath(root, target);
+  const name = path.basename(target);
+  const sourcedFrom = { source, ...(author ? { author } : {}), ...(license ? { license } : {}), ...(url ? { url } : {}) };
+  await withCanvasLock(root, async () => {
+    await registerAsset(root, { name, path: relative, sourcedFrom });
+    const needsCredit = Boolean((author || license) && !(license && NO_CREDIT.test(license)));
+    const credits = path.join(root, CREDITS_FILE);
+    // Written in place, so never through a link to a file outside the project.
+    const existing = await lstat(credits).catch(() => undefined);
+    if (existing && !existing.isFile()) throw new EngineError("conflict", `${CREDITS_FILE} is not a file in the project.`);
+    const current = existing ? await readFile(credits, "utf8") : undefined;
+    const prefix = `- \`${relative}\`:`;
+    if (!needsCredit) {
+      if (!current?.includes(prefix)) return;
+      const lines = current.split("\n").filter((line) => !line.startsWith(prefix));
+      await writeFile(credits, lines.join("\n"));
+      return;
+    }
+    const entry = `${prefix} ${name}${author ? ` by ${author}` : ""}${license ? `, ${license}` : ""}${url ? `, <${url}>` : ""}`;
+    if (current?.includes(prefix)) {
+      const updated = current
+        .split("\n")
+        .map((line) => (line.startsWith(prefix) ? entry : line))
+        .join("\n");
+      if (updated !== current) await writeFile(credits, updated);
+      return;
+    }
+    const start = current ?? "# Credits\n\nAssets from others, with the credit their licenses ask for.\n\n";
+    await writeFile(credits, `${start}${start.endsWith("\n") ? "" : "\n"}${entry}\n`);
+  });
+}

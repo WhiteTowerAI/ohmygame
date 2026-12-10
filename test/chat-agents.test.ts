@@ -329,7 +329,7 @@ describe.each(AGENTS)("$title", (agent) => {
       if (agent.name === "claude") {
         expect(args).toEqual(expect.arrayContaining(["--model", own]));
         // The engine's gateway with its token; no key of the person's.
-        expect(env).toEqual({ ANTHROPIC_BASE_URL: `${engine.url}/gateway`, ANTHROPIC_AUTH_TOKEN: engine.token, ANTHROPIC_DEFAULT_OPUS_MODEL: own, ANTHROPIC_DEFAULT_SONNET_MODEL: own, ANTHROPIC_DEFAULT_HAIKU_MODEL: own, ANTHROPIC_SMALL_FAST_MODEL: own });
+        expect(env).toEqual({ ANTHROPIC_BASE_URL: `${engine.url}/gateway`, ANTHROPIC_AUTH_TOKEN: engine.token, ANTHROPIC_DEFAULT_OPUS_MODEL: own, ANTHROPIC_DEFAULT_SONNET_MODEL: own, ANTHROPIC_DEFAULT_HAIKU_MODEL: own, ANTHROPIC_SMALL_FAST_MODEL: own, CLAUDE_CODE_ENTRYPOINT: "ohmygame", CLAUDE_CODE_DISABLE_ARTIFACT: "1" });
       } else {
         // A provider for this process only, its key in the environment, not in the arguments.
         expect(args).toEqual(expect.arrayContaining([`model_providers.ohmygame={ name = "OhMyGame", base_url = "${engine.url}/gateway/v1", env_key = "OMG_GATEWAY_KEY", wire_api = "responses" }`, 'model_provider="ohmygame"']));
@@ -1386,7 +1386,7 @@ test("omg chat agents says which agents are here and their versions; chat.agent 
     const client = new EngineClient({ url: running.url, token: running.token, cwd: game });
     const listed = await client.run("agents", {});
     expect((listed.data as { agents: unknown[] }).agents).toEqual([
-      { name: "claude", title: "Claude Code", installed: true, hidden: false, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }), program: process.execPath, programSet: null, programFixed: false },
+      { name: "claude", title: "Claude Code", installed: true, hidden: false, default: true, version: "2.9.0 (Claude Code)", install: expect.objectContaining({ signIn: "claude auth login" }), program: process.execPath, programSet: null, programFixed: false, identifyAsOhMyGame: true },
       { name: "codex", title: "Codex", installed: true, hidden: false, default: false, version: "codex-cli 0.130.0", install: expect.objectContaining({ signIn: expect.any(String) }), program: process.execPath, programSet: null, programFixed: false },
       { name: "other", title: "Other", installed: false, hidden: false, default: false, install: expect.any(Object), program: null, programSet: null, programFixed: false },
     ]);

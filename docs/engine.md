@@ -56,17 +56,25 @@ Windows installs with an installer, `OhMyGame-<version>-win-x64-setup.exe` (`app
 built by `node scripts/setup.ts` from a `bun run package --desktop` package). It
 installs for you (`%LOCALAPPDATA%\Programs\OhMyGame`) or, as an administrator,
 for everyone (`Program Files`), registers in Windows' installed apps with an
-`uninstall.exe`, and can add the Start menu, desktop and PATH entries. Like
-`install.sh`, it first stops the engine and anything else running from the
-install, such as the desktop app in the tray. It replaces an install by the
-former `install.ps1` (`%LOCALAPPDATA%\omg`) and the Electron builds
-(0.0.0-beta.5 and before).
+`uninstall.exe`, and can add the Start menu, desktop and PATH entries. The installer stages each upgrade
+beside the install and keeps the old package available until the new Windows
+registration is complete. Existing Electron installs stay available during
+migration. When their folder is occupied, setup defaults to a separate
+`OhMyGame Engine` folder. Verify the new app before removing the Electron
+version in Windows Settings. When you enable PATH for a user-scope install
+running without elevation, setup removes the old PowerShell install's PATH
+entry after the new install succeeds.
 `--silent` installs without a window (`--scope user|machine`, `--dir`,
-`--desktop 0|1`, `--path 0|1`); `uninstall.exe --silent [--remove-data]`
-removes it. `omg update` updates an install it made by downloading the new
-installer (checked against its `.sha256`) and running it with `--silent`, so
-the registration, shortcuts and uninstaller stay right and an install for
-everyone asks for an administrator's rights.
+`--desktop 0|1`, `--path 0|1`). Run the copy of
+`uninstall.exe --silent [--remove-data]` in the installation you want to remove.
+
+`omg update` downloads and checks the Windows installer. It reports a pending
+update once setup is ready and any administrator approval has been given, then
+shuts down the engine so setup can swap the package. A manual update reopens
+the desktop app if it was running, and setup shows installation failures.
+Automatic updates install on exit when setup can proceed without prompting for
+elevation. A machine-wide update requiring approval stays downloaded until
+someone runs it manually.
 
 ## Releasing
 
@@ -107,6 +115,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
 | `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
+| `GET /v1/browser-frames?project=` | The project's browser tab as JPEG frames (`multipart/x-mixed-replace`), for the Browser panel's `<img>`; the tab streams only while one is open |
 | `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
 | `GET /v1/ui`, `PUT /v1/ui` | The pages' choices (language, appearance, sidebar, layouts), kept in `<home>/ui.json`; a PUT sets `{ values }` (null removes one) and sends `ui.changed`. Not on the network listener |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
@@ -213,6 +222,18 @@ follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gi
 (nodes, lines, the files they made, each node's latest run), and from then on
 `canvas.changed` says when the project's canvas files change, whoever changed
 them.
+
+## Browser
+
+The engine runs one headless Chrome (the one playtests find) with its sign-ins
+and cookies in `<home>/browser`, shared by every project, and one tab for each
+project. `omg browser open` opens a page or searches, `omg browser look` reads
+it as an accessibility snapshot whose refs `omg browser act` clicks and types
+into. Downloads go to the system's Downloads folder (`OMG_DOWNLOADS`), and
+the click that started one says where. The Browser panel shows the same tab
+through `/v1/browser-frames` and sends the person's input with `browser_input`;
+`browser.changed` says when the tab opens, goes somewhere or closes. `omg
+browser clear` forgets every sign-in. The tab closes after 10 minutes unused.
 
 ## Exit codes
 

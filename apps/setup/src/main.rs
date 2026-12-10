@@ -13,6 +13,7 @@ mod payload;
 use install::{Failure, Installed, Options, Scope};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,6 +52,7 @@ struct Args {
     after: Option<u32>,
     /// Open the desktop app again afterwards if it was open, as an in-app update asks.
     restart_app: bool,
+    no_elevation: bool,
 }
 
 fn parse(arguments: &[String]) -> Args {
@@ -73,6 +75,7 @@ fn parse(arguments: &[String]) -> Args {
             "path" => args.path = flag(rest.next()),
             "after" => args.after = rest.next().and_then(|pid| pid.parse().ok()),
             "restart-app" => args.restart_app = true,
+            "no-elevation" => args.no_elevation = true,
             _ => {}
         }
     }
@@ -93,6 +96,7 @@ fn again(options: &Options, silent: bool) -> String {
 /// Windows Installer's exit codes, which winget reads: another install is running; the user cancelled.
 const ALREADY_RUNNING: i32 = 1618;
 const CANCELLED: i32 = 1602;
+const CANCELLED_U32: u32 = CANCELLED as u32;
 
 /// What the page is told when it opens.
 #[derive(Serialize)]
@@ -104,6 +108,7 @@ struct Start {
     /// The package's size once installed, in MB.
     size: u64,
     installed: Option<Installed>,
+    installs: Vec<Installed>,
     dirs: Dirs,
     elevated: bool,
     /// Install these straight away.
@@ -111,7 +116,7 @@ struct Start {
     data: String,
     /// Whether OhMyGame runs from the installed folder: updating closes it.
     running: bool,
-    /// The version of the Electron OhMyGame installing uninstalls first, if there is one.
+    /// The version of the Electron OhMyGame still installed, if there is one.
     electron: Option<String>,
 }
 
@@ -162,50 +167,118 @@ fn main() -> ExitCode {
         None if args.child => None,
         None => std::process::exit(ALREADY_RUNNING),
     };
-    let installed = install::installed();
     let uninstalling = args.uninstall || payload.is_none();
+    let installs = match [Scope::User, Scope::Machine].into_iter().map(install::installed).collect::<io::Result<Vec<_>>>() {
+        Ok(installs) => installs.into_iter().flatten().collect::<Vec<_>>(),
+        Err(error) => return fail(args.silent, &error.to_string()),
+    };
+    let target = if payload.is_none() { exe.parent() } else { args.dir.as_deref() };
+    let installed = select_install(&installs, args.scope, target, uninstalling || args.after.is_some());
+    if args.after.is_some() && installed.is_none() {
+        return fail(args.silent, "The installation to update is no longer registered at that location.");
+    }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
     if uninstalling {
         let Some(installed) = installed.clone() else {
-            return fail(args.silent, if install::chinese() { "OhMyGame 没有安装。" } else { "OhMyGame isn't installed." });
+            return fail(args.silent, if install::chinese() { "请在 Windows 设置中选择要卸载的 OhMyGame。" } else { "Select the OhMyGame installation to remove in Windows Settings." });
         };
-        // Everyone's install is removed as an administrator; this waits and answers with how that went.
-        if installed.scope == Scope::Machine && !install::elevated() {
-            let mut again = arguments.clone();
-            again.extend(["--uninstall".into(), "--child".into()]);
-            return finish(install::run_elevated(&install::command_line(&again), true));
-        }
         if args.silent {
-            let result = install::uninstall(&installed, args.remove_data, |_, _| {});
+            let result = uninstall_selected(&installed, args.remove_data, |_, _| {});
             install::forget_self();
             return exit(result);
         }
     }
 
-    let start = start(&args, payload.as_ref(), installed.clone(), uninstalling);
+    let start = start(&args, payload.as_ref(), installed.clone(), installs, uninstalling);
     if args.silent {
         let payload = payload.expect("a package to install");
         let options = start.go.map(|go| Options { dir: go.dir, scope: go.scope, desktop: go.desktop, path: go.path }).expect("options");
-        if let Some(pid) = args.after {
-            install::wait_for(pid, std::time::Duration::from_secs(60));
+        if let Err(failure) = install::validate_target(&options) {
+            return exit(Err(failure));
         }
         if options.scope == Scope::Machine && !install::elevated() {
-            let restart = if args.restart_app { " --restart-app" } else { "" };
-            return finish(install::run_elevated(&format!("{}{restart}", again(&options, true)), true));
+            if args.no_elevation {
+                return finish(Some(CANCELLED as u32));
+            }
+            let mut command = again(&options, true);
+            if let Some(pid) = args.after {
+                command.push_str(&format!(" --after {pid}"));
+            }
+            if args.restart_app {
+                command.push_str(" --restart-app");
+            }
+            let status = install::run_elevated(&command, true, || {
+                if args.after.is_some() {
+                    announce_ready();
+                }
+            });
+            if args.after.is_some() && args.restart_app {
+                if let Some(code) = status.filter(|code| *code != 0) {
+                    return update_failed(true, Failure::Io(format!("The installer exited with code {code}.")));
+                }
+            }
+            return finish(status);
         }
-        // An in-app update closes the desktop app with the rest; it opens again on the new version, or on the old
-        // one if this failed.
+        if let Some(pid) = args.after {
+            if !args.child {
+                announce_ready();
+            }
+            if !install::wait_for(pid, std::time::Duration::from_secs(60)) {
+                return update_failed(args.restart_app && !args.child, Failure::InUse("The engine didn't stop before the update timed out.".into()));
+            }
+        }
         let reopen = args.restart_app && install::app_running(&options.dir);
         let result = install::install(&exe, &payload, &options, |_, _| {});
         if reopen {
             install::launch(&options.dir);
         }
-        return exit(result);
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(failure) => update_failed(args.after.is_some() && args.restart_app && !args.child, failure),
+        };
     }
     window(exe, payload.map(Arc::new), installed, start)
+}
+
+fn uninstall_selected(installed: &Installed, remove_data: bool, progress: impl FnMut(&str, f64)) -> Result<(), Failure> {
+    if installed.scope == Scope::Machine && !install::elevated() {
+        let dir = installed.dir.to_string_lossy();
+        let arguments = install::command_line(&["--uninstall", "--child", "--scope", "machine", "--dir", &dir, "--silent"]);
+        match install::run_elevated(&arguments, true, || {}) {
+            Some(0) => {
+                if remove_data {
+                    install::remove_user_data()?;
+                }
+                Ok(())
+            }
+            Some(CANCELLED_U32) | None => Err(Failure::Cancelled),
+            Some(code) => Err(Failure::Io(format!("The uninstaller exited with code {code}."))),
+        }
+    } else {
+        install::uninstall(installed, remove_data, progress)
+    }
+}
+
+fn select_install(installs: &[Installed], scope: Option<Scope>, target: Option<&Path>, exact: bool) -> Option<Installed> {
+    let mut eligible = installs.iter().filter(|entry| scope.is_none_or(|scope| entry.scope == scope) && target.is_none_or(|dir| install::matches_dir(&entry.dir, dir)));
+    eligible.next().filter(|_| !(exact || target.is_some()) || eligible.next().is_none()).cloned()
+}
+
+/// The engine stops only after the installer is ready to wait for it.
+fn announce_ready() {
+    let mut output = io::stdout().lock();
+    let _ = writeln!(output, "READY").and_then(|()| output.flush());
+}
+
+fn update_failed(interactive: bool, failure: Failure) -> ExitCode {
+    if interactive {
+        let message = if install::chinese() { "OhMyGame 更新失败" } else { "OhMyGame couldn't finish updating" };
+        return fail(false, &format!("{message}\n\n{failure:?}"));
+    }
+    exit(Err(failure))
 }
 
 /// Ends with the exit code of the copy started as an administrator, or "cancelled" if the prompt was refused.
@@ -214,24 +287,26 @@ fn finish(code: Option<u32>) -> ExitCode {
 }
 
 /// The choices to start with: those given, else the installed ones, else the defaults.
-fn start(args: &Args, payload: Option<&payload::Payload>, installed: Option<Installed>, uninstalling: bool) -> Start {
+fn start(args: &Args, payload: Option<&payload::Payload>, installed: Option<Installed>, installs: Vec<Installed>, uninstalling: bool) -> Start {
     let scope = args.scope.or(installed.as_ref().map(|installed| installed.scope)).unwrap_or(Scope::User);
-    let dir = args.dir.clone().or(installed.as_ref().filter(|installed| installed.scope == scope).map(|installed| installed.dir.clone())).unwrap_or_else(|| install::default_dir(scope));
+    let previous = installed.as_ref().filter(|installed| installed.scope == scope);
+    let dir = args.dir.clone().or(previous.map(|installed| installed.dir.clone())).unwrap_or_else(|| install::default_dir(scope));
     let go = (args.go || args.silent).then(|| StartOptions {
         dir,
         scope,
-        desktop: args.desktop.or(installed.as_ref().map(|installed| installed.desktop)).unwrap_or(false),
-        path: args.path.or(installed.as_ref().map(|installed| installed.path)).unwrap_or(true),
+        desktop: args.desktop.or(previous.map(|installed| installed.desktop)).unwrap_or(false),
+        path: args.path.or(previous.map(|installed| installed.path)).unwrap_or(true),
     });
     let running = installed.as_ref().is_some_and(|installed| install::running(&installed.dir));
     Start {
         running,
-        electron: install::electron().map(|electron| electron.version),
+        electron: install::electron_version(),
         mode: if uninstalling { "uninstall" } else { "install" },
         lang: if install::chinese() { "zh-CN" } else { "en" },
         version: payload.map(|payload| payload.meta.version.clone()).unwrap_or_default(),
         size: payload.map_or(0, |payload| payload.meta.size.div_ceil(1024 * 1024)),
         installed,
+        installs,
         dirs: Dirs { user: install::default_dir(Scope::User), machine: install::default_dir(Scope::Machine) },
         elevated: install::elevated(),
         go,
@@ -242,6 +317,7 @@ fn start(args: &Args, payload: Option<&payload::Payload>, installed: Option<Inst
 fn exit(result: Result<(), Failure>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Cancelled) => finish(None),
         Err(failure) => {
             eprintln!("{failure:?}");
             ExitCode::FAILURE
@@ -276,8 +352,10 @@ fn plain(exe: &Path, payload: Option<&payload::Payload>, installed: Option<Insta
             Failure::NotEmpty(dir) => format!("{dir} has other files in it. Choose an empty folder."),
             Failure::InUse(_) if zh => "OhMyGame 的文件正在使用中。请关闭 OhMyGame 和运行 omg 的终端后重试。".into(),
             Failure::InUse(_) => "OhMyGame's files are in use. Close OhMyGame and any terminal running omg, then try again.".into(),
-            Failure::Electron(version) if zh => format!("旧版 OhMyGame {version} 没能卸载。请在 Windows 设置中卸载它后重试。"),
-            Failure::Electron(version) => format!("The older OhMyGame {version} didn't uninstall. Uninstall it in Windows Settings, then try again."),
+            Failure::ExistingInstall(dir) if zh => format!("已有安装使用 {dir}。请在 Windows 设置中卸载该版本后再更改安装位置。"),
+            Failure::ExistingInstall(dir) => format!("An installation already uses {dir}. Uninstall it in Windows Settings before changing its location."),
+            Failure::Cancelled if zh => "已取消管理员授权。".into(),
+            Failure::Cancelled => "Administrator approval was cancelled.".into(),
             Failure::Io(detail) => detail.clone(),
         };
         fail(false, &detail)
@@ -289,7 +367,7 @@ fn plain(exe: &Path, payload: Option<&payload::Payload>, installed: Option<Insta
         if !ask(question) {
             std::process::exit(CANCELLED);
         }
-        let result = install::uninstall(&installed, false, |_, _| {});
+        let result = uninstall_selected(&installed, false, |_, _| {});
         install::forget_self();
         return match result {
             Ok(()) => {
@@ -320,8 +398,10 @@ fn plain(exe: &Path, payload: Option<&payload::Payload>, installed: Option<Insta
     if !ask(&question) {
         std::process::exit(CANCELLED);
     }
-    let result = if options.scope == Scope::Machine && !install::elevated() {
-        match install::run_elevated(&again(&options, true), true) {
+    let result = if let Err(failure) = install::validate_target(&options) {
+        Err(failure)
+    } else if options.scope == Scope::Machine && !install::elevated() {
+        match install::run_elevated(&again(&options, true), true, || {}) {
             Some(0) => Ok(()),
             Some(_) => Err(Failure::Io(if zh { "安装没有完成。".into() } else { "The install didn't finish.".into() })),
             None => std::process::exit(CANCELLED),
@@ -402,14 +482,12 @@ fn window(exe: PathBuf, payload: Option<Arc<payload::Payload>>, installed: Optio
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
     }
 
-    // WebView2's profile, one per installer: the one that starts an elevated copy deletes its own as it goes, and an
-    // elevated WebView2 can't share a profile with one that isn't. Those left by installers that ended are cleared.
-    let profiles = std::env::temp_dir().join("OhMyGame Setup");
-    for old in std::fs::read_dir(&profiles).into_iter().flatten().flatten() {
-        let _ = std::fs::remove_dir_all(old.path());
-    }
-    let profile = profiles.join(std::process::id().to_string());
-    let mut context = WebContext::new(Some(profile.clone()));
+    // Give each window its own WebView2 profile, including the elevated copy.
+    let profile = match tempfile::Builder::new().prefix("ohmygame-setup-webview-").tempdir() {
+        Ok(profile) => profile,
+        Err(_) => return plain(&exe, payload.as_deref(), installed, start),
+    };
+    let mut context = WebContext::new(Some(profile.path().to_path_buf()));
     let asks = proxy.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color(backdrop(window.theme()))
@@ -434,7 +512,6 @@ fn window(exe: PathBuf, payload: Option<Arc<payload::Payload>>, installed: Optio
         Ok(webview) => webview,
         Err(_) => {
             drop(window);
-            let _ = std::fs::remove_dir_all(&profile);
             return plain(&exe, payload.as_deref(), installed, start);
         }
     };
@@ -444,7 +521,7 @@ fn window(exe: PathBuf, payload: Option<Arc<payload::Payload>>, installed: Optio
         *flow = ControlFlow::Wait;
         let quit = |flow: &mut ControlFlow| {
             install::forget_self();
-            let _ = std::fs::remove_dir_all(&profile);
+            let _ = std::fs::remove_dir_all(profile.path());
             *flow = ControlFlow::Exit;
         };
         match event {
@@ -472,8 +549,12 @@ fn window(exe: PathBuf, payload: Option<Arc<payload::Payload>>, installed: Optio
                     }
                 }
                 Ask::Install(options) => {
+                    if let Err(failure) = install::validate_target(&options) {
+                        let _ = webview.evaluate_script(&format!("setup.finished({})", json(&failure)));
+                        return;
+                    }
                     if options.scope == Scope::Machine && !install::elevated() {
-                        if install::run_elevated(&again(&options, false), false).is_some() {
+                        if install::run_elevated(&again(&options, false), false, || {}).is_some() {
                             quit(flow);
                         } else {
                             let _ = webview.evaluate_script("setup.refused()");
@@ -498,7 +579,7 @@ fn window(exe: PathBuf, payload: Option<Arc<payload::Payload>>, installed: Optio
                     let (proxy, busy) = (proxy.clone(), busy.clone());
                     busy.store(true, Ordering::SeqCst);
                     std::thread::spawn(move || {
-                        let result = install::uninstall(&installed, remove_data, progress(&proxy));
+                        let result = uninstall_selected(&installed, remove_data, progress(&proxy));
                         busy.store(false, Ordering::SeqCst);
                         let _ = proxy.send_event(Do::Eval(format!("setup.finished({})", json(&result.err()))));
                     });
@@ -520,5 +601,22 @@ fn progress(proxy: &EventLoopProxy<Do>) -> impl FnMut(&str, f64) + Send + Clone 
     let proxy = proxy.clone();
     move |step: &str, done: f64| {
         let _ = proxy.send_event(Do::Eval(format!("setup.progress({}, {done:.4})", json(&step))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_an_installation_uses_its_own_directory_and_scope() {
+        let record = |scope, dir| Installed { scope, dir: PathBuf::from(dir), version: "1".into(), desktop: scope == Scope::Machine, path: true };
+        let installs = [record(Scope::User, r"C:\Tools\OhMyGame User"), record(Scope::Machine, r"C:\Tools\OhMyGame Machine")];
+        assert!(select_install(&installs, None, None, true).is_none());
+        let target = Path::new(r"c:\tools\ohmygame machine");
+        let machine = select_install(&installs, None, Some(target), true).unwrap();
+        assert!(machine.scope == Scope::Machine && machine.desktop);
+        assert!(select_install(&installs, Some(Scope::User), Some(target), true).is_none());
+        assert!(select_install(&installs, None, Some(Path::new(r"C:\Other")), true).is_none());
     }
 }

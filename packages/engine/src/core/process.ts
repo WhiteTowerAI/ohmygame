@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import crossSpawn from "cross-spawn";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { EngineError } from "./errors.ts";
 
 /** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
 export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -73,6 +74,14 @@ export function openProgram(command: string, args: readonly string[]): Promise<v
       child.unref();
       resolve();
     });
+  });
+}
+
+/** Opens a folder in the OS file manager (Finder / Explorer / xdg-open). */
+export async function openFolder(folder: string): Promise<void> {
+  const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+  await openProgram(command, [folder]).catch(() => {
+    throw new EngineError("unavailable", `${command} couldn't be started.`);
   });
 }
 

@@ -19,7 +19,7 @@
 - `name`：小写字母和数字，词之间用 `-`。它是命令的第一个词（`omg elevenlabs speak`），不能和引擎的命令重名。
 - `minAppVersion`：它要的最低 OhMyGame 版本，比如 `"0.1.0"`。用了某个版本才有的能力（`host` 的新参数、页面的新请求、清单的新字段）就写上那个版本。更旧的 OhMyGame 不装它，说先更新（`omg update`），插件页「发现」也不列这个版本（列它能装的最新一个）；装好以后 OhMyGame 退回了旧版本，它的条目停用，插件页说明原因。从源码跑的引擎比哪个发行版都新，都能装。不写就是哪个版本都能装。
 - `displayName`：给人看的名字，比如 `ElevenLabs`，插件页用它；没有就用 `name`。
-- 给人看的字（`displayName`、`description`、`secrets` 和 `programs` 的 `about`、页面的 `title`、`try`、素材来源和模板的 `title`、`description`）是一句英文，或语言 → 文字：`{"en": "Pixel Sprites", "zh-CN": "像素精灵"}`，必须有 `en`。界面按当前语言显示，没有的语言显示英文；命令行和 Agent 看到英文，`--json` 带全部语言。
+- 给人看的字（`displayName`、`description`、`secrets` 和 `programs` 的 `about`、页面的 `title`、`try` 和模板的 `title`、`description`）是一句英文，或语言 → 文字：`{"en": "Pixel Sprites", "zh-CN": "像素精灵"}`，必须有 `en`。界面按当前语言显示，没有的语言显示英文；命令行和 Agent 看到英文，`--json` 带全部语言。
 - `icon`：插件的图标，插件文件夹里的一个 `.svg`、`.png` 或 `.webp`（不超过 64 KB），插件页、面板的标签和「+」菜单都用；没有就用名字的第一个字。单色的标志放在白底上，深色浅色都看得见。
 - `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg provider list`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
@@ -29,7 +29,6 @@
 - `skills`：一个文件夹，里面每个带 `SKILL.md` 的子文件夹是一个 [Skill](skills.zh-CN.md)。插件装着时每个对话的 Agent 都拿到，卸了就没了；「添加插件」的预览和 `omg plugin list` 列出来。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录，Windows 上写 `C:/Program Files/...`、在 Windows 上找时补上 PATHEXT 的扩展名；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share publish` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
-- `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
 - `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
 - `agents`：插件带来的 Agent（M38），最多 5 个，每个 `{ "id", "title", "driver", "command", "args", "install": { "command", "url", "signIn" } }`。`driver` 现在插件只用 `acp`：`command` 是说 ACP 的程序的名字（在 PATH 里找，不带路径，`OMG_<ID>` 能指到别处），`args` 是让它走 ACP 的参数（比如 `["--acp"]`）；`install` 是官方的安装命令、说明安装的 https 页面、装好后怎么登录。对话、`omg chat agents`、设置 › Agent 里和自带的 Agent 一样列出来，没装时给 `install`。`claude`、`codex`、`pi` 是引擎自己的，插件写同样的 id 不算。随包的 `antigravity-cli`、`opencode` 就是这样的插件，不用装插件，装了程序就能用。分类写 `agent`。
@@ -47,7 +46,7 @@ export default [
     summary: "Read text aloud …",  // 一句话
     risk: "paid",                  // read、write、paid、public（拿给别人看的：发布、构建上架，先问人）
     scope: "project",              // 要在项目里跑时写；默认 global
-    provides: "audio",             // 可选：image、video、audio、3d、assets
+    provides: "audio",             // 可选：image、video、audio、3d
     positional: ["text"],
     input: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
     examples: [{ input: { text: "Hello" }, about: "A short line" }], // 可选：omg plugin check 用
@@ -56,13 +55,15 @@ export default [
 ];
 ```
 
-`input` 是 JSON Schema，引擎在调用前校验、补默认值。`examples`（最多 10 个）是给 `omg plugin check` 的：每个的 `input` 先对 schema 校验，`risk: "read"` 的再真跑一遍。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
+`input` 是 JSON Schema，引擎在调用前校验、补默认值。`agents: false` 的条目只给页面用（比如存页面自己的文件），不进 Agent 的 MCP 工具，也不在面板对话里列给 Agent。`examples`（最多 10 个）是给 `omg plugin check` 的：每个的 `input` 先对 schema 校验，`risk: "read"` 的再真跑一遍。模型能做什么（比例、时长、上限）写进这里的 `enum`、`minimum`、`maximum`，不用另外的字段。
+
+`tool: { media: ["image"], title: { en: "Upscale", "zh-CN": "放大" } }` 让条目成为一种文件的工具（`media` 可以是 `image`、`video`、`audio`、`3d`）：画布上这种节点的右键菜单和图片查看器的底栏列出它，点了就用这个文件跑，`files` 里的结果放在节点旁边。它收字符串 `file`（项目里的路径），别的输入都要能不填；引擎自带的「去除背景」（`image_cutout`）也是这样。用到它的插件写 `minAppVersion`。
 
 ### host
 
 - `host.fetch(url, init)`：和 `fetch` 一样，返回 `Response`。能去任何 https 地址（本机地址可以 http），走引擎的代理设置。请求头或地址里写 `{{secret:apiKey}}`，引擎在发出去时换成真密钥，只有地址的主机在这个密钥的 `hosts` 里才发；重定向到别的主机时照样跟过去，但不带密钥。插件自己拿不到密钥。body 可以是文字、字节或 `FormData`。
-- `host.save(file, bytes)`：存进项目的 `.ohmygame/media/plugins/<插件>/<file>`，返回完整路径，并自动列进结果的 `files`。生成的媒体放这里。
-- `host.write(file, bytes)`：写到项目里的 `file`（相对路径，出不了项目），同样列进 `files`。给游戏直接用的文件（`assets/sword.png`）用它。
+- `host.save(file, bytes, { credit? })`：存进项目的 `.ohmygame/media/plugins/<插件>/<file>`，返回完整路径，并自动列进结果的 `files`。生成的媒体放这里。带 `credit: { source?, author?, license?, url? }` 时还会记进 `.ohmygame/assets.json`（素材详情显示来源），许可需要署名（非 CC0、公有领域）时自动往项目的 `CREDITS.md` 加一行。
+- `host.write(file, bytes, { credit? })`：写到项目里的 `file`（相对路径，出不了项目），同样列进 `files`，也支持可选 `credit`。给游戏直接用的文件（`assets/sword.png`）用它。
 - `host.data`：插件自己的文件夹（`~/.ohmygame/plugin-data/<插件>/`），用 `node:fs` 直接读写，放下载的数据和缓存；卸载时一起删。
 - `host.read(file)`：读项目里的文件（相对路径，出不了项目）。
 - `host.list(folder)`：项目里一个文件夹有什么（`"."` 是项目本身），文件夹名后面带 `/`；同样出不了项目。
@@ -71,13 +72,22 @@ export default [
 - `host.project`：项目的路径，不在项目里时没有。它下面能直接用 `node:fs`（和要文件路径的库）读写，见下面「运行」；这样写的文件不自动列进结果的 `files`，要列就在返回值里写上，或用 `host.write`。
 - `host.run(program, args, { timeoutMs?, background?, env?, progress? })`：起 `programs` 里的一个程序，返回 `{ exitCode, output, stdout, stderr }`（各取最后 4 万字；`output` 是两路按到达顺序合在一起）；输出的最后一行自动当进度，`progress: false` 不当（程序会打出令牌时用）。在项目文件夹里跑（`cwd` 给项目里的一个文件夹就在那里跑，给只认当前文件夹的工具用；不在项目里时在临时文件夹），环境是这个人的，去掉引擎自己的 `OMG_*`。默认 2 分钟超时，最多 30 分钟；任务取消时停掉。`background: true` 只起不等（编辑器），返回 `{ started, pid }`。`at` 见下一条。
 - `host.which(program, { all? })`：程序在哪，没有是 `null`；`all: true` 给出找到的每一个（按 `find` 的顺序，`*` 那段新的在前），插件按项目要的版本挑。
-- `host.call(entry, input)`：调 `uses` 里的条目或本插件自己的，返回 `{ text, data?, files? }`，它的 `files` 也算进这次结果。只读的直接跑；写的只能是 `scope: "project"` 的，在这次调用的项目里跑，改项目以外东西的（装插件、改设置）拒绝。比插件自己的条目说的更多的（`read` 或 `write` 的条目去调花钱的，任何公开发布的，要先确认的比如装东西）要人点头：调用来自对话时，在那个对话里弹确认卡（和 Agent 自己调时一样）；不在对话里就拒绝，说让人自己跑。`risk: "paid"` 的条目调花钱的不再问，人已经同意过它花钱。没在 `uses` 里的拒绝。
+- `host.call(entry, input)`：调 `uses` 里的条目或本插件自己的，返回 `{ text, data?, files? }`，它的 `files` 也算进这次结果。只读的直接跑；写的只能是 `scope: "project"` 的，在这次调用的项目里跑，改项目以外东西的（装插件、改设置）拒绝。比插件自己的条目说的更多的（`read` 或 `write` 的条目去调花钱的，任何公开发布的，要先确认的比如装东西）要人点头：调用来自对话时，在那个对话里弹确认卡（和 Agent 自己调时一样）；不在对话里就拒绝，说让人自己跑。`risk: "paid"` 的条目调花钱的不再问，人已经同意过它花钱。让这个人的 Agent 回答或干活的条目（`ai_answer`、`chat_send`、`chat_edit`、`chat_later`）要人先允许插件用 AI，见下面「用这个人的 AI」。没在 `uses` 里的拒绝。
 - `host.run` 的 `at`：用 `host.which(…, { all: true })` 找到的某一个起，比如项目要的那个编辑器版本；不是找到的地方会报错。
 - `host.mcp({ program, args?, env?, timeoutMs? }, method, params?)`：和 `programs` 里一个说 MCP（stdio）的程序对话，`method` 是 `tools/list` 或 `tools/call`，返回 MCP 的原样结果。引擎在项目文件夹里起它、初始化（问根目录时答项目文件夹），同一个项目、同一条命令行的接着用，闲 10 分钟、插件卸载或引擎停时关掉。一次调用默认最多 10 分钟，`timeoutMs` 最多一小时；任务取消时发 `notifications/cancelled`。它的 stderr 不出引擎。
 
+## 用这个人的 AI
+
+插件用的是这个人自己的 Agent（新对话用的那个），花他的订阅或额度，不另配 key：
+
+- `ai_answer`：一问一答，`host.call("ai_answer", { prompt })` 回 `{ text }`。在引擎的一个空文件夹里问，不进项目、什么都不改也不留（Claude Code 不带工具，Codex 只读），适合起名字、写一段文字、出几个点子、返回一小段 JSON。最长等 3 分钟。命令行是 `omg ai answer "<问题>"`。
+- 面板自己的对话：页面调 `chat_start`、`chats` 时，OhMyGame 替它加上 `panel: "<插件>/<页面>"`。这样的对话不进项目的对话列表，也不给项目起名；页面用 `chats` 列自己的，用 `chat_send`（`{ chat, text }`，等这一轮做完，回 Agent 的回复）和 `chat_show` 收发。Agent 在这里和普通对话一样能改项目、用工具、问人；每条消息都告诉它是在哪个页面旁边、`omg panels` 能读到页面显示什么，以及这个插件的命令（`agents: false` 的不算）。
+
+这几个条目（描述里带 `ai: true`）插件第一次用时问一次人：「允许 Pixel FX 使用你的 AI？」。在页面上弹确认框，点「允许」就记住；条目里 `host.call` 的，在对话里弹确认卡，不在对话里就拒绝，说去插件页打开。插件页的「设置」里有「使用你的 AI」开关，`omg plugin ai <插件> [--allow | --no-allow]` 一样。卸载插件就忘掉。
+
 ## 页面
 
-每个页面的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目和 `uses` 里的**，规则和 `host.call` 一样，只是花钱、公开发布、要先确认的，在页面上弹确认框问人。项目面板里的调用在当前项目里跑；侧边栏、设置和首页上没有项目，只能用 `scope: "global"` 的条目：
+每个页面的 HTML 放在一个没有源的沙箱 iframe 里（`sandbox="allow-scripts allow-forms"`，表单能用）：不能直接请求引擎，也拿不到页面和 cookie。它只能用 `postMessage` 调**本插件自己的条目和 `uses` 里的**：网页替它调时带上是哪个页面（`x-omg-page: <插件>/<页面>`），引擎照 `host.call` 的规则查（`plugins/host.ts` 的 `mayCall`），只是人就在页面前：本插件自己的条目照它的按钮花钱，`uses` 里花钱、公开发布、要用这个人的 AI 的，和要先确认的一样回一个预览（`data` 里 `why` 是 `paid`、`public` 或 `ai`），网页弹确认框，点了再带 `yes` 调一次。项目面板里的调用在当前项目里跑；侧边栏、设置和首页上没有项目，只能用 `scope: "global"` 的条目：
 
 ```js
 let asked = 0;
@@ -103,6 +113,14 @@ const call = (entry, input = {}) =>
 要看进度的调用加上 `progress: true`（`{ omg: "call", id, entry, input, progress: true }`），跑的时候还会收到 `{ omg: "progress", id, progress: { message, fraction } }`（条目的 `host.progress`），最后照样是 `result` 或 `error`；不加的只收到结果。
 
 项目里的页面（`place: "project"`）读项目的文件：`parent.postMessage({ omg: "file", id, path: "assets/hero.png" }, "*")`，回 `{ omg: "result", id, result: { type, bytes } }`（`bytes` 是 `ArrayBuffer`，`type` 是 MIME 类型），给 `<img>` 用就 `URL.createObjectURL(new Blob([bytes], { type }))`。只读，路径相对项目、出不了项目，读不到对话，最大 20 MB；能读的和它的条目在 `host.project` 下能读的一样，所以不另外声明。别处的页面没有项目，回错误。
+
+页面自己的文件（脚本、样式、图片、wasm）按相对地址加载：`<head>` 开头放了一个指向页面所在文件夹的 `<base>`，`ui/board.html` 里的 `<script type="module" src="lib.js">` 拿到的是插件的 `ui/lib.js`。以 `.` 开头的文件和文件夹不给。这个地址每次引擎启动都换，别存下来。
+
+下面三个请求不调条目：
+
+- 存几个值：`{ omg: "store", id, key, value }` 存一个（任意 JSON），`{ omg: "store", id, key }` 读，回 `{ value }`（没有是 `null`），加 `remove: true` 删，不写 `key` 回全部 `{ values }`。存在插件自己的文件夹（`host.data`）的 `store.json` 里，条目也能读，最多 1 MB；大文件用 `host.save`。命令行是 `omg plugin store <插件> [键] [--value]`。
+- 说它现在显示什么：`{ omg: "state", summary, state }`，`summary` 一句话（最长 500 字），`state` 是任意 JSON（最多 64 KB），不回答，变了再发一次。Agent 用 `omg panels` 读这个项目里开着的页面说的（还有项目外的页面），所以人说「面板里选中的那一帧」时 Agent 不用截图就知道是哪一帧。页面关了就撤掉；只在引擎运行期间记着。
+- 听事件：`{ omg: "subscribe", events: ["job.finished"] }`，之后每件收到 `{ omg: "event", type, data }`。现在有两件（`PLUGIN_EVENTS`）：`job.finished` 是一个会改东西的条目跑完了（只读的不算，页面一直在调它们，也没留下什么），`data` 是 `{ entry, status, subject?, files }`：条目的完整名字，`succeeded`、`failed` 或 `cancelled`，它的第一个参数，它做出的文件（相对项目）；`chat.finished` 是一个对话里 Agent 这一轮做完了，`data` 是 `{ chat }`。引擎算好放到事件流上（`plugin.event`，`{ event, project, data }`），网页转给要听的页面。项目面板只收这个项目里的，别处的页面收所有项目的，`data` 多一个 `project`。再发一次换成新的一组，发空数组就不听了。
 
 带 `id` 的别的请求（以后的 OhMyGame 才认的）回 `{ omg: "error", id, message }`，页面不会一直等；要用新请求的插件写 `minAppVersion`。
 
@@ -134,7 +152,6 @@ const call = (entry, input = {}) =>
 
 - 组件的名字、属性和例子见包里的 `ui/1/custom-elements.json`（编辑器能用它补全）和 `ui/1/index.d.ts`：布局（`omg-page`、`omg-section`、`omg-stack`、`omg-grid`、`omg-card`、`omg-list`）、表单（`omg-input`、`omg-textarea`、`omg-select`、`omg-switch`、`omg-checkbox`、`omg-slider`……）、按钮、状态、空状态、表格、标签页、弹出层。
 - `<omg-command-button command="<条目>">` 点了就跑那个条目（本插件的或 `uses` 里的，规则同上），旁边显示它的进度，结果在 `omg-command-result` 事件的 `detail.result` 里。
-- 页面脚本不能用 `src` 引别的文件（页面没有源），自己的脚本写在页面里。
 - `<omg-image file="<路径>">` 显示项目里的图片（读法同上，只在项目里的页面）。
 - 旧版的桥（`connect()`、`host.request`）现在没有：组件只用上面这几种请求。
 
@@ -177,6 +194,8 @@ const call = (entry, input = {}) =>
 
 - `omg plugin add <名字 | 文件夹 | owner/repo[@tag]>`：名字指随 OhMyGame 带的插件（仓库的 `plugins/`，安装包里的 `lib/omg/engine/plugins/`），不是随包的就当索引里的 `ohmygame/<名字>`；同名文件夹要写成 `./名字`。不带 `--yes` 只显示要哪些密钥、各自发往哪些主机；带上才装（在对话里由人在卡片上点）。GitHub 来源取 release 里第一个 `.tar.gz`，没有就取源码包。装进 `~/.ohmygame/plugins/<name>/`，`plugins.json` 记来源、版本和文件的 sha256。同名再装就是替换。
 - `omg plugin list`：版本、条目数、哪些密钥没填、加载时的问题。`--all` 再列出没装的自带插件，各自要哪些密钥和程序（程序这台电脑有没有）；网页「添加插件」把它们列在填来源的框上面，点一个先看预览再装。
+- `omg plugin program <插件> [程序] [路径]`：不带程序列出它的每个程序在哪（找不到的说没找到）；带路径说这个程序就在这里（绝对路径，`~` 是家目录），先于插件自己写的地方去找；不带路径就忘掉，回到按插件写的找。和设置 › Agent 里指定 Agent 程序是同一份记录（引擎目录的 `programs.json`）。插件页的「设置」里每个程序一行。卸载插件就忘掉。
+- `omg plugin ai <插件> [--allow | --no-allow]`：插件能不能用这个人的 AI，见「用这个人的 AI」。
 - `omg plugin config <插件> [密钥] [值]`：列出、查看、设置（空值清掉）。密钥和登录存在一处（系统钥匙串，用不了就是只有本人可读的文件），任何输出里都没有。
 - 网页侧栏的「插件」（`/plugins`）做同样的事：列出装了的（版本、来源、命令、面板、密钥和它发往的主机、问题），「添加插件」先显示预览再装，卸载，填密钥（不进 shell 历史，填完页面不再显示）。从配对的手机打开时只能看：密钥不该在局域网里传。
 - `omg plugin update [插件]`：不带名字时，把随 OhMyGame 带、这一版里有更新版本的插件都更新（`omg update` 之后）；带名字时，GitHub 来的也取它最新的 release。文件夹来的不认，重新 `add` 那个文件夹。不带 `--yes` 只列出要变的（版本、新的密钥、密钥新发往的主机、新起的程序）；没有可更新的就直接说，不用 `--yes`。密钥和设置都留着。`omg plugin list` 和插件页在有自带的新版本时提示。
@@ -209,7 +228,7 @@ const call = (entry, input = {}) =>
 | --- | --- |
 | 两边都有 | antigravity-cli、aseprite、blender、codebuddy-code、command-code、elevenlabs、fal、fish-audio、godot、hyper3d、meshy、minimax、pixel-sprites、sketchfab、taptap-maker、tiled、tripo、unity、cocos-creator、wechat-minigame、douyin-minigame、bilibili-minigame；改了名的：`unreal-engine` → `unreal`，`seedance` → `volcengine` |
 | 只有新版 | gemini、openai、openrouter（旧版里是应用自带的）、opencode、xiaohongshu |
-| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：面板 pixelfx、level-editor 由维护者用自己的账号发，不算官方 |
+| 要写 | 维护者 2026-12-08 挑的（[#1483](https://github.com/WhiteTowerAI/ohmygame/issues/1483)）：面板 pixelfx（发在 [dogxii/pixelfx](https://github.com/dogxii/pixelfx)）、level-editor 由维护者用自己的账号发，不算官方 |
 | 不写 | doubao-voice（豆包语音的凭据和方舟不是一套）、gpt-sovits、comfyui（本机服务）、pixellab、taptap（TapTap 商店由 taptap-maker 的 `taptap-release` Skill 管） |
 | 不要了 | modelscope、siliconflow-cn（自定义服务商就是这个）、computer-use（Agent 自己有）、game-tests（`omg play` 和试玩记录；存下来的测试还没有，有人要再说）、feishu（手机配对代替，有人要再说） |
 
@@ -222,7 +241,7 @@ const call = (entry, input = {}) =>
 
 插件自己的进程起不了子进程，要用这台电脑上的程序（Godot、Aseprite、Blender）就在 `programs` 里写出来，由引擎替它起。装的时候预览里有一行「Runs: godot (…), in the project's folder」。程序是这个人自己装的，能做的事不受插件的限制：所以只列真要用的。`find` 里还能写两种：`@node` 是跑引擎的那个 Node（用 JavaScript 写的工具不用这个人装 Node），`@data/<路径>` 是插件下载到自己文件夹（`host.data`）里的程序（出不了这个文件夹）。这样起的程序同样不受限制：插件下载什么就跑什么，所以装的时候也列出来。`omg doctor` 不把只在 `@data/` 里的程序算作缺：那要插件自己先下载。
 
-[`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去。导出发现没有模板时自己调它，不用人去终端）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；新版 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot、设置里选 Godot 的路径（按 PATH 和常见位置找）。
+[`plugins/godot/`](../plugins/godot/)：`omg godot run`（无窗口跑若干帧，报脚本错误和位置）、`export`（网页导出，`web` 用它）、`open`（打开编辑器）、`status`、`templates`（Godot 没有网页导出模板时，从官方发布的 1 GB 包里按范围只读网页用的两个文件，约 18 MB，放在插件自己的文件夹；导出时把 Godot 的 HOME 指过去。导出发现没有模板时自己调它，不用人去终端）；模板 `godot/2d` 带一份 `AGENTS.md` 教 Agent 用这些命令。和旧版比：旧版 951 行（代码、manifest、工具 schema、两种语言），外加一个 npx 起的 Godot MCP；新版 272 行（`entries.mjs` 257 + manifest 15），引擎加了 150 行（`programs.ts`、`project/web.ts`）。没搬：Godot MCP 的建场景工具（Agent 直接改 `.tscn` 和 `.gd`，`run` 报错）、Windows 上找 Godot。找不到的 Godot 在插件页的「设置」里指定位置（`omg plugin program godot godot <路径>`）。
 
 [`plugins/aseprite/`](../plugins/aseprite/)：`omg aseprite export <文件>` 把 `.aseprite` 导出成 `assets/` 里的 PNG 精灵表和 JSON（帧按序号命名的 hash 格式，Phaser 的 `load.aseprite` 加 `anims.createFromAseprite` 直接能用；默认紧排，`--grid` 等大格子，`--scale` 整数放大，`--trim`），导出后查每帧在图里、每个标签指向存在的帧；`script <lua>` 不开窗口跑 Lua 脚本（Aseprite 改图的正路，`--param` 给 `app.params`）；`open`、`status`。和旧版比：旧版是一份 Skill，教 Agent 自己找 Aseprite（含 Steam、Windows）、拼导出命令、自己检查；新版把这些做进条目，Agent 只给文件名。没搬：Windows 上找 Aseprite。注意：macOS 上 Aseprite 不认 HOME，每次运行都会改写这个人的 `~/Library/Application Support/Aseprite/aseprite.ini`（批量模式不加最近文件），和他自己打开一样。
 
@@ -248,36 +267,18 @@ const call = (entry, input = {}) =>
 
 ## 生成（M8）
 
-模型商不另起一套接口：**一个生成就是一个带 `provides` 的条目**，模型能做什么就写在它的输入 Schema 里。带 `provides` 的条目不单独成命令，也不给 Agent 当 MCP 工具：人和 Agent 都通过 `omg gen`、`omg assets` 用到它，`omg call <条目名>` 也能直接调。
+模型商不另起一套接口：**一个生成就是一个带 `provides` 的条目**，模型能做什么就写在它的输入 Schema 里。带 `provides` 的条目不单独成命令，也不给 Agent 当 MCP 工具：人和 Agent 都通过 `omg gen` 用到它，`omg call <条目名>` 也能直接调。
 
 - `provides: "image" | "video" | "3d" | "audio"` 的条目按这几个输入约定：`prompt`（必填）；`model`（`enum` 列出模型，`default` 是这个插件推荐的；每个值可以在 `description` 里写一句）；可选的 `aspectRatio`（`enum`）、`seconds`（`minimum`、`maximum`）、`images`（参考图，项目里的路径）。结果的 `files[0]` 是生成的文件（用 `host.save`）。一个插件可以有几个生成条目（ElevenLabs 的 `speak`、`sound`、`music`）。
 - 模型的全名是 `<插件>/<模型>`，例如 `elevenlabs/eleven_flash_v2_5`；引擎自带的生成（Codex Image）是 `codex/codex-image`。
 - 没有 `model` 输入的条目算一个模型，名字是 `<插件>/<条目的命令>`（`pics/beep`）。
-- `omg models [image|video|3d|audio]` 列出所有提供这种媒体的条目的模型，标出默认的。
-- `omg gen image <prompt> [--model <全名>] [--aspect-ratio …] [--resolution …] [--images …] [--save-as …] [--options <JSON>]` 是引擎的条目：按 `--model` 找到条目去跑；没给就用默认：项目自己的（`omg project models image pics/paint`，写在 ohmygame.json 的 `gen` 里，界面在项目菜单 →「模型」），再是这台电脑的（`omg config set gen.image pics/paint`，界面在设置 → 服务商），都没设就用 `omg models` 列出的第一个。列表的顺序固定：不额外花钱的（Codex Image）、OhMyGame 账号的、你自己 key 的（按插件装的顺序）。Codex Image 只在装了 Codex 时有，`gen.codex-image off`（服务商页的开关）关掉它。模型不收的设置直接报错，不悄悄丢掉；模型自己的别的输入放 `--options`。`--save-as`、任务、取消、花钱的确认都由 `gen` 统一做，插件不用管。`omg gen video`、`3d`、`audio` 一样（视频和音频有 `--seconds`，音频有 `--kind`）。
+- `omg models [image|video|3d|audio]` 列出所有提供这种媒体的条目的模型，标出默认的；`--json` 里每个模型的 `settings` 是除 `prompt`、`model`、`images` 以外的输入。画布按它给节点画设置：`enum`（或 `anyOf` 的 `const` 加 `title`）是选项，`number`、`integer` 是数字框，`boolean` 是开关，别的不画。只对某个模型成立的限制用标准的 `allOf: [{ if: { properties: { model: { const: "<模型>" } } }, then: { properties: { seconds: { maximum: 10 } } } }]`，引擎校验时照它，列模型时也按它给每个模型各自的设置。
+- `omg gen image <prompt> [--model <全名>] [--aspect-ratio …] [--resolution …] [--images …] [--save-as …] [--options <JSON>]` 是引擎的条目：按 `--model` 找到条目去跑；没给就用默认：项目自己的（`omg project models image pics/paint`，写在 ohmygame.json 的 `gen` 里，界面在项目菜单 →「模型」），再是这台电脑的（`omg config set gen.image pics/paint`，界面在设置 → 服务商），都没设就用 `omg models` 列出的第一个。列表的顺序固定：不额外花钱的（Codex Image）、OhMyGame 账号的、你自己 key 的（按插件装的顺序）。Codex Image 只在装了 Codex 时有，`gen.codex-image off`（服务商页的开关）关掉它。模型不收的设置直接报错，不悄悄丢掉；模型自己的别的输入放 `--options`。`--save-as`、任务、取消、花钱的确认都由 `gen` 统一做，插件不用管。`omg gen video`、`3d`、`audio` 一样（视频和音频有 `--seconds`）。
 - 确认：不额外花钱的（条目的 `cost` 说 `free`，如 Codex Image）不问；别的在对话里问一句，卡片写用哪个模型。
 - **Codex Image**（`omg gen image --model codex/codex-image`）是引擎自带的：起一个只为这张图的 `codex app-server`，在空的临时文件夹里、用封住的线程（不能跑命令、不读项目、没有 MCP，只剩 Codex 自带的画图），用这个人自己的 Codex 登录，不另外花钱。`--images` 的参考图由它看。存进 `.ohmygame/media/codex/`。要支持命名权限配置的 Codex，旧的会提示更新。
 - **OhMyGame**（`ohmygame/<模型>`，M29）也是引擎自带的，登录了才有，跟着账号变：图片是中转里画图的模型（`ohmygame image`，花账号的额度；有参考图走 Images API 的 edits），3D 是云端每天的免费额度（`ohmygame 3d`，Hyper3D Rodin 的几档，只收图片不收提示词，`--options '{"polycount":10000}'`）。图片在对话里先问，3D 免费不问；额度用完说去 account.ohmygame.ai 充值。存进 `.ohmygame/media/ohmygame/`。视频要先传参考图、接口是中转分支自己的，还没接。
 
 为什么不用单独的 `models` 条目：模型的选项本来就要写成输入参数，命令行、MCP、Agent 都靠它；再写一份清单会对不上。旧版把这些写在 manifest 里，宿主要懂几十个字段（H10）。
-
-## 素材来源（M31）
-
-```json
-"sources": [{
-  "id": "models", "title": "Sketchfab", "description": { "en": "…", "zh-CN": "…" },
-  "media": ["3d"], "search": "search", "fetch": "fetch",
-  "timeoutSeconds": 600, "cacheSeconds": 3600,
-  "collections": [{ "id": "all", "title": { "en": "All", "zh-CN": "全部" } }]
-}]
-```
-
-- `title`、`description`、分类的 `title` 可以是一句话，也可以是语言 → 话（要有 `en`），网页按界面语言挑。`media` 是 `image`、`video`、`audio`、`3d`（旧版的 `model` 当 `3d`）。`timeoutSeconds` 默认 120，`cacheSeconds` 默认 600（0 是不留）。
-- `search` 是插件的一个条目，收 `{ query, collection?, cursor?, thumbnails? }` 里它认的那些，答 `data: { items: [{ id, name, media?, thumbnail?, preview?, width?, height?, duration?, author?, license?, url? }], next?, license? }`。`thumbnail` 只认 https 或 `data:image/`，`url` 只认 https，文字去掉换行；顶上的 `license` 给没写许可的结果。
-- `fetch` 也是条目，收 `{ id, media? }`，把文件下到 `host.data` 里，答 `data: { file, name?, author?, license?, url? }`（`file` 相对 `host.data` 或绝对路径，出了插件的文件夹不认）。
-- `omg assets sources` 列出来源（`<插件>:<id>`）；`omg assets search <词> [--source …] [--collection …] [--cursor …]` 问一个（只有一个来源时不用写 `--source`，插件名也行），答案按 `cacheSeconds` 留着，对话里的 Agent 每个来源每分钟最多 10 次（人不限）；`omg assets add <来源> <id>` 先问，把 `fetch` 下的文件挪进项目的 `.ohmygame/media/sources/<插件>/`（同名不同内容加 `-2`），记进 `.ohmygame/assets.json` 的 `sourcedFrom`，许可要署名的（不是 CC0、公有领域）在 `CREDITS.md` 加一行；加过的再加给原来那个文件，不再下载。
-- 素材面板上多出「本项目」和每个来源的标签：分类、搜索、结果、「显示更多」，点开看作者、许可、来源页，「添加到项目」就是那一次同意。
-- 自带的：Pixel Sprites（`pixel-sprites:sprites`，CC0 不用署名）和 Sketchfab（`sketchfab:models`，只搜 CC0、CC BY、CC BY-SA 的可下载模型，GLB 不超过 100 MB；搜不用账号，下载要 `omg plugin config sketchfab apiToken <令牌>`）。和旧版比：旧版 Sketchfab 还有「用 Sketchfab 登录」，它的 OAuth 应用一直没注册，没搬；音频预览、可交互的 3D 预览（`embed`）没搬。
 
 ## 还没做
 

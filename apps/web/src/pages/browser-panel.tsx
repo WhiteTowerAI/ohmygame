@@ -1,0 +1,260 @@
+// The Browser panel: the project's tab of the engine's browser (browser/module.ts), the same one agents browse with.
+// It shows the tab's frames and sends the person's clicks, scrolls and keys back; typing goes through a hidden text
+// field so input methods and pasting work. Its address bar opens pages.
+import type { EngineClient } from "@omg/client";
+import type { BrowserChangedEvent } from "@omg/protocol";
+import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import { copyText } from "../clipboard.ts";
+import { onEvents } from "../engine.ts";
+import { GameIcon } from "../game-icon.tsx";
+import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
+import { ArrowLeft, ArrowRight, Copy, ExternalLink, MoreHorizontal, RefreshCw, Trash2 } from "../icons.ts";
+import { DropdownMenu, Empty, IconButton, useConfirm, useToast } from "../ui/index.ts";
+
+type State = Omit<BrowserChangedEvent, "project">;
+type Input = { type: string } & Record<string, unknown>;
+
+/** Keys the page gets as presses; other single characters arrive as text through the hidden field. */
+const PRESSED = new Set(["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
+
+export function BrowserPanel({ root, client }: { root: string; client: EngineClient }) {
+  const [state, setState] = useState<State>({ open: false });
+  const [address, setAddress] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [size, setSize] = useState<{ width: number; height: number }>();
+  const view = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLImageElement>(null);
+  const typing = useRef<HTMLTextAreaElement>(null);
+  const queue = useRef(Promise.resolve());
+  const toast = useToast();
+  const [confirm, confirmDialog] = useConfirm();
+
+  // Inputs go one after another, so a press arrives before its release.
+  const send = (input: Input) => {
+    queue.current = queue.current.then(() => client.run("browser_input", input).then(() => {}, () => {}));
+  };
+
+  useEffect(() => {
+    let alive = true;
+    void client.run("browser_state").then(
+      (result) => alive && setState(result.data as State),
+      () => {},
+    );
+    const stop = onEvents((event) => {
+      if (event.type !== "browser.changed") return;
+      const { project, ...changed } = event.data as BrowserChangedEvent;
+      if (project === root) setState(changed);
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [client, root]);
+  const url = state.url && state.url !== "about:blank" ? state.url : undefined;
+  useEffect(() => {
+    if (!editing) setAddress(url ?? "");
+  }, [url, editing]);
+  // The page shows at the panel's size; frames only stream while the panel is in sight.
+  useEffect(() => {
+    const element = view.current;
+    if (!element) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sizes = new ResizeObserver(([entry]) => {
+      const width = Math.round(entry!.contentRect.width);
+      const height = Math.round(entry!.contentRect.height);
+      clearTimeout(timer);
+      if (width < 200 || height < 150) return setSize(undefined);
+      timer = setTimeout(() => {
+        setSize((current) => (current?.width === width && current.height === height ? current : { width, height }));
+      }, 150);
+    });
+    sizes.observe(element);
+    return () => {
+      clearTimeout(timer);
+      sizes.disconnect();
+    };
+  }, []);
+  // Sized again when the tab opens: a tab opened by an agent starts at the engine's default size.
+  useEffect(() => {
+    if (size && state.open) send({ type: "resize", ...size });
+  }, [size?.width, size?.height, state.open]);
+
+  const go = async (typed: string) => {
+    if (!typed.trim()) return;
+    setOpening(true);
+    setEditing(false);
+    try {
+      await client.run("browser_open", { url: typed.trim() });
+    } catch (cause) {
+      toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  /**
+   * Where on the page a pointer is, in its CSS pixels. Frames come at the page's own size, whoever sized it last (this
+   * panel, or the same project's panel on a phone), and show here to fit.
+   */
+  const pointAt = (event: { clientX: number; clientY: number }) => {
+    const image = frame.current;
+    const box = image?.getBoundingClientRect();
+    if (!image || !box || !image.naturalWidth) return { x: 0, y: 0 };
+    const scale = Math.min(box.width / image.naturalWidth, box.height / image.naturalHeight);
+    return { x: Math.round((event.clientX - box.left) / scale), y: Math.round((event.clientY - box.top) / scale) };
+  };
+  const button = (event: PointerEvent) => (event.button === 2 ? "right" : event.button === 1 ? "middle" : "left");
+  const moved = useRef(0);
+  const pressed = useRef(false);
+  // A finger: a tap clicks, a drag scrolls the page, as on a phone's own browser.
+  const touch = useRef<{ startX: number; startY: number; lastX: number; lastY: number; far: boolean } | undefined>(undefined);
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    typing.current?.focus({ preventScroll: true });
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pressed.current = true;
+    if (event.pointerType === "touch") {
+      touch.current = { startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, far: false };
+      return;
+    }
+    send({ type: "down", ...pointAt(event), button: button(event), clicks: Math.min(3, Math.max(1, event.detail || 1)) });
+  };
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const finger = touch.current;
+    if (finger) {
+      finger.far ||= Math.hypot(event.clientX - finger.startX, event.clientY - finger.startY) > 8;
+      if (finger.far) scroll(event, finger.lastX - event.clientX, finger.lastY - event.clientY);
+      finger.lastX = event.clientX;
+      finger.lastY = event.clientY;
+      return;
+    }
+    // Dragging only: hovering would send a request for every move.
+    if (!pressed.current || Date.now() - moved.current < 50) return;
+    moved.current = Date.now();
+    send({ type: "move", ...pointAt(event) });
+  };
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (!pressed.current) return;
+    pressed.current = false;
+    const finger = touch.current;
+    touch.current = undefined;
+    if (finger) return void (!finger.far && send({ type: "click", ...pointAt(event) }));
+    send({ type: "up", ...pointAt(event), button: button(event) });
+  };
+  // Wheel turns and finger drags gather for a moment and go as one scroll.
+  const wheel = useRef<{ dx: number; dy: number; x: number; y: number; timer?: ReturnType<typeof setTimeout> }>({ dx: 0, dy: 0, x: 0, y: 0 });
+  const scroll = (at: { clientX: number; clientY: number }, dx: number, dy: number) => {
+    const gathered = wheel.current;
+    Object.assign(gathered, pointAt(at), { dx: gathered.dx + dx, dy: gathered.dy + dy });
+    gathered.timer ??= setTimeout(() => {
+      send({ type: "wheel", x: gathered.x, y: gathered.y, dx: Math.round(gathered.dx), dy: Math.round(gathered.dy) });
+      wheel.current = { dx: 0, dy: 0, x: 0, y: 0 };
+    }, 60);
+  };
+  useEffect(() => {
+    const element = view.current;
+    if (!element) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      scroll(event, event.deltaX, event.deltaY);
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  });
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isComposing(event)) return;
+    const modifiers = [event.ctrlKey && "Control", event.altKey && "Alt", event.metaKey && "Meta", event.shiftKey && "Shift"].filter(Boolean) as string[];
+    // Pasting goes through the field as text; other shortcuts (select all, undo) go to the page.
+    const chord = (event.ctrlKey || event.metaKey) && event.key.length === 1 && event.key.toLowerCase() !== "v";
+    if (PRESSED.has(event.key) || chord) {
+      event.preventDefault();
+      send({ type: "key", key: [...modifiers.filter((each) => each !== "Shift" || !chord), event.key.length === 1 ? event.key.toUpperCase() : event.key].join("+") });
+    }
+  };
+  const onTyped = () => {
+    const field = typing.current;
+    if (!field || !field.value) return;
+    send({ type: "text", text: field.value });
+    field.value = "";
+  };
+
+  return (
+    <section className="browser-pane" aria-label={t("panels.browser")}>
+      <form
+        className="browser-bar"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void go(address);
+        }}
+      >
+        <IconButton size="sm" label={t("browser.back")} disabled={!state.canGoBack} onClick={() => send({ type: "back" })}>
+          <ArrowLeft size="md" />
+        </IconButton>
+        <IconButton size="sm" label={t("browser.forward")} disabled={!state.open} onClick={() => send({ type: "forward" })}>
+          <ArrowRight size="md" />
+        </IconButton>
+        <IconButton size="sm" label={t("browser.reload")} disabled={!state.open} onClick={() => send({ type: "reload" })}>
+          <RefreshCw size="md" />
+        </IconButton>
+        <input
+          className="browser-address"
+          aria-label={t("browser.address")}
+          placeholder={t("browser.addressPlaceholder")}
+          value={address}
+          disabled={opening}
+          spellCheck={false}
+          onFocus={(event) => {
+            setEditing(true);
+            event.currentTarget.select();
+          }}
+          onBlur={() => setEditing(false)}
+          onChange={(event) => setAddress(event.target.value)}
+          onKeyDown={(event) => event.key === "Escape" && event.currentTarget.blur()}
+        />
+        <DropdownMenu
+          placement="bottom-end"
+          items={[
+            { label: t("browser.openOutside"), icon: <ExternalLink size="md" />, disabled: !url, onSelect: () => url && void window.open(url, "_blank", "noreferrer") },
+            { label: t("browser.copyAddress"), icon: <Copy size="md" />, disabled: !url, onSelect: () => url && void copyText(url).then((copied) => copied && toast({ title: t("browser.copied") })) },
+            "separator",
+            {
+              label: t("browser.clear"),
+              icon: <Trash2 size="md" />,
+              onSelect: () =>
+                void confirm({ title: t("browser.clearTitle"), description: t("browser.clearHint"), confirmLabel: t("browser.clearConfirm"), danger: true }).then(
+                  (yes) => yes && void client.run("browser_clear").then(() => toast({ title: t("browser.cleared") })),
+                ),
+            },
+          ]}
+          trigger={(props) => (
+            <IconButton {...props} size="sm" label={t("browser.more")}>
+              <MoreHorizontal size="md" />
+            </IconButton>
+          )}
+        />
+      </form>
+      <div
+        ref={view}
+        className="browser-view"
+        onPointerDown={state.open ? onPointerDown : undefined}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        {state.open && size ? (
+          <>
+            <img ref={frame} className="browser-frame" src={`/v1/browser-frames?${new URLSearchParams({ project: root })}`} alt={state.title ?? ""} draggable={false} />
+            <textarea ref={typing} className="browser-typing" aria-label={t("browser.typeInPage")} onKeyDown={onKeyDown} onInput={(event) => !(event.nativeEvent as InputEvent).isComposing && onTyped()} onCompositionEnd={onTyped} />
+          </>
+        ) : !state.open ? (
+          <Empty fill art={<GameIcon name="internet" tone="neutral" size={40} />} title={t("browser.emptyTitle")} description={t("browser.emptyHint")} />
+        ) : null}
+      </div>
+      {confirmDialog}
+    </section>
+  );
+}

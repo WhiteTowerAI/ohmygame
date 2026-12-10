@@ -239,8 +239,8 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       return trimmed;
     };
 
-    /** The game `unshare` takes down: named by its id from anywhere, else this project's. */
-    const unshareTarget = async (game: string | undefined, cwd: string | undefined, signal: AbortSignal | undefined): Promise<{ root?: string; gameId: string; title: string; url: string }> => {
+    /** The shared game `share edit` and `unshare` act on: named by its id from anywhere, else this project's. */
+    const sharedTarget = async (game: string | undefined, cwd: string | undefined, signal: AbortSignal | undefined): Promise<{ root?: string; gameId: string; title: string; url: string }> => {
       if (!game) {
         const { root, before } = await sharedGame(cwd);
         return { root, gameId: before.gameId, title: before.title, url: before.url };
@@ -251,6 +251,21 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const listed = (await myGames(signal)).find((each) => each.id === game);
       if (!listed) throw new EngineError("not_found", `You have no shared game ${game}.`, { next: "omg share list" });
       return { gameId: game, title: listed.title, url: listed.pageUrl ?? listed.playUrl };
+    };
+
+    /** The game `share edit` changes, and its title and description after: the cloud's now, where the input leaves one out. */
+    const edit = async (input: { game?: string; title?: string; description?: string }, cwd: string | undefined, signal: AbortSignal | undefined) => {
+      const asked = aboutOf(input);
+      if (asked.title === undefined && asked.description === undefined) throw new EngineError("invalid_input", "Nothing to change: give --title or --description.");
+      const target = await sharedTarget(input.game, cwd, signal);
+      let now: CloudGame | undefined;
+      try {
+        now = await cloud.game(target.gameId, signal);
+      } catch (cause) {
+        throw cloudFailure(cause);
+      }
+      if (!now) throw new EngineError("not_found", `You have no shared game ${target.gameId}.`, { next: "omg share list" });
+      return { target, about: { title: asked.title ?? now.title, description: asked.description ?? now.description ?? "" } };
     };
 
     catalog.register(gameSdkSetup);
@@ -316,6 +331,34 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         },
       }),
       defineEntry({
+        name: "share_edit",
+        command: ["share", "edit"],
+        summary: "Change the shared game's title or description",
+        description: "Changes what the community shows for the game this project shared (or the one --game names, from anywhere; `omg share list` lists them), without sharing it again. Without --yes it only says what would change.",
+        risk: "public",
+        scope: "project",
+        input: Type.Object({
+          game: Type.Optional(Type.String({ minLength: 1, description: "A shared game's id, as `omg share list` lists it; this project's by default" })),
+          title: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Its new title" })),
+          description: Type.Optional(Type.String({ maxLength: 2000, description: "Its new description; empty for none" })),
+        }),
+        async preview(input, context) {
+          const { target, about } = await edit(input, context.cwd, context.signal);
+          return { text: `Shows "${target.title}" in the community as "${about.title}"${about.description ? `: ${about.description}` : ", with no description"}.`, data: { gameId: target.gameId, ...about } };
+        },
+        async run(input, context) {
+          const { target, about } = await edit(input, context.cwd, context.signal);
+          try {
+            await cloud.updateGame(target.gameId, about, context.signal);
+          } catch (cause) {
+            throw cloudFailure(cause);
+          }
+          const before = target.root ? await readShared(target.root) : undefined;
+          if (target.root && before) await save(target.root, { ...before, ...about });
+          return { text: `"${about.title}" is updated in the community: ${target.url}`, links: [target.url], data: { gameId: target.gameId, ...about, url: target.url } };
+        },
+      }),
+      defineEntry({
         name: "unshare",
         command: ["share", "remove"],
         summary: "Take a shared game down",
@@ -324,11 +367,11 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         scope: "project",
         input: Type.Object({ game: Type.Optional(Type.String({ minLength: 1, description: "A shared game's id, as `omg share list` lists it; this project's by default" })) }),
         async preview(input, context) {
-          const target = await unshareTarget(input.game, context.cwd, context.signal);
+          const target = await sharedTarget(input.game, context.cwd, context.signal);
           return { text: `Deletes "${target.title}" from OhMyGame: ${target.url} stops working.`, data: { gameId: target.gameId, url: target.url } };
         },
         async run(input, context) {
-          const target = await unshareTarget(input.game, context.cwd, context.signal);
+          const target = await sharedTarget(input.game, context.cwd, context.signal);
           try {
             if (await cloud.game(target.gameId, context.signal)) await cloud.deleteGame(target.gameId, context.signal);
           } catch (cause) {

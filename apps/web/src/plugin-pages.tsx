@@ -24,6 +24,7 @@ interface Listed {
   name: string;
   displayName?: Words;
   icon?: string;
+  disabled?: boolean;
   pages?: { id: string; place: PagePlace; title?: Words; area?: PluginPageInfo["area"] }[];
 }
 
@@ -35,14 +36,16 @@ let watching = false;
 // Titles are resolved in the current language, so they are built again when it changes.
 function show(): void {
   pages = (listed ?? []).flatMap((plugin) =>
-    (plugin.pages ?? []).map((page) => ({
-      plugin: plugin.name,
-      id: page.id,
-      place: page.place,
-      title: wordsIn(page.title ?? plugin.displayName ?? plugin.name),
-      ...(plugin.icon ? { icon: plugin.icon } : {}),
-      ...(page.area ? { area: page.area } : {}),
-    })),
+    plugin.disabled
+      ? []
+      : (plugin.pages ?? []).map((page) => ({
+          plugin: plugin.name,
+          id: page.id,
+          place: page.place,
+          title: wordsIn(page.title ?? plugin.displayName ?? plugin.name),
+          ...(plugin.icon ? { icon: plugin.icon } : {}),
+          ...(page.area ? { area: page.area } : {}),
+        })),
   );
   for (const listener of listeners) listener(pages);
 }

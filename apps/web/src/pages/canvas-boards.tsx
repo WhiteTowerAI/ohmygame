@@ -3,6 +3,7 @@
 import type { EngineClient } from "@omg/client";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Layers3, MoreHorizontal, Pencil, Plus, Trash2 } from "../icons.ts";
 import { Button, Dialog, Input, MenuAtPoint, Popover, useConfirm } from "../ui/index.ts";
 
@@ -199,7 +200,7 @@ function NameBoard({ initial, title, onClose, onSave }: { initial: string; title
               onFocus={(event) => event.target.select()}
               onKeyDown={(event) => {
                 // Enter that ends an input method's word picks it.
-                if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
+                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
               }}
               spellCheck={false}
             />

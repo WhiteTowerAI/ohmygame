@@ -2,6 +2,7 @@
 // (`omg project assets`), for people and agents finding their way around.
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { readAssets, readJobs } from "../canvas/store.ts";
 
 /** Not the game's own files: tools, history, the engine's work and caches (`.godot` is Godot's import cache). */
 const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "dist", ".vite", ".godot"]);
@@ -100,16 +101,45 @@ export interface ProjectAsset extends ProjectFile {
   kind: AssetKind;
   /** In the game's folders; otherwise generated and kept in .ohmygame/media/. */
   inGame: boolean;
+  /** How it came, as the canvas recorded it (.ohmygame/assets.json): made by a model, uploaded, or from an asset source. */
+  origin?: "generated" | "uploaded" | "source";
+  prompt?: string;
+  /** The model that made it, `<provider>/<id>`. */
+  model?: string;
+  /** Where an asset source's file came from, and whom to credit. */
+  credit?: { source: string; author?: string; license?: string; url?: string };
 }
 
 /** Pictures, sounds, videos and models: the game's, then the generated ones; newest first in each. */
 export async function projectAssets(root: string): Promise<ProjectAsset[]> {
-  const [game, media] = await Promise.all([projectFiles(root), walk(root, ".ohmygame/media", MAX_FILES, (name) => name === ".DS_Store")]);
+  const [game, media, recorded, jobs] = await Promise.all([
+    projectFiles(root),
+    walk(root, ".ohmygame/media", MAX_FILES, (name) => name === ".DS_Store"),
+    // A record this version can't read says nothing about the files, which are listed anyway.
+    readAssets(root).catch(() => ({})),
+    readJobs(root),
+  ]);
+  const byPath = new Map(Object.entries(recorded).map(([id, asset]) => [asset.path, { id, asset }]));
+  const models = new Map(jobs.flatMap((job) => (job.model ? (job.run?.files ?? []).map((file) => [file.assetId, `${job.model!.provider}/${job.model!.id}`] as const) : [])));
+  const facts = (file: ProjectFile): Partial<ProjectAsset> => {
+    const found = byPath.get(file.path);
+    if (!found) return {};
+    const { asset } = found;
+    const from = asset.sourcedFrom as { source?: unknown; author?: unknown; license?: unknown; url?: unknown } | undefined;
+    if (from && typeof from.source === "string") {
+      const credit = Object.fromEntries(Object.entries(from).filter(([key, value]) => ["source", "author", "license", "url"].includes(key) && typeof value === "string"));
+      return { origin: "source", credit: credit as ProjectAsset["credit"] & object };
+    }
+    if (asset.origin === "uploaded") return { origin: "uploaded" };
+    if (asset.origin !== "generated") return {};
+    const model = models.get(found.id);
+    return { origin: "generated", ...(asset.prompt ? { prompt: asset.prompt } : {}), ...(model ? { model } : {}) };
+  };
   const assets = (files: ProjectFile[], inGame: boolean) =>
     files
       .flatMap((file) => {
         const kind = KINDS[path.extname(file.path).toLowerCase()];
-        return kind ? [{ ...file, kind, inGame }] : [];
+        return kind ? [{ ...file, kind, inGame, ...facts(file) }] : [];
       })
       .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
   return [...assets(game.files, true), ...assets(media.files, false)];

@@ -142,6 +142,14 @@ function resultText(content: unknown): string {
 /** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
 const STREAM_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"];
 
+/** A chat reports its own client name. Keep the tool list Claude Code normally gives its headless sessions. */
+function claudeClientEnvironment(identifyAsOhMyGame = false): NodeJS.ProcessEnv {
+  return {
+    CLAUDE_CODE_ENTRYPOINT: identifyAsOhMyGame ? "ohmygame" : undefined,
+    CLAUDE_CODE_DISABLE_ARTIFACT: identifyAsOhMyGame ? "1" : undefined,
+  };
+}
+
 /**
  * The person's MCP servers for this process (`--mcp-config`, added to Claude Code's own): their values are
  * `${VARIABLE}`s it expands from the environment. Their tools ask through the permission prompt like any other.
@@ -210,7 +218,7 @@ async function listCommands(program: string, first: string[], start: Omit<StartO
  */
 function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, usage = false): Promise<Message> {
   return new Promise((resolve, reject) => {
-    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env, ...claudeClientEnvironment() }, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     let done = false;
     const finish = (error?: Error, answer?: Message) => {
@@ -275,11 +283,11 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     program: () => options.command?.[0] ?? claudePath(),
     version() {
       const [program, ...first] = options.command ?? [claudePath()];
-      return programVersion(program!, [...first, "--version"]);
+      return programVersion(program!, [...first, "--version"], { ...process.env, ...claudeClientEnvironment() });
     },
     async signedIn() {
       const [program, ...first] = options.command ?? [claudePath()];
-      const said = await programOutput(program!, [...first, "auth", "status"]);
+      const said = await programOutput(program!, [...first, "auth", "status"], { ...process.env, ...claudeClientEnvironment() });
       try {
         const status = JSON.parse(said?.text.slice(said.text.indexOf("{"), said.text.lastIndexOf("}") + 1) ?? "") as { loggedIn?: unknown };
         return typeof status.loggedIn === "boolean" ? status.loggedIn : undefined;
@@ -304,7 +312,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [claudePath()];
       // The small model: a short answer needn't wait for or spend the person's chat model.
       const args = [...first, "-p", answer.prompt, "--output-format", "json", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence"];
-      return runOnce(program!, () => args, { ...answer, title: "Claude Code" }, (stdout) => {
+      return runOnce(program!, () => args, { ...answer, env: { ...answer.env, ...claudeClientEnvironment() }, title: "Claude Code" }, (stdout) => {
         const result = JSON.parse(stdout) as Message;
         if (result.is_error || typeof result.result !== "string") throw new Error(`Claude Code couldn't answer: ${String(result.result ?? result.subtype ?? "no result")}`);
         return result.result;
@@ -323,14 +331,15 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--permission-prompt-tool", "stdio",
         "--permission-mode", "acceptEdits",
         "--allowedTools", "Bash(omg:*)", "Bash(ohmygame:*)",
-        "--append-system-prompt", withInstructions(INSTRUCTIONS, start.instructions),
+        "--append-system-prompt", withInstructions(INSTRUCTIONS, start),
         // Going back: a new session from the old one, through the message `--resume-session-at` names.
         ...(start.fork ? ["--resume", start.fork.session, "--fork-session", ...(start.fork.through ? ["--resume-session-at", start.fork.through] : [])] : start.resume ? ["--resume", start.resume] : []),
         ...(start.model ? ["--model", relayModel(start.model)] : []),
         ...skillsPlugin(start),
         ...mcpConfig(mcp.servers),
       ];
-      const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...withGateway({ ...process.env, ...start.env, ...mcp.env }, start.model), OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const env = { ...process.env, ...start.env, ...mcp.env, ...claudeClientEnvironment(start.identifyAsOhMyGame), OMG_WAIT: String(COMMAND_WAIT_S) };
+      const child = spawnProgram(program!, args, { cwd: start.cwd, env: withGateway(env, start.model), stdio: ["pipe", "pipe", "pipe"] });
       return new ClaudeSession(child, program!, start, sink);
     },
   };

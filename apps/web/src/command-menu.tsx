@@ -5,6 +5,7 @@ import { navigate } from "./app.tsx";
 import { setAppearance } from "./appearance.ts";
 import { listProjects, type Project } from "./engine.ts";
 import { t } from "./i18n.ts";
+import { isComposing } from "./keys.ts";
 import { CirclePlus, FolderWithFiles, House, Palette, Plug, UsersGroupRounded } from "./icons.ts";
 import { openNewGame } from "./pages/new-game.tsx";
 import { SETTINGS_NAV } from "./pages/settings.tsx";
@@ -43,7 +44,7 @@ export function CommandMenuHost() {
     const show = () => !otherModalOpen() && setOpen(true);
     const onKey = (event: KeyboardEvent) => {
       // Only the platform's modifier: Ctrl+K and Ctrl+N edit text on macOS.
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+      if (event.defaultPrevented || isComposing(event) || event.altKey || event.shiftKey) return;
       if (!(isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
       if (otherModalOpen()) return;
       const key = event.key.toLowerCase();

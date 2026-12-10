@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
-import os from "node:os";
 import path from "node:path";
 import type { ChatCommand, ChatLaterEvent, ChatModel, EntryDescriptor } from "@omg/protocol";
 import { type Static, Type } from "typebox";
@@ -16,7 +15,7 @@ import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
 import { type AgentInstall, IMAGE_TYPES } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
-import { agentPrograms, programFromEnv, setAgentProgram, useAgentPrograms } from "./agents.ts";
+import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
 import { mainDocument, readBoard, readDocument, readIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
@@ -30,6 +29,8 @@ import { DAY_MS, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 4;
+/** How long `ai_answer` waits for the agent. */
+const ANSWER_MS = 3 * 60_000;
 /** Other files with a message, as OhMyGame's attachments: each up to 500 MB, a thousand and 1 GB at a time. */
 const MAX_FILES = 1000;
 const MAX_FILE_BYTES = 500 * 1024 ** 2;
@@ -120,24 +121,34 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
   };
 }
 
+/** A plugin's commands as an agent is told them, without those only its pages use. */
+const commandsOf = (plugin: string, entries: EntryDescriptor[]) =>
+  entries
+    .filter((entry) => entry.command[0] === plugin && entry.agents !== false)
+    .map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`)
+    .join("; ");
+
 /**
- * What the agent is told about the plugins and Skills the message names with `@name`: each plugin's commands, and
- * each Skill to use. A word that names neither is left as written, and so is one in a quote or in code.
+ * What the agent is told with a message: the plugins and Skills it names with `@name` (each plugin's commands, each
+ * Skill to use), and, in a plugin page's own chat (`panel`), the page the person talks beside, where to read what it
+ * shows, and its plugin's commands. A word that names neither is left as written, and so is one in a quote or in code.
  */
-export function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[]): string {
+function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string): string {
+  const beside = panel?.split("/")[0];
   const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
   const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
-  if (!named.size) return "";
-  const plugins = pluginFolders(home);
-  const skills = new Set(listSkills(home, project).filter((skill) => skill.on).map((skill) => skill.name));
+  const plugins = named.size ? pluginFolders(home) : new Set<string>();
+  const skills = new Set(named.size ? listSkills(home, project).filter((skill) => skill.on).map((skill) => skill.name) : []);
   const lines = [...named].flatMap((name) => {
-    const commands = plugins.has(name) ? entries.filter((entry) => entry.command[0] === name) : [];
-    return [
-      ...(commands.length ? [`- @${name} is the plugin ${name}; its commands: ${commands.map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`).join("; ")}`] : []),
-      ...(skills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : []),
-    ];
+    // The page's plugin is told below.
+    const commands = plugins.has(name) && name !== beside ? commandsOf(name, entries) : "";
+    return [...(commands ? [`- @${name} is the plugin ${name}; its commands: ${commands}`] : []), ...(skills.has(name) ? [`- @${name} is the Skill ${name}: use it`] : [])];
   });
-  return lines.length ? `\n\n(The person names these with @:\n${lines.join("\n")})` : "";
+  const listed = beside ? commandsOf(beside, entries) : "";
+  return (
+    (lines.length ? `\n\n(The person names these with @:\n${lines.join("\n")})` : "") +
+    (beside ? `\n\n(This chat is beside the plugin ${beside}'s page ${panel}, which the person sees; \`omg panels\` says what it shows now.${listed ? ` Its commands: ${listed}.` : ""})` : "")
+  );
 }
 
 /**
@@ -330,6 +341,7 @@ export function chatModule(options: ChatOptions): EngineModule {
     };
     const agentInput = Type.Optional(Type.String({ description: `Which agent: ${chats.agents.join(", ") || "none yet"}; the first installed one by default` }));
     const titleOf = (agent: string) => chats.drivers[agent]?.title ?? agent;
+    const panelInput = Type.Optional(Type.String({ pattern: "^[a-z0-9-]+/[a-z0-9-]+$", description: "A plugin page's own chats (<plugin>/<page>), which the project's list leaves out; its page passes it" }));
     const modelInput = Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The agent's model, by its id (see `omg chat models`); kept for the chat's later messages" }));
 
     context.catalog.register(
@@ -371,9 +383,9 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "read",
         scope: "project",
         experimental: true,
-        input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })) }),
+        input: Type.Object({ archived: Type.Optional(Type.Boolean({ description: "List the archived chats instead" })), panel: panelInput }),
         async run(input, call) {
-          const list = chats.list(await project(call.cwd), input.archived ?? false);
+          const list = chats.list(await project(call.cwd), input.archived ?? false, input.panel);
           const text = list.length
             ? list.map((chat) => `${chat.id}  ${chat.agent.padEnd(8)}  ${chat.status.padEnd(7)}  ${localTime(chat.updatedAt)}  ${chat.title || "(no messages)"}`).join("\n")
             : input.archived
@@ -413,7 +425,8 @@ export function chatModule(options: ChatOptions): EngineModule {
               const needs = await needsOf(name);
               // Where its program is, and whether Settings may say (`chat_program`): not when the environment does.
               const program = driver?.program ? { program: installed ? driver.program() : null, programSet: programs[name] ?? null, programFixed: programFromEnv(name) } : {};
-              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...program };
+              const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(needs ? { needs } : {}), ...program, ...client };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.
@@ -439,11 +452,25 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({ agent: Type.String({ minLength: 1, description: "The agent, as `omg chat agents` names it" }), path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })) }),
         async run(input) {
           if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
-          const typed = input.path?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
-          if (typed !== undefined && !(path.isAbsolute(typed) && existsSync(typed))) throw new EngineError("invalid_input", `${input.path} isn't a program on this computer: give its absolute path.`);
-          setAgentProgram(context.home, input.agent, typed);
+          const typed = setProgram(context.home, input.agent, input.path);
           const title = titleOf(input.agent);
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
+        },
+      }),
+      defineEntry({
+        name: "ai_answer",
+        command: ["ai", "answer"],
+        agents: false,
+        summary: "One answer from the person's agent's model, in no project, changing nothing and keeping nothing",
+        description: `For plugins: words, names, ideas, a little JSON. Asks the agent new chats use (or --agent) once, in an empty folder of the engine's (Claude Code with no tools, Codex read-only), and uses the person's subscription or credits as a chat turn does; up to ${ANSWER_MS / 60_000} minutes. A plugin calls it (host.call, or its page) once the person lets it use their AI (\`omg plugin ai\`).`,
+        risk: "read",
+        ai: true,
+        scope: "global",
+        positional: ["prompt"],
+        input: Type.Object({ prompt: Type.String({ minLength: 1, maxLength: 20_000 }), agent: agentInput }),
+        async run(input, call) {
+          const answer = await chats.answerOnce(input.prompt, { ...(input.agent ? { agent: input.agent } : {}), signal: AbortSignal.any([call.signal, AbortSignal.timeout(ANSWER_MS)]) });
+          return { text: answer.text, data: { agent: answer.agent, answer: answer.text } };
         },
       }),
       defineEntry({
@@ -455,12 +482,15 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "read",
         scope: "global",
         experimental: true,
-        input: Type.Object({ agent: agentInput }),
+        input: Type.Object({
+          agent: agentInput,
+          all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
+        }),
         async run(input) {
           const agent = input.agent ?? chats.defaultAgent ?? "";
           let models: ChatModel[];
           try {
-            models = await chats.models(agent);
+            models = await chats.models(agent, input.all);
           } catch (cause) {
             if (cause instanceof EngineError) throw cause;
             throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
@@ -533,9 +563,9 @@ export function chatModule(options: ChatOptions): EngineModule {
         risk: "write",
         scope: "project",
         experimental: true,
-        input: Type.Object({ agent: agentInput, model: modelInput }),
+        input: Type.Object({ agent: agentInput, model: modelInput, panel: panelInput }),
         async run(input, call) {
-          const chat = chats.start(await project(call.cwd), input.agent, "", input.model);
+          const chat = chats.start(await project(call.cwd), input.agent, "", input.model, input.panel);
           return { text: `Started chat ${chat.meta.id} with ${titleOf(chat.meta.agent)}.`, data: chat.summary() };
         },
       }),
@@ -547,6 +577,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         description:
           "Sends the message to the chat (the project's latest, or a new one with --agent when there is none) and waits until the agent's turn ends. With --chat and another --agent, the chat moves to that agent from this message on: each agent keeps its own session in the chat, and one coming back is told what happened since it left. While the agent is busy the message waits in the chat's queue and goes when the turns before it end (`omg chat unqueue`, `omg chat send-now`). Its reply, tool calls and questions are also events (chat.item, chat.delta) for every frontend. When the agent asks for a yes, answer with `omg chat answer`. Cancelling the job stops the turn.",
         risk: "write",
+        ai: true,
         scope: "project",
         experimental: true,
         positional: ["text"],
@@ -589,7 +620,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             const picked = input.elements?.length ? elementContext(input.elements) : undefined;
             if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
             const sent = input.document ? await documentContext(root, input.document) : undefined;
-            const mentioned = mentionContext(input.text, call.home, root, catalog.document().entries);
+            const mentioned = mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
             const context = (await designContext(chat)) + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
             const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
             return outgoing;
@@ -610,6 +641,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         description:
           "Everything after the message is folded (still there to read) and the files later turns changed are put back, as `omg chat undo` does: a file edited since is a conflict, and nothing goes until you choose --conflicts keep or overwrite. The agent carries on from just before the message in its own session (Pi, Claude Code and Codex can), else in a new one told what was said. Waits for the reply as `omg chat send` does.",
         risk: "write",
+        ai: true,
         scope: "project",
         experimental: true,
         positional: ["item", "text"],
@@ -658,6 +690,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         description:
           "when: 30m, 2h, 1d (a plain number is hours) or 02:30 (its next time on this computer's clock), or limit: once the usage limit the agent reported resets. The engine keeps running while messages wait. One that comes due while the engine is stopped isn't sent by itself: `omg chat show` lists it as missed, to send or take out (`omg chat unschedule`). Without text it says to continue where it left off.",
         risk: "write",
+        ai: true,
         scope: "project",
         experimental: true,
         positional: ["when", "text"],

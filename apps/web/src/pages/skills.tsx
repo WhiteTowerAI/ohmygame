@@ -5,14 +5,16 @@
 // SKILL.md and files beside the list. Removing is for this computer, as plugins' is. A plugin's Skills go with the
 // plugin, so they're managed on the plugins page.
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { ConfirmRequired } from "@omg/client";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, type Project, projectClient } from "../engine.ts";
-import { t, type Words, wordsIn } from "../i18n.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, FileText, Globe2, Monitor, MoreHorizontal, Skill as SkillMark, Sparkles, Trash2 } from "../icons.ts";
+import { language, t, type Words, wordsIn } from "../i18n.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
+import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
-import { PageFrame, PageHeader, useSidebarLayout } from "../shell.tsx";
-import { Alert, Button, DropdownMenu, Empty, IconButton, Loading, SearchInput, Tabs, useConfirm } from "../ui/index.ts";
+import { PageFrame, PageHeader, projectPath, useSidebarLayout } from "../shell.tsx";
+import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, Select, Tabs, useConfirm } from "../ui/index.ts";
 import { AddSkill, type Market, SkillDiscover, type Target } from "./skill-discover.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 import { TryProject } from "./plugins.tsx";
@@ -29,6 +31,10 @@ interface Skill {
   source?: string;
   id?: string;
   version?: string;
+  installedAt?: string;
+  update?: string;
+  size?: number;
+  scripts?: boolean;
 }
 
 interface Listed {
@@ -36,15 +42,16 @@ interface Listed {
   projects: { name: string; root: string; skills: Skill[] }[];
 }
 
-/** The open Skill: by name and where it comes from, and its project for a project's own. */
+/** The open Skill: by name and where it comes from, its plugin for a plugin's, and its project for a project's own. */
 interface Chosen {
   name: string;
   scope: Scope;
+  plugin?: string;
   root?: string;
 }
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
-const same = (skill: Skill, root: string | undefined, chosen: Chosen | undefined) => !!chosen && chosen.name === skill.name && chosen.scope === skill.scope && chosen.root === root;
+const same = (skill: Skill, root: string | undefined, chosen: Chosen | undefined) => !!chosen && chosen.name === skill.name && chosen.scope === skill.scope && chosen.plugin === skill.plugin && chosen.root === root;
 /** The SKILL.md without its front matter, which the head shows as the name and description. */
 const body = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
 
@@ -60,11 +67,12 @@ export function Skills() {
     const asked = new URLSearchParams(location.search);
     const name = asked.get("name");
     const scope = asked.get("scope") as Scope | null;
-    return name && scope ? { name, scope, ...(asked.get("root") ? { root: asked.get("root")! } : {}) } : undefined;
+    return name && scope ? { name, scope, ...(asked.get("plugin") ? { plugin: asked.get("plugin")! } : {}), ...(asked.get("root") ? { root: asked.get("root")! } : {}) } : undefined;
   });
   const [bundledOpen, setBundledOpen] = useState<boolean>();
   const [market, setMarket] = useState(() => kept<Market>("skills:market"));
   const [marketFailed, setMarketFailed] = useState<string>();
+  const [refreshing, setRefreshing] = useState(false);
   const [projectList, setProjectList] = useState<Project[]>([]);
   const [tab, setTab] = useState<"discover" | "installed">(() => (new URLSearchParams(location.search).get("name") ? "installed" : "discover"));
   const [adding, setAdding] = useState<"github" | "computer" | "ai">();
@@ -92,10 +100,20 @@ export function Skills() {
       setMarketFailed(failure(cause));
     }
   }, []);
+  const refreshAll = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      // Refresh market first so `skill_list` computes update badges against the newly fetched index.
+      await loadMarket(true);
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [load, loadMarket]);
   useEffect(() => {
     void load();
     void loadMarket();
-    listProjects().then((all) => setProjectList(all.filter((project) => !project.missing)), () => undefined);
+    listProjects().then((all) => setProjectList(all.filter((project) => !project.missing && !project.plugin)), () => undefined);
   }, [load, loadMarket]);
   const installedHere = async (name: string, target: Target) => {
     setAdding(undefined);
@@ -103,14 +121,15 @@ export function Skills() {
     setTab("installed");
     setChosen({ name, scope: target.scope, ...(target.scope === "project" ? { root: target.root } : {}) });
   };
+  const hasUpdates = Boolean(listed?.skills.some((skill) => skill.update) || listed?.projects.some((project) => project.skills.some((skill) => skill.update)));
 
   const words = query.trim().toLowerCase();
   const matches = (skill: Skill) => !words || `${skill.name} ${skill.description} ${skill.plugin ? pluginName(skill.plugin) : ""}`.toLowerCase().includes(words);
   const global = (listed?.skills ?? []).filter((skill) => skill.scope === "global" && matches(skill));
   const projects = (listed?.projects ?? []).map((project) => ({ ...project, skills: project.skills.filter(matches) })).filter((project) => project.skills.length);
   const bundled = (listed?.skills ?? []).filter((skill) => (skill.scope === "plugin" || skill.scope === "builtin") && matches(skill));
-  // The ones that come with plugins and OhMyGame are folded until opened, or while a search finds some.
-  const bundledShown = bundledOpen ?? (!!words && bundled.length > 0);
+  // The ones that come with plugins and OhMyGame are folded until opened, while a search finds some, or when one is targeted directly.
+  const bundledShown = bundledOpen ?? ((!!words && bundled.length > 0) || chosen?.scope === "plugin" || chosen?.scope === "builtin");
 
   // The open one: the one chosen while it's still listed, else (beside the list) the first.
   const all: { skill: Skill; root?: string }[] = [...global.map((skill) => ({ skill })), ...projects.flatMap((project) => project.skills.map((skill) => ({ skill, root: project.root }))), ...(bundledShown ? bundled.map((skill) => ({ skill })) : [])];
@@ -119,7 +138,7 @@ export function Skills() {
 
   const row = (skill: Skill, root?: string) => (
     <li key={`${root ?? skill.scope}/${skill.plugin ?? ""}/${skill.name}`} className="installed-plugin-row">
-      <button type="button" className="installed-plugin-open" aria-current={open && open.skill === skill ? "true" : undefined} onClick={() => setChosen({ name: skill.name, scope: skill.scope, ...(root ? { root } : {}) })}>
+      <button type="button" className="installed-plugin-open" aria-current={open && open.skill === skill ? "true" : undefined} onClick={() => setChosen({ name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}), ...(root ? { root } : {}) })}>
         <span className="plugin-tile skill-icon" aria-hidden="true">
           <SkillMark size="md" />
         </span>
@@ -128,6 +147,7 @@ export function Skills() {
             <span className="installed-plugin-identity">
               <span className="installed-plugin-name">{skill.name}</span>
             </span>
+            {skill.update ? <span className="plugin-mark-quiet">{t("skills.update")}</span> : null}
           </span>
           <span className="installed-plugin-meta">
             <span className="discover-row-text">{skill.scope === "plugin" ? pluginName(skill.plugin!) : skill.scope === "builtin" ? "OhMyGame" : skill.description || t("skills.noDescription")}</span>
@@ -146,7 +166,7 @@ export function Skills() {
   );
 
   const installed = () => {
-    if (!global.length && !projects.length && !bundled.length) return words ? <Empty fill title={t("skills.noMatch")} /> : <Empty fill title={t("skills.none")} />;
+    if (!global.length && !projects.length && !bundled.length) return words ? <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} /> : <Empty fill art={<GameIcon name="book" tone="neutral" size={40} />} title={t("skills.none")} />;
     return (
       <div className="installed-plugins" data-compact={narrow || undefined}>
         <aside className="installed-plugin-inventory scroll-on-hover" aria-label={t("skills.installedTab")} hidden={narrow && !!open}>
@@ -182,15 +202,21 @@ export function Skills() {
                 key={`${open.root ?? open.skill.scope}/${open.skill.plugin ?? ""}/${open.skill.name}`}
                 skill={open.skill}
                 root={open.root}
+                projectName={projectOf(open.root)}
+                projects={projectList}
+                shadowedIn={new Set((listed?.projects ?? []).filter((project) => project.skills.some((each) => each.name === open.skill.name)).map((project) => project.root))}
                 beside={(open.root ? listed?.projects.find((project) => project.root === open.root)?.skills : listed?.skills.filter((each) => each.scope === "global")) ?? []}
                 usedIn={open.skill.scope === "plugin" ? t("skills.withPlugin", { name: pluginName(open.skill.plugin!) }) : open.skill.scope === "builtin" ? t("skills.withNext") : (projectOf(open.root) ?? t("skills.everyProject"))}
                 onRemoved={async () => {
                   setChosen(undefined);
+                  await Promise.all([load(), loadMarket()]);
+                }}
+                onMoved={async (next) => {
+                  setChosen(next);
                   await load();
                 }}
-                onMoved={async () => {
-                  setChosen({ name: open.skill.name, scope: "global" });
-                  await load();
+                onUpdated={async () => {
+                  await Promise.all([load(), loadMarket()]);
                 }}
               />
             </div>
@@ -214,13 +240,16 @@ export function Skills() {
               onChange={setTab}
               tabs={[
                 { value: "discover", label: t("skills.discoverTab") },
-                { value: "installed", label: t("skills.installedTab") },
+                { value: "installed", label: t("skills.installedTab"), attention: hasUpdates ? t("skills.updatesAvailable") : undefined },
               ]}
             />
           }
           actions={
             <div className="skills-toolbar">
               <SearchInput value={query} onChange={setQuery} placeholder={t("skills.search")} label={t("skills.search")} />
+              <IconButton label={t("plugins.refresh")} disabled={refreshing} onClick={() => void refreshAll()}>
+                {refreshing ? <Spinner size="sm" /> : <RefreshCw size="sm" />}
+              </IconButton>
               {local ? (
                 <DropdownMenu
                   placement="bottom-end"
@@ -242,7 +271,7 @@ export function Skills() {
         />
         {tab === "discover" ? (
           <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t("skills.discoverTab")}>
-            <SkillDiscover market={market} failed={marketFailed} query={query} projects={projectList} onRetry={() => void loadMarket(true)} onInstalled={(name, target) => void installedHere(name, target)} />
+            <SkillDiscover market={market} failed={marketFailed} query={query} projects={projectList} onRetry={() => void refreshAll()} onInstalled={(name, target) => void installedHere(name, target)} />
           </div>
         ) : (
           <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t("skills.installedTab")}>
@@ -266,25 +295,60 @@ export function Skills() {
 /** One the person made or added from their own files, which they may publish: not from the market or someone's GitHub. */
 const isOwn = (skill: Skill) => (skill.scope === "global" || skill.scope === "project") && !skill.source?.startsWith("market:") && !skill.source?.startsWith("github:");
 
-function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill: Skill; root?: string; usedIn: string; beside: Skill[]; onRemoved: () => Promise<void>; onMoved: () => Promise<void> }) {
-  const [shown, setShown] = useState<{ text: string; files: string[] }>();
+const githubRepoUrl = (source: string | undefined): string | undefined => {
+  const match = source ? /^github:([\w.-]+\/[\w.-]+)/.exec(source) : null;
+  return match ? `https://github.com/${match[1]}` : undefined;
+};
+
+function SkillPage({
+  skill,
+  root,
+  projectName,
+  projects,
+  shadowedIn,
+  usedIn,
+  beside,
+  onRemoved,
+  onMoved,
+  onUpdated,
+}: {
+  skill: Skill;
+  root?: string;
+  projectName?: string;
+  projects: Project[];
+  shadowedIn: ReadonlySet<string>;
+  usedIn: string;
+  beside: Skill[];
+  onRemoved: () => Promise<void>;
+  onMoved: (next: Chosen) => Promise<void>;
+  onUpdated: () => Promise<void>;
+}) {
+  const [shown, setShown] = useState<{ skill?: Skill; text: string; files: string[] }>();
   const [failed, setFailed] = useState<string>();
   const [tab, setTab] = useState<"about" | "files">("about");
   const [confirm, confirmDialog] = useConfirm();
   const [publishing, setPublishing] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [trying, setTrying] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const client = useMemo(() => (root ? projectClient(root) : engine), [root]);
-  const removable = isLocal() && (skill.scope === "global" || skill.scope === "project");
+  const local = isLocal();
+  const removable = local && (skill.scope === "global" || skill.scope === "project");
+  const detailed = shown?.skill ?? skill;
+  // Drive update availability from the refreshed `skill_list` entry rather than a cached `skill_show` snapshot.
+  const availableUpdate = skill.update;
+  const tryPrompt = `@${skill.name} `;
 
   useEffect(() => {
     let current = true;
-    client.run("skill_show", { name: skill.name, scope: skill.scope }).then(
-      (result) => current && setShown(result.data as { text: string; files: string[] }),
+    client.run("skill_show", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}) }).then(
+      (result) => current && setShown(result.data as { skill?: Skill; text: string; files: string[] }),
       (cause: unknown) => current && setFailed(failure(cause)),
     );
     return () => {
       current = false;
     };
-  }, [client, skill.name, skill.scope]);
+  }, [client, skill.name, skill.scope, skill.plugin, skill.version]);
 
   const remove = async () => {
     const project = skill.scope === "project";
@@ -297,14 +361,60 @@ function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill:
     }
   };
   const share = async () => {
+    setFailed(undefined);
     try {
       await client.run("skill_move", { name: skill.name, to: "global" }, { yes: true });
-      await onMoved();
+      await onMoved({ name: skill.name, scope: "global" });
+    } catch (cause) {
+      if ((cause as { body?: { code?: string } }).body?.code === "conflict") {
+        if (!(await confirm({ title: t("skillDiscover.replaceTitle", { name: skill.name }), description: failure(cause), confirmLabel: t("skillDiscover.replace") }))) return;
+        try {
+          await client.run("skill_move", { name: skill.name, to: "global", replace: true }, { yes: true });
+          await onMoved({ name: skill.name, scope: "global" });
+        } catch (inner) {
+          setFailed(failure(inner));
+        }
+      } else setFailed(failure(cause));
+    }
+  };
+  const openFolder = async () => {
+    setFailed(undefined);
+    try {
+      await client.run("skill_open", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}) });
     } catch (cause) {
       setFailed(failure(cause));
     }
   };
-  const source = skill.id ? `${t("skills.sourceMarket")} · ${skill.id}` : skill.source;
+  const update = async () => {
+    setUpdating(true);
+    setFailed(undefined);
+    const input = { name: skill.name, ...(skill.scope === "project" ? { project: true } : {}) };
+    try {
+      let modified = false;
+      try {
+        await client.run("skill_update", input);
+      } catch (cause) {
+        if (!(cause instanceof ConfirmRequired)) throw cause;
+        const updates = (cause.confirm.data as { updates?: { modified?: boolean }[] }).updates ?? [];
+        modified = updates.some((each) => each.modified);
+      }
+      if (modified) {
+        if (!(await confirm({ title: t("skills.updateTitle", { name: skill.name }), description: t("skills.updateChanged"), confirmLabel: t("skills.update") }))) return;
+      }
+      await client.run("skill_update", input, { yes: true });
+      await onUpdated();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setUpdating(false);
+    }
+  };
+  const trySkill = () => {
+    if (skill.scope === "project" && projectName) navigate(`${projectPath({ name: projectName })}?${new URLSearchParams({ try: tryPrompt })}`);
+    else setTrying(true);
+  };
+  const source = detailed.id ? `${t("skills.sourceMarket")} · ${detailed.id}` : detailed.source;
+  const sourceHref = githubRepoUrl(detailed.source);
 
   return (
     <div className="plugin-page skill-page">
@@ -319,6 +429,14 @@ function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill:
           <p>{skill.description || t("skills.noDescription")}</p>
         </div>
         <div className="plugin-head-actions">
+          {local && availableUpdate ? (
+            <Button variant="primary" disabled={updating} icon={updating ? <Spinner size="sm" /> : <RefreshCw size="sm" />} onClick={() => void update()}>
+              {t("skills.update")}
+            </Button>
+          ) : null}
+          <Button variant={local && availableUpdate ? "secondary" : "primary"} icon={<Play size="sm" />} onClick={trySkill}>
+            {t("skills.tryInProject")}
+          </Button>
           {skill.scope === "plugin" ? <Button onClick={() => navigate(`/plugins/${encodeURIComponent(skill.plugin!)}`)}>{t("skills.openPlugin")}</Button> : null}
           {removable ? (
             <DropdownMenu
@@ -326,7 +444,9 @@ function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill:
               items={[
                 ...(isOwn(skill) ? [{ label: t("skillPublish.action"), onSelect: () => setPublishing(true) }] : []),
                 ...(skill.scope === "project" ? [{ label: t("skills.moveToEveryProject"), onSelect: () => void share() }] : []),
-                ...(isOwn(skill) || skill.scope === "project" ? ["separator" as const] : []),
+                ...(skill.scope === "global" && projects.length ? [{ label: t("skills.moveToProject"), onSelect: () => setMoving(true) }] : []),
+                { label: t("skills.showInFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() },
+                "separator",
                 { label: t("skills.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() },
               ]}
               trigger={(props) => (
@@ -368,8 +488,33 @@ function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill:
               <>
                 <dt>{t("skills.source")}</dt>
                 <dd>
-                  <span title={source}>{source}</span>
+                  {sourceHref ? (
+                    <a href={sourceHref} target="_blank" rel="noreferrer" className="skill-source-link">
+                      <span title={source}>{source}</span>
+                      <ExternalLink size="xs" aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <span title={source}>{source}</span>
+                  )}
                 </dd>
+              </>
+            ) : null}
+            {detailed.installedAt ? (
+              <>
+                <dt>{t("skills.installed")}</dt>
+                <dd>{new Date(detailed.installedAt).toLocaleDateString(language(), { year: "numeric", month: "short", day: "numeric" })}</dd>
+              </>
+            ) : null}
+            {typeof detailed.size === "number" ? (
+              <>
+                <dt>{t("skills.size")}</dt>
+                <dd>{size(detailed.size)}</dd>
+              </>
+            ) : null}
+            {detailed.scripts ? (
+              <>
+                <dt>{t("skills.scripts")}</dt>
+                <dd>{t("skills.scriptsHint")}</dd>
               </>
             ) : null}
             {skill.agents.length === 1 ? (
@@ -382,6 +527,27 @@ function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill:
         </aside>
       </div>
       {confirmDialog}
+      {trying ? (
+        <TryProject
+          label={t("skills.tryIn")}
+          description={t("plugins.promptAdded")}
+          words={tryPrompt}
+          query={{ try: tryPrompt }}
+          exclude={skill.scope === "project" ? undefined : shadowedIn}
+          onClose={() => setTrying(false)}
+        />
+      ) : null}
+      {moving ? (
+        <MoveToProjectDialog
+          name={skill.name}
+          projects={projects}
+          onClose={() => setMoving(false)}
+          onMoved={async (targetRoot) => {
+            setMoving(false);
+            await onMoved({ name: skill.name, scope: "project", root: targetRoot });
+          }}
+        />
+      ) : null}
       {publishing ? (
         <SkillPublish
           name={skill.name}
@@ -395,27 +561,89 @@ function SkillPage({ skill, root, usedIn, beside, onRemoved, onMoved }: { skill:
   );
 }
 
-/** A Skill's files beside the one chosen, as OhMyGame's: Markdown shown as it reads, other text as it is. */
+/** Move a global Skill into one specific game project (`omg skill move <name> --to project`). */
+function MoveToProjectDialog({ name, projects, onClose, onMoved }: { name: string; projects: Project[]; onClose: () => void; onMoved: (root: string) => Promise<void> }) {
+  const [target, setTarget] = useState(projects[0]?.root ?? "");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const [confirm, confirmDialog] = useConfirm();
+
+  const move = async () => {
+    if (!target) return;
+    setBusy(true);
+    setFailed(undefined);
+    try {
+      await projectClient(target).run("skill_move", { name, to: "project" }, { yes: true });
+      await onMoved(target);
+    } catch (cause) {
+      if ((cause as { body?: { code?: string } }).body?.code === "conflict") {
+        if (await confirm({ title: t("skillDiscover.replaceTitle", { name }), description: failure(cause), confirmLabel: t("skillDiscover.replace") })) {
+          try {
+            await projectClient(target).run("skill_move", { name, to: "project", replace: true }, { yes: true });
+            await onMoved(target);
+            return;
+          } catch (inner) {
+            setFailed(failure(inner));
+          }
+        }
+      } else setFailed(failure(cause));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Dialog
+        open
+        size="sm"
+        title={t("skills.moveTitle", { name })}
+        description={t("skills.moveHint")}
+        onClose={() => !busy && onClose()}
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="primary" disabled={busy || !target} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void move()}>
+              {t("skills.move")}
+            </Button>
+          </>
+        }
+      >
+        <div className="skill-add-form">
+          <Field label={t("skills.project")}>
+            {({ id }) => <Select id={id} label={t("skills.project")} value={target} disabled={busy} onChange={setTarget} options={projects.map((project) => ({ value: project.root, label: project.name }))} />}
+          </Field>
+          {failed ? <Alert tone="danger" title={failed} /> : null}
+        </div>
+      </Dialog>
+      {confirmDialog}
+    </>
+  );
+}
+
+/** A Skill's files beside the one chosen, as OhMyGame's: Markdown, text, and images previewed inline. */
 function SkillFiles({ client, skill, files }: { client: typeof engine; skill: Skill; files: string[] }) {
   const [file, setFile] = useState("SKILL.md");
-  const [shown, setShown] = useState<{ file: string; size: number; text?: string; failed?: string }>();
+  const activeFile = files.includes(file) ? file : (files[0] ?? "SKILL.md");
+  const [shown, setShown] = useState<{ file: string; version?: string; size: number; text?: string; image?: string; failed?: string }>();
   useEffect(() => {
     let current = true;
-    client.run("skill_show", { name: skill.name, scope: skill.scope, file }).then(
-      (result) => current && setShown(result.data as { file: string; size: number; text?: string }),
-      (cause: unknown) => current && setShown({ file, size: 0, failed: failure(cause) }),
+    client.run("skill_show", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}), file: activeFile }).then(
+      (result) => current && setShown({ ...(result.data as { file: string; size: number; text?: string; image?: string }), version: skill.version }),
+      (cause: unknown) => current && setShown({ file: activeFile, version: skill.version, size: 0, failed: failure(cause) }),
     );
     return () => {
       current = false;
     };
-  }, [client, skill.name, skill.scope, file]);
-  const view = shown?.file === file ? shown : undefined;
+  }, [client, skill.name, skill.scope, skill.plugin, skill.version, activeFile]);
+  const view = shown?.file === activeFile && shown.version === skill.version ? shown : undefined;
   return (
     <div className="skill-files">
       <ul className="skill-files-tree" aria-label={t("skills.files")}>
         {files.map((each) => (
           <li key={each} style={{ "--skill-file-depth": each.split("/").length - 1 } as CSSProperties}>
-            <button type="button" aria-current={each === file ? "true" : undefined} onClick={() => setFile(each)} title={each}>
+            <button type="button" aria-current={each === activeFile ? "true" : undefined} onClick={() => setFile(each)} title={each}>
               <FileText size="sm" />
               <span>{each.split("/").pop()}</span>
             </button>
@@ -424,18 +652,22 @@ function SkillFiles({ client, skill, files }: { client: typeof engine; skill: Sk
       </ul>
       <div className="skill-files-view">
         <div className="skill-files-head">
-          <strong>{file}</strong>
+          <strong>{activeFile}</strong>
           {view && !view.failed ? <span>{size(view.size)}</span> : null}
         </div>
         {!view ? (
           <Loading />
         ) : view.failed ? (
           <Alert tone="danger" title={view.failed} />
+        ) : view.image ? (
+          <div className="skill-files-media">
+            <img src={view.image} alt={activeFile} />
+          </div>
         ) : view.text === undefined ? (
           <p className="skill-files-none">{t("skills.noPreview")}</p>
-        ) : /\.(?:md|markdown)$/i.test(file) ? (
+        ) : /\.(?:md|markdown)$/i.test(activeFile) ? (
           <div className="skill-markdown">
-            <Markdown text={file === "SKILL.md" ? body(view.text) : view.text} />
+            <Markdown text={activeFile === "SKILL.md" ? body(view.text) : view.text} />
           </div>
         ) : (
           <pre className="skill-files-text">{view.text}</pre>

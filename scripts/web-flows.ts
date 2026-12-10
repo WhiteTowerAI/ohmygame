@@ -294,6 +294,28 @@ try {
   }
 
   {
+    // The game's uncaught error shows under it, the first line in the row; a size from More shows the game at that size.
+    const game = await (await page.locator(".dock-area-center iframe.preview-frame").elementHandle())!.contentFrame();
+    await game!.evaluate(`setTimeout(() => { throw new Error("Boom at level 2"); })`);
+    await page.waitForSelector(".dock-area-center .game-error:has-text('Boom at level 2')");
+    await page.waitForSelector(".dock-area-center .game-error button:has-text('Ask the agent to fix')");
+    await page.click(".dock-area-center button[aria-label='More game actions']");
+    await page.getByText("Phone · 375 × 667").click();
+    await page.waitForFunction(`document.querySelector(".dock-area-center iframe.preview-frame")?.getBoundingClientRect().width === 375`);
+    await page.waitForSelector(".ui-toast", { state: "detached", timeout: 20_000 });
+    await page.screenshot({ path: path.join(out, "game-error.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "game-error-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.click(".dock-area-center .game-error button[aria-label='Close']");
+    await page.click(".dock-area-center button[aria-label='More game actions']");
+    await page.getByText("Fit the panel").click();
+    await page.waitForFunction(`document.querySelector(".dock-area-center iframe.preview-frame").getBoundingClientRect().width > 375 && !document.querySelector(".game-error")`);
+    step("Game: an error the game throws shows under it with Ask the agent to fix; More › Size shows it at a phone's size and back (light, dark)");
+  }
+
+  {
     // The desktop shell on macOS (native-game.tsx): the game is the shell's own view over the panel, not a frame. A
     // stand-in shell here records what the page asks of it and answers a still; the bridge's messages come as omg-game.
     const shell = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -356,6 +378,30 @@ try {
   if (shots !== 3) throw new Error(`Playtest showed ${shots} screenshots, not 3`);
   await page.screenshot({ path: path.join(out, "after-playtest.png") });
   step("Playtest opens its panel, with three screenshots and no errors");
+
+  {
+    // The Browser panel shows the project's tab of the engine's browser. The tab opening (an agent's call here) brings
+    // the panel in beside the game; the person then opens a page from the address bar.
+    const project = realpathSync(path.join(work, "second"));
+    const game = omg(["preview"], project);
+    execFileSync(omgBinary, ["browser", "open", game], { cwd: project, env, encoding: "utf8" });
+    await page.waitForSelector(".dock-area-center [role=tab]:has-text('Browser')");
+    await openPanel(page, "Browser");
+    await page.waitForFunction(`(document.querySelector(".browser-frame")?.naturalWidth ?? 0) > 0`);
+    await page.screenshot({ path: path.join(out, "browser.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "browser-dark.png") });
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.fill(".browser-address", `${game}?again`);
+    await page.press(".browser-address", "Enter");
+    await page.waitForFunction(`document.querySelector(".browser-address").value.endsWith("?again")`);
+    await page.click(".browser-frame", { position: { x: 200, y: 200 } });
+    await page.mouse.wheel(0, 300);
+    if (!JSON.parse(omg(["browser", "state", "--json"], project)).result.data.url.endsWith("?again")) throw new Error("The address bar didn't open the page");
+    step("Browser: the tab opening brings the panel in, showing the tab; the address bar opens a page (light, dark)");
+    await openPanel(page, "Playtest");
+  }
 
   await page.click(".playtest-head button:has-text('Record')");
   await page.waitForSelector(".playtest-video", { timeout: 60_000 });
@@ -873,8 +919,16 @@ try {
   await other.close();
   step("Chat: a page left open catches up by itself after the network comes back and after the engine restarts, in every tab, nothing twice, what's typed kept");
 
+  // Scrolled up, Back to latest shows over the composer and goes back to the end.
+  await page.locator(".agent-body").evaluate((body) => body.scrollTo({ top: 0 }));
+  await page.waitForSelector(".agent-pane > .chat-latest:has-text('Back to latest')");
+  await page.screenshot({ path: path.join(out, "chat-latest.png") });
+  await page.click(".agent-pane > .chat-latest");
+  await page.waitForFunction(`(() => { const body = document.querySelector(".agent-body"); return body.scrollHeight - body.scrollTop - body.clientHeight < 40 && !document.querySelector(".chat-latest"); })()`);
+  step("Chat: scrolled up, Back to latest goes back to the end");
+
   await page.click("button[aria-label='New conversation']");
-  await page.waitForSelector(".chat-start:has-text('What should we make?')");
+  await page.waitForSelector(".agent-pane .user-message", { state: "detached" });
   await page.fill(field, "a second chat");
   await page.press(field, "Enter");
   await page.waitForSelector("text=You said: a second chat");
@@ -1120,7 +1174,11 @@ try {
 
   // The canvas: Next writes it and runs its nodes (Codex Image through test/fixtures/fake-codex.ts).
   const second = path.join(work, "second");
-  const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
+  const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; type: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
+  const until = async (done: () => boolean, message: string) => {
+    for (let tries = 0; tries < 50 && !done(); tries++) await page.waitForTimeout(100);
+    if (!done()) throw new Error(message);
+  };
   await page.click("[role=tab]:has-text('Canvas')");
   await page.waitForSelector("text=No canvas yet.");
   await page.click(".canvas-toolbar button[aria-label=Add]");
@@ -1137,11 +1195,24 @@ try {
   if (boardOf().board?.nodes[0]?.data.prompt !== "a red slime, slow1500") throw new Error("The prompt wasn't saved to the node");
   step("Canvas: a selected node's prompt is saved and runs; it shows generating, then its picture");
 
-  await image.locator("button[aria-label^='Shape:']").click();
-  await page.click("[role=menuitemradio]:has-text('3:2')");
-  for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2"; tries++) await page.waitForTimeout(100);
-  if ((boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2") throw new Error("The shape wasn't saved");
-  step("Canvas: a node's shape is picked from the ones its model draws");
+  // A long prompt is written in a dialog: the same form, made big; closing it saves.
+  await image.locator("button[aria-label='Expand prompt editor']").click();
+  const bigPrompt = page.locator("[role=dialog] textarea[aria-label='Describe what to make']");
+  if ((await bigPrompt.inputValue()) !== "a red slime, slow1500") throw new Error("The prompt editor didn't show the prompt");
+  await bigPrompt.fill("a red slime, slow1500, in a hat");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-prompt-editor.png") });
+  await page.keyboard.press("Escape");
+  await until(() => boardOf().board?.nodes[0]?.data.prompt === "a red slime, slow1500, in a hat", "Closing the prompt editor didn't save the prompt");
+  step("Canvas: the prompt editor shows the node's prompt big and saves it on closing");
+
+  await image.locator("button[aria-label=Settings]").click();
+  await page.click(".canvas-settings button:has-text('3:2')");
+  await until(() => (boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio === "3:2", "The shape wasn't saved");
+  await image.locator("button[aria-label=Settings]:has-text('3:2')").waitFor();
+  await page.screenshot({ path: path.join(out, "canvas-settings.png") });
+  await page.keyboard.press("Escape");
+  step("Canvas: a node's settings are the ones its model takes; the shape picked shows on the chip");
 
   const firstVersion = boardOf().board!.nodes[0]!.data.assetId;
   await page.fill("textarea[aria-label='Describe what to make']", "a blue slime, slow1500");
@@ -1227,6 +1298,34 @@ try {
   await page.waitForFunction(`document.querySelectorAll(".react-flow__node-text").length === 1`);
   step("Canvas: right-click on a node offers Duplicate, which Edit › Undo takes back and ⇧⌘Z redoes; on the board, Add's nodes, Upload, Undo and Redo (light, dark)");
 
+  // ⌘C then at once ⌘V; Copy, then Paste where the board was right-clicked; Undo takes the copies off.
+  await note.locator(".canvas-node-label").click();
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.keyboard.press("ControlOrMeta+v");
+  await until(() => nodeCount() === counted + 1, "⌘V right after ⌘C didn't paste");
+  await note.click({ button: "right", position: { x: 20, y: 10 } });
+  await page.click("[role=menuitem]:has-text('Copy')");
+  await page.locator(".react-flow__pane").click({ button: "right", position: { x: 400, y: 20 } });
+  await page.click("[role=menuitem]:has-text('Paste')");
+  await until(() => nodeCount() === counted + 2, "Paste didn't put the copy on the board");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await until(() => nodeCount() === counted, "Undo didn't take the pasted copies off");
+  await page.waitForFunction(`document.querySelectorAll(".react-flow__node-text").length === 1`);
+  // Two nodes chosen together are grouped; Ungroup takes the group away and leaves them.
+  await note.locator(".canvas-node-label").click();
+  await image.locator(".canvas-node-label").click({ modifiers: ["Shift"] });
+  await image.locator(".canvas-node-label").click({ button: "right" });
+  await page.click("[role=menuitem]:has-text('Group')");
+  await until(() => boardOf().board!.nodes.some((node) => node.type === "group"), "Group didn't make a group");
+  await page.locator(".react-flow__node-group").waitFor();
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
+  await page.screenshot({ path: path.join(out, "canvas-group.png") });
+  await page.locator(".react-flow__node-group").click({ button: "right", position: { x: 8, y: 8 } });
+  await page.click("[role=menuitem]:has-text('Ungroup')");
+  await until(() => !boardOf().board!.nodes.some((node) => node.type === "group") && nodeCount() === counted, "Ungroup didn't take the group away and leave its nodes");
+  step("Canvas: Copy and Paste (and ⌘V) put copies on the board; two nodes chosen together are grouped, and Ungroup leaves them");
+
   // Sized by its corner: letting go saves the size, and Undo puts the old one back.
   const noteNode = () => boardOf().board!.nodes.find((node) => node.data.text !== undefined)! as { width?: number; height?: number };
   await note.locator(".canvas-node-label").click();
@@ -1267,10 +1366,6 @@ try {
   const designId = () => boardOf().board!.nodes.find((node) => node.data.documentId !== undefined)!.data.documentId as string;
   const designFile = () => path.join(second, ".ohmygame/canvas/documents", `${designId()}.md`);
   const designText = () => readFileSync(designFile(), "utf8");
-  const until = async (done: () => boolean, message: string) => {
-    for (let tries = 0; tries < 50 && !done(); tries++) await page.waitForTimeout(100);
-    if (!done()) throw new Error(message);
-  };
   await design.locator(".canvas-node-label").click();
   await design.locator("button[aria-label='Edit Markdown']").click();
   const markdown = design.locator("textarea.canvas-document-editor");
@@ -1324,6 +1419,18 @@ try {
   await tableNode.locator("td:has-text('Bat')").click();
   await tableNode.locator("button:has-text('Remove column')").click();
   await until(() => JSON.stringify(cells()) === JSON.stringify([[5], [2], [""]]), "The column wasn't removed");
+  // Cells copied from a spreadsheet fill from the chosen one, adding the column they need.
+  await tableNode.locator("td:has-text('2')").click();
+  await page.evaluate(`(() => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "7\\t\\"big\\nslow\\"\\n8\\tsmall\\n");
+    document.querySelector(".react-flow__node-table td input").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  })()`);
+  await until(() => JSON.stringify(cells()) === JSON.stringify([[5, ""], [7, "big\nslow"], [8, "small"]]), "The pasted cells weren't saved");
+  const exported = page.waitForEvent("download");
+  await tableNode.locator("button:has-text('Export CSV')").click();
+  const csv = readFileSync((await (await exported).path())!, "utf8");
+  if (!csv.includes('7,"big\nslow"\r\n8,small')) throw new Error(`Export CSV gave ${JSON.stringify(csv)}`);
   await page.screenshot({ path: path.join(out, "canvas-table-light.png") });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(300);
@@ -1331,12 +1438,13 @@ try {
   await page.emulateMedia({ colorScheme: "light" });
   await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
   await until(() => JSON.stringify(cells()) === JSON.stringify([["Slime", 5], ["Bat", 2], ["", ""]]), "Undo didn't bring the column back");
   await tableNode.locator("td:has-text('Slime')").waitFor();
   // Off the board again, for the steps that count nodes.
   omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "remove", id: boardOf().board!.nodes.find((node) => node.data.tableId !== undefined)!.id }] })], second);
   await tableNode.waitFor({ state: "detached" });
-  step("Canvas: a table's cells are written in place; rows and columns are added and removed, and Undo takes it back");
+  step("Canvas: a table's cells are written in place; rows and columns are added and removed, cells pasted from a spreadsheet fill in, it exports as CSV, and Undo takes it back");
 
   const from = (await note.locator(".react-flow__handle.source").boundingBox())!;
   const to = (await image.locator(".react-flow__handle.target").boundingBox())!;
@@ -1414,10 +1522,16 @@ try {
   await page.locator("[role=dialog]:has-text('Run 2 nodes?')").waitFor();
   await page.click("[role=dialog] button:has-text('Run')");
   await squashed.locator("img").waitFor({ timeout: 20_000 });
+  // From a node on: it and what reads it.
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
+  await image.locator(".canvas-media-node-label").click({ button: "right" });
+  await page.click("[role=menuitem]:has-text('Run from here')");
+  await page.locator("[role=dialog]:has-text('Run 2 nodes?')").waitFor();
+  await page.click("[role=dialog] button:has-text('Cancel')");
   // A third version (the fake Codex draws the same picture again, so it shows as the second's file).
   await image.locator(".canvas-node-versions small:has-text('/3')").waitFor({ timeout: 20_000 });
   await page.getByRole("tab", { name: "Game", exact: true }).click();
-  step("Canvas: Run selected asks once for both, then runs the image and the one reading it");
+  step("Canvas: Run selected asks once for both, then runs the image and the one reading it; Run from here offers the same two");
 
   // Files onto the canvas: a Markdown file dropped where the pointer is, a picture picked from Add → Upload.
   await page.click("[role=tab]:has-text('Canvas')");
@@ -1557,67 +1671,90 @@ try {
   await page.waitForSelector(".project-rail img[src*='crate.png']", { state: "detached" });
   step("Assets: Set as icon puts the picture in the project rail; Remove icon takes it out");
 
-  // An asset source: a plugin whose search gives pictures, each 16×16 and credited.
+  // A generated picture opens in the viewer with what made it; the search reads prompts too.
+  await page.fill(".assets-search input", "slow1500");
+  await page.locator(".assets .ui-media").first().click();
+  await page.waitForSelector(".ui-dialog .asset-facts:has-text('slime, slow1500')");
+  await page.waitForSelector(".ui-dialog button:has-text('Crop')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "asset-details.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "asset-details-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.keyboard.press("Escape");
+  step("Assets: a picture opens in the viewer (crop, grid, tools) with its prompt, size, time and path; the search reads prompts (light, dark)");
+
+  // Renamed and deleted from its menu; the delete can be undone.
+  await page.fill(".assets-search input", "crate");
+  await page.click("text=crate.png", { button: "right" });
+  await page.click("[role=menuitem]:has-text('Rename')");
+  await page.fill(".ui-dialog input", "box.png");
+  await page.keyboard.press("Enter");
+  await page.fill(".assets-search input", "box");
+  await page.waitForSelector(".assets .ui-media:has-text('box.png')");
+  if (!existsSync(path.join(work, "second/.ohmygame/media/imported/box.png"))) throw new Error("Rename didn't rename the file");
+  await page.click("text=box.png", { button: "right" });
+  await page.click("[role=menuitem]:has-text('Delete')");
+  await page.click(".ui-dialog button:has-text('Delete')");
+  await page.waitForSelector(".assets :text('No assets match')");
+  await page.click(".ui-toast button:has-text('Undo')");
+  await page.waitForSelector(".assets .ui-media:has-text('box.png')");
+  await page.fill(".assets-search input", "");
+  step("Assets: a file is renamed and deleted from its menu, and Undo brings it back");
+
+  // A plugin with its own project panel saves credited assets into the project; Assets stays the project's own (no source tabs).
   const stock = path.join(work, "stock-plugin");
-  mkdirSync(stock, { recursive: true });
-  const colors = [[213, 120, 79], [90, 160, 110], [80, 120, 200], [220, 190, 70], [160, 90, 180], [70, 170, 180]];
+  mkdirSync(path.join(stock, "ui"), { recursive: true });
+  const colors = [[213, 120, 79], [90, 160, 110], [80, 120, 200]];
   for (const [index, [r, g, b]] of colors.entries())
     await writePicture(path.join(stock, `${index}.png`), { width: 16, height: 16, data: new Uint8Array(16 * 16 * 4).map((_, at) => { const pixel = at >> 2; const inside = pixel % 16 > 3 && pixel % 16 < 12 && pixel > 48 && pixel < 208; return at % 4 === 3 ? (inside ? 255 : 0) : [r, g, b][at % 4]!; }) });
-  writeFileSync(path.join(stock, "omg-plugin.json"), JSON.stringify({ name: "stock", displayName: "Stock", version: "0.1.0", description: "Pictures", entries: "entries.mjs", sources: [{ id: "pics", title: { en: "Stock", "zh-CN": "图库" }, description: { en: "Small pictures under CC BY.", "zh-CN": "CC BY 的小图。" }, media: ["image"], search: "search", fetch: "fetch", collections: [{ id: "all", title: { en: "All", "zh-CN": "全部" } }, { id: "items", title: { en: "Items", "zh-CN": "物品" } }] }] }));
+  writeFileSync(path.join(stock, "omg-plugin.json"), JSON.stringify({ name: "stock", displayName: "Stock", version: "0.1.0", description: "Pictures", entries: "entries.mjs", pages: [{ id: "browse", place: "project", file: "ui/panel.html", title: "Stock", area: "right" }] }));
   writeFileSync(
     path.join(stock, "entries.mjs"),
     `import fs from "node:fs";
-    import path from "node:path";
-    const NAMES = ["Ember crate", "Moss gem", "Tide orb", "Sun coin", "Dusk potion", "Reef shell"];
+    const NAMES = ["Ember crate", "Moss gem", "Tide orb"];
     const picture = (index) => fs.readFileSync(new URL(index + ".png", import.meta.url));
     export default [
-      { name: "search", summary: "Search", risk: "read", input: { type: "object", properties: { query: { type: "string" }, collection: { type: "string" } } },
-        run: async (input) => ({ text: "found", data: { license: "CC BY 4.0", items: NAMES.map((name, index) => ({ id: String(index), name, author: "Ada", width: 16, height: 16, url: "https://example.com/" + index, thumbnail: "data:image/png;base64," + picture(index).toString("base64") })).filter((item) => item.name.toLowerCase().includes((input.query ?? "").toLowerCase())) } }) },
-      { name: "fetch", summary: "Download", risk: "read", input: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-        run: async (input, host) => (fs.writeFileSync(path.join(host.data, input.id + ".png"), picture(input.id)), { text: "got", data: { file: input.id + ".png", name: NAMES[Number(input.id)].toLowerCase().replace(" ", "-") + ".png" } }) },
+      { name: "add", summary: "Add picture", risk: "write", scope: "project", input: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+        run: async (input, host) => {
+          const name = NAMES[Number(input.id)].toLowerCase().replace(" ", "-") + ".png";
+          const file = await host.save(name, picture(input.id), { credit: { source: "Stock", author: "Ada", license: "CC BY 4.0", url: "https://example.com/" + input.id } });
+          return { text: "Added " + name, files: [file] };
+        } },
     ];\n`,
   );
+  writeFileSync(
+    path.join(stock, "ui", "panel.html"),
+    `<!doctype html><button id="add">Add Moss gem</button><div id="done"></div><script>
+      const waiting = new Map();
+      addEventListener("message", (e) => { const d = e.data; if (d && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); } });
+      document.getElementById("add").onclick = () => {
+        waiting.set(1, (reply) => { document.getElementById("done").textContent = reply.result?.text ?? reply.message; });
+        parent.postMessage({ omg: "call", id: 1, entry: "stock_add", input: { id: "1" } }, "*");
+      };
+    </script>`,
+  );
   omg(["plugin", "add", stock, "--yes"]);
-  await page.getByRole("tab", { name: "Stock", exact: true }).click();
-  await page.waitForSelector(".library-tiles .ui-media:has-text('Moss gem')");
-  await page.screenshot({ path: path.join(out, "assets-source.png") });
-  await page.click(".library-tiles .ui-media:has-text('Moss gem')");
-  await page.getByRole("button", { name: "Add to project" }).click();
-  await page.getByRole("button", { name: "Show in project" }).waitFor();
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-added.png") });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-added-dark.png") });
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-dark.png") });
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.click(".dock-tab-button:has-text('Assets')");
-  await page.waitForSelector(".library-tiles .ui-media:has-text('Tide orb')");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-phone.png") });
-  await page.click(".library-tiles .ui-media:has-text('Tide orb')");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-sheet-phone.png") });
-  await page.keyboard.press("Escape");
-  await page.setViewportSize({ width: 1440, height: 900 });
+  if (await page.locator(".assets [role=tab]:has-text('This project')").count()) throw new Error("Assets still has source tabs");
+  await openPanel(page, "Stock");
+  const stockFrame = page.frameLocator("iframe.plugin-panel[title=stock]");
+  await stockFrame.locator("#add").click();
+  await stockFrame.locator("#done:has-text('Added moss-gem.png')").waitFor();
   await openPanel(page, "Assets");
-  if (!(await page.locator(".library-tiles").count())) await page.getByRole("tab", { name: "Stock", exact: true }).click();
-  await page.click(".library-tiles .ui-media:has-text('Moss gem')");
-  await page.getByRole("button", { name: "Show in project" }).click();
   await page.waitForSelector(".assets .ui-media:has-text('moss-gem.png')");
-  if (!readFileSync(path.join(work, "second/CREDITS.md"), "utf8").includes("`.ohmygame/media/sources/stock/moss-gem.png`: moss-gem.png by Ada, CC BY 4.0")) throw new Error("The credit isn't in CREDITS.md");
+  if (!readFileSync(path.join(work, "second/CREDITS.md"), "utf8").includes("`.ohmygame/media/plugins/stock/moss-gem.png`: moss-gem.png by Ada, CC BY 4.0")) throw new Error("The credit isn't in CREDITS.md");
   omg(["plugin", "remove", "stock", "--yes"]);
-  await page.waitForSelector(".assets [role=tab]:has-text('This project')", { state: "detached" });
-  step("Assets: a plugin's source has a tab; a result added from it lands in the project's media with its credit in CREDITS.md");
+  step("Assets: stays project-only (no source tabs); a plugin panel saves a credited asset into project media and CREDITS.md");
 
   // A video to trim: the playtest's recording (WebM), copied into the game.
   const recordings = execFileSync("find", [work, "-name", "recording.webm", "-path", "*/.ohmygame/*"], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
   if (!recordings.length) throw new Error("No playtest recording to trim");
   copyFileSync(recordings[0]!, path.join(work, "second/clip.webm"));
-  await page.waitForSelector(".assets .ui-media:has-text('clip.webm')");
+  // Its tile shows its first frame.
+  await page.waitForSelector(".assets .ui-media:has-text('clip.webm') video");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "assets-video.png") });
   await page.click(".assets .ui-media:has-text('clip.webm')");
   await page.waitForSelector(".ui-dialog .video-trimmer-frames img");
   await page.focus(".ui-dialog .video-trimmer-handle.is-start");
@@ -1725,7 +1862,22 @@ try {
     await page.screenshot({ path: path.join(out, "image-viewer-phone.png") });
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1440, height: 900 });
-    step("Canvas: a picture opens full size, copies and downloads; a crop and a grid split are saved beside it as PNGs and nodes (light, dark, phone)");
+
+    // Tools for a picture, in the viewer and on the node's menu: a blue sprite on magenta loses the magenta.
+    const sprite = new Uint8Array(32 * 32 * 4);
+    for (let pixel = 0; pixel < 32 * 32; pixel++) sprite.set(pixel % 32 >= 8 && pixel % 32 < 24 && pixel >= 256 && pixel < 768 ? [30, 60, 220, 255] : [255, 0, 255, 255], pixel * 4);
+    await writePicture(path.join(work, "second/sprite.png"), { width: 32, height: 32, data: sprite });
+    omg(["canvas", "import", "sprite.png"], path.join(work, "second"));
+    const spriteNode = page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite.png']") }).first();
+    await spriteNode.waitFor();
+    await spriteNode.locator("button[aria-label^='Open']").click();
+    await page.getByRole("button", { name: "Remove background" }).click();
+    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 7}`, undefined, { timeout: 30_000 });
+    if (!existsSync(path.join(work, "second/sprite-cutout.png"))) throw new Error("Remove background wrote no sprite-cutout.png");
+    await spriteNode.click({ button: "right" });
+    await page.click("[role=menuitem]:has-text('Remove background')");
+    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 8}`, undefined, { timeout: 30_000 });
+    step("Canvas: a picture opens full size, copies and downloads; a crop, a grid split and Remove background (in the viewer and on the node menu) are saved beside it as PNGs and nodes (light, dark, phone)");
   }
 
   {
@@ -1801,11 +1953,36 @@ try {
     await waitUntil(() => readFileSync(path.join(second, `.ohmygame/canvas/documents/${meteor}.md`), "utf8").endsWith("Grab the stars."), "The edit wasn't saved");
     await page.waitForSelector(".design-doc-text p:has-text('Grab the stars.')");
     await page.screenshot({ path: path.join(out, "design-split.png") });
+    // Changed elsewhere (an agent) while the person writes: their save doesn't go over it; they pick which to keep.
+    const meteorText = () => readFileSync(path.join(second, `.ohmygame/canvas/documents/${meteor}.md`), "utf8");
+    await page.click(".design-doc-source");
+    omg(["canvas", "document", meteor, "--markdown", "# Meteor Run\n\nThe agent's version."], second);
+    await page.press(".design-doc-source", "ControlOrMeta+End");
+    await page.keyboard.type(" Fast.");
+    await page.locator(".design-doc-notice:has-text('changed elsewhere')").waitFor();
+    if (!meteorText().includes("The agent's version.")) throw new Error("The person's save went over the other change");
+    await page.screenshot({ path: path.join(out, "design-conflict.png") });
+    await page.click(".design-doc-notice button:has-text('Keep mine')");
+    await waitUntil(() => meteorText().endsWith("Grab the stars. Fast."), "Keep mine didn't save the person's text");
+    await page.locator(".design-doc-notice").waitFor({ state: "detached" });
+    // A picture from the assets goes in where the cursor was, and shows in the page.
+    await page.click("button[aria-label='Insert picture'] >> visible=true");
+    await page.locator(".ui-dialog:has-text('Insert picture') button:has-text('sheet.png')").first().click();
+    await waitUntil(() => /!\[sheet\]\([^)]*sheet\.png\)/.test(meteorText()), "The picture wasn't put in the document");
+    await page.locator(".design-doc-text img[src*='sheet.png']").waitFor();
+    // A web link's right-click opens it in the project's Browser panel.
+    const linked = `${omg(["preview"], second)}?linked`;
+    await page.fill(".design-doc-source", `# Meteor Run\n\n## Goal\n\nDodge the rocks. Grab the stars.\n\nPlay [the game](${linked}).`);
+    await page.locator(`.design-doc-text a[href='${linked}']`).click({ button: "right" });
+    await page.click("[role=menuitem]:has-text('Open in the Browser panel')");
+    await page.locator(".browser-address").waitFor();
+    await waitUntil(async () => (await page.locator(".browser-address").inputValue()).endsWith("?linked"), "The link didn't open in the Browser panel");
+    await openPanel(page, "Design");
     await page.click("[role=radio]:has-text('Read') >> visible=true");
     // On the canvas: the main design document is marked; a picture's right-click asks for a style Skill.
     await openPanel(page, "Canvas");
     await page.locator(".canvas-document-node:has-text('Meteor Run') .canvas-document-main").waitFor();
-    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sheet.png']") }).first().locator("img").click({ button: "right" });
+    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite-cutout.png']") }).first().locator("img").click({ button: "right" });
     await page.click("[role=menuitem]:has-text('Save style as Skill')");
     await page.locator(".dock-area-left .composer-context:has-text('Save style as Skill')").waitFor();
     await page.locator(".dock-area-left .composer-context:has-text('(1 selected)')").waitFor();
@@ -1818,7 +1995,7 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "design-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
-    step("Design: the canvas's documents read with an outline, one made the main design (marked on the canvas), quoted and sent whole, edited beside the page; a picture's style asked for as a Skill (light, dark, phone)");
+    step("Design: the canvas's documents read with an outline, one made the main design (marked on the canvas), quoted and sent whole, edited beside the page without writing over a change made meanwhile, a picture put in, a link opened in the Browser panel; a picture's style asked for as a Skill (light, dark, phone)");
   }
 
   await openPanel(page, "Code");
@@ -1947,17 +2124,24 @@ try {
   // A plugin with a panel: it calls its own entry through the page, the entries it uses (asking before it spends), and nothing else.
   const notes = path.join(work, "notes-plugin");
   mkdirSync(path.join(notes, "ui"), { recursive: true });
-  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/options.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
+  writeFileSync(path.join(notes, "omg-plugin.json"), JSON.stringify({ name: "notes", version: "0.1.0", description: "A panel for the web flows", entries: "./entries.mjs", pages: [{ id: "panel", place: "project", title: "Notes", file: "./ui/panel.html" }, { id: "board", place: "sidebar", title: "Notes board", file: "./ui/board.html" }, { id: "options", place: "settings", title: "Notes", file: "./ui/options.html" }, { id: "today", place: "home", title: "Today's notes", file: "./ui/board.html" }], templates: "./starts", uses: ["test_echo", "test_slow", "ai_answer"], secrets: { token: { about: "A test token", hosts: ["example.com"] } } }));
   mkdirSync(path.join(notes, "starts", "notebook"), { recursive: true });
   writeFileSync(path.join(notes, "starts", "notebook", "template.json"), JSON.stringify({ title: "Notebook", description: "A page of notes to start from" }));
   writeFileSync(path.join(notes, "starts", "notebook", "index.html"), "<title>New game</title><p>Notes</p>");
   writeFileSync(path.join(notes, "entries.mjs"), `export default [{ name: "say", summary: "Say hello from the project", risk: "read", scope: "project", run: async (_, host) => "Hello from " + host.project.split("/").pop() }, { name: "hello", summary: "Say hello anywhere", risk: "read", scope: "global", run: async () => "Hello from the notes plugin" }, { name: "wave", summary: "Wave, slowly", risk: "read", scope: "global", run: async (_, host) => { host.progress("Waving", 0.5); await new Promise((done) => setTimeout(done, 2500)); return "Waved from the notes plugin"; } }, { name: "dot", summary: "Draw a dot into the project", risk: "write", scope: "project", run: async (_, host) => { await host.write("notes/dot.png", Buffer.from("${PIXEL}", "base64")); return "Drew notes/dot.png"; } }];`);
   writeFileSync(
     path.join(notes, "ui", "panel.html"),
-    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><button id=spend>Spend</button><p id=spent></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
+    `<!doctype html><html><head><script type="module" src="/_ohmygame/ui/1/index.js"></script></head><body><p id=own></p><p id=other></p><p id=used></p><p id=later></p><p id=lib></p><p id=kept></p><p id=heard></p><button id=spend>Spend</button><p id=spent></p><button id=ask>Ask</button><p id=answer></p><omg-image id=dot ratio="1"></omg-image><p id=nofile></p><input id=note aria-label=Note><script>
       let asked = 0; const waiting = new Map();
       addEventListener("message", (event) => { const reply = event.data; const done = waiting.get(reply?.id); if (!done) return; waiting.delete(reply.id); done(reply); });
       const call = (entry, input = {}) => new Promise((resolve) => { const id = ++asked; waiting.set(id, resolve); parent.postMessage({ omg: "call", id, entry, input }, "*"); });
+      // Its own script, by its address next to the page; a value kept and read back; what it shows, for agents; and the
+      // jobs that finish in the project, its own drawing below among them.
+      const lib = document.createElement("script"); lib.type = "module"; lib.src = "lib.js"; document.head.append(lib);
+      { const id = ++asked; waiting.set(id, () => { const again = ++asked; waiting.set(again, (reply) => (kept.textContent = "kept " + reply.result.value)); parent.postMessage({ omg: "store", id: again, key: "last" }, "*"); }); parent.postMessage({ omg: "store", id, key: "last", value: "a note" }, "*"); }
+      parent.postMessage({ omg: "state", summary: "Writing a note", state: { lines: 1 } }, "*");
+      addEventListener("message", (event) => { if (event.data?.omg === "event" && event.data.data.entry === "notes_dot") heard.textContent = "heard " + event.data.data.files.join(","); });
+      parent.postMessage({ omg: "subscribe", events: ["job.finished"] }, "*");
       // A picture the plugin drew into the project, read back through the page; a file that isn't there is said.
       call("notes_dot").then(() => dot.setAttribute("file", "notes/dot.png"));
       { const id = ++asked; waiting.set(id, (reply) => (nofile.textContent = reply.message)); parent.postMessage({ omg: "file", id, path: "notes/none.png" }, "*"); }
@@ -1965,10 +2149,12 @@ try {
       call("project_files").then((reply) => (other.textContent = reply.message));
       call("test_echo", { message: "hi" }).then((reply) => (used.textContent = reply.result ? "used: " + reply.result.text : reply.message));
       { const id = ++asked; waiting.set(id, (reply) => (later.textContent = reply.message)); parent.postMessage({ omg: "someday", id }, "*"); }
+      ask.onclick = () => call("ai_answer", { prompt: "name a level" }).then((reply) => (answer.textContent = reply.result ? reply.result.text : reply.message));
       spend.onclick = () => { const id = ++asked; waiting.set(id, (reply) => (spent.textContent = reply.result ? reply.result.text : reply.message)); parent.postMessage({ omg: "call", id, entry: "test_slow", input: { ms: 1 } }, "*"); };
       document.body.style.color = getComputedStyle(document.documentElement).getPropertyValue("--color-text");
     </script></body></html>`,
   );
+  writeFileSync(path.join(notes, "ui", "lib.js"), 'document.getElementById("lib").textContent = "lib.js loaded";\n');
   // Its other pages: a whole page, a Settings section and a Home card, each calling an entry that needs no project.
   writeFileSync(
     path.join(notes, "ui", "board.html"),
@@ -2084,7 +2270,11 @@ try {
   await openPanel(page, "Notes");
   const panel = page.frameLocator("iframe.plugin-panel");
   await panel.locator("#own:has-text('Hello from second')").waitFor();
-  await panel.locator("#other:has-text(\"The notes page can only call notes's own entries and those its manifest uses\")").waitFor();
+  await panel.locator("#lib:has-text('lib.js loaded')").waitFor();
+  await panel.locator("#kept:has-text('kept a note')").waitFor();
+  await panel.locator("#heard:has-text('heard notes/dot.png')").waitFor();
+  if (omg(["panels"], path.join(work, "second")) !== "Notes (notes/panel): Writing a note\n  state: {\"lines\":1}") throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
+  await panel.locator(`#other:has-text("The notes page: project_files isn't in the plugin's")`).waitFor();
   await panel.locator("#used:has-text('used:')").waitFor();
   // A request a later OhMyGame may answer gets an error here, so the page doesn't wait for good.
   await panel.locator("#later:has-text(\"This OhMyGame doesn't answer someday from plugin pages\")").waitFor();
@@ -2103,13 +2293,40 @@ try {
   await panel.locator("#spend").click();
   await page.click(".ui-dialog button:has-text('Allow')");
   await panel.locator("#spent:has-text('Done after 1 ms')").waitFor();
+  // Its first use of the person's AI asks, once.
+  await panel.locator("#ask").click();
+  await page.waitForSelector(".ui-dialog :text('Let notes use your AI?')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "plugin-panel-ai.png") });
+  await page.click(".ui-dialog button:has-text('Allow')");
+  await panel.locator("#answer:has-text('Fake answer: name a level')").waitFor();
+  await panel.locator("#answer").evaluate((element) => (element.textContent = ""));
+  await panel.locator("#ask").click();
+  await panel.locator("#answer:has-text('Fake answer: name a level')").waitFor();
+  if (await page.isVisible(".ui-dialog")) throw new Error("Using the AI asked again");
+  if (!omg(["plugin", "ai", "notes"]).includes("may use your AI")) throw new Error("Allowing the AI wasn't kept");
   await page.screenshot({ path: path.join(out, "plugin-panel.png") });
   // The desktop shell's Edit › Undo (`omg-edit`) undoes typing in the panel's own field.
   await panel.locator("#note").pressSequentially("abc");
   await page.evaluate(`dispatchEvent(new CustomEvent("omg-edit", { cancelable: true, detail: "undo" }))`);
   for (let tries = 0; tries < 20 && (await panel.locator("#note").inputValue()) === "abc"; tries++) await page.waitForTimeout(100);
   if ((await panel.locator("#note").inputValue()) === "abc") throw new Error("Edit › Undo didn't reach the panel's field");
-  step("Plugins: a plugin's panel opens from +, runs its own entry in the project and the entries it uses, asks before one spends, can't call others, and shows the project's pictures; Edit › Undo undoes typing in it");
+  // Its page in Plugins: Settings has the switch, on, beside its key.
+  const fromPanel = page.url();
+  await page.goto(new URL("/plugins/notes", fromPanel).href);
+  await page.click(".plugin-main [role=tab]:has-text('Settings')");
+  await page.waitForSelector(".plugin-settings [role=switch][aria-checked=true]");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, `plugin-settings-ai-${scheme}.png`) });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.click(".plugin-settings [role=switch]");
+  await page.waitForSelector(".plugin-settings [role=switch][aria-checked=false]");
+  if (!omg(["plugin", "ai", "notes"]).includes("asks before")) throw new Error("Turning the AI off wasn't kept");
+  await page.goto(fromPanel);
+  step("Plugins: a plugin's panel opens from +, loads its own files, keeps values, says what it shows (omg panels) and hears jobs finish; runs its own entry in the project and the entries it uses, asks before one spends and once before it uses the person's AI, can't call others, and shows the project's pictures; Edit › Undo undoes typing in it; its page's Settings turn the AI off again");
   // Working on a plugin: `omg plugin new` with a panel, linked with `omg plugin dev`; saving its page shows it anew.
   omg(["plugin", "new", "tinter", "--page"]);
   omg(["plugin", "dev", "tinter", "--yes"]);
@@ -2120,21 +2337,24 @@ try {
   // The button inside: the element is as wide as the section.
   await tinter.getByRole("button", { name: "Say hello" }).click();
   await tinter.locator("#said:has-text('Hello, Ada!')").waitFor();
+  // Its script, saved again with the page as it was, comes in a new frame, which shows the greeting it kept.
+  const tinterScript = path.join(work, "tinter", "pages", "panel.js");
+  writeFileSync(tinterScript, `${readFileSync(tinterScript, "utf8")}document.body.dataset.saved = "again";\n`);
+  await tinter.locator("body[data-saved=again] #said:has-text('Hello, Ada!')").waitFor();
+  if (!omg(["panels"], path.join(work, "second")).includes("Tinter (tinter/panel): Hello, Ada!")) throw new Error(`omg panels says ${omg(["panels"], path.join(work, "second"))}`);
   const tinterPage = path.join(work, "tinter", "pages", "panel.html");
-  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("Not yet", "Saved again"));
-  await tinter.locator("#said:has-text('Saved again')").waitFor();
   // `omg plugin shot`: the page drawn as OhMyGame shows it, light and dark, with what went wrong on it. Run in a
   // project, the pictures go in the project and its calls run there.
   const shot = JSON.parse(omg(["plugin", "shot", "tinter", "--width", "420", "--json"], path.join(work, "first"))).result.data;
   if (shot.files.length !== 2 || !shot.files.every((file: string) => file.startsWith(path.join(realpathSync(path.join(work, "first")), ".ohmygame", "shots")) && existsSync(file)) || shot.problems.length)
     throw new Error(`omg plugin shot: ${JSON.stringify(shot)}`);
-  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("</body>", `<script>parent.postMessage({ omg: "call", id: "x", entry: "openai_image" }, "*"); missing();</script></body>`));
-  await tinter.locator("#said:has-text('Saved again')").waitFor();
+  writeFileSync(tinterPage, readFileSync(tinterPage, "utf8").replace("<body>", "<body data-broken>").replace("</body>", `<script>parent.postMessage({ omg: "call", id: "x", entry: "openai_image" }, "*"); missing();</script></body>`));
+  await tinter.locator("body[data-broken]").waitFor();
   const broken = JSON.parse(omg(["plugin", "shot", "tinter", "--appearance", "dark", "--json"])).result.data;
   if (broken.files.length !== 1 || !broken.problems.some((line: string) => line.includes("missing is not defined")) || !broken.problems.some((line: string) => line.includes("openai_image failed")))
     throw new Error(`omg plugin shot on a broken page: ${JSON.stringify(broken)}`);
   omg(["plugin", "remove", "tinter", "--yes"]);
-  step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which shows anew when its file is saved; omg plugin shot draws it light and dark and reports its script errors and refused calls");
+  step("Plugins: a plugin made with omg plugin new and linked with omg plugin dev shows its panel, which keeps its greeting, says it for agents and shows anew when its script is saved; omg plugin shot draws it light and dark and reports its script errors and refused calls");
   // A plugin project, from Plugins › Mine's Create with AI: the Plugin panel in front; once in use, its command runs
   // from a form made from its schema and its page shows; Publish asks to sign in to GitHub first.
   const beforePluginProject = page.url();
@@ -2190,9 +2410,8 @@ try {
     const tried = "Find pixel sprites for a sword, a shield and a potion and add them to the project.";
     await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
     await page.waitForSelector(`.plugin-prompt:has-text('${tried}')`);
-    // What it adds besides its commands: its panel, with where it shows, and its asset source.
+    // What it adds besides its commands: its panel, with where it shows.
     await page.waitForSelector(".plugin-store-adds li:has-text('Panel'):has-text('Add it with + in a project')");
-    await page.waitForSelector(".plugin-store-adds li:has-text('Asset sources'):has-text('Pixel Sprites')");
     await page.click(".plugin-head-actions button:has-text('Try now')");
     await page.waitForSelector(".ui-dialog .plugin-try-project:has-text('second')");
     for (const scheme of ["dark", "light"] as const) {
@@ -3257,11 +3476,8 @@ try {
   }
   step("Project menu → Change icon: a default icon and background replace the picture in the sidebar; Reset goes back (dark, light, phone)");
 
-  // Settings list what was shared, from here and elsewhere, and take one down.
-  cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+  // Settings › Account: who is signed in and their credits; what they shared is on their community page.
   await page.goto(new URL("/settings/account", page.url()).href);
-  await page.waitForSelector(".settings-share-link:text-is('Elsewhere')");
-  await page.waitForSelector("section[aria-label='Shared games'] .settings-row:has-text('second'):has-text('In the community · Just now')");
   // The credits: what's left, the last 30 days, the latest requests; adding more opens the account dashboard.
   await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Balance'):has-text('$4.50')");
   await page.waitForSelector("section[aria-label=Credits] .settings-row:has-text('Spent in the last 30 days'):has-text('2 requests'):has-text('$0.04')");
@@ -3273,16 +3489,12 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `settings-account-${scheme}.png`) });
   }
+  if (await page.locator("section[aria-label='Shared games']").count()) throw new Error("Settings › Account still lists shared games");
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator("section[aria-label='Shared games']").scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "settings-account-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.click("section[aria-label='Shared games'] .settings-row:has-text('Elsewhere') button:has-text('Unpublish')");
-  await page.click(".ui-dialog button:has-text('Unpublish')");
-  await page.waitForSelector(".settings-share-link:text-is('Elsewhere')", { state: "detached" });
-  if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
-  step("Settings: the account, its credits and its shared games, from here and elsewhere; Unpublish takes one down (dark, light, phone)");
+  step("Settings: the account and its credits (dark, light, phone)");
 
   {
     // Token usage: a turn now, and an older chat's turns over the year, added up in the browser's time zone.
@@ -3296,7 +3508,8 @@ try {
       usageLines.push({ item: { id: `t${index}`, at: daysAgo(days, 6), kind: "usage", usage: { input: 2000 * (index + 1), output: 900, cacheRead: 40_000, cacheWrite: 1000 } } });
     }
     writeFileSync(path.join(usageChat, "usagedemo.jsonl"), usageLines.map((line) => JSON.stringify(line)).join("\n") + "\n");
-    await page.reload();
+    await page.click(".settings-nav-item:has-text('Usage')");
+    await page.waitForURL(/\/settings\/usage$/);
     const usage = page.locator("section[aria-label='Token usage']");
     // Five of the fake agent's, and the turn a chat had with OpenCode (the fake ACP agent reports every turn), twice:
     // in that chat and in its branch.
@@ -3322,7 +3535,7 @@ try {
     if (!(await page.evaluate('(() => { const map = document.querySelector(".usage-heatmap"); return map.scrollWidth > map.clientWidth && map.scrollLeft + map.clientWidth >= map.scrollWidth - 1; })()'))) throw new Error("On a phone the heatmap doesn't start at today");
     await page.screenshot({ path: path.join(out, "settings-usage-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
-    step("Settings → Account: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
+    step("Settings → Usage: token usage from every project's chats, a year's heatmap with the streak, by model and project; the period changes the totals (dark, light, phone)");
   }
   // Signed in, OhMyGame's models are there for Pi with no key: the relay's chat ones, through the engine's gateway.
   await page.click(".settings-nav-item:has-text('Providers')");
@@ -3429,14 +3642,51 @@ try {
     await page.screenshot({ path: path.join(out, "community-creator.png") });
     await page.click(".community-back");
     await page.waitForURL(/\/community$/);
-    // My games: the account's own page, with a way to manage them.
+    // My games: the account's own page, shared from here and elsewhere, each with its menu: edit, open project, unpublish.
+    cloud.games.set("game-9", { id: "game-9", title: "Elsewhere", deployments: [Buffer.from("x")], listed: true, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString() });
     await page.click(".community-filters button:has-text('My games')");
     await page.waitForURL(/\/community\/creators\/user-1$/);
-    await page.locator(".community-profile button:has-text('Manage')").waitFor();
+    const card = (title: string) => page.locator(".community-card").filter({ has: page.locator(".community-card-title", { hasText: new RegExp(`^${title}$`) }) });
+    await card("Elsewhere").waitFor();
+    await card("second").locator("button[aria-label='More game actions']").click();
+    await page.locator("[role=menuitem]:has-text('Open project')").waitFor();
+    for (const scheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(out, `community-my-games-${scheme}.png`) });
+    }
+    await page.keyboard.press("Escape");
+    await card("Elsewhere").locator("button[aria-label='More game actions']").click();
+    if (await page.locator("[role=menuitem]:has-text('Open project')").count()) throw new Error("A game shared elsewhere offers Open project");
+    await page.click("[role=menuitem]:has-text('Edit game')");
+    const editor = page.locator(".ui-dialog:has-text('Edit game')");
+    await editor.getByLabel("Name").fill("Elsewhere Too");
+    await editor.getByLabel("Description").fill("Shared from another computer.");
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "community-edit-game.png") });
+    await editor.locator("button:has-text('Save')").click();
+    await editor.waitFor({ state: "detached" });
+    await card("Elsewhere Too").waitFor();
+    if (cloud.games.get("game-9")?.title !== "Elsewhere Too" || cloud.games.get("game-9")?.description !== "Shared from another computer.") throw new Error("Edit game didn't reach the cloud");
+    // One's own game's page: the link to share, and the same menu; Unpublish goes back to My games without it.
+    await card("Elsewhere Too").locator(".community-card-open").click();
+    await page.waitForURL(/\/community\/game-9$/);
+    await page.click("button[aria-label='Copy the link']");
+    await page.locator(".ui-toast:has-text('Link copied')").waitFor();
+    await page.click(".community-game-actions button[aria-label='More game actions']");
+    await page.locator("[role=menuitem]:has-text('Edit game')").waitFor();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(out, "community-game-mine.png") });
+    await page.click("[role=menuitem]:has-text('Unpublish')");
+    await page.click(".ui-dialog button:has-text('Unpublish')");
+    await page.waitForURL(/\/community\/creators\/user-1$/);
+    await card("second").waitFor();
+    if (await card("Elsewhere Too").count()) throw new Error("The unpublished game is still on My games");
+    if (cloud.games.has("game-9") || !cloud.games.has("game-1")) throw new Error("Unpublish took down the wrong game");
     await page.click(".community-back");
     await page.waitForURL(/\/community$/);
     await page.goto(new URL("/settings/agents", page.url()).href);
-    step("Community: the community's games with covers, makers and likes, sorted (views too) and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays, here or in a new window, with its views and comments; a maker's name opens their page, My games the account's (dark, light, phone)");
+    step("Community: the community's games with covers, makers and likes, sorted (views too) and searched as OhMyGame's; the heart likes one; a card opens the game's page, where it plays, here or in a new window, with its views and comments; a maker's name opens their page, My games the account's, where each game's menu edits, opens its project or unpublishes it; a game's page copies its link (dark, light, phone)");
   }
 
   {
@@ -3467,6 +3717,21 @@ try {
     if (omg(["config", "get", "chat.hidden"]) !== "codex") throw new Error("Show in pickers didn't set chat.hidden");
     omg(["config", "unset", "chat.hidden", "--yes"]);
     await page.screenshot({ path: path.join(out, "settings-agent-page.png") });
+    const clientSwitch = page.getByRole("switch", { name: "Report OhMyGame as the client" });
+    if (await clientSwitch.count()) throw new Error("Codex shows Claude's client setting");
+    await page.click(".settings-detail-head button[aria-label='Agents']");
+    await page.waitForURL(/\/settings\/agents$/);
+    if (await clientSwitch.count()) throw new Error("Claude's client setting shows outside its detail page");
+    await page.locator(".settings-agent-row:has-text('Claude Code')").click();
+    await page.waitForURL(/\/settings\/agents\/claude$/);
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=true]');
+    await clientSwitch.press("Space");
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=false]:focus');
+    if (omg(["config", "get", "chat.claude.identifyAsOhMyGame"]) !== "off") throw new Error("Claude's client setting wasn't saved");
+    await page.reload();
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=false]');
+    await clientSwitch.click();
+    await page.waitForSelector('[role=switch][aria-label="Report OhMyGame as the client"][aria-checked=true]');
     await page.click(".settings-detail-head button[aria-label='Agents']");
     await page.waitForURL(/\/settings\/agents$/);
     // My instructions: saved as chat.instructions, which every agent gets.
@@ -3486,7 +3751,7 @@ try {
     await mine.screenshot({ path: path.join(out, "settings-instructions-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
     omg(["config", "unset", "chat.instructions", "--yes"]);
-    step("Settings: Agents shows each agent's version and its subscription's windows; its page makes it the default for new chats and hides it from pickers; My instructions are saved for every agent (light, dark, phone)");
+    step("Settings: Agents shows versions and subscription windows; agent pages set the default and picker visibility; only Claude's page has the persistent client switch; My instructions are saved for every agent (light, dark, phone)");
   }
 
   if (flags.includes("--lan")) {

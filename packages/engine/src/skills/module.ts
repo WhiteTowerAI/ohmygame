@@ -1,20 +1,25 @@
 // The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts.
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import type { EngineModule } from "../core/module.ts";
-import { findProject } from "../project/paths.ts";
+import { openFolder } from "../core/process.ts";
+import { UPLOADS } from "../core/server.ts";
+import { changeSettings, findProject } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { EngineError } from "../core/errors.ts";
 import { GitHubAccount } from "../github/account.ts";
-import { choose, install, installedIds, move, type Place, placeFolder, recordOf, remove, stageSource } from "./install.ts";
+import { choose, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, remove, stageMarketSkill, stageSource } from "./install.ts";
 import { listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";
-import { type MarketIndex, marketUrl, readMarket } from "./market.ts";
+import { cachedMarket, type MarketIndex, marketUrl, readMarket } from "./market.ts";
 import { type Collection, COVER_MAX_BYTES, prepare, publish, REPOSITORY_NAME, slug } from "./publish.ts";
 
-/** The largest file `skill_show` gives as text. */
+/** The largest text file `skill_show` returns inline. */
 const MAX_SHOWN = 512 * 1024;
+/** The largest image file `skill_show` returns as a data URL preview. */
+const MAX_IMAGE_SHOWN = 5 * 1024 * 1024;
 
 /** A Skill's files, relative to its folder, without hidden ones; at most `max`. */
 function filesOf(folder: string, max = 200): string[] {
@@ -48,15 +53,23 @@ const readdirSafe = (folder: string) => {
 /** Where each chat's agent gets its Skills copied: one folder per chat, made again each time its agent starts. */
 export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
 
-/** A cover's kind, from its first bytes. */
-const pictureType = (bytes: Buffer) =>
+/** A picture's MIME subtype from its magic bytes (PNG, JPEG, WebP, or GIF). */
+const imageMime = (bytes: Buffer): string | undefined =>
   bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-    ? "png"
+    ? "image/png"
     : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
-      ? "jpg"
+      ? "image/jpeg"
       : bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP"
-        ? "webp"
-        : undefined;
+        ? "image/webp"
+        : bytes.subarray(0, 6).toString("latin1") === "GIF87a" || bytes.subarray(0, 6).toString("latin1") === "GIF89a"
+          ? "image/gif"
+          : undefined;
+
+/** A cover's kind, from its first bytes. */
+const pictureType = (bytes: Buffer) => {
+  const mime = imageMime(bytes);
+  return mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : undefined;
+};
 
 const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with OhMyGame", plugin: "comes with a plugin", global: "every project", project: "this project" };
 
@@ -69,10 +82,24 @@ export function skillsModule(): EngineModule {
       if (!root) throw new EngineError("invalid_input", "--project needs a folder inside a project", { next: "omg skill add <source> (for every project)" });
       return { scope: "project", root };
     };
-    /** A Skill with where it was installed from, when OhMyGame installed it. */
-    const withRecords = (root: string | undefined) => (skill: Skill) => {
+    /** A Skill with where it was installed from, install timestamp, and any newer market version in the cached index. */
+    const withRecords = (root: string | undefined, marketVersions?: Map<string, string>) => (skill: Skill) => {
       const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : skill.scope === "project" && root ? recordOf(home, { scope: "project", root }, skill.name) : undefined;
-      return record ? { ...skill, source: record.source, ...(record.id ? { id: record.id, version: record.version } : {}) } : skill;
+      const latest = record?.id && record.version ? marketVersions?.get(record.id) : undefined;
+      const update = latest && latest !== record!.version ? latest : undefined;
+      return record
+        ? {
+            ...skill,
+            source: record.source,
+            ...(record.at ? { installedAt: record.at } : {}),
+            ...(record.id ? { id: record.id, version: record.version } : {}),
+            ...(update ? { update } : {}),
+          }
+        : skill;
+    };
+    const cachedVersions = (): Map<string, string> => {
+      const cached = cachedMarket(home, marketUrl(config.get("skills.url").value));
+      return new Map((cached?.skills ?? []).map((each) => [each.id, each.release.version]));
     };
     const where = (place: Place) => (place.scope === "global" ? "for every project" : `in ${path.basename(place.root)}`);
     /** The market's index, when it is on and can be read; for telling a market id from a GitHub repository. */
@@ -116,6 +143,25 @@ export function skillsModule(): EngineModule {
         others: readdirSafe(folder),
       };
     };
+    /** Finds market-installed Skills in `place` that have a newer version in the market index. */
+    const outdated = async (input: { name?: string; project?: boolean }, cwd: string | undefined) => {
+      const place = await placeOf(input.project, cwd);
+      const url = marketUrl(config.get("skills.url").value);
+      if (!url) throw new EngineError("unavailable", "The Skills market is turned off (skills.url is off).");
+      const byId = new Map((await readMarket(home, url)).index.skills.map((skill) => [skill.id, skill]));
+      const all = recordsAt(home, place);
+      if (input.name && !all[input.name]?.id) throw new EngineError("not_found", `No market Skill ${input.name} ${where(place)}`, { next: "omg skill list" });
+      const names = input.name ? [input.name] : Object.keys(all).sort();
+      const items = names.flatMap((name) => {
+        const record = all[name];
+        const folder = path.join(placeFolder(home, place), name);
+        if (!record?.id || !record.version || !existsSync(path.join(folder, "SKILL.md"))) return [];
+        const listed = byId.get(record.id);
+        if (!listed || listed.release.version === record.version) return [];
+        return [{ name, folder, record, listed }];
+      });
+      return { place, items };
+    };
     const addInput = Type.Object({
       source: Type.String({ minLength: 1, description: "A folder or .zip, a market Skill (publisher/name), or GitHub: owner/repo[@tag], github:owner/repo, or a github.com address" }),
       project: Type.Optional(Type.Boolean({ description: "Install into this project's .agents/skills instead of for every project" })),
@@ -135,12 +181,13 @@ export function skillsModule(): EngineModule {
         input: Type.Object({ everywhere: Type.Optional(Type.Boolean({ description: "Also each known project's own Skills, by project" })) }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const skills = listSkills(home, project).map(withRecords(project));
+          const versions = cachedVersions();
+          const skills = listSkills(home, project).map(withRecords(project, versions));
           // The Skills page: every known project's own, beside the ones for all of them.
           const projects = input.everywhere
             ? (await ProjectRegistry.for(home).list()).flatMap(({ name, root, missing }) => {
                 if (missing) return [];
-                const own = listSkills(home, root).filter((skill) => skill.scope === "project").map(withRecords(root));
+                const own = listSkills(home, root).filter((skill) => skill.scope === "project").map(withRecords(root, versions));
                 return own.length ? [{ name, root, skills: own }] : [];
               })
             : undefined;
@@ -272,20 +319,33 @@ export function skillsModule(): EngineModule {
         input: Type.Object({
           name: Type.String({ minLength: 1 }),
           scope: Type.Optional(Type.Union([Type.Literal("builtin"), Type.Literal("plugin"), Type.Literal("global"), Type.Literal("project")], { description: "Where it comes from, when there are several of the name" })),
+          plugin: Type.Optional(Type.String({ minLength: 1, description: "Plugin name, when reading a plugin's Skill" })),
           file: Type.Optional(Type.String({ minLength: 1, description: "One of its text files instead of SKILL.md, as listed" })),
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope));
+          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const files = filesOf(skill.folder);
           const file = input.file ?? "SKILL.md";
           if (!files.includes(file)) throw new EngineError("not_found", `${skill.name} has no ${file}`, { next: `omg skill show ${skill.name}` });
-          const bytes = readFileSync(path.join(skill.folder, file));
+          const folderReal = realpathSync(skill.folder);
+          const targetReal = realpathSync(path.join(skill.folder, file));
+          if (targetReal !== folderReal && !targetReal.startsWith(`${folderReal}${path.sep}`)) {
+            throw new EngineError("invalid_input", `${file} points outside ${skill.name}`);
+          }
+          const bytes = readFileSync(targetReal);
           // Text a page can show: not too large, and no NUL byte (a picture, an archive).
           const text = bytes.length <= MAX_SHOWN && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
-          return { text: text ?? `${file}: ${bytes.length} bytes, not text`, data: { skill: withRecords(project)(skill), file, size: bytes.length, ...(text !== undefined ? { text } : {}), files } };
+          const mime = text === undefined && bytes.length <= MAX_IMAGE_SHOWN ? imageMime(bytes) : undefined;
+          const image = mime ? `data:${mime};base64,${bytes.toString("base64")}` : undefined;
+          const stats = folderStats(skill.folder);
+          const detailed = { ...withRecords(project, cachedVersions())(skill), size: stats.size, scripts: stats.scripts };
+          return {
+            text: text ?? `${file}: ${bytes.length} bytes, not text`,
+            data: { skill: detailed, file, size: bytes.length, ...(text !== undefined ? { text } : {}), ...(image ? { image } : {}), files },
+          };
         },
       }),
       defineEntry({
@@ -320,7 +380,118 @@ export function skillsModule(): EngineModule {
             return { text: `Installed ${skills.map((skill) => skill.name).join(", ")} ${where(place)}`, data: { place: place.scope, skills: skills.map((skill, at) => ({ name: skill.name, folder: folders[at] })) } };
           } finally {
             staged.done();
+            // A page's uploaded ZIP (PUT /v1/uploads) is consumed once when installed.
+            const resolved = path.resolve(context.cwd ?? process.cwd(), input.source.replace(/^~(?=$|\/)/, os.homedir()));
+            if (path.dirname(resolved) === path.join(home, UPLOADS)) rmSync(resolved, { force: true });
           }
+        },
+      }),
+      defineEntry({
+        name: "skill_update",
+        command: ["skill", "update"],
+        summary: "Update installed market Skills to their latest version in the Skills market",
+        description: "Checks installed Skills that came from the Skills market (for every project, or with --project this project's own). Shows what will update and warns if local files were edited since install; updates with --yes.",
+        risk: "write",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.Optional(Type.String({ minLength: 1, description: "Update only this Skill; omit to update all outdated market Skills there" })),
+          project: Type.Optional(Type.Boolean({ description: "Check this project's own Skills instead of every project's" })),
+        }),
+        preview: async (input, context) => {
+          const { place, items } = await outdated(input, context.cwd);
+          if (!items.length) return undefined;
+          const updates = items.map(({ name, folder, record, listed }) => ({
+            name,
+            id: record.id!,
+            from: record.version!,
+            to: listed.release.version,
+            modified: isSkillModified(folder, record.sha256),
+          }));
+          const lines = updates.map((each) => `${each.name} (${each.id}): ${each.from} → ${each.to}${each.modified ? " (edited locally; updating will overwrite local changes)" : ""}`);
+          return { text: `Update ${updates.length === 1 ? "this Skill" : `these ${updates.length} Skills`} ${where(place)}:\n${lines.join("\n")}`, data: { place: place.scope, updates } };
+        },
+        run: async (input, context) => {
+          const { place, items } = await outdated(input, context.cwd);
+          const updated: { name: string; id: string; from: string; to: string }[] = [];
+          for (const { name, folder, record, listed } of items) {
+            const staged = await stageMarketSkill(home, listed);
+            try {
+              // Revalidate after download in case the Skill was removed or reinstalled concurrently.
+              const current = recordOf(home, place, name);
+              if (!current || current.id !== record.id || current.version !== record.version || !existsSync(path.join(folder, "SKILL.md"))) continue;
+              install(home, place, staged, staged.skills, true);
+              updated.push({ name: listed.name, id: listed.id, from: record.version!, to: listed.release.version });
+            } finally {
+              staged.done();
+            }
+          }
+          if (!updated.length) return { text: input.name ? `${input.name} is already up to date.` : `All market Skills ${where(place)} are up to date.`, data: { updated } };
+          return { text: updated.map((each) => `Updated ${each.name} (${each.from} → ${each.to})`).join("\n"), data: { updated } };
+        },
+      }),
+      defineEntry({
+        name: "skill_open",
+        command: ["skill", "open"],
+        agents: false,
+        localOnly: true,
+        summary: "Open an installed Skill's folder in the system file manager",
+        risk: "read",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          scope: Type.Optional(Type.Union([Type.Literal("builtin"), Type.Literal("plugin"), Type.Literal("global"), Type.Literal("project")], { description: "Where it comes from, when there are several of the name" })),
+          plugin: Type.Optional(Type.String({ minLength: 1, description: "Plugin name, when opening a plugin's Skill" })),
+        }),
+        run: async (input, context) => {
+          const project = context.cwd ? await findProject(context.cwd) : undefined;
+          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const skill = named.find((each) => each.on) ?? named[0];
+          if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
+          await openFolder(skill.folder);
+          return { text: `Opened ${skill.name}'s folder (${skill.folder}).`, data: { name: skill.name, folder: skill.folder } };
+        },
+      }),
+      defineEntry({
+        name: "skill_enable",
+        command: ["skill", "enable"],
+        agents: false,
+        summary: "Enable or disable a shared Skill (global, plugin, or built-in) for this project in ohmygame.json",
+        risk: "write",
+        scope: "project",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          enabled: Type.Boolean({ default: true, description: "Use --no-enabled to turn the Skill off in this project" }),
+        }),
+        run: async (input, context) => {
+          const root = context.cwd ? await findProject(context.cwd) : undefined;
+          if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder" });
+          const skills = listSkills(home, root);
+          const own = skills.find((skill) => skill.name === input.name && skill.scope === "project");
+          const shared = skills.find((skill) => skill.name === input.name && skill.scope !== "project");
+          if (!input.enabled && own && !shared) {
+            throw new EngineError("invalid_input", `${input.name} is this project's own Skill; remove or move it instead of turning it off in ohmygame.json`, { next: `omg skill remove ${input.name} --project` });
+          }
+          if (!input.enabled && !shared) {
+            throw new EngineError("not_found", `No shared Skill ${input.name} to turn off here`, { next: "omg skill list" });
+          }
+          await changeSettings(root, (settings) => {
+            const current = settings.skills && typeof settings.skills === "object" && !Array.isArray(settings.skills) ? { ...(settings.skills as Record<string, unknown>) } : {};
+            if (input.enabled) {
+              delete current[input.name];
+              if (Object.keys(current).length) settings.skills = current;
+              else delete settings.skills;
+            } else {
+              current[input.name] = false;
+              settings.skills = current;
+            }
+          });
+          return {
+            text: input.enabled ? `Enabled ${input.name} in ${path.basename(root)}.` : `Disabled ${input.name} in ${path.basename(root)}.`,
+            data: { name: input.name, enabled: input.enabled, root },
+          };
         },
       }),
       defineEntry({

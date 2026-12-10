@@ -52,7 +52,9 @@ export const fakeDriver: AgentDriver = {
     { name: "wave", description: "Waves back" },
     { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "[instructions]" },
   ],
+  // A project's name for a naming request (`call it …`), else the prompt said back.
   answer: async ({ prompt }) => {
+    if (!prompt.includes("<request>")) return `Fake answer: ${prompt}`;
     const named = /call it ([^\n.]+)/.exec(prompt.slice(prompt.indexOf("<request>")));
     return JSON.stringify({ name: named ? named[1]!.trim() : null });
   },
@@ -155,7 +157,7 @@ export const fakeDriver: AgentDriver = {
         return sink.ended({});
       }
       if (text.includes("your instructions")) {
-        sink.text(id, withInstructions(INSTRUCTIONS, options.instructions));
+        sink.text(id, withInstructions(INSTRUCTIONS, options));
         return sink.ended({});
       }
       if (text.includes("which model")) {

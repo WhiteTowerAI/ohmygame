@@ -1,8 +1,15 @@
 // When a call waits for the person to say yes, and what they are asked: the rules, apart from how calls arrive (an
 // agent through the engine's address, a plugin through `host.call`).
-import type { EntryDescriptor } from "@omg/protocol";
+import type { ConfirmBody, EntryDescriptor } from "@omg/protocol";
 import type { CallContext, Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
+
+/**
+ * The rules for a call from a plugin's page (PAGE_HEADER), which the plugins module keeps: the input it runs with (a
+ * page's chats are its own) and what the person is asked first, if anything; `confirmed` runs once they said yes.
+ * Throws for a call the page may not make.
+ */
+export type PageCalls = (page: string, entry: Entry, input: unknown) => Promise<{ input: unknown; confirm?: ConfirmBody; confirmed?: () => Promise<void> }>;
 
 /** Asks the person in the chat a call came from; true when they said yes. */
 export type AskInChat = (request: { chat: string; cwd: string | undefined; entry: EntryDescriptor; title: string; detail?: string; signal: AbortSignal }) => Promise<boolean>;

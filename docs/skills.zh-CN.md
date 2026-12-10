@@ -36,8 +36,11 @@ Agent 每一步都带着所有 Skill 的名字和说明，正文用到才读（�
   - 市场的 `发布者/名字`，连同它链接的 Skill 一起装；
   - GitHub：`owner/repo[@tag]`（市场里没有这个 id 时）、`github:owner/repo`，取最新的 Release，没有就取仓库现在的样子；或者 `https://github.com/owner/repo/tree/<分支>/<文件夹>`。
 - `omg skill remove <名> [--project]`。
+- `omg skill update [名] [--project]`：检查并更新从市场安装的 Skill，若本地文件相对安装时有修改会在预览中提示。
+- `omg skill enable <名> --enabled/--no-enabled`：在当前项目的 `ohmygame.json` 里开启或关闭一个共享 Skill（全局、插件或自带）。
+- `omg skill open <名> [--scope …] [--plugin …]`：在系统文件管理器里打开 Skill 目录（仅本机）。
 - `omg skill market [--refresh]`：市场里的 Skill 和合集，哪些装过；读不到时用存的并说明。
-- `omg skill show <名> [--scope …] [--file <文件>]`：这里起作用的那个的 `SKILL.md`（或它的另一个文本文件）和文件列表。
+- `omg skill show <名> [--scope …] [--plugin …] [--file <文件>]`：这里起作用的那个的 `SKILL.md`（或它的另一个文本/图片文件）和文件列表。
 - `omg skill move <名> --to global|project [--replace]`：在项目里把它的 Skill 改成给所有项目用，或反过来；装过的来源跟着走。
 - `omg skill publish <名>… [--project] [--repository <仓库> --title <标题> [--description …] [--cover <图片>]]`：发布到市场，见下面「发布」。
 - `omg github login [--background]`、`omg github status`、`omg github logout`：发布用的 GitHub 账号。

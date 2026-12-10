@@ -147,8 +147,9 @@
       notFull: "Enter a whole path, like D:\\Games\\OhMyGame", notRoot: "Choose a folder, not a drive itself", noRoom: "Not enough space: needs about {size}, {free} free",
       running: "OhMyGame is open and will close to update", cli: "Type {omg} in a new terminal to use it",
       copy: "Copy details", copied: "Copied",
-      replaces: "Uninstalls the older OhMyGame {version} first, keeping your games and settings",
-      electron: "The older OhMyGame {detail} didn't uninstall. Uninstall it in Windows Settings, then try again.",
+      existingInstall: "An installation already uses {detail}. Uninstall it in Windows Settings before changing its location.",
+      cancelled: "Administrator approval was cancelled.",
+      legacy: "OhMyGame {version} stays installed. Remove it from Windows Settings when you are ready.",
     },
     "zh-CN": {
       install: "安装", update: "更新到 {version}", reinstall: "重新安装", options: "选项", back: "返回",
@@ -163,8 +164,9 @@
       notFull: "请输入完整路径，如 D:\\Games\\OhMyGame", notRoot: "请选择文件夹，不能直接装在磁盘根目录", noRoom: "空间不足：需要约 {size}，可用 {free}",
       running: "OhMyGame 正在运行，更新时会关闭它", cli: "在新的终端中输入 {omg} 即可使用",
       copy: "复制详情", copied: "已复制",
-      replaces: "将先卸载旧版 OhMyGame {version}，游戏和设置会保留",
-      electron: "旧版 OhMyGame {detail} 没能卸载。\n请在 Windows 设置中卸载它后重试。",
+      existingInstall: "已有安装使用 {detail}。请在 Windows 设置中卸载该版本后再更改安装位置。",
+      cancelled: "已取消管理员授权。",
+      legacy: "旧版 OhMyGame {version} 会保留。确认新版可用后，可在 Windows 设置中卸载旧版。",
     },
   };
   const L = TEXT[S.lang] ?? TEXT.en;
@@ -179,12 +181,13 @@
   const home = S.data.replace(/\\\.ohmygame$/i, "");
   const shown = (dir) => (dir.toLowerCase().startsWith(`${home.toLowerCase()}\\`) ? `~${dir.slice(home.length)}` : dir);
 
-  const installed = S.installed;
+  const selectedInstall = S.installed;
+  const installFor = (scope) => S.installs.find((entry) => entry.scope === scope);
   const state = {
-    scope: S.go?.scope ?? installed?.scope ?? "user",
-    dir: S.go?.dir ?? installed?.dir ?? S.dirs.user,
-    desktop: S.go?.desktop ?? installed?.desktop ?? false,
-    path: S.go?.path ?? installed?.path ?? true,
+    scope: S.go?.scope ?? selectedInstall?.scope ?? "user",
+    dir: S.go?.dir ?? selectedInstall?.dir ?? S.dirs.user,
+    desktop: S.go?.desktop ?? selectedInstall?.desktop ?? false,
+    path: S.go?.path ?? selectedInstall?.path ?? true,
     removeData: false,
     refused: false,
     // Free bytes where the folder would go, once main.rs has said (setup.space).
@@ -202,9 +205,12 @@
     if (!/^([a-z]:\\|\\\\[^\\]+\\[^\\]+\\)[^\\]/i.test(dir) || /[<>:"|?*]/.test(dir.slice(2))) return "notFull";
     return null;
   };
-  const upgrading = () => installed && installed.scope === state.scope && same(installed.dir, state.dir);
+  const upgrading = () => {
+    const entry = installFor(state.scope);
+    return entry && same(entry.dir, state.dir);
+  };
   const asksAdmin = () => state.scope === "machine" && !S.elevated;
-  const action = () => (asksAdmin() ? SHIELD : "") + (!upgrading() ? t("install") : installed.version === S.version ? t("reinstall") : t("update", { version: S.version }));
+  const action = () => (asksAdmin() ? SHIELD : "") + (!upgrading() ? t("install") : installFor(state.scope).version === S.version ? t("reinstall") : t("update", { version: S.version }));
 
   function show(noteHtml, html, bind, mono = false, compact = false) {
     note.innerHTML = noteHtml;
@@ -216,10 +222,10 @@
   const on = (id, handler) => (document.getElementById(id).onclick = handler);
 
   function welcome() {
-    const versions = upgrading() && installed.version !== S.version ? `${esc(installed.version)} → ${esc(S.version)}` : esc(S.version);
+    const versions = upgrading() && installFor(state.scope).version !== S.version ? `${esc(installFor(state.scope).version)} → ${esc(S.version)}` : esc(S.version);
     show(versions, `
-      ${upgrading() && S.running ? `<div class="running">${t("running")}</div>` : ""}
-      ${S.electron ? `<div class="running">${t("replaces", { version: S.electron })}</div>` : ""}
+      ${upgrading() && selectedInstall?.scope === state.scope && S.running ? `<div class="running">${t("running")}</div>` : ""}
+      ${S.electron ? `<div class="running">${t("legacy", { version: S.electron })}</div>` : ""}
       <button class="primary" id="go">${action()}</button>
       <div class="quiet"><span class="path" title="${esc(state.dir)}">&lrm;${esc(shown(state.dir))}&lrm;</span>·<button class="link" id="options">${t("options")}</button></div>
     `, () => { on("go", start); on("options", options); }, true);
@@ -257,10 +263,14 @@
       <div class="pair"><button class="ghost" id="back">${t("back")}</button><button class="primary" id="go">${action()}</button></div>
     `, () => {
       const scope = (value) => () => {
+        if (state.scope === value) return;
+        const previous = installFor(state.scope);
+        const next = installFor(value);
+        if (next || same(previous?.dir ?? S.dirs[state.scope], state.dir)) state.dir = next?.dir ?? S.dirs[value];
+        state.desktop = next?.desktop ?? false;
+        state.path = next?.path ?? true;
         state.scope = value;
         state.refused = false;
-        // A default folder follows the choice; one you chose stays.
-        if (Object.values(S.dirs).some((dir) => same(dir, state.dir)) || (installed && same(installed.dir, state.dir))) state.dir = installed?.scope === value ? installed.dir : S.dirs[value];
         options();
       };
       on("user", scope("user"));

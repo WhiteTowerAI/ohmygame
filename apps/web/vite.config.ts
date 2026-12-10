@@ -35,12 +35,43 @@ function pluginUi(): Plugin {
   };
 }
 
+/**
+ * `virtual:changelog`: recent release entries parsed from root `CHANGELOG.md` at build/dev time, for Settings › About.
+ */
+function changelog(): Plugin {
+  const id = "virtual:changelog";
+  return {
+    name: "omg-changelog",
+    resolveId: (source) => (source === id ? `\0${id}` : undefined),
+    async load(resolved) {
+      if (resolved !== `\0${id}`) return undefined;
+      const text = await readFile(path.resolve(import.meta.dirname, "../../CHANGELOG.md"), "utf8").catch(() => "");
+      const entries: { version: string; date?: string; notes: string }[] = [];
+      let current: { version: string; date?: string; lines: string[] } | undefined;
+      for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+        const match = line.match(/^##\s+\[?([^\]\s]+)\]?(?:\s+-\s+(\d{4}-\d{2}-\d{2}))?/);
+        if (match) {
+          if (current) entries.push({ version: current.version, ...(current.date ? { date: current.date } : {}), notes: current.lines.join("\n").trim() });
+          const version = match[1]!.replace(/^v/, "");
+          current = version.toLowerCase() === "unreleased" ? undefined : { version, date: match[2], lines: [] };
+        } else if (current) {
+          current.lines.push(line);
+        }
+      }
+      if (current) entries.push({ version: current.version, ...(current.date ? { date: current.date } : {}), notes: current.lines.join("\n").trim() });
+      return `export const entries = ${JSON.stringify(entries.slice(0, 12))};`;
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), pluginUi()],
+  plugins: [react(), pluginUi(), changelog()],
   server: {
     proxy: {
       // The engine only takes its own origin; the proxy speaks as the engine's.
       "/v1": { target: engine, changeOrigin: true, headers: { origin: engine } },
+      // Plugin pages' own files.
+      "/plugin-files": { target: engine, changeOrigin: true },
     },
   },
   // CSS for the browsers the page runs in: without browsers named, the minifier takes -webkit-user-select and other
