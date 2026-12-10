@@ -3,7 +3,7 @@
 // screenshots in <out-folder>. Fails when a page is blank or reports an error. CI runs it on Windows after install.ps1
 // (.github/workflows/ci.yml); the engine's data goes to OMG_HOME, which the caller sets, and the engine is stopped after.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { launchBrowser } from "../packages/engine/src/index.ts";
@@ -23,6 +23,9 @@ const omg = (args: string[], cwd = games) => {
 const errors: string[] = [];
 
 try {
+  // Seed first-run onboarding as completed so "/" renders Home directly for the installed smoke screenshots.
+  mkdirSync(process.env.OMG_HOME, { recursive: true });
+  writeFileSync(path.join(process.env.OMG_HOME, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
   omg(["doctor"]);
   omg(["new", "first-game"]);
   omg(["play", "--settle", "300"], path.join(games, "first-game"));
