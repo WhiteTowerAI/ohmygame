@@ -1642,11 +1642,19 @@ try {
   }
   await page.click(".composer-context button");
   await page.locator(".composer-context").waitFor({ state: "detached" });
+  // Clicking the node still selected brings it back.
+  await image.locator(".canvas-node-label").click();
+  await page.locator(".composer-context:has-text('Untitled (1 selected)')").waitFor();
+  await page.click(".composer-context button");
+  await page.locator(".composer-context").waitFor({ state: "detached" });
   await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await page.locator(".composer-context:has-text('Untitled')").waitFor();
+  // And so does choosing the nodes it was taken off with again.
+  await image.locator(".canvas-node-label").click();
+  await page.locator(".composer-context:has-text('Untitled (1 selected)')").waitFor();
   await page.getByRole("tab", { name: "Game", exact: true }).click();
   await page.locator(".composer-context").waitFor({ state: "detached" });
-  step("Chat: the open canvas board and its selected nodes go with a message as a chip; × takes it off until they change; closing the canvas drops it");
+  step("Chat: the open canvas board and its selected nodes go with a message as a chip; × takes it off until the selection changes or a node is clicked; closing the canvas drops it");
 
   // A sound beside the generated pictures, so there are kinds to pick between.
   writeFileSync(path.join(work, "second/jump.wav"), "RIFF");

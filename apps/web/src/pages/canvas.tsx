@@ -609,9 +609,11 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
   // What the chat tells the agent: the board and, as OhMyGame's, the nodes selected on it.
   const selection = nodes.filter((node) => node.selected).map((node) => node.id).join("\n");
   const named = board ? boardName(board.name) : undefined;
+  // Clicking a node says the focus again, even when it was selected already: the chat may have taken it off.
+  const [clicks, setClicks] = useState(0);
   useEffect(() => {
     if (current && named) onFocus?.({ board: current, name: named, nodes: selection ? selection.split("\n") : [] });
-  }, [current, named, selection, onFocus]);
+  }, [current, named, selection, clicks, onFocus]);
   useEffect(() => () => onFocus?.(undefined), [onFocus]);
 
   return (
@@ -649,6 +651,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
           nodeTypes={NODE_TYPES}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
+          onNodeClick={() => setClicks((count) => count + 1)}
           onNodeDragStop={(_event, _node, moved) => void change(moved.map((node) => ({ op: "update", id: node.id, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } })))}
           onNodeContextMenu={(event, node) => {
             // A field being written in keeps the browser's own menu (cut, copy, paste).

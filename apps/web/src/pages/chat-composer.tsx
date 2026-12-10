@@ -98,10 +98,10 @@ export interface Picks {
 const unsent = new Map<string, string>();
 
 export function Composer({ state, busy, blocked, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; blocked?: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
-  // As OhMyGame's: the open board goes with each message until taken off; a new board or selection brings it back.
-  const focusKey = focus ? `${focus.board}:${focus.nodes.join(",")}` : undefined;
-  const [dismissed, setDismissed] = useState<string>();
-  const carried = focus && focusKey !== dismissed ? focus : undefined;
+  // As OhMyGame's: the open board goes with each message until taken off. Only the focus taken off stays off: the canvas
+  // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
+  const [dismissed, setDismissed] = useState<CanvasFocus>();
+  const carried = focus && focus !== dismissed ? focus : undefined;
   const [text, setText] = useState(() => unsent.get(state.root) ?? "");
   useEffect(() => {
     if (text) unsent.set(state.root, text);
@@ -373,7 +373,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
               <div className="composer-context is-canvas-board" title={carried.name}>
                 <Layers3 size={12} />
                 <span>{focusLabel(carried.name, carried.nodes.length)}</span>
-                <button type="button" onClick={() => setDismissed(focusKey)} aria-label={t("chat.removeContext", { label: carried.name })}>
+                <button type="button" onClick={() => setDismissed(focus)} aria-label={t("chat.removeContext", { label: carried.name })}>
                   <X size="xs" />
                 </button>
               </div>
