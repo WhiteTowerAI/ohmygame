@@ -161,7 +161,7 @@ export function listSkills(home: string, project?: string): Skill[] {
   const winners = new Map<string, Found>();
   for (const skill of [...own, ...globals, ...plugins, ...builtins]) if (!winners.has(skill.name)) winners.set(skill.name, skill);
   const shared = (scope: "builtin" | "plugin" | "global") => (skill: Found & { plugin?: string }): Skill => {
-    const why = off.has(skill.name) ? ("turned-off" as const) : winners.get(skill.name) !== skill ? ("shadowed" as const) : undefined;
+    const why = winners.get(skill.name) !== skill ? ("shadowed" as const) : off.has(skill.name) ? ("turned-off" as const) : undefined;
     return { ...skill, scope, on: !why, ...(why ? { off: why } : {}), agents: EVERY_AGENT };
   };
   // Claude Code reads a project's .claude/skills itself (`omg setup claude` puts OhMyGame's there): listed, not handed over.

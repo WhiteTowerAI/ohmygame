@@ -33,7 +33,7 @@ import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { relativePath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
-import { openProgram } from "../core/process.ts";
+import { openFolder } from "../core/process.ts";
 
 const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
 /** What a plugin's keys are and where each goes, for lists and previews. */
@@ -1267,10 +1267,7 @@ export function pluginsModule(): EngineModule {
           if (!installed) throw new EngineError("not_found", `No installed plugin ${input.name}`, { next: "omg plugin list" });
           const target = installed.dev ? installed.source : path.join(folder, input.name);
           if (!existsSync(target)) throw new EngineError("not_found", `Folder ${target} does not exist.`);
-          const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
-          await openProgram(command, [target]).catch(() => {
-            throw new EngineError("unavailable", `${command} couldn't be started.`);
-          });
+          await openFolder(target);
           return { text: `Opened ${target}.`, data: { name: input.name, folder: target } };
         },
       }),
