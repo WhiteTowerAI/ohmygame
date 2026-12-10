@@ -12,7 +12,6 @@ import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, Search
 import { onceSeen } from "../seen.ts";
 import type { useFileActions } from "./code-actions.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
-import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
 import { size } from "./project-code.tsx";
 import { GameIcon } from "../game-icon.tsx";
@@ -228,22 +227,6 @@ const SORTS = {
 };
 type Sort = keyof typeof SORTS;
 
-/** The project's assets and, when installed plugins have them, a tab for each asset source (asset-sources.tsx). */
-export function AssetsPanel(props: AssetsProps) {
-  const sources = useAssetSources();
-  const [tab, setTab] = useState("");
-  // A source whose plugin went away takes the panel back to the project.
-  const source = sources.find((each) => each.id === tab);
-  const tabs = sources.length ? <SourceTabs sources={sources} value={source?.id ?? ""} onChange={setTab} /> : null;
-  if (!source) return <ProjectAssets {...props} tabs={tabs} />;
-  return (
-    <div className="assets scroll-on-hover">
-      <div className="library-filter-row assets-filter-row">{tabs}</div>
-      <SourceBrowser key={source.id} root={props.root} source={source} onShow={() => setTab("")} />
-    </div>
-  );
-}
-
 /** What's known of an asset, under it in its viewer: where it came from, what made it, its size, time and path. */
 function AssetFacts({ asset }: { asset: Asset }) {
   const credit = asset.credit;
@@ -287,7 +270,7 @@ function VideoFrame({ url }: { url: string }) {
   );
 }
 
-function ProjectAssets({ root, cover, icon, assets, jobs, actions, onChanged, tabs }: AssetsProps & { tabs: ReactNode }) {
+export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged }: AssetsProps) {
   const [openFile, dialog] = useOpenFile(root, onChanged);
   const toast = useToast();
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
@@ -326,16 +309,8 @@ function ProjectAssets({ root, cover, icon, assets, jobs, actions, onChanged, ta
     audio.play().catch(() => setPlaying((current) => (current === path ? undefined : current)));
   };
   if (!assets) return null;
-  const tabRow = tabs ? <div className="library-filter-row assets-filter-row">{tabs}</div> : null;
   if (!assets.length && !jobs.length)
-    return tabRow ? (
-      <div className="assets scroll-on-hover">
-        {tabRow}
-        <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} />
-      </div>
-    ) : (
-      <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} />
-    );
+    return <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} />;
   // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
   const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
   const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
@@ -399,7 +374,6 @@ function ProjectAssets({ root, cover, icon, assets, jobs, actions, onChanged, ta
   };
   return (
     <div className="assets scroll-on-hover">
-      {tabRow}
       {assets.length > 0 && (
         <div className="assets-toolbar">
           {kinds.length > 1 && (

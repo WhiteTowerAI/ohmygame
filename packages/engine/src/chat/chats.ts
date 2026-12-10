@@ -24,6 +24,8 @@ import { type AgentDriver, type AgentLimit, type DriverSession } from "./driver.
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
+import { installedPlugins } from "./agents.ts";
+import { MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
 
 /** Without a message, an agent process stops after this long. */
 const IDLE_MS = 10 * 60_000;
@@ -163,7 +165,7 @@ export class Chats {
   readonly #builtIn: Record<string, AgentDriver>;
   readonly #more: ((home: string) => Record<string, AgentDriver>) | undefined;
   readonly #idleMs: number;
-  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">;
+  readonly #context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog"> & Partial<Pick<ModuleContext, "subscribe">>;
   readonly #chats = new Map<string, Chat>();
   /** Names for projects their first message named while an agent was working there; taken when the work ends. */
   readonly #names = new Map<string, string>();
@@ -178,8 +180,9 @@ export class Chats {
   readonly #awake: KeepAwake;
   /** File history being cleared, by project: a turn's snapshot waits for it. */
   readonly #clearing = new Map<string, Promise<unknown>>();
+  #lastPlugins: string | undefined;
 
-  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog">) {
+  constructor(options: ChatOptions, context: Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog"> & Partial<Pick<ModuleContext, "subscribe">>) {
     this.#builtIn = options.drivers;
     this.#more = options.more;
     this.#idleMs = options.idleMs ?? IDLE_MS;
@@ -188,6 +191,15 @@ export class Chats {
     const unwatchKeys = providerKeys(context.home).onChange((id) => this.#keysChanged(id));
     // Changed MCP connections reach every agent: its process starts over, now or after its turn.
     const unwatchMcp = mcpServers(context.home).onChange(() => this.#restartAgents());
+    // Installed plugin changes reach agents as they start: restart only when the summary actually changed.
+    this.#lastPlugins = this.#pluginInstructions();
+    context.subscribe?.((event) => {
+      if (event.type !== "catalog.changed") return;
+      const next = this.#pluginInstructions();
+      if (next === this.#lastPlugins) return;
+      this.#lastPlugins = next;
+      this.#restartAgents();
+    });
     // The person's own instructions reach agents as they start: each starts over, now or after its turn.
     context.config.onChange((changed) => {
       if (changed === "chat.instructions") this.#restartAgents();
@@ -377,10 +389,12 @@ export class Chats {
   /** What OhMyGame tells the chat's agent, with the person's own instructions, and what else it gets (Skills, MCP servers). */
   instructions(chat: Chat): { agent: string; instructions?: string; own?: string; skills: string[]; mcp: string[] } {
     const own = this.#ownInstructions();
+    const plugins = this.#pluginInstructions();
     const driver = this.#drivers[chat.meta.agent];
+    const base = [driver?.instructions, plugins].filter(Boolean).join("\n\n") || undefined;
     return {
       agent: driver?.title ?? chat.meta.agent,
-      ...(driver?.instructions ? { instructions: driver.instructions } : {}),
+      ...(base ? { instructions: base } : {}),
       ...(own ? { own } : {}),
       skills: sessionSkills(this.#context.home, chat.project).map((folder) => path.basename(folder)),
       mcp: mcpServers(this.#context.home)
@@ -391,6 +405,35 @@ export class Chats {
 
   #ownInstructions(): string | undefined {
     return this.#context.config.get("chat.instructions").value?.trim() || undefined;
+  }
+
+  /** One-line summary of installed plugins that add agent-usable commands, so CLI agents know they exist. */
+  #pluginInstructions(): string | undefined {
+    const installed = installedPlugins(this.#context.home);
+    if (!installed.length) return undefined;
+    const byPlugin = new Map<string, string[]>();
+    for (const entry of this.#context.catalog.document().entries) {
+      if (entry.provides || entry.agents === false || entry.risk === "secret") continue;
+      const [group, ...rest] = entry.command;
+      if (!group || !rest.length) continue;
+      (byPlugin.get(group) ?? byPlugin.set(group, []).get(group)!).push(rest.join(" "));
+    }
+    const items: string[] = [];
+    for (const name of installed) {
+      const commands = byPlugin.get(name);
+      if (!commands?.length) continue;
+      let about = "";
+      try {
+        const raw = JSON.parse(readFileSync(path.join(this.#context.home, "plugins", name, MANIFEST), "utf8")) as { description?: unknown };
+        const parsed = words(raw.description, 500);
+        if (parsed) about = wordsIn(parsed).replace(/\s+/g, " ").trim().slice(0, 120);
+      } catch {
+        about = "";
+      }
+      items.push(`${name} (${commands.join(", ")}${about ? ` — ${about}` : ""})`);
+    }
+    if (!items.length) return undefined;
+    return `Installed plugins: ${items.join("; ")}. Run \`omg <plugin>\` for details, \`omg plugin list\` for all plugins, or \`omg panels\` for open plugin panels.`;
   }
 
   /**
@@ -1176,6 +1219,7 @@ export class Chats {
         skills: { folders: sessionSkills(this.#context.home, chat.project), staging: stagingFolder(this.#context.home, chat.meta.id) },
         mcp: mcpServers(this.#context.home).forAgents(),
         ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
+        ...(this.#pluginInstructions() ? { plugins: this.#pluginInstructions() } : {}),
       },
       {
         session: (id) => {

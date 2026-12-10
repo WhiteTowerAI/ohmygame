@@ -157,7 +157,7 @@ export const fakeDriver: AgentDriver = {
         return sink.ended({});
       }
       if (text.includes("your instructions")) {
-        sink.text(id, withInstructions(INSTRUCTIONS, options.instructions));
+        sink.text(id, withInstructions(INSTRUCTIONS, options));
         return sink.ended({});
       }
       if (text.includes("which model")) {

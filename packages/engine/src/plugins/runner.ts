@@ -70,10 +70,10 @@ process.on("message", async (message) => {
       Object.defineProperty(response, "url", { value: answer.url });
       return response;
     },
-    save: (file, body) => ask({ type: "save", run, file: String(file), body: bytes(body) }),
+    save: (file, body, options) => ask({ type: "save", run, file: String(file), body: bytes(body), ...(options?.credit ? { credit: options.credit } : {}) }),
     read: (file) => ask({ type: "read", run, file: String(file) }),
     list: (folder = ".") => ask({ type: "list", run, folder: String(folder) }),
-    write: (file, body) => ask({ type: "write", run, file: String(file), body: bytes(body) }),
+    write: (file, body, options) => ask({ type: "write", run, file: String(file), body: bytes(body), ...(options?.credit ? { credit: options.credit } : {}) }),
     run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
     which: (program, options = {}) => ask({ type: "which", run, program: String(program), all: options.all === true }),
     mcp: (server, method, params = {}) => ask({ type: "mcp", run, program: String(server?.program), args: (server?.args ?? []).map(String), ...(server?.env ? { env: server.env } : {}), ...(server?.timeoutMs ? { timeoutMs: Number(server.timeoutMs) } : {}), method: String(method), params }),
@@ -133,17 +133,25 @@ export interface ExecRequest {
  */
 export type ExecAnswer = { exitCode: number | null; output: string; stdout: string; stderr: string } | { started: true; pid: number };
 
+/** Credit recorded in .ohmygame/assets.json and (when the license asks for it) CREDITS.md. */
+export interface SaveCredit {
+  source?: string;
+  author?: string;
+  license?: string;
+  url?: string;
+}
+
 /** What a run may ask the engine for. */
 export interface RunHooks {
   signal: AbortSignal;
   project?: string;
   progress(message: string, fraction?: number): void;
   fetch(request: FetchRequest, signal: AbortSignal): Promise<FetchAnswer>;
-  save(file: string, body: Uint8Array): Promise<string>;
+  save(file: string, body: Uint8Array, credit?: SaveCredit): Promise<string>;
   read(file: string): Promise<Uint8Array>;
   /** The names in a project folder, folders ending with "/". */
   list(folder: string): Promise<string[]>;
-  write(file: string, body: Uint8Array): Promise<string>;
+  write(file: string, body: Uint8Array, credit?: SaveCredit): Promise<string>;
   exec(request: ExecRequest, signal: AbortSignal): Promise<ExecAnswer>;
   which(program: string, all: boolean): Promise<string | string[] | null>;
   /** Asks one of its programs that is an MCP server (plugins/mcp.ts). */
@@ -159,10 +167,10 @@ type Message =
   | { type: "failed"; run: number; message: string }
   | { type: "progress"; run: number; message: string; fraction?: number }
   | ({ type: "fetch"; run: number; id: number } & FetchRequest)
-  | { type: "save"; run: number; id: number; file: string; body?: Uint8Array }
+  | { type: "save"; run: number; id: number; file: string; body?: Uint8Array; credit?: SaveCredit }
   | { type: "read"; run: number; id: number; file: string }
   | { type: "list"; run: number; id: number; folder: string }
-  | { type: "write"; run: number; id: number; file: string; body?: Uint8Array }
+  | { type: "write"; run: number; id: number; file: string; body?: Uint8Array; credit?: SaveCredit }
   | ({ type: "exec"; run: number; id: number } & ExecRequest)
   | { type: "which"; run: number; id: number; program: string; all?: boolean }
   | ({ type: "mcp"; run: number; id: number } & McpRequest)
@@ -301,10 +309,10 @@ export class PluginProcess {
       );
     if (message.type === "fetch")
       void answer(running.hooks.fetch({ url: message.url, method: message.method, headers: message.headers ?? {}, ...(message.body ? { body: message.body } : {}) }, running.hooks.signal));
-    else if (message.type === "save") void answer(running.hooks.save(message.file, message.body ?? new Uint8Array()));
+    else if (message.type === "save") void answer(running.hooks.save(message.file, message.body ?? new Uint8Array(), message.credit));
     else if (message.type === "read") void answer(running.hooks.read(message.file));
     else if (message.type === "list") void answer(running.hooks.list(message.folder));
-    else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array()));
+    else if (message.type === "write") void answer(running.hooks.write(message.file, message.body ?? new Uint8Array(), message.credit));
     else if (message.type === "exec") void answer(running.hooks.exec({ program: message.program, args: Array.isArray(message.args) ? message.args.map(String) : [], options: message.options ?? {} }, running.hooks.signal));
     else if (message.type === "which") void answer(running.hooks.which(message.program, message.all === true));
     else if (message.type === "mcp") {

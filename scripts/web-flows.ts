@@ -1703,61 +1703,49 @@ try {
   await page.fill(".assets-search input", "");
   step("Assets: a file is renamed and deleted from its menu, and Undo brings it back");
 
-  // An asset source: a plugin whose search gives pictures, each 16×16 and credited.
+  // A plugin with its own project panel saves credited assets into the project; Assets stays the project's own (no source tabs).
   const stock = path.join(work, "stock-plugin");
-  mkdirSync(stock, { recursive: true });
-  const colors = [[213, 120, 79], [90, 160, 110], [80, 120, 200], [220, 190, 70], [160, 90, 180], [70, 170, 180]];
+  mkdirSync(path.join(stock, "ui"), { recursive: true });
+  const colors = [[213, 120, 79], [90, 160, 110], [80, 120, 200]];
   for (const [index, [r, g, b]] of colors.entries())
     await writePicture(path.join(stock, `${index}.png`), { width: 16, height: 16, data: new Uint8Array(16 * 16 * 4).map((_, at) => { const pixel = at >> 2; const inside = pixel % 16 > 3 && pixel % 16 < 12 && pixel > 48 && pixel < 208; return at % 4 === 3 ? (inside ? 255 : 0) : [r, g, b][at % 4]!; }) });
-  writeFileSync(path.join(stock, "omg-plugin.json"), JSON.stringify({ name: "stock", displayName: "Stock", version: "0.1.0", description: "Pictures", entries: "entries.mjs", sources: [{ id: "pics", title: { en: "Stock", "zh-CN": "图库" }, description: { en: "Small pictures under CC BY.", "zh-CN": "CC BY 的小图。" }, media: ["image"], search: "search", fetch: "fetch", collections: [{ id: "all", title: { en: "All", "zh-CN": "全部" } }, { id: "items", title: { en: "Items", "zh-CN": "物品" } }] }] }));
+  writeFileSync(path.join(stock, "omg-plugin.json"), JSON.stringify({ name: "stock", displayName: "Stock", version: "0.1.0", description: "Pictures", entries: "entries.mjs", pages: [{ id: "browse", place: "project", file: "ui/panel.html", title: "Stock", area: "right" }] }));
   writeFileSync(
     path.join(stock, "entries.mjs"),
     `import fs from "node:fs";
-    import path from "node:path";
-    const NAMES = ["Ember crate", "Moss gem", "Tide orb", "Sun coin", "Dusk potion", "Reef shell"];
+    const NAMES = ["Ember crate", "Moss gem", "Tide orb"];
     const picture = (index) => fs.readFileSync(new URL(index + ".png", import.meta.url));
     export default [
-      { name: "search", summary: "Search", risk: "read", input: { type: "object", properties: { query: { type: "string" }, collection: { type: "string" } } },
-        run: async (input) => ({ text: "found", data: { license: "CC BY 4.0", items: NAMES.map((name, index) => ({ id: String(index), name, author: "Ada", width: 16, height: 16, url: "https://example.com/" + index, thumbnail: "data:image/png;base64," + picture(index).toString("base64") })).filter((item) => item.name.toLowerCase().includes((input.query ?? "").toLowerCase())) } }) },
-      { name: "fetch", summary: "Download", risk: "read", input: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-        run: async (input, host) => (fs.writeFileSync(path.join(host.data, input.id + ".png"), picture(input.id)), { text: "got", data: { file: input.id + ".png", name: NAMES[Number(input.id)].toLowerCase().replace(" ", "-") + ".png" } }) },
+      { name: "add", summary: "Add picture", risk: "write", scope: "project", input: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+        run: async (input, host) => {
+          const name = NAMES[Number(input.id)].toLowerCase().replace(" ", "-") + ".png";
+          const file = await host.save(name, picture(input.id), { credit: { source: "Stock", author: "Ada", license: "CC BY 4.0", url: "https://example.com/" + input.id } });
+          return { text: "Added " + name, files: [file] };
+        } },
     ];\n`,
   );
+  writeFileSync(
+    path.join(stock, "ui", "panel.html"),
+    `<!doctype html><button id="add">Add Moss gem</button><div id="done"></div><script>
+      const waiting = new Map();
+      addEventListener("message", (e) => { const d = e.data; if (d && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); } });
+      document.getElementById("add").onclick = () => {
+        waiting.set(1, (reply) => { document.getElementById("done").textContent = reply.result?.text ?? reply.message; });
+        parent.postMessage({ omg: "call", id: 1, entry: "stock_add", input: { id: "1" } }, "*");
+      };
+    </script>`,
+  );
   omg(["plugin", "add", stock, "--yes"]);
-  await page.getByRole("tab", { name: "Stock", exact: true }).click();
-  await page.waitForSelector(".library-tiles .ui-media:has-text('Moss gem')");
-  await page.screenshot({ path: path.join(out, "assets-source.png") });
-  await page.click(".library-tiles .ui-media:has-text('Moss gem')");
-  await page.getByRole("button", { name: "Add to project" }).click();
-  await page.getByRole("button", { name: "Show in project" }).waitFor();
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-added.png") });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-added-dark.png") });
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-dark.png") });
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.click(".dock-tab-button:has-text('Assets')");
-  await page.waitForSelector(".library-tiles .ui-media:has-text('Tide orb')");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-phone.png") });
-  await page.click(".library-tiles .ui-media:has-text('Tide orb')");
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(out, "assets-source-sheet-phone.png") });
-  await page.keyboard.press("Escape");
-  await page.setViewportSize({ width: 1440, height: 900 });
+  if (await page.locator(".assets [role=tab]:has-text('This project')").count()) throw new Error("Assets still has source tabs");
+  await openPanel(page, "Stock");
+  const stockFrame = page.frameLocator("iframe.plugin-panel[title=stock]");
+  await stockFrame.locator("#add").click();
+  await stockFrame.locator("#done:has-text('Added moss-gem.png')").waitFor();
   await openPanel(page, "Assets");
-  if (!(await page.locator(".library-tiles").count())) await page.getByRole("tab", { name: "Stock", exact: true }).click();
-  await page.click(".library-tiles .ui-media:has-text('Moss gem')");
-  await page.getByRole("button", { name: "Show in project" }).click();
   await page.waitForSelector(".assets .ui-media:has-text('moss-gem.png')");
-  if (!readFileSync(path.join(work, "second/CREDITS.md"), "utf8").includes("`.ohmygame/media/sources/stock/moss-gem.png`: moss-gem.png by Ada, CC BY 4.0")) throw new Error("The credit isn't in CREDITS.md");
+  if (!readFileSync(path.join(work, "second/CREDITS.md"), "utf8").includes("`.ohmygame/media/plugins/stock/moss-gem.png`: moss-gem.png by Ada, CC BY 4.0")) throw new Error("The credit isn't in CREDITS.md");
   omg(["plugin", "remove", "stock", "--yes"]);
-  await page.waitForSelector(".assets [role=tab]:has-text('This project')", { state: "detached" });
-  step("Assets: a plugin's source has a tab; a result added from it lands in the project's media with its credit in CREDITS.md");
+  step("Assets: stays project-only (no source tabs); a plugin panel saves a credited asset into project media and CREDITS.md");
 
   // A video to trim: the playtest's recording (WebM), copied into the game.
   const recordings = execFileSync("find", [work, "-name", "recording.webm", "-path", "*/.ohmygame/*"], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
@@ -2422,9 +2410,8 @@ try {
     const tried = "Find pixel sprites for a sword, a shield and a potion and add them to the project.";
     await page.goto(new URL("/plugins/pixel-sprites", page.url()).href);
     await page.waitForSelector(`.plugin-prompt:has-text('${tried}')`);
-    // What it adds besides its commands: its panel, with where it shows, and its asset source.
+    // What it adds besides its commands: its panel, with where it shows.
     await page.waitForSelector(".plugin-store-adds li:has-text('Panel'):has-text('Add it with + in a project')");
-    await page.waitForSelector(".plugin-store-adds li:has-text('Asset sources'):has-text('Pixel Sprites')");
     await page.click(".plugin-head-actions button:has-text('Try now')");
     await page.waitForSelector(".ui-dialog .plugin-try-project:has-text('second')");
     for (const scheme of ["dark", "light"] as const) {

@@ -2,24 +2,29 @@
 // plugin's own process (runner.ts), and what that process asks of `host` is done here: `fetch` with the plugin's keys
 // filled in for their hosts only, `save`, `write`, `read` and `list` inside the project, `run` and `mcp` for the
 // programs its manifest lists, and `call` for the entries it "uses".
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CallResult, Risk } from "@omg/protocol";
 import { Default } from "typebox/value";
+import { registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { askFirst } from "../core/consent.ts";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { netFetch } from "../core/network.ts";
+import { relativePath } from "../core/relative.ts";
 import { findProject, projectRoot, writeInside } from "../project/paths.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, type Program, wordsIn } from "./manifest.ts";
 import { environment, findProgram, findPrograms, programOf, runProgram } from "./programs.ts";
-import { type FetchAnswer, type FetchRequest, type PluginProcesses, toResult } from "./runner.ts";
+import { type FetchAnswer, type FetchRequest, type PluginProcesses, type SaveCredit, toResult } from "./runner.ts";
 
 const MAX_RESPONSE = 100 * 1024 * 1024;
 const PLACEHOLDER = /\{\{secret:([a-zA-Z][a-zA-Z0-9]*)\}\}/g;
+export const CREDITS_FILE = "CREDITS.md";
+/** Licenses that ask for no credit. */
+const NO_CREDIT = /\bCC0\b|public domain|unlicense/i;
 
 export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries }: { home: string; catalog: EntryCatalog; ask: ModuleContext["ask"]; readKeys: () => Record<string, Record<string, string>>; allowsAi: (plugin: string) => boolean; ownEntries: (plugin: string) => string[] }) {
   /**
@@ -179,13 +184,17 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
               ...(project ? { project } : {}),
               progress: context.progress,
               fetch: (request, signal) => pluginFetch(name, manifest, request, signal),
-              save: async (file, body) => {
-                const target = await writeInside(inProject(project, "host.save", file), path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
+              save: async (file, body, credit) => {
+                const root = inProject(project, "host.save", file);
+                const target = await writeInside(root, path.join(".ohmygame", "media", "plugins", name, path.normalize(file)), body);
+                if (credit) await recordCredit(root, target, manifest.displayName ? wordsIn(manifest.displayName) : name, credit);
                 saved.push(target);
                 return target;
               },
-              write: async (file, body) => {
-                const target = await writeInside(inProject(project, "host.write", file), path.normalize(file), body);
+              write: async (file, body, credit) => {
+                const root = inProject(project, "host.write", file);
+                const target = await writeInside(root, path.normalize(file), body);
+                if (credit) await recordCredit(root, target, manifest.displayName ? wordsIn(manifest.displayName) : name, credit);
                 saved.push(target);
                 return target;
               },
@@ -280,4 +289,45 @@ async function folderInside(root: string, relative: string): Promise<string> {
   if (!real || !(await stat(real)).isDirectory()) throw new Error(`host.run: there's no folder ${relative} in the project`);
   if (real !== rootReal && !real.startsWith(`${rootReal}${path.sep}`)) throw new Error(`host.run: ${relative} is outside the project`);
   return real;
+}
+
+const cleanText = (value: unknown, max: number) => (typeof value === "string" && value.trim() ? value.replace(/[\r\n\t]+/g, " ").trim().slice(0, max) : undefined);
+const httpsUrl = (value: unknown) => (typeof value === "string" && value.startsWith("https://") && value.length <= 2000 ? value : undefined);
+
+/** Records a saved asset's credit in .ohmygame/assets.json and, when its license asks for it, adds a line to CREDITS.md. */
+async function recordCredit(root: string, target: string, fallbackSource: string, given: SaveCredit): Promise<void> {
+  const source = cleanText(given.source, 100) ?? fallbackSource;
+  const author = cleanText(given.author, 200);
+  const license = cleanText(given.license, 100);
+  const url = httpsUrl(given.url);
+  const relative = relativePath(root, target);
+  const name = path.basename(target);
+  const sourcedFrom = { source, ...(author ? { author } : {}), ...(license ? { license } : {}), ...(url ? { url } : {}) };
+  await withCanvasLock(root, async () => {
+    await registerAsset(root, { name, path: relative, sourcedFrom });
+    const needsCredit = Boolean((author || license) && !(license && NO_CREDIT.test(license)));
+    const credits = path.join(root, CREDITS_FILE);
+    // Written in place, so never through a link to a file outside the project.
+    const existing = await lstat(credits).catch(() => undefined);
+    if (existing && !existing.isFile()) throw new EngineError("conflict", `${CREDITS_FILE} is not a file in the project.`);
+    const current = existing ? await readFile(credits, "utf8") : undefined;
+    const prefix = `- \`${relative}\`:`;
+    if (!needsCredit) {
+      if (!current?.includes(prefix)) return;
+      const lines = current.split("\n").filter((line) => !line.startsWith(prefix));
+      await writeFile(credits, lines.join("\n"));
+      return;
+    }
+    const entry = `${prefix} ${name}${author ? ` by ${author}` : ""}${license ? `, ${license}` : ""}${url ? `, <${url}>` : ""}`;
+    if (current?.includes(prefix)) {
+      const updated = current
+        .split("\n")
+        .map((line) => (line.startsWith(prefix) ? entry : line))
+        .join("\n");
+      if (updated !== current) await writeFile(credits, updated);
+      return;
+    }
+    const start = current ?? "# Credits\n\nAssets from others, with the credit their licenses ask for.\n\n";
+    await writeFile(credits, `${start}${start.endsWith("\n") ? "" : "\n"}${entry}\n`);
+  });
 }
