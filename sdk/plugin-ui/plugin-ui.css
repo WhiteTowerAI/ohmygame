@@ -153,6 +153,10 @@ a { color: var(--omg-accent, var(--color-accent)); }
 }
 .omg-input::-webkit-search-decoration,
 .omg-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+/* A number is typed, or stepped with the arrow keys: WebKit's always-shown stepper is the system's control. */
+.omg-input[type="number"] { appearance: textfield; }
+.omg-input::-webkit-inner-spin-button,
+.omg-input::-webkit-outer-spin-button { margin: 0; appearance: none; }
 .omg-select {
   padding-right: 28px; cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23808080' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
