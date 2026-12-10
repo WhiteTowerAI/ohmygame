@@ -991,9 +991,11 @@ export function chatModule(options: ChatOptions): EngineModule {
           const item = input.item ? chat.items.get(input.item) : [...chat.items.values()].findLast((each) => each.kind === "changes");
           if (item?.kind !== "changes")
             throw new EngineError("not_found", input.item ? `Chat ${chat.meta.id} has no file changes ${input.item}; \`omg chat show\` lists them.` : `Chat ${chat.meta.id} hasn't changed any files yet.`);
-          const files = await checkpointDiff(chat.project, item.checkpoint, input.file);
+          const file = input.file ? { path: input.file, recordedChange: item.files.find((entry) => entry.path === input.file)?.change } : undefined;
+          const files = await checkpointDiff(chat.project, item.checkpoint, file);
           const size = (bytes: number | undefined) => (bytes === undefined ? "nothing" : bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
           const describe = (file: FileDiff) => {
+            if (file.change === "renamed") return `Renamed ${file.from} → ${file.path} (unchanged, ${size(file.bytes.after)})`;
             if (file.binary || file.large) return `${file.binary ? "Binary file" : "Large file"} ${file.path} ${file.change}: ${size(file.bytes.before)} → ${size(file.bytes.after)}`;
             if (!file.hunks?.length) return `${file.path} ${file.change}: ${file.bytes.before === 0 || file.bytes.after === 0 ? "empty" : "only line endings differ"}`;
             return unified(file.path, file.change, file.hunks) + (file.clipped ? `\n… cut short: ${file.added} lines added and ${file.removed} removed in all` : "");

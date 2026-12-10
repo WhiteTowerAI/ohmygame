@@ -6934,6 +6934,15 @@ button {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
 }
+.turn-change-path > svg.turn-change-icon-added {
+  color: var(--diff-added);
+}
+.turn-change-path > svg.turn-change-icon-removed {
+  color: var(--diff-removed);
+}
+.turn-change-path > svg.turn-change-icon-renamed {
+  color: var(--color-text-secondary);
+}
 .turn-change-path > span {
   font-family: var(--font-mono);
   font-size: var(--text-xs);

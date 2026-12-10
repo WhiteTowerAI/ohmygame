@@ -10,7 +10,7 @@ import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, Copy, DangerCircle, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Terminal, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, Copy, DangerCircle, FilePlus, FileText, Film, GitBranch, type IconComponent, InfoCircle, Layers3, Music2, Skill as SkillMark, MousePointer2, Pencil, RefreshCw, RotateCcw, Terminal, Trash2, X } from "../icons.ts";
 import { runningLine, stepLine, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { Button, Input } from "../ui/index.ts";
@@ -544,7 +544,7 @@ function TurnChanges({ item, busy, onUndo, onDiff }: { item: Changes; busy: bool
         <div>
           <ul className="turn-changes-list">
             {item.files.map((file) => (
-              <ChangedFile key={file.path} item={item.id} path={file.path} change={file.change} load={onDiff} />
+              <ChangedFile key={file.path} item={item.id} file={file} load={onDiff} />
             ))}
             {item.count > item.files.length ? <li className="turn-changes-note">{t("chat.changes.andMore", { count: item.count - item.files.length })}</li> : null}
           </ul>
@@ -593,8 +593,21 @@ function TurnChanges({ item, busy, onUndo, onDiff }: { item: Changes; busy: bool
 
 const sizeOf = (bytes: number | undefined) => (bytes === undefined ? "—" : bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
 
+/** Compact display for a moved file: `dir/{old → new}` when the parent folder stayed the same, else `from → to`. */
+function formatRename(from: string, to: string): string {
+  const slashFrom = from.lastIndexOf("/");
+  const slashTo = to.lastIndexOf("/");
+  const dirFrom = slashFrom >= 0 ? from.slice(0, slashFrom) : "";
+  const dirTo = slashTo >= 0 ? to.slice(0, slashTo) : "";
+  if (dirFrom === dirTo) return dirFrom ? `${dirFrom}/{${from.slice(slashFrom + 1)} → ${to.slice(slashTo + 1)}}` : `${from} → ${to}`;
+  return `${from} → ${to}`;
+}
+
+type ChangeEntry = Changes["files"][number];
+
 /** A file the turn changed; opening it shows what the turn did to it, line by line, as OhMyGame's. */
-function ChangedFile({ item, path, change, load }: { item: string; path: string; change: string; load: ChatState["diff"] }) {
+function ChangedFile({ item, file, load }: { item: string; file: ChangeEntry; load: ChatState["diff"] }) {
+  const { path, change, from } = file;
   const [open, setOpen] = useState(false);
   const [diff, setDiff] = useState<FileDiff | { failed: string }>();
   useEffect(() => {
@@ -605,6 +618,40 @@ function ChangedFile({ item, path, change, load }: { item: string; path: string;
   useEffect(() => {
     if (open) revealAboveComposer(row.current);
   }, [open, diff]);
+  const loaded = diff && !("failed" in diff) ? diff : undefined;
+  const added = loaded?.hunks ? loaded.added : file.added;
+  const removed = loaded?.hunks ? loaded.removed : file.removed;
+  const isBinary = Boolean(loaded?.binary ?? file.binary);
+  const isLarge = Boolean(loaded?.large ?? file.large);
+  const bytes = loaded?.bytes ?? file.bytes;
+  const label = change === "renamed" && from ? formatRename(from, path) : path;
+  const fullTitle = change === "renamed" && from ? `${from} → ${path}` : path;
+  const icon =
+    change === "added" ? (
+      <FilePlus size="xs" className="turn-change-icon-added" aria-hidden="true" />
+    ) : change === "removed" ? (
+      <Trash2 size="xs" className="turn-change-icon-removed" aria-hidden="true" />
+    ) : change === "renamed" ? (
+      <ArrowRight size="xs" className="turn-change-icon-renamed" aria-hidden="true" />
+    ) : (
+      <Pencil size="xs" aria-hidden="true" />
+    );
+  const meta = () => {
+    if (change === "renamed") {
+      return <span className="turn-change-kind">{bytes?.after !== undefined ? sizeOf(bytes.after) : t("chat.changes.kind.renamed")}</span>;
+    }
+    if (!isBinary && !isLarge && added !== undefined && removed !== undefined) {
+      if (change === "added") return <ChangeCounts added={added} />;
+      if (change === "removed") return <ChangeCounts removed={removed} />;
+      return <ChangeCounts added={added} removed={removed} />;
+    }
+    if ((isBinary || isLarge) && bytes) {
+      if (change === "added" && bytes.after !== undefined) return <ChangeCounts added={sizeOf(bytes.after)} />;
+      if (change === "removed" && bytes.before !== undefined) return <ChangeCounts removed={sizeOf(bytes.before)} />;
+      if (bytes.before !== undefined && bytes.after !== undefined) return <span className="turn-change-kind">{`${sizeOf(bytes.before)} → ${sizeOf(bytes.after)}`}</span>;
+    }
+    return <span className="turn-change-kind">{t(`chat.changes.kind.${change}`)}</span>;
+  };
   const body = () => {
     if (!diff) return <p className="turn-changes-note">{t("chat.changes.loadingFile")}</p>;
     if ("failed" in diff)
@@ -613,6 +660,7 @@ function ChangedFile({ item, path, change, load }: { item: string; path: string;
           {diff.failed}
         </p>
       );
+    if (diff.change === "renamed" && diff.from) return <p className="turn-changes-note">{t("chat.changes.renamed", { from: diff.from })}</p>;
     if (diff.binary || diff.large) return <p className="turn-changes-note">{t(diff.binary ? "chat.changes.binary" : "chat.changes.large", { before: sizeOf(diff.bytes.before), after: sizeOf(diff.bytes.after) })}</p>;
     if (!diff.hunks?.length) return <p className="turn-changes-note">{t(diff.bytes.before && diff.bytes.after ? "chat.changes.sameLines" : "chat.changes.emptyFile")}</p>;
     return (
@@ -624,16 +672,12 @@ function ChangedFile({ item, path, change, load }: { item: string; path: string;
   };
   return (
     <li ref={row} className="turn-change">
-      <button className="turn-change-row" type="button" title={path} aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className="turn-change-row" type="button" title={fullTitle} aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="turn-change-path">
-          <Pencil size="xs" aria-hidden="true" />
-          <span>{path}</span>
+          {icon}
+          <span>{label}</span>
         </span>
-        {diff && !("failed" in diff) && diff.hunks ? (
-          <ChangeCounts added={diff.added} removed={diff.removed} />
-        ) : (
-          <span className="turn-change-kind">{t(`chat.changes.kind.${change}`)}</span>
-        )}
+        {meta()}
         <ChevronRight className={`turn-change-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
       </button>
       {open ? body() : null}

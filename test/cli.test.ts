@@ -1430,6 +1430,10 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "diff", item, "other.txt"])).toMatchObject({ code: 1, stderr: expect.stringContaining("This turn didn't change other.txt") });
     expect(run({ home, cwd: game }, ["chat", "send", "write notes.txt a\\0b"]).code).toBe(0);
     expect(JSON.parse(run({ home, cwd: game }, ["chat", "diff", "--json"]).stdout).result).toMatchObject({ text: expect.stringContaining("Binary file notes.txt modified: 8 B → 3 B"), data: { files: [{ path: "notes.txt", binary: true, bytes: { before: 8, after: 3 } }] } });
+    // Moving a file without changing its bytes reports a single rename and undoes both paths.
+    const moved = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "move notes.txt moved.txt"]).stdout)![1]!;
+    expect(JSON.parse(run({ home, cwd: game }, ["chat", "diff", "--json"]).stdout).result).toMatchObject({ text: expect.stringContaining("Renamed notes.txt → moved.txt (unchanged, 3 B)"), data: { files: [{ path: "moved.txt", from: "notes.txt", change: "renamed", added: 0, removed: 0 }] } });
+    expect(run({ home, cwd: game }, ["chat", "undo", moved]).stdout).toBe("Put back 2 files: moved.txt, notes.txt");
     // What a turn spent, when the agent says: under the turn, and added up under the chat.
     expect(run({ home, cwd: game }, ["chat", "send", "count this"]).stdout).toBe("Fake agent: You said: count this\n  # 12k tokens in (10k from cache), 340 out");
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").at(-1)).toBe("Used 12k tokens in (10k from cache), 340 out, over 1 turn that reported it.");

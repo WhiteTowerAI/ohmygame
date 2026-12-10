@@ -71,7 +71,9 @@ export function describeItem(item: ChatItem, agent: string, titleOf: (name: stri
     case "note":
       return `  — ${item.text}`;
     case "changes": {
-      const shown = item.files.slice(0, 5).map((file) => `${file.change === "added" ? "+" : file.change === "removed" ? "-" : "~"}${file.path}`);
+      const shown = item.files
+        .slice(0, 5)
+        .map((file) => (file.change === "renamed" ? `${file.from} → ${file.path}` : `${file.change === "added" ? "+" : file.change === "removed" ? "-" : "~"}${file.path}`));
       const state = item.undone ? (item.kept ? `; undone, ${item.kept} kept` : "; undone") : item.kept ? `; ${item.kept} kept` : "";
       return `  ~ [${item.id}] ${item.count === 1 ? "1 file" : `${item.count} files`} changed: ${shown.join(", ")}${item.count > 5 ? `, and ${item.count - 5} more` : ""}${state}`;
     }

@@ -21,7 +21,7 @@
 // in its first reply. Its models: Fake Small (the default) and Fake Large, which thinks at low, medium or high; its `/` commands: /wave and /compact
 // (said back like any message). Asked for a project's name, it gives
 // what follows "call it" in the request, or none. Its sessions go back "through" a turn, as Claude Code's do.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type AgentDriver, withInstructions } from "./driver.ts";
 import { relativePath } from "../core/relative.ts";
@@ -148,6 +148,12 @@ export const fakeDriver: AgentDriver = {
       }
       const remove = /\bdelete (\S+)/.exec(text);
       if (remove) rmSync(path.join(options.cwd, remove[1]!), { force: true });
+      const move = /\bmove (\S+) (\S+)/.exec(text);
+      if (move) {
+        const dest = path.join(options.cwd, move[2]!);
+        mkdirSync(path.dirname(dest), { recursive: true });
+        renameSync(path.join(options.cwd, move[1]!), dest);
+      }
       if (text.includes("exhausted")) {
         sink.limits?.([{ id: "fake/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }]);
         return sink.ended({ error: "You've hit your usage limit." });

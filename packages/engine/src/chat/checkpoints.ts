@@ -25,10 +25,12 @@ const VERSION = 1;
 
 /** Project path → SHA-256 of its content. */
 export type Snapshot = Record<string, string>;
-export type ChangeKind = "added" | "modified" | "removed";
+export type ChangeKind = "added" | "modified" | "removed" | "renamed";
 export interface FileChange {
   path: string;
   change: ChangeKind;
+  /** Previous path when `change === "renamed"`. */
+  from?: string;
 }
 
 interface Stored {
@@ -140,12 +142,65 @@ export async function snapshot(root: string, ignore?: ReadonlySet<string>): Prom
   return result;
 }
 
+/** Every path whose hash differs between `before` and `after`, sorted: what undo and redo actually write or remove. */
+function rawChangedPaths(before: Snapshot, after: Snapshot): string[] {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((file) => before[file] !== after[file]).sort();
+}
+
+/** Shared leading folder segments between two project-relative paths, for pairing same-hash renames. */
+function sharedPrefix(left: string, right: string): number {
+  const a = left.split("/");
+  const b = right.split("/");
+  let same = 0;
+  while (same < a.length - 1 && same < b.length - 1 && a[same] === b[same]) same++;
+  return same;
+}
+
+/** SHA-256 of an empty file; never paired as a rename so deleting one empty file and creating another stay distinct. */
+const EMPTY_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/**
+ * What changed between two snapshots. Pairs removed and added files that share the exact same non-empty SHA-256 into a
+ * `renamed` entry (same basename first, then closest folder) so pure moves don't show up as delete + add or inflate
+ * line counts.
+ */
 export function diff(before: Snapshot, after: Snapshot): FileChange[] {
-  const paths = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
-  return paths.flatMap((file): FileChange[] => {
-    if (before[file] === after[file]) return [];
-    return [{ path: file, change: !before[file] ? "added" : !after[file] ? "removed" : "modified" }];
-  });
+  const modified: FileChange[] = [];
+  const added: string[] = [];
+  const removedBySha = new Map<string, string[]>();
+  const removedEmpty: string[] = [];
+  for (const file of rawChangedPaths(before, after)) {
+    if (!before[file]) added.push(file);
+    else if (!after[file]) {
+      const sha = before[file]!;
+      if (sha === EMPTY_SHA) removedEmpty.push(file);
+      else {
+        const list = removedBySha.get(sha) ?? [];
+        list.push(file);
+        removedBySha.set(sha, list);
+      }
+    } else modified.push({ path: file, change: "modified" });
+  }
+  const result: FileChange[] = [...modified];
+  for (const file of added) {
+    const sha = after[file]!;
+    const candidates = sha === EMPTY_SHA ? undefined : removedBySha.get(sha);
+    if (candidates?.length) {
+      const base = path.posix.basename(file);
+      let best = 0;
+      for (let i = 1; i < candidates.length; i++) {
+        const current = candidates[i]!;
+        const prev = candidates[best]!;
+        const sameBase = Number(path.posix.basename(current) === base) - Number(path.posix.basename(prev) === base);
+        if (sameBase > 0 || (sameBase === 0 && sharedPrefix(current, file) > sharedPrefix(prev, file))) best = i;
+      }
+      const [from] = candidates.splice(best, 1);
+      result.push({ path: file, from: from!, change: "renamed" });
+    } else result.push({ path: file, change: "added" });
+  }
+  for (const file of removedEmpty) result.push({ path: file, change: "removed" });
+  for (const remaining of removedBySha.values()) for (const file of remaining) result.push({ path: file, change: "removed" });
+  return result.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 /** Keeps a turn's before and after and returns its id. Kept until the person clears that time's history. */
@@ -268,7 +323,7 @@ export async function applyCheckpoint(root: string, id: string, direction: "undo
   const [from, to] = direction === "undo" ? [stored.after, stored.before] : [stored.before, stored.after];
   const plan: { path: string; target?: string; conflict: boolean }[] = [];
   const kept: string[] = [];
-  for (const { path: file } of diff(stored.before, stored.after)) {
+  for (const file of rawChangedPaths(stored.before, stored.after)) {
     const now = await currentHash(root, file);
     if (now === to[file]) continue;
     const info = await lstat(path.join(root, file)).catch(() => undefined);
@@ -345,13 +400,27 @@ export function compareBytes(change: FileChange, before: Buffer | undefined, aft
 }
 
 /** What a turn did to each file it changed (or to `only`), line by line for text, from the contents kept for it. */
-export async function checkpointDiff(root: string, id: string, only?: string): Promise<FileDiff[]> {
+export async function checkpointDiff(root: string, id: string, only?: { path: string; recordedChange?: ChangeKind }): Promise<FileDiff[]> {
   const stored = await readCheckpoint(root, id);
-  const changes = diff(stored.before, stored.after).filter((change) => only === undefined || change.path === only);
-  if (only !== undefined && !changes.length) throw new EngineError("not_found", `This turn didn't change ${only}.`);
+  let changes: FileChange[];
+  // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-10. Older chat rows show each side of a rename separately.
+  if (only?.recordedChange === "added" || only?.recordedChange === "removed") {
+    const before = stored.before[only.path];
+    const after = stored.after[only.path];
+    changes = before === after ? [] : [{ path: only.path, change: !before ? "added" : !after ? "removed" : "modified" }];
+  } else {
+    changes = diff(stored.before, stored.after).filter((change) => !only || change.path === only.path);
+  }
+  if (only && !changes.length) throw new EngineError("not_found", `This turn didn't change ${only.path}.`);
   const read = async (sha: string | undefined) => (sha ? await readFile(objectFile(root, sha)) : undefined);
   const result: FileDiff[] = [];
   for (const change of changes) {
+    if (change.change === "renamed") {
+      const sha = stored.after[change.path];
+      const size = sha ? (await lstat(objectFile(root, sha)).catch(() => undefined))?.size : undefined;
+      result.push({ ...change, added: 0, removed: 0, bytes: size !== undefined ? { before: size, after: size } : {} });
+      continue;
+    }
     const [before, after] = await Promise.all([read(stored.before[change.path]), read(stored.after[change.path])]);
     result.push(compareBytes(change, before, after));
   }

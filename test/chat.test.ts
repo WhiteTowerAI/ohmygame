@@ -409,10 +409,38 @@ describe("chats", () => {
     const file = path.join(project, "src/game.js");
     expect((await send("hello")).items.some((item) => item.kind === "changes")).toBe(false);
     const first = (await send("write src/game.js one")).items.at(-1)!;
-    // With its lines, for the summary's +1 −0.
-    expect(first).toMatchObject({ kind: "changes", count: 1, files: [{ path: "src/game.js", change: "added" }], added: 1, removed: 0 });
+    // With its lines, both per-file and for the summary's +1 −0.
+    expect(first).toMatchObject({ kind: "changes", count: 1, files: [{ path: "src/game.js", change: "added", added: 1, removed: 0 }], added: 1, removed: 0 });
     const second = (await send("write src/game.js two")).items.at(-1)!;
-    expect(second).toMatchObject({ kind: "changes", files: [{ path: "src/game.js", change: "modified" }], added: 1, removed: 1 });
+    expect(second).toMatchObject({ kind: "changes", files: [{ path: "src/game.js", change: "modified", added: 1, removed: 1 }], added: 1, removed: 1 });
+
+    // Pure move (identical SHA-256) pairs into a single renamed entry with zero line inflation, and undo/redo move both paths cleanly.
+    const moved = (await send("move src/game.js src/moved.js")).items.at(-1)!;
+    expect(moved).toMatchObject({ kind: "changes", count: 1, files: [{ path: "src/moved.js", from: "src/game.js", change: "renamed", bytes: { before: 3, after: 3 } }], added: 0, removed: 0 });
+    expect((await client.run("chat_show", {})).text).toContain(`~ [${moved.id}] 1 file changed: src/game.js → src/moved.js`);
+    expect((await client.run("chat_diff", { item: moved.id })).text).toContain("Renamed src/game.js → src/moved.js (unchanged, 3 B)");
+    expect((await client.run("chat_diff", { item: moved.id, file: "src/moved.js" })).data).toMatchObject({
+      files: [{ path: "src/moved.js", from: "src/game.js", change: "renamed", added: 0, removed: 0 }],
+    });
+    expect((await client.run("chat_undo", { item: moved.id })).text).toBe("Put back 2 files: src/game.js, src/moved.js");
+    expect(existsSync(file)).toBe(true);
+    expect(existsSync(path.join(project, "src/moved.js"))).toBe(false);
+    await client.run("chat_redo", { item: moved.id });
+    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(path.join(project, "src/moved.js"), "utf8")).toBe("two");
+    await client.run("chat_undo", { item: moved.id });
+
+    // Empty files never pair as renames: deleting one empty file and creating another stay removed + added.
+    writeFileSync(path.join(project, "a.txt"), "");
+    const emptySwap = (await send("move a.txt b.txt")).items.at(-1)!;
+    expect(emptySwap).toMatchObject({ kind: "changes", count: 2, files: [{ path: "a.txt", change: "removed" }, { path: "b.txt", change: "added" }] });
+    await client.run("chat_undo", { item: emptySwap.id });
+    rmSync(path.join(project, "a.txt"));
+
+    // Binary file records binary flag and byte sizes without line counts.
+    const binary = (await send("write assets/clip.mp3 \\0\\0\\0\\0")).items.at(-1)!;
+    expect(binary).toMatchObject({ kind: "changes", files: [{ path: "assets/clip.mp3", change: "added", binary: true, bytes: { after: 4 } }], added: 0, removed: 0 });
+    await client.run("chat_undo", { item: binary.id });
 
     expect((await client.run("chat_undo", { item: second.id })).text).toBe("Put back 1 file: src/game.js");
     expect(readFileSync(file, "utf8")).toBe("one");
@@ -434,6 +462,20 @@ describe("chats", () => {
     expect(await failure(client.run("chat_undo", { item: "1" }))).toMatchObject({ code: "not_found" });
     const removed = (await send("write src/game.js again delete ohmygame.json")).items.at(-1)!;
     expect(removed).toMatchObject({ files: [{ path: "ohmygame.json", change: "removed" }, { path: "src/game.js", change: "added" }] });
+
+    // Older chat records refer to the same checkpoint by two independent file rows.
+    if (moved.kind !== "changes") throw new Error("Expected the move's checkpoint");
+    createChat(project, { id: "legacy", agent: "fake", title: "Legacy move", createdAt: moved.at });
+    appendItem(project, "legacy", {
+      id: "1", at: moved.at, kind: "changes", checkpoint: moved.checkpoint, count: 2,
+      files: [{ path: "src/game.js", change: "removed" }, { path: "src/moved.js", change: "added" }],
+    });
+    expect((await client.run("chat_diff", { chat: "legacy", item: "1", file: "src/game.js" })).data).toMatchObject({
+      files: [{ path: "src/game.js", change: "removed", added: 0, removed: 1 }],
+    });
+    expect((await client.run("chat_diff", { chat: "legacy", item: "1", file: "src/moved.js" })).data).toMatchObject({
+      files: [{ path: "src/moved.js", change: "added", added: 1, removed: 0 }],
+    });
   });
 
   test("a change past the files a list shows (MAX_FILES) is still a change to undo", async () => {
