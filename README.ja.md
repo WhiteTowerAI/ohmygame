@@ -90,7 +90,7 @@ OhMyGame にはモデルが同梱されていません。初回起動時に、�
 
 OhMyGame の使い方ガイドは **[ohmygame.ai/docs](https://ohmygame.ai/docs/)** にあります：[インストール](https://ohmygame.ai/docs/install/)、[初回起動](https://ohmygame.ai/docs/first-run/)、[モデル](https://ohmygame.ai/docs/models/)、[Skill](https://ohmygame.ai/docs/skills/)、[プラグイン](https://ohmygame.ai/docs/plugins/)。
 
-技術リファレンスはこのリポジトリの [`docs/`](docs/) にあります。たとえば[エンジン](docs/engine.md)（実行、パッケージング、エージェント、プロトコル。英語）、[決定事項](docs/decisions.md)、[ゲーム SDK](sdk/README.md)（英語）、[プラグイン仕様](docs/plugins.zh-CN.md)と [Skill](docs/skills.zh-CN.md)（中国語）などです。
+技術リファレンス（英語）はこのリポジトリの [`docs/`](docs/) にあります。たとえば[エンジン](docs/engine.md)（実行、パッケージング、エージェント、プロトコル）、[決定事項](docs/decisions.md)、[ゲーム SDK](sdk/README.md)、[プラグイン仕様](docs/plugins.md)、[Skill](docs/skills.md) などです。
 
 ## ソースからビルド
 

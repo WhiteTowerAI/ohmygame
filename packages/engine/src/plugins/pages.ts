@@ -1,4 +1,4 @@
-// What plugin pages get besides calling entries (docs/plugins.zh-CN.md, 页面):
+// What plugin pages get besides calling entries (docs/plugins.md, Pages):
 // - their own files: GET /plugin-files/<secret>/<plugin>/<path> serves the plugin's folder, so a page's scripts,
 //   styles, pictures and wasm load by relative address. Its frame is sandboxed with no origin, so it can't send the
 //   session's cookie: the secret, new each time the engine starts, is what only OhMyGame's pages are told. Files whose

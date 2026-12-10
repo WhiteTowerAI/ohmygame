@@ -134,9 +134,8 @@ Guides for using OhMyGame are at **[ohmygame.ai/docs](https://ohmygame.ai/docs/)
 
 Technical references live in this repo under [`docs/`](docs/), such as
 [the engine](docs/engine.md) (running, packaging, agents, the protocol),
-[decisions](docs/decisions.md), the [game SDK](sdk/README.md), and, in
-Chinese, the [plugin contract](docs/plugins.zh-CN.md) and
-[Skills](docs/skills.zh-CN.md).
+[decisions](docs/decisions.md), the [game SDK](sdk/README.md), the
+[plugin contract](docs/plugins.md), and [Skills](docs/skills.md).
 
 ## Build from source
 

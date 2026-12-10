@@ -1,4 +1,4 @@
-// Fails when compatibility code is due to go, or marked so it can't say when (docs/compatibility.zh-CN.md).
+// Fails when compatibility code is due to go, or marked so it can't say when (docs/compatibility.md).
 // A marker is a comment starting `compat:` in one of these forms:
 //   compat: since 1.2.0, remove from 1.4 and 2027-03-01. <why>      due once the date has passed
 //   compat: until the first release. <why>                            due once a release is out
@@ -31,6 +31,6 @@ for (const line of found ? found.split(/\r?\n/) : []) {
   } else problems.push(`${where}: say when it goes: "compat: since <version>, remove from <version> and <YYYY-MM-DD>." or "compat: until the first release."`);
 }
 if (problems.length) {
-  console.error(`Compatibility code to look at (docs/compatibility.zh-CN.md):\n${problems.join("\n")}`);
+  console.error(`Compatibility code to look at (docs/compatibility.md):\n${problems.join("\n")}`);
   process.exit(1);
 }

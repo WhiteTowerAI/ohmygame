@@ -90,7 +90,7 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
 
 使用指南在 **[ohmygame.ai/docs](https://ohmygame.ai/docs/)**：[安装](https://ohmygame.ai/docs/install/)、[首次运行](https://ohmygame.ai/docs/first-run/)、[模型](https://ohmygame.ai/docs/models/)、[技能](https://ohmygame.ai/docs/skills/)和[插件](https://ohmygame.ai/docs/plugins/)。
 
-技术文档在本仓库的 [`docs/`](docs/) 下，比如[引擎](docs/engine.md)（运行、打包、Agent、协议，英文）、[决策记录](docs/decisions.md)、[游戏 SDK](sdk/README.md)（英文）、[插件规范](docs/plugins.zh-CN.md)和[技能](docs/skills.zh-CN.md)。
+技术文档（英文）在本仓库的 [`docs/`](docs/) 下，比如[引擎](docs/engine.md)（运行、打包、Agent、协议）、[决策记录](docs/decisions.md)、[游戏 SDK](sdk/README.md)、[插件规范](docs/plugins.md)和[技能](docs/skills.md)。
 
 ## 从源码构建
 
@@ -104,7 +104,7 @@ bun run dev            # 编译命令行、启动引擎、打开热更新的应�
 bun run check          # 类型检查、lint 和测试
 ```
 
-打包、桌面应用和发版见[引擎](docs/engine.md)；在这个仓库里怎么做事见[贡献指引](docs/contributing.zh-CN.md)。
+打包、桌面应用和发版见[引擎](docs/engine.md)；在这个仓库里怎么做事见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 隐私
 
@@ -112,7 +112,7 @@ bun run check          # 类型检查、lint 和测试
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR。从 `dev` 拉分支，PR 也提到 `dev`；`main` 只用于发版。先读[贡献指引](docs/contributing.zh-CN.md)，可以从 [`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue) 或 [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) 的 Issue 入手。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+欢迎提 Issue 和 PR。从 `dev` 拉分支，PR 也提到 `dev`；`main` 只用于发版。先读 [CONTRIBUTING.md](CONTRIBUTING.md)，可以从 [`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue) 或 [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) 的 Issue 入手。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 社区
 

@@ -139,7 +139,7 @@ export async function pluginFiles(root: string): Promise<{ files: string[]; byte
 
 /**
  * The Skill a plugin project's agent gets (`.agents/skills/ohmygame-plugin`): how an OhMyGame plugin is made, with the
- * files `omg plugin new` writes as its example, so it says what this engine does. docs/plugins.zh-CN.md has it all.
+ * files `omg plugin new` writes as its example, so it says what this engine does. docs/plugins.md has it all.
  */
 export function pluginSkill(): string {
   const example = scaffold("palette", { page: true, skill: false });

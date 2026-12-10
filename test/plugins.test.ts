@@ -301,7 +301,7 @@ describe("installing", () => {
     expect((await client().run("demo_echo", { text: "again" })).text).toBe("echo again");
     expect((await client().run("plugin_config", { plugin: "demo" })).text).toContain("apiKey  set");
 
-    // What this version can't read is left as it is (docs/compatibility.zh-CN.md), and the change refused.
+    // What this version can't read is left as it is (docs/compatibility.md), and the change refused.
     for (const [file, change] of [
       ["plugin-keys.json", () => client().run("plugin_config", { plugin: "demo", key: "apiKey", value: "sk-other" })],
       ["plugins.json", () => client().run("plugin_remove", { name: "demo" })],

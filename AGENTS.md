@@ -4,15 +4,15 @@ OhMyGame is engine-first: the engine is the product, and the CLI, web UI,
 desktop shell, MCP adapter and third-party clients are equal frontends of one
 public command catalog. Before changing an area, read its document:
 [decisions](docs/decisions.md) (why things are as they are),
-[plugins](docs/plugins.zh-CN.md), [Skills](docs/skills.zh-CN.md),
-[compatibility](docs/compatibility.zh-CN.md) and
-[foundation](docs/foundation.zh-CN.md) (agents, providers, panels). How the
+[plugins](docs/plugins.md), [Skills](docs/skills.md),
+[compatibility](docs/compatibility.md) and
+[foundation](docs/foundation.md) (agents, providers, panels). How the
 engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
 [CONTRIBUTING.md](CONTRIBUTING.md); reviews and releases:
 [docs/maintaining.md](docs/maintaining.md).
 
 - What stays compatible across versions, where compat code goes and when it
-  is removed: [docs/compatibility.zh-CN.md](docs/compatibility.zh-CN.md).
+  is removed: [docs/compatibility.md](docs/compatibility.md).
   Internal code never keeps a wrapper or an old name. Stores go through
   `packages/engine/src/core/stored.ts`. Workarounds for an external agent or
   platform quirk stay off hot paths and out of compliant peers' way: handle
@@ -38,10 +38,8 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   goes in the shell, not the engine. Secrets never appear in output, logs or
   `--json`.
 - Record decisions and their reasons in `docs/decisions.md`.
-- Code, comments and commit messages in English, and these guides:
-  `README.md` (`README.zh-CN.md` and `README.ja.md` follow it),
-  `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `sdk/`, `docs/engine.md`
-  and `docs/maintaining.md`. The other guides in `docs/` are in Chinese.
+- Code, comments, commit messages and documentation in English
+  (`README.zh-CN.md` and `README.ja.md` follow `README.md`).
 - A correction becomes a rule here at once; a rule broken twice becomes a
   test, check or hook, and its text goes.
 - Build UI from the tokens and components in `apps/web/src/ui/` and the page

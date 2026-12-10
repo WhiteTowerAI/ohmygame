@@ -230,7 +230,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         }
         return;
       }
-      // One a later OhMyGame answers: refused, so the page doesn't wait for good (docs/compatibility.zh-CN.md).
+      // One a later OhMyGame answers: refused, so the page doesn't wait for good (docs/compatibility.md).
       if (message.omg !== "call") return answer({ omg: "error", message: `This OhMyGame doesn't answer ${message.omg} from plugin pages; a newer one may` });
       const entry = String(message.entry);
       const input = message.input ?? {};

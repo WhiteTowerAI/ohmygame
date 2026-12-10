@@ -1,4 +1,4 @@
-// A plugin's omg-plugin.json and the entry definitions its module exports. See docs/plugins.zh-CN.md.
+// A plugin's omg-plugin.json and the entry definitions its module exports. See docs/plugins.md.
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -32,7 +32,7 @@ export interface Manifest {
   entries?: string;
   /** Its pages: self-contained HTML files, each shown in one place of the web UI. */
   pages?: Page[];
-  /** A folder of templates for `omg new`, one folder each, as the engine's own (docs/plugins.zh-CN.md). */
+  /** A folder of templates for `omg new`, one folder each, as the engine's own (docs/plugins.md). */
   templates?: string;
   /** A folder of Skills, one folder each with a SKILL.md, which every chat's agent gets while the plugin is installed. */
   skills?: string;
