@@ -3,7 +3,7 @@
 // <home>/plugins.json lists what is installed. Keys live with the sign-in (keychain or a private file) and only
 // the engine uses them. See docs/plugins.zh-CN.md.
 import { existsSync, type FSWatcher, watch } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -23,7 +23,7 @@ import { pluginProgram, setProgram } from "../chat/agents.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
 import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex } from "./market.ts";
-import { scaffold } from "./scaffold.ts";
+import { pluginFiles, scaffold } from "./scaffold.ts";
 import { pluginHost, withDefaults } from "./host.ts";
 import { download, hashFolder, unpack } from "./archive.ts";
 import { folderProblems } from "./check.ts";
@@ -768,6 +768,113 @@ export function pluginsModule(): EngineModule {
             text: [`Made the plugin ${name} in ${target}: ${Object.keys(files).join(", ")}`, `Next: omg plugin check ${input.folder}, then omg plugin dev ${input.folder} to use it while working on it.`].join("\n"),
             data: { name, folder: target, files: Object.keys(files) },
             files: Object.keys(files).map((file) => path.join(target, file)),
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_fork",
+        command: ["plugin", "fork"],
+        summary: "Copy an installed or built-in plugin into a local folder to customize it",
+        description:
+          "Copies an installed or built-in plugin's files (skipping hidden files, symlinks, and node_modules) into a new or empty folder so you can edit it and link it with `omg plugin dev <folder>`. Pass --name to fork under a new name (recommended when keeping a plugin-index copy installed; pages referencing the old command prefix need their names updated).",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "folder"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1, description: "The installed or built-in plugin to copy" }),
+          folder: Type.Optional(Type.String({ minLength: 1, description: "Destination folder (relative to here, or ~/...); defaults to ./<name>" })),
+          name: Type.Optional(Type.String({ minLength: 1, description: "Optional new plugin name in omg-plugin.json (lowercase words joined by -)" })),
+        }),
+        run: async (input, context) => {
+          const state = await readState();
+          const installed = Object.hasOwn(state.plugins, input.plugin) ? state.plugins[input.plugin] : undefined;
+          const sourceFolder = installed
+            ? installed.dev
+              ? installed.source
+              : path.join(folder, input.plugin)
+            : (await bundledPlugins()).find((each) => each.manifest.name === input.plugin)?.folder;
+          if (!sourceFolder || !existsSync(sourceFolder)) {
+            throw new EngineError("not_found", `No installed or built-in plugin ${input.plugin}.`, { next: "omg plugin list --all" });
+          }
+          const sourceRoot = await realpath(sourceFolder);
+          const finalName = input.name ?? input.plugin;
+          if (input.name && input.name !== input.plugin) {
+            if (!PLUGIN_NAME.test(input.name) || input.name.length > 40) {
+              throw new EngineError("invalid_input", `"${input.name}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`);
+            }
+            const taken = nameTaken(input.name);
+            if (taken) throw new EngineError("conflict", taken);
+          }
+          const targetArg = input.folder ?? finalName;
+          const target = folderOf(targetArg, context.cwd);
+          const existing = await lstat(target).catch(() => undefined);
+          if (existing) {
+            if (!existing.isDirectory()) throw new EngineError("conflict", `${target} exists and isn't a folder.`);
+            if ((await readdir(target)).length) throw new EngineError("conflict", `${target} isn't empty.`);
+          }
+          // Walk up to the nearest existing ancestor to catch symlinks and prevent copying a plugin inside itself.
+          let ancestor = target;
+          while (!existsSync(ancestor)) {
+            const parent = path.dirname(ancestor);
+            if (parent === ancestor) break;
+            ancestor = parent;
+          }
+          const realAncestor = existsSync(ancestor) ? await realpath(ancestor) : ancestor;
+          const resolvedTarget = path.join(realAncestor, path.relative(ancestor, target));
+          if (resolvedTarget === sourceRoot || resolvedTarget.startsWith(`${sourceRoot}${path.sep}`)) {
+            throw new EngineError("invalid_input", `Destination ${target} cannot be inside the source plugin folder.`);
+          }
+          const { files } = await pluginFiles(sourceRoot);
+          const parent = path.dirname(target);
+          await mkdir(parent, { recursive: true });
+          const staged = await mkdtemp(path.join(parent, ".omg-fork-"));
+          let stagedManifest: Manifest;
+          try {
+            for (const file of files) {
+              const dest = path.join(staged, file);
+              await mkdir(path.dirname(dest), { recursive: true });
+              await copyFile(path.join(sourceRoot, file), dest);
+            }
+            const manifestPath = path.join(staged, "omg-plugin.json");
+            if (input.name && input.name !== input.plugin && existsSync(manifestPath)) {
+              const raw = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+              raw.name = input.name;
+              await writeFile(manifestPath, `${JSON.stringify(raw, null, 2)}\n`);
+            }
+            stagedManifest = await readManifest(staged);
+            const { problems } = await folderProblems(staged, stagedManifest);
+            if (problems.length) {
+              throw new EngineError("invalid_input", `Couldn't fork ${input.plugin} cleanly (hidden files and symlinks are skipped): ${problems.join("; ")}`);
+            }
+            try {
+              if (existing) await rmdir(target);
+              await rename(staged, target);
+            } catch (cause) {
+              const code = (cause as NodeJS.ErrnoException).code;
+              if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR" || code === "EPERM") {
+                throw new EngineError("conflict", `${target} isn't empty.`);
+              }
+              throw cause;
+            }
+          } catch (cause) {
+            await rm(staged, { recursive: true, force: true }).catch(() => {});
+            throw cause;
+          }
+          const sameMarket = Boolean(installed?.source.startsWith("market:") && finalName === input.plugin);
+          const next = sameMarket
+            ? `Next: omg plugin check ${targetArg}, then omg plugin remove ${input.plugin} and omg plugin dev ${targetArg} (or fork with --name to keep both).`
+            : `Next: omg plugin check ${targetArg}, then omg plugin dev ${targetArg} to use your copy while editing it.`;
+          const notes = finalName !== input.plugin && stagedManifest.pages?.length
+            ? [`Note: update any ${input.plugin}_* command names in this plugin's pages to ${finalName}_*.`]
+            : [];
+          return {
+            text: [
+              `Forked ${input.plugin}${finalName !== input.plugin ? ` as ${finalName}` : ""} into ${target} (${files.length} file${files.length === 1 ? "" : "s"}).`,
+              ...notes,
+              next,
+            ].join("\n"),
+            data: { source: input.plugin, name: finalName, folder: target, files },
+            files: files.map((file) => path.join(target, file)),
           };
         },
       }),

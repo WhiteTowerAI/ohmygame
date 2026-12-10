@@ -93,7 +93,11 @@ impl Client {
     }
 
     pub fn job(&self, id: &str, wait: Duration) -> Reply {
-        self.send(self.request("GET", &format!("/v1/jobs/{}?wait={}", percent_encode(id), wait.as_millis())), None)
+        self.send(
+            self.request("GET", &format!("/v1/jobs/{}?wait={}", percent_encode(id), wait.as_millis()))
+                .timeout(wait + Duration::from_secs(5)),
+            None,
+        )
     }
 
     pub fn cancel(&self, id: &str) -> Reply {
