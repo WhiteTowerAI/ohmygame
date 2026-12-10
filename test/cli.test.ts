@@ -6,7 +6,7 @@ import path from "node:path";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { claudeDriver, codexDriver, flagName, piDriver, writePicture, writeZip } from "../packages/engine/src/index.ts";
+import { claudeDriver, codexDriver, findWebKit, flagName, piDriver, writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
@@ -450,6 +450,12 @@ describe("with the engine", () => {
     expect(cut.stdout).toContain("ship-cutout.png, 8×8.");
     expect(run({ home, cwd: game }, ["project", "assets"]).stdout).toMatch(/In the game \(2\):\n {2}ship-cutout\.png {2}image/);
     expect(run({ home, cwd: game }, ["playtests"]).stdout).toBe("No playtests yet. `omg play` runs one.");
+    expect(run({ home, cwd: game }, ["play", "--engine", "webkit", "--record"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--record uses Chromium") });
+    if (findWebKit()) {
+      const webkitPlay = JSON.parse(run({ home, cwd: game }, ["play", "--engine", "webkit", "--settle", "200", "--json"]).stdout);
+      expect(webkitPlay.result.data).toMatchObject({ engine: "webkit", title: "my-game", errors: [], diagnostics: { fps: expect.any(Number), maxStallMs: expect.any(Number) } });
+      expect(webkitPlay.result.text).toContain('Played "my-game" in WebKit');
+    }
     expect(run({ home, cwd: game }, ["image", "crop", "ship.png", "--left", "4", "--top", "4", "--width", "8", "--height", "8"]).stdout).toContain("Cropped to 8×8: ship-crop.png.");
     expect(run({ home, cwd: game }, ["image", "grid", "ship.png", "--columns", "2", "--rows", "2"]).stdout).toContain("Cut into 4 pieces of 8×8: ship-1.png to ship-4.png.");
     // Files onto the canvas: several, by their paths.

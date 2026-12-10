@@ -1,10 +1,10 @@
-// `omg play`: open a project's preview in headless Chromium, act like a player,
-// and report what happened: screenshots, errors, failed loads, the game's state.
+// `omg play`: open a project's preview in a headless browser (Chromium by default, or opt-in WebKit), act like a
+// player, and report what happened: screenshots, errors, failed loads, the game's state.
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
-import { launchBrowser } from "./browser.ts";
+import { launchBrowser, type PlayEngine } from "./browser.ts";
 import { record } from "./record.ts";
 
 export const STEP_HELP =
@@ -92,6 +92,21 @@ export function parseSteps(steps: string[], players = 1): Step[] {
   return parsed;
 }
 
+export interface PlayDiagnostics {
+  /** Approximate frames per second on the main thread during the run. */
+  fps: number;
+  /** Longest animation-frame gap after load (milliseconds), or 0 when smooth. */
+  maxStallMs: number;
+  /** WebGL context losses seen during the run. */
+  contextLost?: number;
+  /** WebGL extensions requested that returned null. */
+  missingExtensions?: string[];
+  /** Media MIME types `canPlayType()` refused. */
+  unsupportedMedia?: string[];
+  /** 2D canvas operations that are slow or ignored on WebKit when used. */
+  canvas2d?: { radial?: number; shadow?: number; filter?: number };
+}
+
 export interface PlayOptions {
   url: string;
   root: string;
@@ -99,7 +114,9 @@ export interface PlayOptions {
   width: number;
   height: number;
   settleMs: number;
-  /** Also records the playtest as a video (record.ts); one player only. */
+  /** Browser engine: Chromium by default; WebKit when checking Safari/iOS/macOS desktop behavior. */
+  engine?: PlayEngine;
+  /** Also records the playtest as a video (record.ts); one player only, Chromium only. */
   record?: boolean;
   /** Separate browsers playing together (multiplayer); 1 by default. */
   players?: number;
@@ -109,6 +126,8 @@ export interface PlayOptions {
 
 export interface PlayReport {
   title: string;
+  /** Set when played in a non-default engine (e.g. WebKit). */
+  engine?: PlayEngine;
   screenshots: string[];
   errors: string[];
   console: string[];
@@ -118,6 +137,8 @@ export interface PlayReport {
   /** With several players: how many, and whether their pages saw the same room (from the SDK's snapshot). */
   players?: number;
   rooms?: string;
+  /** Frame timing and WebKit compatibility signals, collected under `--engine webkit`. */
+  diagnostics?: PlayDiagnostics;
   /** The step that could not be done; the steps after it were skipped. */
   stoppedAt?: string;
   /** The playtest as a WebM video, with --record. */
@@ -126,16 +147,91 @@ export interface PlayReport {
   noVideo?: string;
 }
 
+/** Injected at document start on `--engine webkit` to capture stalls, fps and WebKit-specific gaps. */
+const WEBKIT_PROBE = `(() => {
+  if (window !== window.top) return;
+  const d = (window.__omgDiagnostics = {
+    frames: [], maxStallMs: 0, contextLost: 0, missingExtensions: [], unsupportedMedia: [],
+    canvas2d: { radial: 0, shadow: 0, filter: 0 },
+  });
+  const push = (list, value, max) => { if (value && list.length < max && !list.includes(value)) list.push(value); };
+  let last = 0, loadedAt = null;
+  addEventListener("load", () => { loadedAt = performance.now(); });
+  const tick = (time) => {
+    const afterLoad = loadedAt !== null ? time > loadedAt : document.readyState === "complete";
+    if (last && afterLoad && time - last > 100) d.maxStallMs = Math.max(d.maxStallMs, Math.round(time - last));
+    last = time;
+    d.frames.push(time);
+    if (d.frames.length > 400) d.frames.shift();
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+    const context = getContext.call(this, kind, ...rest);
+    if (context && /webgl/.test(String(kind)) && !this.__omgWatched) {
+      this.__omgWatched = true;
+      this.addEventListener("webglcontextlost", () => { d.contextLost++; });
+    }
+    return context;
+  };
+  for (const Context of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+    if (!Context) continue;
+    const getExtension = Context.prototype.getExtension;
+    Context.prototype.getExtension = function (name) {
+      const extension = getExtension.call(this, name);
+      if (!extension) push(d.missingExtensions, String(name), 20);
+      return extension;
+    };
+  }
+  const C2D = window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype;
+  if (C2D) {
+    const radial = C2D.createRadialGradient;
+    C2D.createRadialGradient = function (...args) { d.canvas2d.radial++; return radial.apply(this, args); };
+    const shadow = Object.getOwnPropertyDescriptor(C2D, "shadowBlur");
+    if (shadow && shadow.set) {
+      Object.defineProperty(C2D, "shadowBlur", { ...shadow, set(value) { if (Number(value) > 0) d.canvas2d.shadow++; shadow.set.call(this, value); } });
+    }
+    const filter = Object.getOwnPropertyDescriptor(C2D, "filter");
+    if (filter && filter.set) {
+      Object.defineProperty(C2D, "filter", { ...filter, set(value) { if (value && value !== "none") d.canvas2d.filter++; filter.set.call(this, value); } });
+    } else {
+      const stored = new WeakMap();
+      Object.defineProperty(C2D, "filter", {
+        configurable: true,
+        get() { return stored.get(this) ?? "none"; },
+        set(value) { if (value && value !== "none") d.canvas2d.filter++; stored.set(this, String(value)); },
+      });
+    }
+  }
+  const canPlayType = HTMLMediaElement.prototype.canPlayType;
+  HTMLMediaElement.prototype.canPlayType = function (type) {
+    const answer = canPlayType.call(this, type);
+    if (!answer) push(d.unsupportedMedia, String(type), 10);
+    return answer;
+  };
+})();`;
+
 export async function play(options: PlayOptions): Promise<PlayReport> {
   const players = options.players ?? 1;
+  const engine = options.engine ?? "chromium";
   if (players > 1 && options.record) throw new EngineError("invalid_input", "--record films one player; leave it out with --players.");
+  if (engine === "webkit" && options.record) throw new EngineError("invalid_input", "--record uses Chromium; leave it out with --engine webkit.");
   const runs = path.join(options.root, ".ohmygame", "playtest");
   const folder = path.join(runs, new Date().toISOString().replace(/[:.]/g, "-"));
   await mkdir(folder, { recursive: true });
   await prune(runs);
 
-  const report: PlayReport = { title: "", screenshots: [], errors: [], console: [], failedRequests: [], ...(players > 1 ? { players } : {}) };
-  const browser = await launchBrowser();
+  const report: PlayReport = {
+    title: "",
+    ...(engine === "webkit" ? { engine } : {}),
+    screenshots: [],
+    errors: [],
+    console: [],
+    failedRequests: [],
+    ...(players > 1 ? { players } : {}),
+  };
+  const browser = await launchBrowser(engine);
   const abort = () => void browser.close();
   options.signal.addEventListener("abort", abort, { once: true });
   try {
@@ -152,6 +248,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       const who = players > 1 ? `player ${player}: ` : "";
       // A playtest plays the game alone, without the bridge to the page that shows it (bridge.ts).
       await page.addInitScript("window.__omgPlaytest = true");
+      if (engine === "webkit" && player === 1) await page.addInitScript(WEBKIT_PROBE);
       page.on("pageerror", (error) => report.errors.length < 50 && report.errors.push(who + error.message));
       page.on("console", (message) => {
         // Already reported, with the path, under failed loads.
@@ -163,7 +260,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       page.on("requestfailed", (request) => {
         const reason = request.failure()?.errorText ?? "failed";
         // The page itself cancelled it (Godot's loader drops its first read of the .wasm, for one): not a failed load.
-        if (reason === "net::ERR_ABORTED") return;
+        if (reason === "net::ERR_ABORTED" || reason === "cancelled" || reason === "Load request cancelled") return;
         report.failedRequests.push(`${who}${request.method()} ${local(request.url())}: ${reason}`);
       });
       page.on("response", (response) => {
@@ -218,6 +315,10 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       const rooms = compareRooms(states);
       if (rooms) report.rooms = rooms;
     } else if (states[0] !== undefined) report.state = states[0];
+    if (engine === "webkit") {
+      const diagnostics = await readDiagnostics(pages[0]!);
+      if (diagnostics) report.diagnostics = diagnostics;
+    }
     if (recording) {
       options.progress("Saving the recording");
       const video = path.join(folder, VIDEO);
@@ -235,6 +336,42 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
     options.signal.removeEventListener("abort", abort);
     await browser.close().catch(() => {});
   }
+}
+
+interface RawDiagnostics {
+  frames: number[];
+  maxStallMs: number;
+  contextLost: number;
+  missingExtensions: string[];
+  unsupportedMedia: string[];
+  canvas2d: { radial: number; shadow: number; filter: number };
+}
+
+/** Reads the frame timing and WebKit compatibility signals collected by `WEBKIT_PROBE`. */
+async function readDiagnostics(page: Page): Promise<PlayDiagnostics | undefined> {
+  const raw = await page
+    .evaluate(() => (globalThis as unknown as { __omgDiagnostics?: RawDiagnostics }).__omgDiagnostics ?? null)
+    .catch(() => null);
+  if (!raw) return undefined;
+  let fps = 0;
+  if (raw.frames.length >= 2) {
+    const end = raw.frames.at(-1)!;
+    const span = Math.min(3000, end - raw.frames[0]!);
+    if (span > 0) fps = Math.round((raw.frames.filter((time) => time > end - span).length * 1000) / span);
+  }
+  const canvas2d: NonNullable<PlayDiagnostics["canvas2d"]> = {
+    ...(raw.canvas2d.radial ? { radial: raw.canvas2d.radial } : {}),
+    ...(raw.canvas2d.shadow ? { shadow: raw.canvas2d.shadow } : {}),
+    ...(raw.canvas2d.filter ? { filter: raw.canvas2d.filter } : {}),
+  };
+  return {
+    fps,
+    maxStallMs: raw.maxStallMs,
+    ...(raw.contextLost ? { contextLost: raw.contextLost } : {}),
+    ...(raw.missingExtensions.length ? { missingExtensions: raw.missingExtensions } : {}),
+    ...(raw.unsupportedMedia.length ? { unsupportedMedia: raw.unsupportedMedia } : {}),
+    ...(Object.keys(canvas2d).length ? { canvas2d } : {}),
+  };
 }
 
 interface RoomView {
