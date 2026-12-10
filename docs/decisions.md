@@ -378,13 +378,17 @@ Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex
 
 ### 社区游戏也在壳的独立视图里；CEF 试过，暂不换（2026-12-09）
 
-macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只有 30 帧，页面一忙降到 20 帧。现在它和项目游戏一样，放在壳的独立视图里（`game_view.rs`），实测 60 帧，页面忙时也不掉。视图在页面加载完才显示，并通知页面（`omg-game-loaded`），加载动画不会被盖住。全屏改成窗口全屏、播放器铺满窗口（`game_fullscreen`）：WebKit 的元素全屏会把页面挪进另一个窗口，独立视图跟不过去。Esc、窗口的全屏按钮和菜单都能退出。视图只显示本机页面和社区游戏（`community_game`）；社区游戏不注入预览的桥，壳的命令也只对 127.0.0.1 开放。
+macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只有 30 帧，页面一忙降到 20 帧。现在它和项目游戏一样，放在壳的独立视图里（`game_view.rs`），实测 60 帧，页面忙时也不掉。页面加载完之前视图是透明的，加载完才看得见，并通知页面（`omg-game-loaded`），加载动画不会被盖住。不能先藏起来：WebKit 不画藏起来的视图，游戏要等显示后才开始跑，自己的加载动画放完会黑一阵，浏览器里没有这一下。全屏改成窗口全屏、播放器铺满窗口（`game_fullscreen`）：WebKit 的元素全屏会把页面挪进另一个窗口，独立视图跟不过去。Esc、窗口的全屏按钮和菜单都能退出。社区游戏不注入预览的桥。视图能去哪、有什么权限见下面「游戏视图只能回消息」。
 
 换 Tauri 3 的 CEF 试过（#1532）：帧率问题解决了，但 macOS 上它只能用 Alloy 样式，指针锁定全部被拒；内存从约 225 MB 涨到约 575 MB，下载多 138 MB，API 还在 alpha。等 Tauri 的 CEF 在 macOS 上能用 Chrome 样式，或者 Alloy 支持指针锁定，再试。
 
 ### macOS 壳替 WebKit 答应指针锁定，显示 alert、confirm、prompt（2026-12-09）
 
 WKWebView 把这几件事交给应用的 UIDelegate，wry 都没做：指针锁定一律拒绝（游戏不能藏鼠标、转视角），alert 什么也不显示，confirm 直接返回 false，prompt 返回 null。Chrome（Windows 的 WebView2、旧版 Electron）自己会做。`webkit.rs` 在每个新视图（窗口里的页面、游戏视图、社区游戏窗口）的 UIDelegate 上补这几个方法：指针锁定照浏览器的规矩答应（要点击或按键才会请求，Esc 退出），三种对话框用 NSAlert。等 wry 自己支持就删掉。
+
+### 游戏视图只能回消息；主页面留在自己的源，iframe 和带尺寸的弹窗随便去（2026-12-09）
+
+壳的命令原来按窗口授权，游戏视图在主窗口里，本机的项目游戏能调壳的所有命令，包括开终端跑命令。现在按视图授权：页面（`main`、`page-*`）照旧，游戏视图（`game-*`）只有 `game_tell`，也只认 127.0.0.1 上的页面（`capabilities/game.json`）。安全只守这一层。游戏主页面留在游戏自己的源，点外站链接交给浏览器（macOS 上在 `webkit.rs` 里区分主框架与子框架，Windows 的 WebView2 本来只问主框架），和旧版 Electron 一样；游戏里的 iframe 哪个 http(s) 地址都能去，别的协议交给系统。它用 `window.open` 带宽高开的窗口（登录弹窗就是这样）在壳里开、不限源、保留 opener，页面 `window.close()` 就关掉（macOS 上需要 `webkit.rs` 补 `webViewDidClose:`，否则窗口留在屏幕上）；只有这种弹窗能这样关，游戏视图自己关会关掉主窗口。普通的新标签页链接交给浏览器。社区游戏的独立窗口也一样。
 
 ### Windows：包也是 `.tar.gz`，路径用 `/`，没有系统标题栏，开始菜单里叫 OhMyGame（2026-12-08）
 
