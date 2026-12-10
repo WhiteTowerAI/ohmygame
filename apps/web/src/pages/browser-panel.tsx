@@ -8,6 +8,7 @@ import { copyText } from "../clipboard.ts";
 import { onEvents } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { ArrowLeft, ArrowRight, Copy, ExternalLink, MoreHorizontal, RefreshCw, Trash2 } from "../icons.ts";
 import { DropdownMenu, Empty, IconButton, useConfirm, useToast } from "../ui/index.ts";
 
@@ -164,7 +165,7 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
     return () => element.removeEventListener("wheel", onWheel);
   });
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (isComposing(event)) return;
     const modifiers = [event.ctrlKey && "Control", event.altKey && "Alt", event.metaKey && "Meta", event.shiftKey && "Shift"].filter(Boolean) as string[];
     // Pasting goes through the field as text; other shortcuts (select all, undo) go to the page.
     const chord = (event.ctrlKey || event.metaKey) && event.key.length === 1 && event.key.toLowerCase() !== "v";

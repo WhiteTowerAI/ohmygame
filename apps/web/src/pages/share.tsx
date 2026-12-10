@@ -8,6 +8,7 @@ import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 
 import { fileUrl } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Check, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { Button, Dialog, DropdownMenu, Field, IconButton, Input, Switch, Textarea } from "../ui/index.ts";
@@ -443,7 +444,7 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
             setFailed(undefined);
           }}
           onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
+            if (event.key !== "Escape" || isComposing(event)) return;
             event.preventDefault();
             event.stopPropagation();
             onCancel();

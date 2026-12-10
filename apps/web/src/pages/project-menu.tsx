@@ -7,6 +7,7 @@ import { navigate } from "../app.tsx";
 import { engine, isLocal, listProjects, onNewEvents, type Project, projectClient } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { pathName, pathParent } from "../paths.ts";
 import { Copy, Download, Duplicate, FolderOpen, History, Image, Pencil, Play, Sparkles, Trash2 } from "../icons.ts";
 import { FileHistoryDialog } from "./file-history.tsx";
@@ -345,7 +346,7 @@ function Rename({ project, onClose, onRenamed }: { project: Project; onClose: ()
               onChange={(event) => setName(event.target.value)}
               onFocus={(event) => event.target.select()}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
+                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
               }}
               spellCheck={false}
             />

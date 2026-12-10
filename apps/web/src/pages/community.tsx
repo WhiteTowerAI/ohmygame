@@ -9,6 +9,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useLayoutEffect, useR
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
+import { isComposing } from "../keys.ts";
 import { engine } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
@@ -859,7 +860,7 @@ function Comments({ game, onCount }: { game: Game; onCount: (count: number) => v
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) post();
+                if (!isComposing(event) && event.key === "Enter" && (event.metaKey || event.ctrlKey)) post();
               }}
               placeholder={t("community.commentPlaceholder")}
               aria-label={t("community.commentLabel")}
