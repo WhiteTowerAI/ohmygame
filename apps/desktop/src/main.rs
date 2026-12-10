@@ -199,6 +199,7 @@ async fn community_window(webview: tauri::Webview, url: String, title: String, c
         })
         .build()
         .map_err(|cause| cause.to_string())?;
+    game_view::configure_window(&window);
     let page = webview.label().to_owned();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {

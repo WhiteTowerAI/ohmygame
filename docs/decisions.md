@@ -386,6 +386,10 @@ macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只
 
 WKWebView 把这几件事交给应用的 UIDelegate，wry 都没做：指针锁定一律拒绝（游戏不能藏鼠标、转视角），alert 什么也不显示，confirm 直接返回 false，prompt 返回 null。Chrome（Windows 的 WebView2、旧版 Electron）自己会做。`webkit.rs` 在每个新视图（窗口里的页面、游戏视图、社区游戏窗口）的 UIDelegate 上补这几个方法：指针锁定照浏览器的规矩答应（要点击或按键才会请求，Esc 退出），三种对话框用 NSAlert。等 wry 自己支持就删掉。
 
+### macOS 游戏视图打开 WebGPU 和 `requestIdleCallback`，不开 2D 滤镜开关（2026-12-10）
+
+对社区全部 342 个游戏做系统 WebKit 与 Chromium 对照后，决定先留在 WebKit 并把 WebKit 当成要兼容的目标（iOS 玩家同样运行在 WebKit 上，换壳只能让创作者看不到问题）。嵌入式 WKWebView 默认关着 `WebGPUEnabled` 和 `RequestIdleCallbackEnabled`，现在在项目游戏视图和独立社区游戏窗口里一并打开；`CanvasFiltersEnabled` 在 WebKit 里仍属 Preview，实测会让部分 2D 游戏出现立绘半透明串底、掉帧（60 → 40 fps）和约 1 秒卡顿，保持关闭。
+
 ### Windows：包也是 `.tar.gz`，路径用 `/`，没有系统标题栏，开始菜单里叫 OhMyGame（2026-12-08）
 
 Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的会把 `C:` 当远程主机）。项目里的相对路径在哪个系统都用 `/`。窗口和旧版一样没有系统标题栏：页面顶行就是标题栏，可以拖动，右上角是页面自己画的最小化、最大化、关闭；菜单栏藏起来，快捷键照常（同事试用时要求和旧版一样）。引擎在 Windows 上启动的命令行程序一律不弹控制台窗口（`windowsHide`），只有 `detached` 启动的不藏，因为它可能是人要看的窗口。`install.ps1` 在开始菜单建 `OhMyGame` 快捷方式，接管旧版的同名快捷方式（同名同 id，系统当同一个应用）。测试在 GitHub Actions 的 Windows 机器上跑。
