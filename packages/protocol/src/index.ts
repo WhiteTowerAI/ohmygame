@@ -7,8 +7,8 @@ export const PROTOCOL_VERSION = 1;
 export const RISKS = ["read", "write", "paid", "public", "secret"] as const;
 export type Risk = (typeof RISKS)[number];
 
-/** What a generation makes; `assets` finds ready-made ones. */
-export const PROVIDES = ["image", "video", "3d", "audio", "assets"] as const;
+/** What a generation makes. */
+export const PROVIDES = ["image", "video", "3d", "audio"] as const;
 export type Provides = (typeof PROVIDES)[number];
 /** The kinds of file a tool works on. */
 export const TOOL_MEDIA = ["image", "video", "audio", "3d"] as const;
@@ -47,8 +47,8 @@ export interface EntryDescriptor {
   /** Not part of the stable contract yet; may change or go. */
   experimental?: boolean;
   /**
-   * What it makes, for `omg gen`, `omg assets` and the canvas: a model or an asset source, reached through those and
-   * by name (`omg call`), not a command of its own.
+   * What it makes, for `omg gen` and the canvas: a model reached through those and by name (`omg call`), not a
+   * command of its own.
    */
   provides?: Provides;
   tool?: Tool;

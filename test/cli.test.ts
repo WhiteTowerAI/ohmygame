@@ -1582,40 +1582,36 @@ describe("with the engine", () => {
     }
   });
 
-  test("omg assets searches a plugin's asset source (plugin list names it) and adds a result after asking, with its credit", () => {
+  test("a plugin saves credited assets into the project with CREDITS.md, and plugin list + omg mcp expose its commands", () => {
     const sourcesHome = path.join(home, "sources-home");
     const plugin = path.join(sourcesHome, "stock");
     const game = path.join(sourcesHome, "game");
     mkdirSync(plugin, { recursive: true });
     mkdirSync(game);
     writeFileSync(path.join(game, "ohmygame.json"), "{}");
-    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify({ name: "stock", displayName: "Stock", version: "0.1.0", description: "Pictures", entries: "entries.mjs", sources: [{ id: "pics", title: "Stock pictures", media: ["image"], search: "search", fetch: "fetch" }] }));
+    writeFileSync(path.join(plugin, "omg-plugin.json"), JSON.stringify({ name: "stock", displayName: "Stock", version: "0.1.0", description: "Pictures for games", entries: "entries.mjs" }));
     writeFileSync(
       path.join(plugin, "entries.mjs"),
-      `import fs from "node:fs";
-      import path from "node:path";
-      export default [
+      `export default [
         { name: "search", summary: "Search", risk: "read", input: { type: "object", properties: { query: { type: "string" } } },
-          run: async (input) => ({ text: "found", data: { items: [{ id: "ship-1", name: input.query + " ship", author: "Ada", license: "CC BY 4.0" }] } }) },
-        { name: "fetch", summary: "Download", risk: "read", input: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-          run: async (input, host) => (fs.writeFileSync(path.join(host.data, "ship.png"), "png"), { text: "got", data: { file: "ship.png", name: "Ship.png" } }) },
+          run: async (input) => ({ text: "ship-1  " + input.query + " ship, by Ada, CC BY 4.0", data: { items: [{ id: "ship-1", name: input.query + " ship", author: "Ada", license: "CC BY 4.0" }] } }) },
+        { name: "add", summary: "Add to project", risk: "write", scope: "project", positional: ["id"], input: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+          run: async (input, host) => {
+            const file = await host.save("Ship.png", Buffer.from("png"), { credit: { source: "Stock", author: "Ada", license: "CC BY 4.0", url: "https://example.com/ship" } });
+            return { text: "Added Ship.png at " + file, files: [file] };
+          } },
       ];\n`,
     );
     const there = (...args: string[]) => run({ home: sourcesHome, cwd: game }, args);
     try {
       expect(there("plugin", "add", plugin, "--yes").code).toBe(0);
-      expect(there("assets", "sources")).toMatchObject({ code: 0, stdout: "Asset sources:\n  stock:pics  Stock pictures: image" });
-      // The plugins page says what it adds.
-      expect(there("plugin", "list")).toMatchObject({ code: 0, stdout: expect.stringContaining("stock 0.1.0  2 entries, 1 asset source") });
-      expect(JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins[0].sources).toEqual([{ id: "pics", title: "Stock pictures" }]);
-      const found = there("assets", "search", "red");
-      expect(found).toMatchObject({ code: 0, stdout: expect.stringContaining("ship-1  red ship, by Ada, CC BY 4.0") });
-      expect(found.stdout).toContain("Add one with omg assets add stock:pics <id>");
-      // Asks first.
-      expect(there("assets", "add", "stock:pics", "ship-1")).toMatchObject({ code: 7, stdout: expect.stringContaining("Add red ship from Stock pictures to this project. By Ada, CC BY 4.0.") });
+      expect(there("plugin", "list")).toMatchObject({ code: 0, stdout: expect.stringContaining("stock 0.1.0  2 entries\n  Pictures for games") });
+      expect(there("chat", "start").code).toBe(0);
+      expect(there("chat", "instructions").stdout).toContain("Installed plugins: stock (add, search — Pictures for games)");
+      expect(there("stock", "search", "--query", "red")).toMatchObject({ code: 0, stdout: expect.stringContaining("ship-1  red ship, by Ada, CC BY 4.0") });
       expect(existsSync(path.join(game, "CREDITS.md"))).toBe(false);
-      expect(there("assets", "add", "stock:pics", "ship-1", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Added Ship.png from Stock pictures at .ohmygame/media/sources/stock/Ship.png.") });
-      expect(readFileSync(path.join(game, "CREDITS.md"), "utf8")).toContain("- `.ohmygame/media/sources/stock/Ship.png`: Ship.png by Ada, CC BY 4.0");
+      expect(there("stock", "add", "ship-1")).toMatchObject({ code: 0, stdout: expect.stringContaining("Added Ship.png") });
+      expect(readFileSync(path.join(game, "CREDITS.md"), "utf8")).toContain("- `.ohmygame/media/plugins/stock/Ship.png`: Ship.png by Ada, CC BY 4.0, <https://example.com/ship>");
       expect(there("project", "assets").stdout).toContain("Ship.png");
     } finally {
       there("stop", "--no-start");
@@ -1981,8 +1977,10 @@ describe("omg mcp", () => {
       stdio: ["pipe", "pipe", "inherit"],
     });
     const waiting = new Map<number, (value: Record<string, any>) => void>();
+    const notifications: string[] = [];
     createInterface({ input: child.stdout! }).on("line", (line) => {
       const message = JSON.parse(line);
+      if (message.id === undefined && typeof message.method === "string") notifications.push(message.method);
       waiting.get(message.id)?.(message);
     });
     let id = 0;
@@ -1992,13 +1990,14 @@ describe("omg mcp", () => {
         child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
       });
     const callTool = async (name: string, args: unknown = {}) => (await request("tools/call", { name, arguments: args })).result;
-    return { child, request, callTool };
+    return { child, request, callTool, notifications };
   }
 
   test("lists the catalog as tools and calls them", async () => {
-    const { child, request, callTool } = await session();
+    const { child, request, callTool, notifications } = await session();
     const init = await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
     expect(init.result.serverInfo.name).toBe("ohmygame");
+    expect(init.result.capabilities.tools.listChanged).toBe(true);
     child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     const { tools } = (await request("tools/list")).result;
     const names = tools.map((tool: { name: string }) => tool.name);
@@ -2006,6 +2005,13 @@ describe("omg mcp", () => {
     // Not what only a person does, a key to set, or a model, which `gen_image` reaches.
     for (const name of ["stop", "account_login", "chat_send", "config_set", "provider_key", "codex_image"]) expect(names).not.toContain(name);
     expect(tools.find((tool: { name: string }) => tool.name === "test_publish").inputSchema.properties.yes.type).toBe("boolean");
+
+    // Installing a plugin exposes its commands as MCP tools, and removing it via MCP notifies tools/list_changed.
+    expect(omg("plugin", "add", path.join(root, "plugins/pixel-sprites"), "--yes").code).toBe(0);
+    expect((await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["pixel_sprites_search", "pixel_sprites_add"]));
+    expect((await callTool("plugin_remove", { name: "pixel-sprites" })).isError).toBeUndefined();
+    expect(notifications).toContain("notifications/tools/list_changed");
+    expect((await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name)).not.toContain("pixel_sprites_search");
 
     expect(await callTool("test_echo", { message: "hi", times: 2 })).toMatchObject({ content: [{ type: "text", text: "hi\nhi" }], structuredContent: { input: { message: "hi" } } });
     const preview = await callTool("test_publish", { title: "Moon" });

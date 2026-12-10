@@ -5,17 +5,18 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font: var(--text-sm, 13px) / 1.4 var(--font-sans, system-ui); color: var(--color-text); background: var(--color-surface); }
-  header { position: sticky; top: 0; display: flex; gap: 8px; padding: 12px; background: var(--color-surface); }
-  input, select { height: 32px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); padding: 0 10px; font: inherit; color: inherit; background: transparent; }
-  input { flex: 1; min-width: 0; }
+  header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; background: var(--color-surface); border-bottom: 1px solid var(--color-border); }
+  input, select { height: 32px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); padding: 0 10px; font: inherit; color: inherit; background: var(--color-surface); }
+  input { flex: 1 1 160px; min-width: 0; }
   input:focus, select:focus { outline: 2px solid var(--color-focus); outline-offset: -1px; }
-  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; padding: 0 12px 12px; }
-  button.sprite { display: grid; gap: 4px; padding: 8px; border: 0; border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: center; cursor: pointer; }
-  button.sprite:hover { background: var(--color-hover); }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; padding: 12px; }
+  button.sprite { display: grid; gap: 4px; padding: 8px; border: 1px solid transparent; border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: center; cursor: pointer; }
+  button.sprite:hover { background: var(--color-hover); border-color: var(--color-border); }
   button.sprite img { width: 64px; height: 64px; margin: 0 auto; image-rendering: pixelated; }
   button.sprite span { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 12px); white-space: nowrap; text-overflow: ellipsis; }
-  footer { padding: 0 12px 16px; color: var(--color-text-secondary); }
-  button.more { height: 32px; padding: 0 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  footer { padding: 4px 12px 16px; color: var(--color-text-secondary); text-align: center; }
+  button.more { height: 32px; padding: 0 14px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  button.more:hover { background: var(--color-hover); }
   .note { position: fixed; right: 12px; bottom: 12px; left: 12px; padding: 8px 12px; border-radius: var(--radius-md, 8px); background: var(--color-ink); color: var(--color-on-ink); }
   .note[hidden] { display: none; }
 </style>
@@ -24,12 +25,12 @@
 <header>
   <input id="query" type="search">
   <select id="collection"></select>
+  <select id="scale"></select>
 </header>
 <main id="grid" aria-live="polite"></main>
 <footer id="footer"></footer>
 <div id="note" class="note" role="status" hidden></div>
 <script>
-  // Calls go to the page around this panel, which runs this plugin's entries in the project.
   let asked = 0;
   const waiting = new Map();
   addEventListener("message", (event) => {
@@ -45,18 +46,19 @@
     parent.postMessage({ omg: "call", id, entry, input }, "*");
   });
 
-  // The words in the app's language (<html lang>); the sprites' names are English, so searches are too.
   const TEXT = {
     en: {
-      search: "Search sprites", example: "Search sprites, e.g. red dragon", collection: "Collection",
+      search: "Search sprites", example: "Search sprites, e.g. red dragon", collection: "Collection", scale: "Size",
+      scales: { 1: "16×16 (1×)", 4: "64×64 (4×)", 8: "128×128 (8×)" },
       collections: { all: "All", weapon: "Weapons", armor: "Armor", potion: "Potions", food: "Food", magic: "Magic", monster: "Monsters", character: "Characters", animal: "Animals", plant: "Plants", tool: "Tools", furniture: "Furniture" },
-      first: "Searching… the first search downloads 12 MB once.", loading: "Loading…", none: "No sprites match", more: "More",
+      first: "Searching… the first search downloads 12 MB once.", loading: "Loading…", none: "No sprites match", more: "Show more",
       add: (name) => `Add ${name}`, added: (file) => `Added ${file}`,
     },
     "zh-CN": {
-      search: "搜索精灵", example: "用英文搜索，比如 red dragon", collection: "分类",
+      search: "搜索精灵", example: "搜索精灵，比如 剑 或 red dragon", collection: "分类", scale: "尺寸",
+      scales: { 1: "16×16 (1×)", 4: "64×64 (4×)", 8: "128×128 (8×)" },
       collections: { all: "全部", weapon: "武器", armor: "护甲", potion: "药水", food: "食物", magic: "魔法", monster: "怪物", character: "角色", animal: "动物", plant: "植物", tool: "工具", furniture: "家具" },
-      first: "搜索中… 第一次搜索会下载 12 MB，只下一次。", loading: "加载中…", none: "没有匹配的精灵", more: "更多",
+      first: "搜索中… 第一次搜索会下载 12 MB，只下一次。", loading: "加载中…", none: "没有匹配的精灵", more: "显示更多",
       add: (name) => `添加 ${name}`, added: (file) => `已添加 ${file}`,
     },
   };
@@ -67,15 +69,18 @@
   const note = document.getElementById("note");
   const query = document.getElementById("query");
   const collection = document.getElementById("collection");
+  const scale = document.getElementById("scale");
   let search = 0;
   let timer;
   query.placeholder = text.example;
   query.setAttribute("aria-label", text.search);
   collection.setAttribute("aria-label", text.collection);
   collection.append(...Object.entries(text.collections).map(([value, name]) => new Option(name, value)));
+  scale.setAttribute("aria-label", text.scale);
+  scale.append(...Object.entries(text.scales).map(([value, name]) => new Option(name, value, value === "4", value === "4")));
 
-  function say(text) {
-    note.textContent = text;
+  function say(message) {
+    note.textContent = message;
     note.hidden = false;
     clearTimeout(timer);
     timer = setTimeout(() => (note.hidden = true), 4000);
@@ -95,6 +100,7 @@
         const image = new Image();
         image.src = item.thumbnail;
         image.alt = "";
+        image.draggable = false;
         const label = document.createElement("span");
         label.textContent = item.name;
         button.append(image, label);
@@ -117,8 +123,9 @@
 
   async function add(item) {
     try {
-      const result = await call("pixel_sprites_add", { id: item.id, scale: 4 });
-      say(text.added(result.files[0].split("/").slice(-3).join("/")));
+      const result = await call("pixel_sprites_add", { id: item.id, scale: Number(scale.value) });
+      const file = (result.files?.[0] ?? item.name).split(/[\\/]/).pop();
+      say(text.added(file));
     } catch (error) {
       say(error.message);
     }

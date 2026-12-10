@@ -270,7 +270,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const from = start.fork?.session ?? start.resume;
       const resume = from ? sessionFile(sessions, from, start.cwd) : undefined;
       const mcp = piMcp(env.PI_CODING_AGENT_DIR!, start.mcp ?? []);
-      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start.instructions)];
+      const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start)];
       const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
       return new PiSession(child, program!, start, sink);
     },

@@ -37,12 +37,14 @@ struct State {
     /// The name the client gave in `initialize`, sent with each call so Settings › MCP Server can list it.
     client: Mutex<Option<String>>,
     catalog: Mutex<Option<Catalog>>,
+    /// The tool names last sent in `tools/list`, so `job_wait` can tell if a slow plugin install changed them.
+    last_tools: Mutex<Option<Vec<String>>>,
     out: Mutex<std::io::Stdout>,
 }
 
 pub fn serve(home: &Path, all: bool) -> i32 {
     let wait = crate::env_wait(WAIT);
-    let state = Arc::new(State { home: home.to_owned(), all, wait, client: Mutex::new(None), catalog: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
+    let state = Arc::new(State { home: home.to_owned(), all, wait, client: Mutex::new(None), catalog: Mutex::new(None), last_tools: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
     let stdin = std::io::stdin();
     let mut workers = Vec::new();
     for line in stdin.lock().lines() {
@@ -81,20 +83,37 @@ fn send(state: &State, message: &Value) {
 fn handle(state: &State, message: &Value) {
     let Some(id) = message.get("id").cloned() else { return }; // A notification.
     let params = &message["params"];
+    let mut tools_changed = false;
     let result = match message["method"].as_str().unwrap_or("") {
         "initialize" => Ok({
             let name = params["clientInfo"]["name"].as_str().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("MCP client");
             *state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.chars().take(80).collect());
             json!({
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
-            "capabilities": { "tools": { "listChanged": false } },
+            "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": "ohmygame", "version": env!("CARGO_PKG_VERSION") },
             "instructions": instructions(state.wait),
             })
         }),
         "ping" => Ok(json!({})),
         "tools/list" => tools(state).map(|tools| json!({ "tools": tools })),
-        "tools/call" => Ok(call(state, params["name"].as_str().unwrap_or(""), params.get("arguments").cloned().unwrap_or(json!({})))),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or("");
+            let (value, succeeded) = call(state, name, params.get("arguments").cloned().unwrap_or(json!({})));
+            if succeeded && matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev") {
+                *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                tools_changed = true;
+            } else if succeeded && name == "job_wait" {
+                if let Ok(fresh) = catalog(state, true) {
+                    let now = tool_names(&fresh, state.all);
+                    let last = state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if last.as_ref().is_some_and(|prev| prev != &now) {
+                        tools_changed = true;
+                    }
+                }
+            }
+            Ok(value)
+        }
         "resources/list" => Ok(json!({ "resources": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
         method => Err((-32601, format!("Method not found: {method}"))),
@@ -106,11 +125,18 @@ fn handle(state: &State, message: &Value) {
             Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
         },
     );
+    if tools_changed {
+        send(state, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+    }
 }
 
 /// `gen image` is the tool `gen_image`.
 fn tool_name(entry: &Entry) -> String {
     entry.command.join("_").replace('-', "_")
+}
+
+fn tool_names(catalog: &Catalog, all: bool) -> Vec<String> {
+    catalog.commands().into_iter().filter(|entry| all || entry.for_agents()).map(tool_name).collect()
 }
 
 fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
@@ -125,6 +151,7 @@ fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
 
 fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
     let catalog = catalog(state, true).map_err(|message| (-32603, message))?;
+    *state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(tool_names(&catalog, state.all));
     let mut tools: Vec<Value> = catalog
         .commands()
         .into_iter()
@@ -156,27 +183,28 @@ fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
     Ok(tools)
 }
 
-fn call(state: &State, name: &str, mut arguments: Value) -> Value {
+fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
     let named = || state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     let connect = || engine::connect(&state.home, true).map(|endpoint| Client::new(endpoint, state.wait).for_mcp_client(named())).map_err(|error| error.message);
     if let Some(action) = name.strip_prefix("job_") {
-        let Some(id) = arguments["job_id"].as_str().map(str::to_owned) else { return failure("job_id is required", None) };
+        let Some(id) = arguments["job_id"].as_str().map(str::to_owned) else { return (failure("job_id is required", None), false) };
         let client = match connect() {
             Ok(client) => client,
-            Err(message) => return failure(&format!("{message} Jobs end when the engine stops."), None),
+            Err(message) => return (failure(&format!("{message} Jobs end when the engine stops."), None), false),
         };
         let reply = match action {
             "wait" => client.job(&id, state.wait),
             "get" => client.job(&id, Duration::ZERO),
             "cancel" => client.cancel(&id),
-            _ => return failure(&format!("Unknown tool {name}"), None),
+            _ => return (failure(&format!("Unknown tool {name}"), None), false),
         };
-        return answer(reply, "read", state);
+        let succeeded = matches!(&reply, Reply::Answer(_, body) if body.get("result").is_some());
+        return (answer(reply, "read", state), succeeded);
     }
     let find = |catalog: &Catalog| catalog.commands().into_iter().find(|entry| tool_name(entry) == name && (state.all || entry.for_agents())).cloned();
     let entry = match catalog(state, false).ok().and_then(|catalog| find(&catalog)).or_else(|| catalog(state, true).ok().and_then(|catalog| find(&catalog))) {
         Some(entry) => entry,
-        None => return failure(&format!("Unknown tool {name}"), None),
+        None => return (failure(&format!("Unknown tool {name}"), None), false),
     };
     let yes = entry.risk == "public" && arguments.get("yes").and_then(Value::as_bool).unwrap_or(false);
     if let Some(object) = arguments.as_object_mut() {
@@ -186,7 +214,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> Value {
     }
     let mut client = match connect() {
         Ok(client) => client,
-        Err(message) => return failure(&message, None),
+        Err(message) => return (failure(&message, None), false),
     };
     let mut reply = client.call(&entry.name, &arguments, yes, state.wait);
     let retry = match &reply {
@@ -198,11 +226,12 @@ fn call(state: &State, name: &str, mut arguments: Value) -> Value {
     if retry {
         match engine::reconnect(&state.home) {
             Ok(endpoint) => client.set_endpoint(endpoint),
-            Err(error) => return failure(&error.message, None),
+            Err(error) => return (failure(&error.message, None), false),
         }
         reply = client.call(&entry.name, &arguments, yes, state.wait);
     }
-    answer(reply, &entry.risk, state)
+    let succeeded = matches!(&reply, Reply::Answer(_, body) if body.get("result").is_some());
+    (answer(reply, &entry.risk, state), succeeded)
 }
 
 fn answer(reply: Reply, risk: &str, state: &State) -> Value {

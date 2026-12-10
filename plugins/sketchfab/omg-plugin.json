@@ -10,31 +10,5 @@
     "apiToken": { "about": {"en": "Sketchfab API token, from sketchfab.com/settings/password (Password & API). Only adding a model needs it; searching doesn't", "zh-CN": "Sketchfab API 令牌，在 sketchfab.com/settings/password（Password & API）获取。只有添加模型需要，搜索不需要"}, "hosts": ["api.sketchfab.com"] }
   },
   "entries": "./entries.mjs",
-  "sources": [
-    {
-      "id": "models",
-      "title": "Sketchfab",
-      "description": {
-        "en": "Downloadable 3D models under CC0, CC BY or CC BY-SA, added as GLB. Searches are sent to Sketchfab; adding a model needs a Sketchfab API token. Credit the author shown with each one.",
-        "zh-CN": "CC0、CC BY 或 CC BY-SA 的可下载 3D 模型，以 GLB 添加。搜索会发到 Sketchfab；添加模型需要 Sketchfab API 令牌。使用时请署上每个模型的作者。"
-      },
-      "media": ["3d"],
-      "search": "search",
-      "fetch": "fetch",
-      "timeoutSeconds": 600,
-      "cacheSeconds": 3600,
-      "collections": [
-        { "id": "all", "title": { "en": "All", "zh-CN": "全部" } },
-        { "id": "characters", "title": { "en": "Characters", "zh-CN": "角色" } },
-        { "id": "animals", "title": { "en": "Animals", "zh-CN": "动物" } },
-        { "id": "vehicles", "title": { "en": "Vehicles", "zh-CN": "载具" } },
-        { "id": "weapons", "title": { "en": "Weapons", "zh-CN": "武器" } },
-        { "id": "nature", "title": { "en": "Nature", "zh-CN": "自然" } },
-        { "id": "buildings", "title": { "en": "Buildings", "zh-CN": "建筑" } },
-        { "id": "furniture", "title": { "en": "Furniture", "zh-CN": "家具" } },
-        { "id": "food", "title": { "en": "Food", "zh-CN": "食物" } },
-        { "id": "tech", "title": { "en": "Tech", "zh-CN": "科技" } }
-      ]
-    }
-  ]
+  "pages": [{ "id": "models", "place": "project", "file": "ui/panel.html", "title": "Sketchfab", "area": "right" }]
 }

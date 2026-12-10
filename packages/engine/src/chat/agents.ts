@@ -25,18 +25,21 @@ function agentsIn(folder: string): AgentSpec[] {
   }
 }
 
+/** Installed plugin names in `home` (from plugins.json), sorted. */
+export function installedPlugins(home: string): string[] {
+  try {
+    return Object.keys((JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, unknown> }).plugins ?? {}).sort();
+  } catch {
+    return [];
+  }
+}
+
 /** The plugin folders to read, by name: bundled, then installed over them. */
 export function pluginFolders(home: string): Map<string, string> {
   const folders = new Map<string, string>();
   const bundled = bundledFolder();
   if (bundled) for (const name of readdirSync(bundled).sort()) if (existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
-  let installed: string[] = [];
-  try {
-    installed = Object.keys((JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, unknown> }).plugins ?? {});
-  } catch {
-    installed = [];
-  }
-  for (const name of installed.sort()) folders.set(name, path.join(home, "plugins", name));
+  for (const name of installedPlugins(home)) folders.set(name, path.join(home, "plugins", name));
   return folders;
 }
 

@@ -1,10 +1,7 @@
-// Sketchfab for OhMyGame Next, rewritten from OhMyGame's Sketchfab plugin: downloadable 3D models under licenses that
-// allow commercial use and changes (CC0, CC BY and CC BY-SA), as an asset source (`omg assets search --source
-// sketchfab`, the Assets panel's Sources). Searching and thumbnails need no account; downloading a model needs the
-// person's Sketchfab API token, which only goes to api.sketchfab.com. OhMyGame's sign-in with Sketchfab is left out:
-// its OAuth app was never registered.
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
+// Sketchfab for OhMyGame: downloadable 3D models under licenses that allow commercial use and changes (CC0, CC BY and
+// CC BY-SA), with `omg sketchfab search|add` and a project panel. Searching and thumbnails need no account; downloading
+// a model needs the person's Sketchfab API token, which only goes to api.sketchfab.com. OhMyGame's sign-in with
+// Sketchfab is left out: its OAuth app was never registered.
 
 const API = "https://api.sketchfab.com/v3";
 const TOKEN = { Authorization: "Token {{secret:apiToken}}" };
@@ -69,10 +66,11 @@ function item(model) {
   return { id: model.uid, name: text(model.name, 200) ?? "Untitled", media: "3d", ...(thumbnail ? { thumbnail } : {}), ...credit(model) };
 }
 
-/** A file name from the title, without characters a file name can't hold. */
-function fileName(title) {
-  const base = String(title ?? "").replace(/[\p{Cc}/\\:*?"<>|]+/gu, " ").replace(/\s+/g, " ").trim().replace(/\.+$/, "").slice(0, 120);
-  return `${base || "sketchfab"}.glb`;
+/** A file name from the title and short id, without characters a file name can't hold. */
+function fileName(title, id) {
+  const base = String(title ?? "").replace(/[\p{Cc}/\\:*?"<>|]+/gu, " ").replace(/\s+/g, " ").trim().replace(/\.+$/, "").slice(0, 110);
+  const tag = String(id ?? "").slice(0, 8);
+  return `${base || "sketchfab"}${tag ? `-${tag}` : ""}.glb`;
 }
 
 /** Where each license's results go on: a Sketchfab cursor, or null once it has no more. */
@@ -112,7 +110,7 @@ export default [
   {
     name: "search",
     summary: "Search Sketchfab's downloadable CC0, CC BY and CC BY-SA 3D models",
-    description: "Nothing typed shows the most liked. Add one with omg assets add sketchfab:models <id>, which needs a Sketchfab API token.",
+    description: "Nothing typed shows the most liked. Add one with omg sketchfab add <id>, which needs a Sketchfab API token.",
     risk: "read",
     positional: ["query"],
     input: {
@@ -159,16 +157,25 @@ export default [
     },
   },
   {
-    name: "fetch",
-    summary: "Download a model as GLB into the plugin's folder, for omg assets add",
-    description: "Needs the Sketchfab API token (omg plugin config sketchfab apiToken <token>). omg assets add sketchfab:models <id> adds it to the project.",
-    risk: "read",
+    name: "add",
+    summary: "Download a Sketchfab 3D model as GLB into the project, with its credit in CREDITS.md",
+    description: "Needs the Sketchfab API token (omg plugin config sketchfab apiToken <token>). Saves CC0, CC BY or CC BY-SA models as GLB and records required attribution in CREDITS.md.",
+    risk: "write",
+    scope: "project",
     positional: ["id"],
-    input: { type: "object", properties: { id: { type: "string", pattern: "^[0-9a-f]{32}$" } }, required: ["id"] },
+    input: {
+      type: "object",
+      properties: {
+        id: { type: "string", pattern: "^[0-9a-f]{32}$", description: "From omg sketchfab search" },
+        saveAs: { type: "string", description: "Where in the project, e.g. assets/tree.glb; saved to project assets when omitted" },
+      },
+      required: ["id"],
+    },
     run: async (input, host) => {
       const model = await call(host, `${API}/models/${input.id}`);
       const name = text(model?.name, 200) ?? input.id;
-      if (!licenseOf(model)) throw new Error(`${name} is under ${text(model?.license?.label, 100) ?? "a license"} this plugin doesn't add: only CC0, CC BY and CC BY-SA, which allow commercial use and changes`);
+      const license = licenseOf(model);
+      if (!license) throw new Error(`${name} is under ${text(model?.license?.label, 100) ?? "a license"} this plugin doesn't add: only CC0, CC BY and CC BY-SA, which allow commercial use and changes`);
       if (model.isDownloadable !== true) throw new Error(`${name}'s author doesn't allow downloading it`);
       host.progress(`Asking Sketchfab for ${name}`);
       const download = await call(host, `${API}/models/${input.id}/download`, true);
@@ -182,11 +189,15 @@ export default [
       if (!response.ok) throw new Error(`Sketchfab's download of ${name} answered ${response.status}`);
       const bytes = Buffer.from(await response.arrayBuffer());
       if (bytes.subarray(0, 4).toString("latin1") !== "glTF") throw new Error("Sketchfab's download isn't a GLB file");
-      // One file for each model, so two downloads at once don't meet.
-      const file = path.join(host.data, "downloads", `${input.id}.glb`);
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, bytes);
-      return { text: `Downloaded ${name}`, data: { file, name: fileName(model.name), ...credit(model) } };
+      const credited = credit(model);
+      const savedName = fileName(model.name, input.id);
+      const options = { credit: { source: "Sketchfab", ...credited } };
+      const file = input.saveAs ? await host.write(input.saveAs, bytes, options) : await host.save(savedName, bytes, options);
+      const note =
+        license.name === "CC0"
+          ? "License: CC0."
+          : `Credit: ${credited.author ?? "unnamed author"}, ${license.name}${credited.url ? `, ${credited.url}` : ""}. Added to CREDITS.md; show these credits in the game.`;
+      return { text: `Added ${name} at ${file}.\n${note}`, data: { file, name: savedName, ...credited }, files: [file] };
     },
   },
 ];

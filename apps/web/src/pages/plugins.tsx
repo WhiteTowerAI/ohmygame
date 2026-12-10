@@ -39,12 +39,6 @@ interface PageFact {
   title?: Words;
 }
 
-/** An asset source it adds to the Assets panel. */
-interface SourceFact {
-  id: string;
-  title: Words;
-}
-
 interface Installed {
   name: string;
   displayName?: Words;
@@ -59,7 +53,6 @@ interface Installed {
   programs?: string[];
   pages?: PageFact[];
   skills?: string[];
-  sources?: SourceFact[];
   /** The person let it use their AI (`plugin_ai`). */
   ai?: true;
   /** Entry names; their commands come from the catalog. */
@@ -131,7 +124,6 @@ interface Available {
   templates?: { name: string; title: Words }[];
   pages?: PageFact[];
   skills?: string[];
-  sources?: SourceFact[];
   try?: Words[];
 }
 
@@ -644,7 +636,7 @@ export function Plugins({ selected }: { selected?: string }) {
 }
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
-function AddsList({ entries, templates, pages, skills, sources, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; sources?: SourceFact[]; agents?: string; name: string }) {
+function AddsList({ entries, templates, pages, skills, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; agents?: string; name: string }) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
@@ -690,7 +682,6 @@ function AddsList({ entries, templates, pages, skills, sources, agents, name }: 
           ] as [string, ReactNode],
         ]
       : []),
-    ...(sources?.length ? [[t("plugins.addsSource"), sources.map((source) => <div key={source.id}>{wordsIn(source.title)}</div>)] as [string, ReactNode]] : []),
     ...(skills?.length
       ? [
           [
@@ -934,7 +925,7 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
             <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
-            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
+            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
           </div>
           {settings ? (
@@ -1129,7 +1120,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
                 <p className="plugins-note">{t("plugins.enableToTry")}</p>
               </>
             ) : null}
-            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} sources={plugin.sources} name={titleOf(plugin)} />
+            <AddsList entries={[]} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} name={titleOf(plugin)} />
             <AsksList code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
             {Object.keys(plugin.keyNotes).length ? (
               <section className="plugins-section" aria-label={t("plugins.keys")}>

@@ -156,7 +156,7 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 ### Agent 拿到的 MCP 工具只留它用得上的（2026-12-07）
 
-原来给 129 个工具、约 2.4 万 token，Codex 每轮都带。现在不给：只有人做的（条目写 `agents: false`）、要填机密的、模型和素材来源（带 `provides`，经 `gen_*`、`assets_*` 用）。剩约 64 个。带 `provides` 的条目也不成命令、不进帮助，`omg call` 照样能调。外面的客户端要全部用 `omg mcp --all`。`omg mcp` 在 Rust 的 CLI 里，慢的调用给任务号等 `job_wait`（每次 45 秒，低于 Codex 的 60 秒）。
+原来给 129 个工具、约 2.4 万 token，Codex 每轮都带。现在不给：只有人做的（条目写 `agents: false`）、要填机密的、模型（带 `provides`，经 `gen_*` 用）。剩约 64 个。带 `provides` 的条目也不成命令、不进帮助，`omg call` 照样能调。外面的客户端要全部用 `omg mcp --all`。`omg mcp` 在 Rust 的 CLI 里，慢的调用给任务号等 `job_wait`（每次 45 秒，低于 Codex 的 60 秒）。
 
 ### 从旧版搬由旧版做，对话不搬（2026-12-08）
 
@@ -334,9 +334,11 @@ Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex
 
 外观（跟随系统、浅色、深色）、配色、语言、对话字体，设置 › 通用的选择，侧栏的宽度和收起、快速访问，项目页的排序和视图，每个项目的面板布局和设计文档，最近用的模型，新游戏上次的类型：页面用 `PUT /v1/ui` 存进 `<home>/ui.json`，`ui.changed` 告诉每个打开的页面。这是页面自己怎么显示，不是引擎的能力，命令行和 Agent 用不上，所以和 `/v1/files`、`/v1/uploads` 一样是只给页面的路由，不进命令目录，也只在本机的监听上有。浏览器按地址存，换端口、清浏览器数据、桌面版和浏览器之间都会丢；Codex、VS Code、Jupyter 也都存在自己的文件里。localStorage 留一份副本，首屏在引擎回答前就按它画；引擎回答后以引擎的为准。第一个连上的浏览器把自己已有的选择交给引擎（记 `omg.choicesMoved`），之后的浏览器用引擎的。缓存（Agent 的模型列表）只在浏览器。手机的页面不连引擎的这份，各用各的。侧栏入口的排序和隐藏照旧在引擎设置 `ui.sidebar`。只有缩放，不做字号设置。切换外观的那一帧关掉过渡。
 
-### 素材来源由插件声明；从别处选来的文件复制进项目（2026-12-06）
+### 去掉插件 `sources` 特例，外部素材走标准条目与独立项目面板（2026-12-10，替换 2026-12-06 的 `sources`）
 
-插件的 `sources` 声明来源，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。媒体选择器里别的项目或电脑来的复制进 `.ohmygame/media/imported/`。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg，剪好的是新文件。用量不另存，从对话记录里算。
+照「一个概念」原则，删掉清单 `sources`、`omg assets sources/search/add` 和素材面板顶部的外部来源 tab：素材面板只管本项目素材，外部素材站（`pixel-sprites`、`sketchfab`）和别的创作工具一样，提供自己的条目和 `place: "project"` 独立面板，不再和素材面板重复，也不再为少数素材站维护一套专用浏览器。署名能力收口成 `host.save`/`host.write` 的可选 `credit` 参数，写进 `.ohmygame/assets.json` 并在非 CC0 时自动记入 `CREDITS.md`。媒体选择器里别的项目或电脑来的复制进 `.ohmygame/media/imported/`。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg，剪好的是新文件。用量不另存，从对话记录里算。
+
+同时补齐 Agent 发现插件的路径：`omg plugin list` 文本输出带上每个插件的一句话说明，`ohmygame` Skill 说明用 `omg plugin list` / `omg <plugin>` / `omg panels`，普通对话在有已装外部命令插件时带一行极短的已装插件摘要，`omg mcp` 在增删改插件后发 `notifications/tools/list_changed`。
 
 ### 素材面板读画布的记录；生成的素材能改名、删除（2026-12-10）
 
