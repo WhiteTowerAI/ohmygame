@@ -400,7 +400,7 @@ macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只
 
 ### macOS 壳替 WebKit 答应指针锁定，显示 alert、confirm、prompt（2026-12-09）
 
-WKWebView 把这几件事交给应用的 UIDelegate，wry 都没做：指针锁定一律拒绝（游戏不能藏鼠标、转视角），alert 什么也不显示，confirm 直接返回 false，prompt 返回 null。Chrome（Windows 的 WebView2、旧版 Electron）自己会做。`webkit.rs` 在每个新视图（窗口里的页面、游戏视图、社区游戏窗口）的 UIDelegate 上补这几个方法：指针锁定照浏览器的规矩答应（要点击或按键才会请求，Esc 退出），三种对话框用 NSAlert。等 wry 自己支持就删掉。
+WKWebView 把这几件事交给应用的 UIDelegate，wry 都没做：指针锁定一律拒绝（游戏不能藏鼠标、转视角），alert 什么也不显示，confirm 直接返回 false，prompt 返回 null。Chrome（Windows 的 WebView2、旧版 Electron）自己会做。`webkit.rs` 在每个新视图（窗口里的页面、游戏视图、社区游戏窗口）的 UIDelegate 上补这几个方法：指针锁定照浏览器的规矩答应（要点击或按键才会请求，Esc 退出），三种对话框用 NSAlert。另外，WebKit 在每帧合并 `mousemove` 时没有把被合并事件的 `deltaX`/`deltaY` 累加到外层事件的 `movementX`/`movementY` 上，导致锁鼠转视角丢掉大部分鼠标移动；`webkit.rs` 在 macOS 的所有帧注入 `webkit-movement.js`，从 `pointermove.getCoalescedEvents()` 还原总位移（不改动子事件本身）。等 wry 和 WebKit 上游修好后删掉。
 
 ### 游戏视图只能回消息；主页面留在自己的源，iframe 和带尺寸的弹窗随便去（2026-12-09）
 
