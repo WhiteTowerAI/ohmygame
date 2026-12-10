@@ -11,6 +11,7 @@ fn main() {
         "community_window",
         "open_terminal",
         "pick_folder",
+        "set_appearance",
         "set_zoom",
         "focus_window",
         "set_badge",
