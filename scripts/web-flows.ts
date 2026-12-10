@@ -96,7 +96,9 @@ try {
   mkdirSync(env.OMG_HOME!, { recursive: true });
   writeFileSync(path.join(env.OMG_HOME!, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
   const browser = await launchBrowser();
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  // In English whatever this computer's language: the steps find controls by their English names. Every page and
+  // context says so; the one checking Chinese says zh-CN.
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
   page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
 
   // No project yet: Home as always, the three kinds' cards, then the example games with their covers; nothing is
@@ -321,7 +323,7 @@ try {
   {
     // The desktop shell on macOS (native-game.tsx): the game is the shell's own view over the panel, not a frame. A
     // stand-in shell here records what the page asks of it and answers a still; the bridge's messages come as omg-game.
-    const shell = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const shell = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
     await shell.addCookies(await page.context().cookies());
     const desktop = await shell.newPage();
     desktop.on("pageerror", (error) => console.error(`page error: ${error.message}`));
@@ -888,7 +890,7 @@ try {
 
   // A page left open: two tabs of the project; the network drops, then the engine restarts. Each tab
   // catches up by itself, nothing shows twice, and what's typed in the box stays.
-  const other = await browser.newPage();
+  const other = await browser.newPage({ locale: "en-US" });
   await other.context().addCookies(await page.context().cookies());
   const streams = new Map<Page, string[]>([[page, []], [other, []]]);
   for (const [tab, urls] of streams) tab.on("request", (request) => void (request.url().includes("/v1/events") && urls.push(request.url())));
@@ -1074,7 +1076,7 @@ try {
     await page.keyboard.press("Escape");
 
     // A touch screen has no hover: every row shows its rename and archive buttons, tapped as they are.
-    const touch = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const touch = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "en-US", isMobile: true, hasTouch: true });
     touch.on("pageerror", (error) => console.error(`page error: ${error.message}`));
     await touch.goto(JSON.parse(omg(["open", "--no-browser", "--json"])).result.data.url);
     await touch.waitForURL((url) => !url.pathname.startsWith("/login"));
@@ -3210,7 +3212,7 @@ try {
     await page.click("[role=option]:has-text('简体中文')");
     await page.waitForSelector("html[lang=zh-CN] .settings-nav-back:has-text('返回应用')");
     // Kept by the engine for every window on this computer: another browser, in English, opens in Chinese too.
-    const elsewhere = await browser.newPage();
+    const elsewhere = await browser.newPage({ locale: "en-US" });
     await elsewhere.context().addCookies(await page.context().cookies());
     await elsewhere.goto(new URL("/", page.url()).href);
     await elsewhere.waitForSelector("html[lang=zh-CN] .sidebar-account");
@@ -3762,7 +3764,7 @@ try {
     omg(["account", "logout"]);
     for (const [index, scheme] of (["dark", "light"] as const).entries()) {
       const pair = JSON.parse(omg(["device", "pair", "--json"])).result.data as { url: string; code: string };
-      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, colorScheme: scheme, userAgent: IPHONE });
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, locale: "en-US", isMobile: true, hasTouch: true, colorScheme: scheme, userAgent: IPHONE });
       const phone = await context.newPage();
       phone.on("pageerror", (error) => console.error(`phone page error: ${error.message}`));
       if (index === 0) await phone.goto(pair.url);

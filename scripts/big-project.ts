@@ -203,7 +203,8 @@ try {
   measure("export --web (what share uploads)", time(() => omg(project, "export", "--web", webZip))[0], 30_000, `${Math.round(statSync(webZip).size / 1024 / 1024)} MB zip`);
 
   // The page.
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  // In English whatever this computer's language: the steps find tabs and menus by their English names.
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
   page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
   await page.addInitScript(`
     window.__longTasks = [];

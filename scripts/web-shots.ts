@@ -7,7 +7,7 @@
 // playtest so they have covers, and the example plugins are installed; meteor-run also gets a few sprites, the Blender template's robot (a model with two clips) on its canvas, and a chat with the test entries' fake agent:
 // an earlier turn written into its record (with Claude Code, before the chat moved to the fake), then one waiting for an answer. With OMG_SHOTS_EMPTY=1 there are no
 // projects, for the empty state; with OMG_SHOTS_PHONE=1 the page is a phone's, whole; with OMG_SHOTS_GODOT=1 there is
-// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer openai comes with OhMyGame; with OMG_SHOTS_MAKER=1 there is also maker-game, a TapTap Maker project; OMG_SHOTS_LOCALE=zh-CN gives the browser that language; OMG_SHOTS_GITHUB=1 a fake GitHub to publish Skills to (=signed-in, signed in to it); OMG_SHOTS_SIZE=900x700 sets the window; OMG_SHOTS_DESKTOP=1 renders in WebKit as the macOS shell's page (desktop-macos), for its scrollbars and title row; OMG_SHOTS_DESKTOP=windows in Chromium (WebView2's engine) as the Windows shell's (desktop-windows), for the window's controls.
+// also space-rocks, a Godot project whose web build fails; with OMG_SHOTS_NO_AGENT=1 no agent is installed; with OMG_SHOTS_UPDATE=1 a newer openai comes with OhMyGame; with OMG_SHOTS_MAKER=1 there is also maker-game, a TapTap Maker project; pages are in English (whatever this computer's language, as the clicks name English text) and OMG_SHOTS_LOCALE=zh-CN gives them that language; OMG_SHOTS_GITHUB=1 a fake GitHub to publish Skills to (=signed-in, signed in to it); OMG_SHOTS_SIZE=900x700 sets the window; OMG_SHOTS_DESKTOP=1 renders in WebKit as the macOS shell's page (desktop-macos), for its scrollbars and title row; OMG_SHOTS_DESKTOP=windows in Chromium (WebView2's engine) as the Windows shell's (desktop-windows), for the window's controls.
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -124,7 +124,7 @@ try {
   mkdirSync(out, { recursive: true });
   for (const scheme of ["light", "dark"] as const) {
     const phone = process.env.OMG_SHOTS_PHONE === "1";
-    const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : size, colorScheme: scheme, ...(process.env.OMG_SHOTS_LOCALE ? { locale: process.env.OMG_SHOTS_LOCALE } : {}), ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
+    const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : size, colorScheme: scheme, locale: process.env.OMG_SHOTS_LOCALE || "en-US", ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
     if (desktop) await page.addInitScript(`(function mark() { if (document.documentElement) document.documentElement.classList.add('${desktop}'); else document.addEventListener('readystatechange', mark, { once: true }); })();`);
     page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
     page.on("console", (message) => message.type() === "error" && console.error(`console: ${message.text()}`));
