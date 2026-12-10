@@ -1,5 +1,6 @@
 // The chat's composer: the message box with pictures and files, picks from the game and canvas, the / menu,
 // messages queued or sent later, and the model picker (chat.tsx holds the chat's state).
+import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatCommand, ChatItem, ChatLater, ChatQueued, ChatTodo } from "@omg/protocol";
@@ -579,7 +580,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   const index = Math.min(selected, Math.max(0, rows.length - 1));
   /** Handles the menu's keys; true when the key was its. */
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!open || event.nativeEvent.isComposing) return false;
+    if (!open || isComposing(event)) return false;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (rows.length) setSelected((index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);

@@ -1,5 +1,6 @@
 // The chat's thread: turns folded as OhMyGame shows them, what changed in each, the steps a turn took, and the
 // agent's questions as cards anyone can answer (chat.tsx holds the chat's state).
+import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatAnswer, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
@@ -111,6 +112,7 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
             onChange={(event) => setEditing({ id: item.id, draft: event.target.value })}
             onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
             onKeyDown={(event) => {
+              if (isComposing(event)) return;
               if (event.key === "Escape") setEditing(undefined);
               if (!sendsMessage(event)) return;
               event.preventDefault();

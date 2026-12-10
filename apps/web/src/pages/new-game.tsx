@@ -256,7 +256,6 @@ function NewGameDialog({ kind, projects, onKind, onClose, onImport }: { kind: Ki
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (sendsMessage(event)) {
       event.preventDefault();
       void submit();

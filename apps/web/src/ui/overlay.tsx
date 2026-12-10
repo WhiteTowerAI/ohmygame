@@ -18,6 +18,7 @@ import {
 import { createPortal } from "react-dom";
 import { Check, Search, X } from "../icons.js";
 import { t } from "../i18n.js";
+import { isComposing } from "../keys.ts";
 import { Button, IconButton } from "./button.js";
 import { Kbd } from "./display.js";
 import "./overlay.css";
@@ -490,7 +491,7 @@ export function useModal(open: boolean, onClose: () => void) {
     }
     const onKey = (event: KeyboardEvent) => {
       if (modalFor(event.target) !== panel) return;
-      if (event.key === "Escape" && !event.isComposing) {
+      if (event.key === "Escape" && !isComposing(event)) {
         // Handled here, so a page's own Escape listener doesn't close it too.
         event.stopPropagation();
         close.current();
@@ -731,10 +732,10 @@ export function CommandMenu({
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
                 setActive((index) => Math.max(0, index - 1));
-              } else if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              } else if (event.key === "Enter" && !isComposing(event)) {
                 event.preventDefault();
                 run(filtered[active]);
-              } else if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+              } else if (event.key === "Escape" && !isComposing(event)) {
                 // Closes the menu before Escape reaches a dialog beneath that
                 // listens for it on the document or window.
                 event.preventDefault();

@@ -4,6 +4,7 @@ import { type CanvasCell, type CanvasTable, parseDelimited, TABLE_LIMITS } from 
 import type { NodeProps } from "@xyflow/react";
 import { memo, useContext, useEffect, useRef, useState } from "react";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Columns2, Download, Plus, Trash2, Upload } from "../icons.ts";
 import { download } from "../download.ts";
 import { Actions, handles, Resizer, type Shown } from "./canvas-nodes.tsx";
@@ -164,6 +165,7 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
         close();
       }}
       onKeyDown={(event) => {
+        if (isComposing(event)) return;
         if (event.key === "Enter" || event.key === "Tab") {
           event.preventDefault();
           move(event.key === "Enter" ? (event.shiftKey ? -1 : 1) : 0, event.key === "Tab" ? (event.shiftKey ? -1 : 1) : 0);
@@ -187,6 +189,7 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
               onChange={(event) => setName(event.target.value)}
               onBlur={rename}
               onKeyDown={(event) => {
+                if (isComposing(event)) return;
                 if (event.key === "Enter") event.currentTarget.blur();
                 else if (event.key === "Escape") {
                   setName(title);

@@ -12,6 +12,7 @@ import {
 } from "react";
 import { Check, ChevronDown, Search, X } from "../icons.js";
 import { t } from "../i18n.js";
+import { isComposing } from "../keys.ts";
 import { Popover } from "./overlay.js";
 import "./form.css";
 
@@ -385,7 +386,7 @@ function useListKeys(
   };
   const onKeyDown = (event: React.KeyboardEvent) => {
     // Enter while an input method is composing confirms the text, not an option.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isComposing(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActive((index) => step(index, 1));

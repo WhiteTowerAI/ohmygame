@@ -4,6 +4,7 @@ import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } f
 import { createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { ArrowUp, Box, ChevronDown, ChevronLeft, ChevronRight, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, Type } from "../icons.ts";
 import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
@@ -121,7 +122,7 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
                 max={setting.maximum}
                 step={setting.type === "integer" ? 1 : "any"}
                 defaultValue={typeof value === "number" ? value : ""}
-                onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+                onKeyDown={(event) => event.key === "Enter" && !isComposing(event) && event.currentTarget.blur()}
                 onBlur={(event) => {
                   const typed = event.currentTarget.value.trim();
                   // Kept within what the model takes, which a model with other limits reads anew.
@@ -491,6 +492,7 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
               onChange={(event) => setName(event.target.value)}
               onBlur={rename}
               onKeyDown={(event) => {
+                if (isComposing(event)) return;
                 if (event.key === "Enter") event.currentTarget.blur();
                 else if (event.key === "Escape") {
                   setName(title);

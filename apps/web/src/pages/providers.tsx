@@ -7,6 +7,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { ChevronLeft, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SettingsMinimal } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
@@ -898,7 +899,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
                   value={extraModel}
                   onChange={(event) => setExtraModel(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter") {
+                    if (event.key === "Enter" && !isComposing(event)) {
                       event.preventDefault();
                       addExtra();
                     }

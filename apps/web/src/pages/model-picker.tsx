@@ -9,6 +9,7 @@ import type { EngineClient } from "@omg/client";
 import type { ChatModel } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
 import { PROVIDER_ICONS } from "../providers/icons.ts";
 import { Button, SegmentedControl } from "../ui/index.ts";
@@ -307,7 +308,7 @@ export function ModelPicker({
   }
 
   function onSearchKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isComposing(event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!rowCount) return;
@@ -436,7 +437,7 @@ export function ModelPicker({
               aria-label={t("modelSelector.model")}
               style={position ?? { top: 0, left: 0, visibility: "hidden" }}
               onKeyDown={(event) => {
-                if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key !== "Escape" || isComposing(event)) return;
                 event.preventDefault();
                 event.stopPropagation();
                 if (listing) backToCard();

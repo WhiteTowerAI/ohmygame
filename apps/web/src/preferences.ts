@@ -2,6 +2,7 @@
 // which key sends a message, and whether a run's end notifies and sounds. This computer's pages share them; a phone
 // may want them differently and keeps its own (choices.ts).
 import { keepChoice } from "./choices.ts";
+import { isComposing, type KeyEventLike } from "./keys.ts";
 
 export type OpenTo = "home" | "last";
 export type SendKey = "enter" | "mod-enter";
@@ -37,8 +38,8 @@ export const setRunSound = (on: boolean) => write(RUN_SOUND, on ? "on" : undefin
 export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 /** Whether a key press in a message box sends it: Enter (Shift+Enter breaks the line), or ⌘/Ctrl+Enter (Enter breaks it). */
-export function sendsMessage(event: { key: string; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean; nativeEvent: { isComposing: boolean } }): boolean {
-  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing) return false;
+export function sendsMessage(event: KeyEventLike & { key: string; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean }): boolean {
+  if (event.key !== "Enter" || event.shiftKey || event.altKey || isComposing(event)) return false;
   return sendKey() === "enter" || (IS_MAC ? event.metaKey : event.ctrlKey);
 }
 

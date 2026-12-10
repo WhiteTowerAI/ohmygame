@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { pathName, pathParent, within } from "../apps/web/src/paths.ts";
+import { isComposing } from "../apps/web/src/keys.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -215,5 +216,17 @@ describe("web UI", () => {
     expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
     expect((await files(game, "../secret.txt")).status).toBe(404);
     expect((await files(home, "secret.txt")).status).toBe(404);
+  });
+
+  test("IME composition keys are detected, including WebKit's keyCode 229 Enter after compositionend", () => {
+    expect(isComposing({ key: "Enter", keyCode: 13, nativeEvent: { isComposing: false, keyCode: 13 } })).toBe(false);
+    // Standard browsers: isComposing is true during IME confirmation.
+    expect(isComposing({ key: "Enter", keyCode: 229, nativeEvent: { isComposing: true, keyCode: 229 } })).toBe(true);
+    // macOS WebKit (Safari / WKWebView): compositionend fires before keydown, leaving isComposing false while keyCode is 229.
+    expect(isComposing({ key: "Enter", keyCode: 229, nativeEvent: { isComposing: false, keyCode: 229 } })).toBe(true);
+    expect(isComposing({ key: "Enter", nativeEvent: { isComposing: false, keyCode: 229 } })).toBe(true);
+    expect(isComposing({ key: "Process", isComposing: false })).toBe(true);
+    expect(isComposing({ key: "Escape", keyCode: 229, isComposing: false })).toBe(true);
+    expect(isComposing({ key: "Escape", keyCode: 27, isComposing: false })).toBe(false);
   });
 });
