@@ -8,6 +8,8 @@ import { pathName, pathParent, within } from "../apps/web/src/paths.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
+import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
+import { streamFile } from "../packages/engine/src/core/files.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
@@ -216,6 +218,74 @@ describe("web UI", () => {
     expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
     expect((await files(game, "../secret.txt")).status).toBe(404);
     expect((await files(home, "secret.txt")).status).toBe(404);
+  });
+
+  test("GET /v1/files serves checkpoint media with Range support and blocks unsafe types or plugins", async () => {
+    const game = path.join(home, "media-game");
+    mkdirSync(path.join(game, "assets"), { recursive: true });
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-OLD");
+    await tokenClient(game).run("project_init", {});
+
+    const before = await snapshot(game);
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-NEW-DATA");
+    writeFileSync(path.join(game, "assets", "bgm.mp3"), "ID3-AUDIO-BYTES");
+    writeFileSync(path.join(game, "index.html"), "<script>alert(1)</script>");
+    const after = await snapshot(game);
+    const checkpoint = await saveCheckpoint(game, before, after);
+
+    // Working-tree deletion or mutation must not break historical checkpoint previews.
+    rmSync(path.join(game, "assets", "bgm.mp3"));
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-LATER");
+
+    const fetchCp = (params: Record<string, string>, headers: Record<string, string> = {}) =>
+      fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, checkpoint, ...params })}`, {
+        headers: { authorization: `Bearer ${engine.token}`, ...headers },
+      });
+
+    const audio = await fetchCp({ path: "assets/bgm.mp3", side: "after" });
+    expect([
+      audio.status,
+      audio.headers.get("content-type"),
+      audio.headers.get("accept-ranges"),
+      audio.headers.get("x-content-type-options"),
+      audio.headers.get("cache-control"),
+      await audio.text(),
+    ]).toEqual([200, "audio/mpeg", "bytes", "nosniff", "private, immutable", "ID3-AUDIO-BYTES"]);
+
+    const range = await fetchCp({ path: "assets/bgm.mp3", side: "after" }, { range: "bytes=0-3" });
+    expect([range.status, range.headers.get("content-range"), await range.text()]).toEqual([206, "bytes 0-3/15", "ID3-"]);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "after" }, { range: "bytes=99-100" })).status).toBe(416);
+
+    const imgBefore = await fetchCp({ path: "assets/hero.png", side: "before" });
+    const imgAfter = await fetchCp({ path: "assets/hero.png", side: "after" });
+    expect([imgBefore.status, imgBefore.headers.get("content-type"), await imgBefore.text()]).toEqual([200, "image/png", "PNG-OLD"]);
+    expect([imgAfter.status, imgAfter.headers.get("content-type"), await imgAfter.text()]).toEqual([200, "image/png", "PNG-NEW-DATA"]);
+
+    // Unsafe extensions, plugin context, missing sides, and invalid ids/sides are rejected.
+    expect((await fetchCp({ path: "index.html", side: "after" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "after", for: "plugin" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "before" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "now" })).status).toBe(404);
+    expect((await fetchCp({ checkpoint: "../bad", path: "assets/bgm.mp3", side: "after" })).status).toBe(404);
+  });
+
+  test("a file removed before its stream opens fails the response without an uncaught stream error", async () => {
+    await engine.close();
+    engine = await startEngine({
+      home,
+      modules: [
+        ({ route }) => {
+          route("cleared-media", (_url, response, request) => streamFile(path.join(home, "cleared.mp3"), 16, "audio/mpeg", response, request));
+          return { async stop() {} };
+        },
+      ],
+    });
+    const authorization = `Bearer ${engine.token}`;
+    for (const range of [undefined, "bytes=0-3"]) {
+      const headers = { authorization, ...(range ? { range } : {}) };
+      await expect(fetch(`${engine.url}/v1/cleared-media`, { headers }).then((response) => response.arrayBuffer())).rejects.toThrow();
+    }
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { authorization } })).status).toBe(200);
   });
 
   test("IME composition keys are detected, including WebKit's keyCode 229 Enter after compositionend", () => {

@@ -19,7 +19,7 @@ import { deviceCookie, type Lan } from "../lan/module.ts";
 import { serveApp, sessionCookie, type WebAccess } from "./web.ts";
 
 /** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
-export type RouteHandler = (url: URL, response: ServerResponse) => Promise<void>;
+export type RouteHandler = (url: URL, response: ServerResponse, request?: IncomingMessage) => Promise<void>;
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
@@ -96,7 +96,7 @@ export function createEngineServer(options: ServerOptions): Server {
       return options.gateway.handle(request, response, url);
     }
     const files = request.method === "GET" && parts[0] ? options.files?.get(parts[0]) : undefined;
-    if (files) return files(url, response);
+    if (files) return files(url, response, request);
     if (parts[0] !== "v1") {
       if (request.method === "GET" && options.account && url.pathname.startsWith(CALLBACK_PATH)) return options.account.callback(url, response);
       if (request.method === "GET" && (options.web || options.lan)) return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
@@ -156,7 +156,7 @@ export function createEngineServer(options: ServerOptions): Server {
       return send(response, 200, { ok: true, changed });
     }
     const handler = request.method === "GET" && parts.length === 2 ? options.routes?.get(parts[1]!) : undefined;
-    if (handler) return handler(url, response);
+    if (handler) return handler(url, response, request);
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
   }
 

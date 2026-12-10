@@ -160,7 +160,8 @@ export class Previews {
       void serveFile(this.#served.get(root) ?? root, request.url ?? "/", response, {
         ...(bridge ? { inject: BRIDGE_TAG } : {}),
         ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
-      });
+        request,
+      }).catch(() => response.destroy());
     });
     const port = await listenHttp(server, address);
     return { server, url: `http://${address}:${port}/` };

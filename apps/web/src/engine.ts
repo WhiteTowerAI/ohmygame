@@ -45,9 +45,9 @@ export async function listProjects(): Promise<Project[]> {
 }
 
 /** The address of a file in a known project, for <img> and links. */
-export function fileUrl(root: string, file: string): string {
+export function fileUrl(root: string, file: string, checkpoint?: { id: string; side: "before" | "after" }): string {
   const relative = within(root, file) ?? file;
-  return `/v1/files?${new URLSearchParams({ root, path: relative })}`;
+  return `/v1/files?${new URLSearchParams({ root, path: relative, ...(checkpoint ? { checkpoint: checkpoint.id, side: checkpoint.side } : {}) })}`;
 }
 
 /** The project path a `fileUrl` address is for. */
