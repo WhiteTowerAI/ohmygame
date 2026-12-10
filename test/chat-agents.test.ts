@@ -2,7 +2,7 @@
 // which speak what Claude Code 2.1.336 and codex-cli 0.172.0 spoke; and paid calls an agent
 // makes from a chat waiting for the person there.
 import { ChildProcess, execFile, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -18,7 +18,7 @@ import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
 import { AgentProcess } from "../packages/engine/src/chat/driver.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState } from "../packages/protocol/src/index.ts";
-import { FAKE_USER, fakeCloud, type FakeModel, fakeModel } from "./fakes.ts";
+import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 /** A one-pixel PNG. */
@@ -284,10 +284,10 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(served.headers.get("content-type")).toBe("image/png");
     // Nor the record, by another case or a link; nor, for a plugin's page, the pictures.
     const status = async (file: string, more: Record<string, string> = {}) => (await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: project, path: file, ...more })}`, { headers: { authorization: `Bearer ${engine.token}` } })).status;
-    symlinkSync(path.join(project, `.ohmygame/chats/${sent.chat.id}.jsonl`), path.join(project, "record.txt"));
-    for (const file of [`.ohmygame/chats/${sent.chat.id}.jsonl`, `.OHMYGAME/CHATS/${sent.chat.id}.jsonl`, "record.txt"]) expect(await status(file), file).toBe(404);
+    const linked = linkIfAllowed(path.join(project, `.ohmygame/chats/${sent.chat.id}.jsonl`), path.join(project, "record.txt"));
+    for (const file of [`.ohmygame/chats/${sent.chat.id}.jsonl`, `.OHMYGAME/CHATS/${sent.chat.id}.jsonl`, ...(linked ? ["record.txt"] : [])]) expect(await status(file), file).toBe(404);
     expect(await status(user?.kind === "user" ? user.images![0]! : "", { for: "plugin" })).toBe(404);
-    rmSync(path.join(project, "record.txt"));
+    if (linked) rmSync(path.join(project, "record.txt"));
 
     // Other files: copied in by their own names (a second of one numbered); the agent is told where they are.
     const doc = path.join(temp, "design.html");
