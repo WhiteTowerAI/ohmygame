@@ -50,7 +50,9 @@ async function inside(root: string, given: string, media = false): Promise<strin
   const real = path.relative(root, await realpath(folder));
   if (real.startsWith("..") || path.isAbsolute(real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   const [realTop = "", second] = real.split(path.sep);
-  if (OWN.has(realTop) && !(inMedia && realTop === ".ohmygame" && second === "media")) throw new EngineError("invalid_input", `${realTop} is kept by OhMyGame and Git; its files aren't changed from here.`);
+  const isOhmygameDir = folder === path.join(root, ".ohmygame") && real === ".ohmygame";
+  if (OWN.has(realTop) && !(inMedia && (isOhmygameDir || (realTop === ".ohmygame" && second === "media"))))
+    throw new EngineError("invalid_input", `${realTop} is kept by OhMyGame and Git; its files aren't changed from here.`);
   return full;
 }
 

@@ -507,7 +507,7 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
         ) : null}
         {provider.custom ? (
           <>
-            <Row title="Base URL">
+            <Row title={t("settings.providerBaseUrl")}>
               <span className="settings-value plugins-mono">{provider.custom.url}</span>
             </Row>
             <Row title={t("settings.providerApi")}>
@@ -524,10 +524,10 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
           </Row>
         ) : null}
         {provider.canBaseUrl ? (
-          <Row title="Base URL" description={provider.baseUrl ?? t("settings.providerBaseUrlHint")}>
+          <Row title={t("settings.providerBaseUrl")} description={provider.baseUrl ?? t("settings.providerBaseUrlHint")}>
             {local ? (
               <TextControl
-                label="Base URL"
+                label={t("settings.providerBaseUrl")}
                 placeholder="https://api.example.com/v1"
                 value={provider.baseUrl}
                 onChange={async (next) => {
@@ -836,7 +836,7 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
         <Field label={t("settings.providerName")}>
           {(field) => <Input {...field} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("settings.providerNamePlaceholder")} disabled={busy} />}
         </Field>
-        <Field label="Base URL" hint={t("settings.providerUrlHint")}>
+        <Field label={t("settings.providerBaseUrl")} hint={t("settings.providerUrlHint")}>
           {(field) => <Input {...field} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://api.example.com/v1" spellCheck={false} disabled={busy} />}
         </Field>
         <Field label={t("settings.providerApi")}>

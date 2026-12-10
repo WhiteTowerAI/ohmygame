@@ -1141,6 +1141,8 @@ describe("with the engine", () => {
       expect(there(game, "file", "new", "videos/intro (trimmed).webm", "--from", path.join(filesHome, "clip.webm"))).toMatchObject({ code: 0, stdout: "Copied to videos/intro (trimmed).webm." });
       expect(there(game, "file", "new", "videos/intro (trimmed).webm", "--from", path.join(filesHome, "clip.webm"), "--free")).toMatchObject({ code: 0, stdout: "Copied to videos/intro (trimmed) 2.webm." });
       expect(readFileSync(path.join(game, "videos/intro (trimmed) 2.webm"), "utf8")).toBe("webm");
+      // .ohmygame/ may already exist (e.g. checkpoints) before .ohmygame/media/ is created.
+      mkdirSync(path.join(game, ".ohmygame"), { recursive: true });
       expect(there(game, "file", "new", ".ohmygame/media/codex/clip.webm", "--from", path.join(filesHome, "clip.webm"))).toMatchObject({ code: 0, stdout: "Copied to .ohmygame/media/codex/clip.webm." });
       // Generated media is renamed and deleted as the game's files are.
       expect(there(game, "file", "rename", ".ohmygame/media/codex/clip.webm", "intro.webm")).toMatchObject({ code: 0, stdout: "Renamed .ohmygame/media/codex/clip.webm to .ohmygame/media/codex/intro.webm." });

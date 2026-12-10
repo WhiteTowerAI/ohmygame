@@ -229,27 +229,22 @@ try {
   await page.locator(".dock-area-center .dock-tab:has-text('Game')").waitFor();
   if (await page.locator(".dock-area-right").isVisible()) throw new Error("The right area stayed after the default came back");
   step("The Game tab drags to the right side without reloading the game; a phone still has them all as tabs; the project keeps it; the tab's menu restores the default (dark, light, phone)");
-  // The game maximized: the chat floats over it, as OhMyGame's command bar, with the same composer; a message sent
-  // there shows above it; it folds to a pill and opens back into the chat panel.
+  // Maximizing the game keeps the view unobstructed (no floating chat overlay); when the agent waits or works while
+  // the chat panel is hidden, a quiet top-bar pill jumps back to Chat without losing what was typed.
+  await page.fill(".dock-area-left textarea[aria-label=Message]", "half written");
   await page.click(".dock-area-center button[aria-label=Maximize]");
   await page.locator(".dock-area-left").waitFor({ state: "hidden" });
-  await page.fill(".floating-chat textarea[aria-label=Message]", "hello from the bar");
-  await page.press(".floating-chat textarea[aria-label=Message]", "Enter");
-  await page.locator(".floating-chat-thread :text('You said: hello from the bar')").waitFor();
-  for (const scheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, `floating-chat-${scheme}.png`) });
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.fill(".floating-chat textarea[aria-label=Message]", "half written");
-  await page.click(".floating-chat button[aria-label=Fold]");
-  await page.click(".floating-chat-pill");
-  await page.click(".floating-chat button[aria-label='Open in the chat panel']");
-  await page.locator(".floating-chat").waitFor({ state: "detached" });
-  if ((await page.inputValue(".dock-area-left textarea[aria-label=Message]")) !== "half written") throw new Error("The chat panel's composer lost what was typed in the bar");
+  if (await page.locator(".floating-chat").count()) throw new Error("Maximized game still shows a floating chat overlay");
+  omg(["chat", "send", "ask before writing", "--wait", "0"], path.join(work, "second"));
+  await page.locator(".project-chat-pill:has-text('Needs input')").waitFor();
+  await page.click(".project-chat-pill");
+  await page.locator(".dock-area-left").waitFor();
+  await page.locator(".dock-area-left .approval-card").getByRole("button", { name: "Deny", exact: true }).click();
+  await page.locator(".dock-area-left .approval-card").waitFor({ state: "detached" });
+  await page.locator(".dock-area-left button[aria-label=Stop]").waitFor({ state: "detached" });
+  if ((await page.inputValue(".dock-area-left textarea[aria-label=Message]")) !== "half written") throw new Error("The chat panel's composer lost what was typed while hidden");
   await page.fill(".dock-area-left textarea[aria-label=Message]", "");
-  step("Maximizing the game floats the chat over it: a message sent there shows above it, it folds, and opens back into the chat panel with what was typed");
+  step("Maximizing the game keeps the view unobstructed; when Chat is hidden and needs input, the top-bar pill returns to Chat keeping what was typed");
   // Picking an element in the game, as OhMyGame's: the next click in the game names it for the chat instead of
   // reaching the game; it goes with the next message, and the agent is told where it is.
   await page.click(".dock-area-center button[aria-label='Pick an element in the game']");
@@ -838,46 +833,51 @@ try {
   step("Chat: a turn that ends on an error is a card with Try again and the agent's words behind Details; at a usage limit it offers to continue when it resets (dark, light); stopped before work it says so");
 
   const todo = path.join(work, "second", "notes", "todo.txt");
+  const turnsBeforeWrite = await page.locator(".agent-turn").count();
   await page.fill(field, "write notes/todo.txt buy milk");
   await page.press(field, "Enter");
-  await page.click(".turn-changes-toggle:has-text('1 file changed')");
-  await page.waitForSelector(".turn-change-row:has-text('notes/todo.txt'):has-text('Added')");
+  await page.locator(".agent-turn").nth(turnsBeforeWrite).waitFor();
+  const writeTurn = page.locator(".agent-turn").nth(turnsBeforeWrite);
+  await writeTurn.locator(".turn-changes-toggle:has-text('1 file changed')").click();
+  await writeTurn.locator(".turn-change-row:has-text('notes/todo.txt'):has-text('Added')").waitFor();
   writeFileSync(todo, "buy bread");
-  await page.click(".turn-changes-undo:has-text('Undo')");
-  await page.waitForSelector(".turn-changes-panel:has-text('This file was changed after the turn: notes/todo.txt')");
+  await writeTurn.locator(".turn-changes-undo:has-text('Undo')").click();
+  await writeTurn.locator(".turn-changes-panel:has-text('This file was changed after the turn: notes/todo.txt')").waitFor();
   await page.screenshot({ path: path.join(out, "chat-undo-conflict.png") });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "chat-undo-conflict-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
-  await page.click(".turn-changes-panel button:has-text('Overwrite them')");
-  await page.waitForSelector(".turn-changes-result:has-text('1 file was put back.')");
-  await page.waitForSelector(".turn-changes-toggle:has-text('Undone')");
+  await writeTurn.locator(".turn-changes-panel button:has-text('Overwrite them')").click();
+  await writeTurn.locator(".turn-changes-result:has-text('1 file was put back.')").waitFor();
+  await writeTurn.locator(".turn-changes-toggle:has-text('Undone')").waitFor();
   if (existsSync(todo)) throw new Error("Undo left the file the turn added");
-  await page.click(".turn-changes-undo:has-text('Reapply')");
-  await page.waitForSelector(".turn-changes-result:has-text('1 file reapplied.')");
+  await writeTurn.locator(".turn-changes-undo:has-text('Reapply')").click();
+  await writeTurn.locator(".turn-changes-result:has-text('1 file reapplied.')").waitFor();
   if (readFileSync(todo, "utf8") !== "buy milk") throw new Error("Reapply didn't put the turn's file back");
   await page.screenshot({ path: path.join(out, "chat-undo.png") });
   step("Chat: a turn's file changes are listed under it; Undo asks before overwriting a later edit, Reapply puts them back");
 
+  const turnsBeforeEdit = await page.locator(".agent-turn").count();
   await page.fill(field, "write notes/todo.txt buy oat milk\\nbuy eggs\\n");
   await page.press(field, "Enter");
+  await page.locator(".agent-turn").nth(turnsBeforeEdit).waitFor();
   // The second turn's changes, once they're in.
-  await page.locator(".turn-changes-toggle").nth(1).click();
-  await page.locator(".turn-change-row:has-text('notes/todo.txt')").last().click();
-  await page.waitForSelector(".turn-change-row .change-counts:has-text('+2−1')");
-  await page.waitForSelector(".turn-change-line-removed:has-text('buy milk')");
-  await page.waitForSelector(".turn-change-line-added:has-text('buy eggs')");
+  const editTurn = page.locator(".agent-turn").nth(turnsBeforeEdit);
+  await editTurn.locator(".turn-changes-toggle").click();
+  await editTurn.locator(".turn-change-row:has-text('notes/todo.txt')").last().click();
+  await editTurn.locator(".turn-change-row .change-counts:has-text('+2−1')").waitFor();
+  await editTurn.locator(".turn-change-line-removed:has-text('buy milk')").waitFor();
+  await editTurn.locator(".turn-change-line-added:has-text('buy eggs')").waitFor();
   await page.screenshot({ path: path.join(out, "chat-diff.png") });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "chat-diff-dark.png") });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.click('text="Chat" >> visible=true');
-  // The phone's chat tab is drawn again, closed.
-  await page.locator(".turn-changes-toggle").nth(1).click();
-  await page.locator(".turn-change-row:has-text('notes/todo.txt')").last().click();
-  await page.waitForSelector(".turn-change-line-added:visible");
+  if (!(await editTurn.locator(".turn-change-row:has-text('notes/todo.txt')").first().isVisible())) await editTurn.locator(".turn-changes-toggle").click();
+  if (!(await editTurn.locator(".turn-change-line-added").first().isVisible())) await editTurn.locator(".turn-change-row:has-text('notes/todo.txt')").last().click();
+  await editTurn.locator(".turn-change-line-added").first().waitFor({ state: "visible" });
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, "chat-diff-phone-dark.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -3690,8 +3690,12 @@ try {
     // One's own game's page: the link to share, and the same menu; Unpublish goes back to My games without it.
     await card("Elsewhere Too").locator(".community-card-open").click();
     await page.waitForURL(/\/community\/game-9$/);
-    await page.click("button[aria-label='Copy the link']");
-    await page.locator(".ui-toast:has-text('Link copied')").waitFor();
+    await page.click(".community-game-actions button[aria-label='Share']");
+    await page.locator(".ui-dialog .share-qr svg, .ui-dialog .share-qr canvas").first().waitFor();
+    await page.click(".ui-dialog button[aria-label='Copy game link']");
+    await page.locator(".ui-dialog button[aria-label='Link copied']").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".ui-dialog").waitFor({ state: "detached" });
     await page.click(".community-game-actions button[aria-label='More game actions']");
     await page.locator("[role=menuitem]:has-text('Edit game')").waitFor();
     await page.waitForTimeout(300);

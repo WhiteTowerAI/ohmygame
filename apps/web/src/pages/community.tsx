@@ -237,7 +237,7 @@ export function Community() {
           <h1 id="community-heading" className="visually-hidden">
             {t("sidebar.community")}
           </h1>
-          <div className="community-section-head is-sticky">
+          <header className="community-section-head is-sticky">
             <div className="community-filters">
               <SortChips filters={filters} onChange={setFilters} />
               {games ? (
@@ -262,7 +262,7 @@ export function Community() {
                 </Button>
               </div>
             </div>
-          </div>
+          </header>
           {failed && !games ? (
             <State tone="error" action={<Button onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</Button>}>
               {failed.message}
@@ -336,12 +336,12 @@ function State({ children, tone, art, icon, action }: { children: ReactNode; ton
 /** A page under the list (a game, a maker) starts with the way back to it and optional right-side actions. */
 function Back({ actions }: { actions?: ReactNode }) {
   return (
-    <div className="community-page-head">
+    <header className="community-page-head">
       <Button variant="ghost" className="community-back" icon={<ArrowLeft size="sm" />} onClick={() => navigate("/community")}>
         {t("sidebar.community")}
       </Button>
       {actions ? <span className="community-page-head-actions">{actions}</span> : null}
-    </div>
+    </header>
   );
 }
 

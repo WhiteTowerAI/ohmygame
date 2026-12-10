@@ -2,7 +2,7 @@
 // the sidebar, a section of Settings, a panel of the project page, a card on Home. Listed once for every page that
 // shows them, and again when the catalog changes (a plugin added or removed) or the plugins page asks.
 import { useEffect, useState } from "react";
-import { engine, onEvents } from "./engine.ts";
+import { engine, onEvents, onResync } from "./engine.ts";
 import { Plug } from "./icons.ts";
 import { onLanguage, type Words, wordsIn } from "./i18n.ts";
 
@@ -30,6 +30,8 @@ interface Listed {
 
 let listed: Listed[] | undefined;
 let pages: PluginPageInfo[] | undefined;
+let refreshSeq = 0;
+let appliedSeq = 0;
 const listeners = new Set<(pages: PluginPageInfo[]) => void>();
 let watching = false;
 
@@ -52,10 +54,15 @@ function show(): void {
 
 /** Lists the pages again, for every page that shows them. */
 export async function refreshPluginPages(): Promise<void> {
+  const seq = ++refreshSeq;
   try {
-    listed = ((await engine.run("plugin_list", {})).data as { plugins: Listed[] }).plugins;
+    const next = ((await engine.run("plugin_list", {})).data as { plugins: Listed[] }).plugins;
+    if (seq < appliedSeq) return;
+    appliedSeq = seq;
+    listed = next;
   } catch {
-    listed ??= [];
+    if (listed !== undefined) return;
+    listed = [];
   }
   show();
 }
@@ -71,6 +78,7 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
       onEvents((event) => {
         if (event.type === "catalog.changed" || event.type === "plugin.changed") void refreshPluginPages();
       });
+      onResync(() => void refreshPluginPages());
       onLanguage(show);
     }
     return () => void listeners.delete(setAll);

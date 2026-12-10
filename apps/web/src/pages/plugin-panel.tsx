@@ -120,9 +120,17 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   const [appearance, setAppearance] = useState(document.documentElement.dataset.appearance);
   // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
   const [calls, setCalls] = useState(0);
-  // A plugin linked with `omg plugin dev` loaded again: its page is read anew.
+  // A plugin linked with `omg plugin dev` or updated loaded again: its page is read anew.
   const [reloads, setReloads] = useState(0);
-  useEffect(() => onNewEvents((event) => event.type === "plugin.changed" && (event.data as { name?: string }).name === plugin && setReloads((count) => count + 1)), [plugin]);
+  useEffect(
+    () =>
+      onNewEvents((event) => {
+        if (event.type !== "plugin.changed") return;
+        const data = event.data as { name?: string; installed?: boolean; removed?: boolean; enabled?: boolean };
+        if (data.name === plugin && !data.installed && !data.removed && data.enabled === undefined) setReloads((count) => count + 1);
+      }),
+    [plugin],
+  );
 
   useEffect(() => {
     setFailed(undefined);

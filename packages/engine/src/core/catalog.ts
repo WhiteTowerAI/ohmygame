@@ -77,7 +77,8 @@ export class EntryCatalog {
    * that can't be registered are left out and their problems returned.
    */
   replaceGroup(group: string, entries: Entry[]): string[] {
-    for (const name of this.#groups.get(group) ?? []) {
+    const previous = this.#groups.get(group) ?? [];
+    for (const name of previous) {
       const entry = this.#entries.get(name);
       if (entry) this.#commands.delete(entry.descriptor.command.join(" "));
       this.#entries.delete(name);
@@ -92,8 +93,9 @@ export class EntryCatalog {
         problems.push(cause instanceof Error ? cause.message : String(cause));
       }
     }
-    this.#groups.set(group, names);
-    this.onChange?.();
+    if (names.length) this.#groups.set(group, names);
+    else this.#groups.delete(group);
+    if (previous.length || names.length) this.onChange?.();
     return problems;
   }
 

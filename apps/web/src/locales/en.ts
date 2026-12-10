@@ -614,6 +614,7 @@ export default {
     providerDisabled: "Disabled",
     providerAvailable: "Enabled",
     providerEnableName: "Enable {{name}}",
+    providerBaseUrl: "Base URL",
     providerBaseUrlHint: "Optional custom endpoint for this provider; leave empty for the official address.",
     providerKeepKey: "Leave empty to keep the saved key",
     providerRefreshModels: "Refresh models",
@@ -1041,14 +1042,6 @@ export default {
     devModeNotice: "Linked from its folder, not copied: saving a file reloads the plugin automatically.",
     linkDev: "Link in dev mode",
   },
-  floatingChat: {
-    label: "Agent",
-    grip: "Drag to move, double-click to put back",
-    expand: "Open in the chat panel",
-    fold: "Fold",
-    ask: "Ask the agent",
-    working: "Working…",
-  },
   browser: {
     back: "Back",
     forward: "Forward",
@@ -1163,6 +1156,8 @@ export default {
   },
   chat: {
     latest: "Back to latest",
+    workingNotice: "Working…",
+    waitingOnYou: "Needs input",
     switched: "Now with {{agent}}",
     laterLabel: "Scheduled messages",
     laterCommand: "Send later: 30m, 2h, 1d, 02:30, or limit for when the usage limit resets",
