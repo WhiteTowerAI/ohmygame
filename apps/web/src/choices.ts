@@ -26,6 +26,7 @@ const NAMES = new Set([
   "ohmygame:layout",
   "ohmygame:model-recents",
   "ohmygame:new-game-kind",
+  "omg.onboarding",
 ]);
 /** One per project: its layout, the design document shown. */
 const PREFIXES = ["ohmygame:layout:", "design-document:"];
@@ -137,7 +138,7 @@ async function answer(request: Promise<Response>): Promise<unknown> {
  * Follows the engine's choices once signed in: the first browser gives its own, later ones take the engine's, and
  * each change any page makes comes in. Returns a function that stops following.
  */
-export function followChoices(onEvents: (listener: (event: EngineEvent) => void) => () => void): () => void {
+export function followChoices(onEvents: (listener: (event: EngineEvent) => void) => () => void, onSettled?: () => void): () => void {
   let stopped = false;
   // The page hears the engine's recent events as it loads: only the changes after the values read count, the ones
   // already in them would replay old choices. Until they are read, changes wait.
@@ -165,8 +166,11 @@ export function followChoices(onEvents: (listener: (event: EngineEvent) => void)
       for (const heard of waiting.splice(0)) hear(heard);
       send = (changed) => answer(fetch("/v1/ui", { method: "PUT", headers: { [WEB_HEADER]: "1" }, body: JSON.stringify({ values: changed }) }));
       flush();
+      onSettled?.();
     },
-    () => undefined,
+    () => {
+      if (!stopped) onSettled?.();
+    },
   );
   return () => {
     stopped = true;

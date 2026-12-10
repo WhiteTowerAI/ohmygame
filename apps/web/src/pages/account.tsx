@@ -10,21 +10,34 @@ import { Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "..
 import { shortcut } from "../command-menu.tsx";
 import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator, useModal } from "../ui/index.ts";
 
-interface User {
+export interface User {
   id: string;
   email?: string;
   name?: string;
+  avatarUrl?: string;
 }
 
 /** Signed in or not; undefined until the engine has said. */
 let known: User | null | undefined;
 const listeners = new Set<(user: User | null) => void>();
 
-async function refresh(): Promise<void> {
+function publishUser(user: User | null): void {
+  known = user;
+  for (const listener of listeners) listener(known);
+}
+
+async function refreshUser(): Promise<void> {
   const data = (await engine.run("account_whoami", {}).catch(() => undefined))?.data as { signedIn: boolean; user?: User } | undefined;
   if (!data) return;
-  known = data.user ?? null;
-  for (const listener of listeners) listener(known);
+  publishUser(data.user ?? null);
+}
+
+/** Renames the signed-in account's display name via `omg account rename` and broadcasts it everywhere. */
+export async function renameAccount(name: string): Promise<User> {
+  const data = (await engine.run("account_rename", { name })).data as { user?: User };
+  if (data.user?.id && (!known || known.id === data.user.id)) publishUser(data.user);
+  else await refreshUser();
+  return data.user!;
 }
 
 export function useUser(): User | null | undefined {
@@ -32,13 +45,13 @@ export function useUser(): User | null | undefined {
   useEffect(() => {
     listeners.add(setUser);
     // Another component may have asked between this one's render and now.
-    if (known === undefined) void refresh();
+    if (known === undefined) void refreshUser();
     else setUser(known);
     // Signed in or out from the command line meanwhile.
-    addEventListener("focus", refresh);
+    addEventListener("focus", refreshUser);
     return () => {
       listeners.delete(setUser);
-      removeEventListener("focus", refresh);
+      removeEventListener("focus", refreshUser);
     };
   }, []);
   return user;
@@ -77,7 +90,7 @@ export function SignInHost() {
 /** Signs out here, and everywhere the page shows who is signed in. */
 export async function signOut(): Promise<void> {
   await engine.run("account_logout", {}).catch(() => {});
-  await refresh();
+  await refreshUser();
 }
 
 export function AccountMenu({ avatarSize }: { avatarSize: number }) {
@@ -87,7 +100,7 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
     <>
       {user ? (
         <span className="sidebar-avatar" style={{ width: avatarSize, height: avatarSize }}>
-          <Avatar name={name} size={avatarSize} />
+          <Avatar name={name} src={user.avatarUrl} size={avatarSize} />
         </span>
       ) : (
         <span className="sidebar-guest" style={{ width: avatarSize, height: avatarSize }} aria-hidden="true">
@@ -154,14 +167,24 @@ function SignInDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** Supabase lets an email address ask for a new code once a minute by default. */
+const EMAIL_RESEND_SECONDS = 60;
+
 export function SignInForm() {
   const [email, setEmail] = useState("");
   const [sentTo, setSentTo] = useState<string>();
   const [code, setCode] = useState("");
+  const [resendSeconds, setResendSeconds] = useState(0);
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const waiting = useRef<AbortController>(undefined);
   const job = useRef<string>(undefined);
+
+  useEffect(() => {
+    if (resendSeconds <= 0) return;
+    const timer = setTimeout(() => setResendSeconds((seconds) => seconds - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendSeconds]);
 
   // Closing the dialog stops waiting for the browser.
   useEffect(() => () => stopWaiting(), []);
@@ -190,7 +213,15 @@ export function SignInForm() {
       // Answered at once with the running job, so it can be cancelled.
       await engine.run("account_login", { with: provider }, { wait: 0, signal: waiting.current.signal, onProgress: (running) => (job.current = running.id) });
       job.current = undefined;
-      await refresh();
+      await refreshUser();
+    });
+
+  const sendCode = (to: string) =>
+    attempt("email", async () => {
+      await engine.run("account_login", { with: to });
+      setSentTo(to);
+      setCode("");
+      setResendSeconds(EMAIL_RESEND_SECONDS);
     });
 
   const submit = (event: FormEvent) => {
@@ -198,14 +229,11 @@ export function SignInForm() {
     if (sentTo)
       void attempt("code", async () => {
         await engine.run("account_login", { with: sentTo, code: code.trim() });
-        await refresh();
+        await refreshUser();
       });
     else {
       const to = email.trim();
-      void attempt("email", async () => {
-        await engine.run("account_login", { with: to });
-        setSentTo(to);
-      });
+      void sendCode(to);
     }
   };
 
@@ -243,7 +271,10 @@ export function SignInForm() {
               {t("signIn.verifyCode")}
             </Button>
             <div className="sign-in-email-links">
-              <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => (setSentTo(undefined), setCode(""), setFailed(undefined))}>
+              <Button variant="ghost" size="sm" disabled={!!busy || resendSeconds > 0} onClick={() => void sendCode(sentTo)}>
+                {resendSeconds > 0 ? t("signIn.resendIn", { seconds: resendSeconds }) : t("signIn.resendCode")}
+              </Button>
+              <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => (setSentTo(undefined), setCode(""), setResendSeconds(0), setFailed(undefined))}>
                 {t("signIn.changeEmail")}
               </Button>
             </div>

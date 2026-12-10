@@ -29,6 +29,7 @@ import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, 
 import { chime, notificationsAvailable } from "../run-alerts.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
+import { OnboardingPup } from "./onboarding-pup.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
 import { useConfig, Group, Row, TextControl, failure } from "./settings.tsx";
 import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
@@ -574,40 +575,50 @@ export function About() {
             : undefined;
   return (
     <>
-      <Group label={t("settings.nav.about")}>
-        <div className="settings-identity">
-          <span className="settings-about-logo">
-            <BrandLogo size={44} />
-          </span>
-          <div className="settings-identity-text">
-            <strong>OhMyGame</strong>
-            {version ? <span className="settings-mono">v{version}</span> : null}
+      <div className="settings-about-hero">
+        <OnboardingPup />
+        <Group label={t("settings.nav.about")}>
+          <div className="settings-identity">
+            <span className="settings-about-logo">
+              <BrandLogo size={44} />
+            </span>
+            <div className="settings-identity-text">
+              <strong>OhMyGame</strong>
+              {version ? <span className="settings-mono">v{version}</span> : null}
+            </div>
+            <nav className="settings-about-links" aria-label={t("settings.about.links")}>
+              {LINKS.map((link) => (
+                <Tooltip key={link.href} content={link.title()} placement="bottom">
+                  <a className="ui-icon-button ui-icon-button-md" href={link.href} target="_blank" rel="noreferrer" aria-label={link.title()}>
+                    {link.icon}
+                  </a>
+                </Tooltip>
+              ))}
+            </nav>
           </div>
-          <nav className="settings-about-links" aria-label={t("settings.about.links")}>
-            {LINKS.map((link) => (
-              <Tooltip key={link.href} content={link.title()} placement="bottom">
-                <a className="ui-icon-button ui-icon-button-md" href={link.href} target="_blank" rel="noreferrer" aria-label={link.title()}>
-                  {link.icon}
-                </a>
-              </Tooltip>
-            ))}
-          </nav>
-        </div>
-        {version ? (
-          <Row title={t("settings.updates")} description={description}>
-            {update.state === "error" ? (
-              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/network")}>
-                {t("settings.about.networkSettings")}
+          {version ? (
+            <Row title={t("settings.updates")} description={description}>
+              {update.state === "error" ? (
+                <Button size="sm" variant="ghost" onClick={() => navigate("/settings/network")}>
+                  {t("settings.about.networkSettings")}
+                </Button>
+              ) : null}
+              {action && local ? (
+                <Button size="sm" variant={update.state === "available" || update.state === "ready" ? "primary" : "secondary"} disabled={checking === "checking"} onClick={action.run}>
+                  {action.label}
+                </Button>
+              ) : null}
+            </Row>
+          ) : null}
+          {local ? (
+            <Row title={t("settings.about.gettingStarted")}>
+              <Button size="sm" variant="ghost" onClick={() => navigate("/welcome?replay=1")}>
+                {t("onboarding.reopen")}
               </Button>
-            ) : null}
-            {action && local ? (
-              <Button size="sm" variant={update.state === "available" || update.state === "ready" ? "primary" : "secondary"} disabled={checking === "checking"} onClick={action.run}>
-                {action.label}
-              </Button>
-            ) : null}
-          </Row>
-        ) : null}
-      </Group>
+            </Row>
+          ) : null}
+        </Group>
+      </div>
       {version ? <ChangelogPanel currentVersion={version} availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined} /> : null}
       <Diagnostics />
       <Group title={t("settings.about.acknowledgements")}>

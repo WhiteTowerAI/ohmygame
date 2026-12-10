@@ -20,10 +20,29 @@ const BROWSER_WAIT_MS = 5 * 60_000;
 const PROVIDERS = ["github", "google"] as const;
 type Provider = (typeof PROVIDERS)[number];
 
+/** In code points, mirroring ohmygame-cloud's account-names contract. */
+const ACCOUNT_NAME_MAX_LENGTH = 24;
+const RESERVED_NAME_PARTS = ["ohmygame", "official", "官方", "管理员", "客服"];
+
+function normalizeAccountName(value: string): string {
+  return value.normalize("NFC").replace(/\s+/gu, " ").trim();
+}
+
+function accountNameProblem(name: string): "empty" | "long" | "characters" | "reserved" | undefined {
+  if (!name) return "empty";
+  if (Array.from(name).length > ACCOUNT_NAME_MAX_LENGTH) return "long";
+  // Allow ZWJ (\u200d) for emoji sequences; reject control, format, and private-use characters.
+  if (/[\p{Cc}\p{Cf}\p{Co}]/u.test(name.replace(/\u200d/gu, ""))) return "characters";
+  const compact = name.toLowerCase().replace(/[\s\p{P}\p{S}\p{M}\u200d]/gu, "");
+  if (RESERVED_NAME_PARTS.some((part) => compact.includes(part))) return "reserved";
+  return undefined;
+}
+
 export interface AccountUser {
   id: string;
   email?: string;
   name?: string;
+  avatarUrl?: string;
 }
 
 interface Stored {
@@ -137,7 +156,11 @@ export class Account implements AccountAccess {
   async #refresh(stored: Stored, signal?: AbortSignal): Promise<string> {
     try {
       const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken }, signal);
-      return this.#keep(session, stored.user).accessToken;
+      const current = this.#stored;
+      if (!current || current.user.id !== stored.user.id) {
+        throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
+      }
+      return this.#keep(session, current.user).accessToken;
     } catch (cause) {
       // The service said no (signed out elsewhere, or too old): forget it. A network failure keeps it for next time.
       if (cause instanceof AuthServiceError && cause.status >= 400 && cause.status < 500 && cause.status !== 429) {
@@ -150,12 +173,42 @@ export class Account implements AccountAccess {
 
   #keep(session: AuthSession, previous?: AccountUser): Stored {
     if (!session.access_token || !session.refresh_token) throw new EngineError("failed", "The sign-in service answered without a session.");
-    const user = session.user?.id ? toUser(session.user as { id: string }) : previous;
+    const fromAuth = session.user?.id ? toUser(session.user as { id: string }) : undefined;
+    // Preserve the cloud-synced display name and avatar across token refreshes for the same account so stale auth metadata never clobbers a rename.
+    const user =
+      fromAuth && previous && previous.id === fromAuth.id
+        ? { ...fromAuth, ...(previous.name ? { name: previous.name } : {}), ...(previous.avatarUrl ? { avatarUrl: previous.avatarUrl } : {}) }
+        : (fromAuth ?? previous);
     if (!user) throw new EngineError("failed", "The sign-in service answered without a user.");
     const expiresAt = session.expires_at ?? Math.floor(Date.now() / 1000) + (session.expires_in ?? 3600);
     const stored: Stored = { version: 1, service: this.#service().url, accessToken: session.access_token, refreshToken: session.refresh_token, expiresAt, user };
     this.#write(stored);
     return stored;
+  }
+
+  /** Best-effort fetch of the Cloud profile (`GET /api/profile`) after sign-in so Cloud display name and avatar override auth metadata. */
+  async #syncProfile(stored: Stored, signal?: AbortSignal): Promise<AccountUser> {
+    const cloudUrl = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
+    if (!cloudUrl) return stored.user;
+    try {
+      const timeout = AbortSignal.timeout(4000);
+      const response = await this.#fetch(`${cloudUrl}/api/profile`, {
+        headers: { authorization: `Bearer ${stored.accessToken}` },
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      if (!response.ok) return stored.user;
+      const body = (await response.json().catch(() => undefined)) as { data?: { displayName?: unknown; avatarUrl?: unknown } } | undefined;
+      const cloudName = typeof body?.data?.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
+      const cloudAvatar = safeAvatar(body?.data?.avatarUrl);
+      if (!cloudName && !cloudAvatar) return stored.user;
+      const current = this.#stored;
+      if (!current || current.user.id !== stored.user.id) return stored.user;
+      const nextUser: AccountUser = { ...current.user, ...(cloudName ? { name: cloudName } : {}), ...(cloudAvatar ? { avatarUrl: cloudAvatar } : {}) };
+      this.#write({ ...current, user: nextUser });
+      return nextUser;
+    } catch {
+      return stored.user;
+    }
   }
 
   /** A POST to the sign-in service; its error message, never a token, when it refuses. */
@@ -198,7 +251,8 @@ export class Account implements AccountAccess {
 
   async verifyCode(email: string, code: string, signal?: AbortSignal): Promise<AccountUser> {
     try {
-      return this.#keep(await this.#ask("/auth/v1/verify", { type: "email", email, token: code }, signal)).user;
+      const stored = this.#keep(await this.#ask("/auth/v1/verify", { type: "email", email, token: code }, signal));
+      return await this.#syncProfile(stored, signal);
     } catch (cause) {
       if (cause instanceof AuthServiceError && (cause.status === 401 || cause.status === 403))
         throw new EngineError("unauthorized", "That code is wrong or has expired.", { next: `omg account login ${email}` });
@@ -236,7 +290,8 @@ export class Account implements AccountAccess {
           if (refused) throw new EngineError("unauthorized", `The sign-in was refused: ${refused}`);
           const code = answer.get("code");
           if (!code) throw new EngineError("failed", "The browser came back without a sign-in code.");
-          const user = this.#keep(await this.#ask("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }, options.signal)).user;
+          const stored = this.#keep(await this.#ask("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }, options.signal));
+          const user = await this.#syncProfile(stored, options.signal);
           finish(user);
           return user;
         } catch (cause) {
@@ -280,6 +335,55 @@ export class Account implements AccountAccess {
   /** Called when another account (or none) is signed in here, for what is kept for the account (the relay key). */
   readonly onChange: (() => void)[] = [];
 
+  /** Changes the account's display name on OhMyGame's cloud (`PATCH /api/profile`) and updates the local session. */
+  async rename(rawName: string, signal?: AbortSignal): Promise<AccountUser> {
+    const displayName = normalizeAccountName(rawName);
+    const problem = accountNameProblem(displayName);
+    if (problem === "empty") throw new EngineError("invalid_input", "Give a display name.");
+    if (problem === "long") throw new EngineError("invalid_input", `Use at most ${ACCOUNT_NAME_MAX_LENGTH} characters for your display name.`);
+    if (problem === "characters") throw new EngineError("invalid_input", "The display name contains unsupported characters.");
+    if (problem === "reserved") throw new EngineError("invalid_input", "This display name is reserved.");
+    const cloudUrl = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
+    if (!cloudUrl) throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", { next: "omg config set cloud.url <url>", retryable: false });
+    const initiatingId = this.user()?.id;
+    const token = await this.accessToken(signal);
+    const ownerId = initiatingId ?? this.user()?.id;
+    let response: Response;
+    try {
+      response = await this.#fetch(`${cloudUrl}/api/profile`, {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ displayName }),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
+      });
+    } catch (cause) {
+      if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+    }
+    const body = (await response.json().catch(() => undefined)) as
+      | { data?: { displayName?: unknown; avatarUrl?: unknown }; error?: { code?: string; message?: string } | string; message?: unknown }
+      | undefined;
+    if (!response.ok) {
+      const err = typeof body?.error === "string" ? { code: body.error } : body?.error;
+      const topMessage = typeof body?.message === "string" && body.message.trim() ? body.message.trim() : undefined;
+      const msg = err?.message ?? topMessage ?? `The cloud answered ${response.status}${err?.code ? ` (${err.code})` : ""}.`;
+      if (response.status === 401) throw new EngineError("auth_required", `OhMyGame's cloud didn't take the sign-in: ${msg}`, { next: "omg account login" });
+      if (response.status === 409 || err?.code === "name_taken") throw new EngineError("conflict", msg);
+      if (response.status === 400 || response.status === 422) throw new EngineError("invalid_input", msg);
+      if (response.status === 429 || response.status >= 500) throw new EngineError("unavailable", msg, { retryable: true });
+      throw new EngineError("failed", msg);
+    }
+    const current = this.#stored;
+    if (!current || !ownerId || current.user.id !== ownerId) {
+      throw new EngineError("conflict", "The signed-in account changed before the rename finished.");
+    }
+    const savedName = typeof body?.data?.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : displayName;
+    const savedAvatar = safeAvatar(body?.data?.avatarUrl);
+    const nextUser: AccountUser = { ...current.user, name: savedName, ...(savedAvatar ? { avatarUrl: savedAvatar } : {}) };
+    this.#write({ ...current, user: nextUser });
+    return nextUser;
+  }
+
   /** Signs this engine out; other devices signed in to the account stay signed in. */
   async signOut(): Promise<{ wasSignedIn: boolean; serviceReached: boolean }> {
     const stored = this.#stored;
@@ -314,10 +418,22 @@ function toEngineError(cause: unknown): EngineError {
   return new EngineError("failed", cause instanceof Error ? cause.message : String(cause));
 }
 
+function safeAvatar(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  try {
+    return new URL(trimmed).protocol === "https:" ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function toUser(user: { id: string; email?: string; user_metadata?: Record<string, unknown> }): AccountUser {
   const metadata = user.user_metadata ?? {};
   const name = [metadata.full_name, metadata.name, metadata.user_name].find((value) => typeof value === "string" && value.trim()) as string | undefined;
-  return { id: user.id, ...(user.email ? { email: user.email } : {}), ...(name ? { name: name.trim() } : {}) };
+  const avatarUrl = safeAvatar(metadata.avatar_url) ?? safeAvatar(metadata.picture);
+  return { id: user.id, ...(user.email ? { email: user.email } : {}), ...(name ? { name: name.trim() } : {}), ...(avatarUrl ? { avatarUrl } : {}) };
 }
 
 function escapeHtml(text: string): string {
@@ -383,6 +499,23 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
         const { wasSignedIn, serviceReached } = await account.signOut();
         const text = !wasSignedIn ? "Not signed in." : serviceReached ? "Signed out." : "Signed out on this computer. The sign-in service couldn't be reached, so the old sign-in lapses on its own within the hour.";
         return { text, data: { signedIn: false } };
+      },
+    }),
+    defineEntry({
+      name: "account_rename",
+      command: ["account", "rename"],
+      agents: false,
+      summary: "Change your OhMyGame display name",
+      description: "Updates the display name shown across OhMyGame, your published games, and community comments (up to 24 characters).",
+      risk: "write",
+      scope: "global",
+      positional: ["name"],
+      input: Type.Object({
+        name: Type.String({ minLength: 1, maxLength: 80, description: "Your new display name (1–24 characters)" }),
+      }),
+      async run(input, context) {
+        const user = await account.rename(input.name, context.signal);
+        return { text: `Display name updated to ${user.name}.`, data: { user } };
       },
     }),
     defineEntry({

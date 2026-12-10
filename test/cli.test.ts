@@ -163,6 +163,13 @@ describe("before the engine runs", () => {
       expect(await runAsync({ home: other, cwd: moon, env }, ["share", "edit", "--title", "Moon Base", "--description", " Hop between craters. ", "--yes"])).toMatchObject({ code: 0, stdout: '"Moon Base" is updated in the community: https://ohmygame.example/g/moon-base' });
       expect([...cloud.games.values()].map((game) => [game.title, game.description, game.deployments.length])).toEqual([["Moon Base", "Hop between craters.", 1]]);
       expect(JSON.parse(readFileSync(path.join(moon, ".ohmygame", "share.json"), "utf8"))).toMatchObject({ title: "Moon Base", description: "Hop between craters." });
+      // Account display-name rename persists in the engine's session, accepts emoji ZWJ, and rejects reserved names; usage includes daily free quotas.
+      expect(await runAsync({ home: other, env }, ["account", "rename", "Captain Pat 🧑‍🚀"])).toMatchObject({ code: 0, stdout: "Display name updated to Captain Pat 🧑‍🚀." });
+      expect(JSON.parse((await runAsync({ home: other, env }, ["account", "status", "--json"])).stdout).result.data.user).toMatchObject({ id: FAKE_USER.id, name: "Captain Pat 🧑‍🚀" });
+      expect(await runAsync({ home: other, env }, ["account", "rename", "Official Bot"])).toMatchObject({ stderr: expect.stringContaining("reserved") });
+      const usageData = JSON.parse((await runAsync({ home: other, env }, ["account", "usage", "--json"])).stdout).result.data;
+      expect(usageData.summary.available_balance).toBe(4.5);
+      expect(usageData.quotas).toEqual([expect.objectContaining({ provider: "cloud-hyper3d", capability: "3d", personal: expect.objectContaining({ limit: 20, remaining: 20 }) })]);
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await cloud.close();

@@ -1159,7 +1159,7 @@ function Comments({ game, onCount }: { game: Game; onCount: (count: number) => v
       </h2>
       {user ? (
         <form className="community-comment-form" onSubmit={post}>
-          <Avatar name={user.name ?? user.email ?? "?"} />
+          <Avatar name={user.name ?? user.email ?? "?"} url={user.avatarUrl} />
           <div className="community-comment-compose">
             <Textarea
               value={draft}

@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useState,
   type CSSProperties,
@@ -52,7 +53,7 @@ export function Kbd({ children }: { children: ReactNode }) {
   return <kbd className="ui-kbd">{children}</kbd>;
 }
 
-/** Initials over a color derived from the name, or an image. */
+/** Initials over a color derived from the name, or an image (falling back to initials if it fails to load). */
 export function Avatar({
   name,
   src,
@@ -62,6 +63,9 @@ export function Avatar({
   src?: string;
   size?: number;
 }) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [src]);
+  const showImage = Boolean(src && !broken);
   const hue =
     [...name].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 360;
   return (
@@ -72,10 +76,14 @@ export function Avatar({
         width: size,
         height: size,
         fontSize: size * 0.4,
-        background: src ? undefined : `oklch(0.62 0.09 ${hue})`,
+        background: showImage ? undefined : `oklch(0.62 0.09 ${hue})`,
       }}
     >
-      {src ? <img src={src} alt="" /> : name.slice(0, 1).toUpperCase()}
+      {showImage ? (
+        <img src={src} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+      ) : (
+        name.slice(0, 1).toUpperCase()
+      )}
     </span>
   );
 }

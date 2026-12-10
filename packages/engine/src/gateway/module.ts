@@ -377,7 +377,20 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string): Entry
       scope: "global",
       input: Type.Object({ page: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000, description: "Which page of requests" })) }),
       async run(input, context) {
-        const response = await gateway.cloud(`/api/usage?page=${input.page ?? 1}`, {}, context.signal);
+        const page = input.page ?? 1;
+        const quotasPromise =
+          page === 1
+            ? gateway
+                .cloud("/v1/me/quotas", {}, AbortSignal.any([context.signal, AbortSignal.timeout(3000)]))
+                .then(async (res) => {
+                  if (!res.ok) return undefined;
+                  const parsed = (await res.json().catch(() => undefined)) as { quotas?: unknown } | undefined;
+                  if (!Array.isArray(parsed?.quotas)) return undefined;
+                  return parsed.quotas.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"));
+                })
+                .catch(() => undefined)
+            : Promise.resolve(undefined);
+        const [response, quotas] = await Promise.all([gateway.cloud(`/api/usage?page=${page}`, {}, context.signal), quotasPromise]);
         const body = (await response.json().catch(() => undefined)) as { data?: Usage; error?: { message?: string } } | undefined;
         if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
         if (!response.ok || !body?.data?.summary) throw new EngineError("unavailable", `OhMyGame's cloud couldn't say the usage (${response.status}${body?.error?.message ? `: ${body.error.message}` : ""}).`);
@@ -389,7 +402,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string): Entry
           ...(pagination.total_pages > 1 ? [`Page ${pagination.page} of ${pagination.total_pages}: --page for another.`] : []),
           `Add credits at ${TOP_UP_URL}.`,
         ];
-        return { text: lines.join("\n"), data: { ...body.data, topUp: TOP_UP_URL } };
+        return { text: lines.join("\n"), data: { ...body.data, topUp: TOP_UP_URL, ...(quotas?.length ? { quotas } : {}) } };
       },
     }),
     defineEntry({

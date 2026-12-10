@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine, type AccountAccess, type RunningEngine } from "../packages/engine/src/index.ts";
-import { fakeAuth, type FakeAuth } from "./fakes.ts";
+import { fakeAuth, fakeCloud, type FakeAuth } from "./fakes.ts";
 
 const windows = process.platform === "win32";
 
@@ -232,5 +232,30 @@ describe("account", () => {
     expect(args).not.toMatch(/access-\d|refresh-\d/);
     await client().run("account_logout", {});
     expect(existsSync(kept)).toBe(false);
+  });
+
+  test("cloud profile syncs on sign-in, rename survives token refresh, and validation matches cloud contract", async () => {
+    const cloud = await fakeCloud();
+    const prevCloud = process.env.OMG_CLOUD_URL;
+    process.env.OMG_CLOUD_URL = cloud.url;
+    try {
+      auth.expiresIn = 60;
+      await client().run("account_login", { with: "pat@example.com", code: "123456" });
+      await client().run("account_rename", { name: "Captain Pat" });
+      const beforeRefresh = auth.seen.filter((request) => request.path === "/auth/v1/token?grant_type=refresh_token").length;
+      // Refresh returns unchanged Supabase user_metadata ("Pat Example"), but the renamed Cloud display name stays.
+      expect(await account.accessToken()).toMatch(/^access-\d+$/);
+      expect(auth.seen.filter((request) => request.path === "/auth/v1/token?grant_type=refresh_token").length).toBeGreaterThan(beforeRefresh);
+      expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, user: { id: "user-1", name: "Captain Pat" } });
+      // Fresh sign-in reads the Cloud profile (`GET /api/profile`) and sees the renamed name immediately.
+      await client().run("account_logout", {});
+      await client().run("account_login", { with: "pat@example.com", code: "123456" });
+      expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, user: { id: "user-1", name: "Captain Pat" } });
+      await expect(client().run("account_rename", { name: "x".repeat(25) })).rejects.toMatchObject({ body: { code: "invalid_input", message: "Use at most 24 characters for your display name." } });
+    } finally {
+      if (prevCloud === undefined) delete process.env.OMG_CLOUD_URL;
+      else process.env.OMG_CLOUD_URL = prevCloud;
+      await cloud.close();
+    }
   });
 });
