@@ -32,13 +32,18 @@ pub struct WindowBounds {
     pub maximized: bool,
 }
 
+/// Default engine data directory (`~/.ohmygame`).
+pub fn default_home() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(home).join(".ohmygame"))
+}
+
 /// Engine data directory (`OMG_HOME` or `~/.ohmygame`), where lightweight desktop window state lives alongside `ui.json`.
 pub fn omg_home() -> Option<PathBuf> {
     if let Some(custom) = std::env::var_os("OMG_HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(custom));
     }
-    let home = if cfg!(windows) { std::env::var_os("USERPROFILE") } else { std::env::var_os("HOME") }?;
-    Some(PathBuf::from(home).join(".ohmygame"))
+    default_home()
 }
 
 fn bounds_path() -> Option<PathBuf> {
