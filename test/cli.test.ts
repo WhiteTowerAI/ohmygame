@@ -1899,6 +1899,20 @@ describe("with the engine", () => {
       const listed = JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins as { name: string; keys: Record<string, boolean> }[];
       expect(listed.find((each) => each.name === "spark")?.keys).toEqual({ apiKey: true });
 
+      // Fork an installed plugin into a new folder with --name, verify check passes and non-empty target is refused.
+      const forkedDir = path.join(pluginHome, "spark-fork");
+      const forked = JSON.parse(there("plugin", "fork", "spark", forkedDir, "--name", "spark-fork", "--json").stdout).result.data as {
+        source: string;
+        name: string;
+        folder: string;
+        files: string[];
+      };
+      expect(forked).toMatchObject({ source: "spark", name: "spark-fork", folder: forkedDir });
+      expect(forked.files).toEqual(expect.arrayContaining(["omg-plugin.json", "entries.mjs"]));
+      expect(JSON.parse(readFileSync(path.join(forkedDir, "omg-plugin.json"), "utf8")).name).toBe("spark-fork");
+      expect(there("plugin", "check", forkedDir).code).toBe(0);
+      expect(there("plugin", "fork", "spark", forkedDir).code).not.toBe(0);
+
       // Skills CLI e2e: install global Skill, toggle per-project with `omg skill enable`, preview PNG, and move to project.
       const gameDir = path.join(pluginHome, "skill-game");
       expect(there("new", gameDir).code).toBe(0);
@@ -2222,12 +2236,46 @@ describe("omg mcp", () => {
   });
 
   test("OMG_WAIT sets how long a call waits before it gives a job id, as a chat sets it for Codex", async () => {
-    const { child, request, callTool } = await session({ OMG_WAIT: "2" });
+    const { child, request, callTool } = await session({ OMG_WAIT: "1" });
     await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
     const { tools } = (await request("tools/list")).result;
-    expect(tools.find((tool: { name: string }) => tool.name === "job_wait").description).toBe("Wait up to 2 seconds for a job to finish and return its result; call again while it is still running.");
-    expect((await callTool("test_slow", { ms: 1000, yes: true })).content[0].text).toContain("Done after 1000 ms");
-    expect((await callTool("test_slow", { ms: 4000, yes: true })).content[0].text).toMatch(/^Still running as job /);
+    expect(tools.find((tool: { name: string }) => tool.name === "job_wait").description).toBe(
+      "Wait up to 1 seconds for one or more jobs to finish and return their results; pass job_id for one job or job_ids for several parallel jobs in one call.",
+    );
+    expect((await callTool("test_slow", { ms: 400, yes: true })).content[0].text).toContain("Done after 400 ms");
+    const first = (await callTool("test_slow", { ms: 3200, yes: true })).content[0].text as string;
+    const second = (await callTool("test_slow", { ms: 3200, yes: true })).content[0].text as string;
+    const firstId = /^Still running as job ([A-Za-z0-9_-]+)/.exec(first)?.[1];
+    const secondId = /^Still running as job ([A-Za-z0-9_-]+)/.exec(second)?.[1];
+    expect(firstId).toBeTruthy();
+    expect(secondId).toBeTruthy();
+    // Both jobs are still running when the batch wait starts; one shared 1s wait returns running status without per-job legacy hints.
+    const pending = await callTool("job_wait", { job_ids: [firstId, secondId] });
+    expect(pending.isError).toBeUndefined();
+    expect(pending.content[0].text).toContain("Still running: call job_wait with");
+    expect(pending.content[0].text).not.toContain('{"job_id":');
+    const stillIds = (pending.structuredContent.jobs as { id: string; status: string }[])
+      .filter((job) => job.status === "running")
+      .map((job) => job.id);
+    expect(stillIds.length).toBeGreaterThan(0);
+    // Keep polling via job_ids until every job finishes, verifying even a 1-item job_ids call keeps structuredContent.jobs.
+    let remaining = stillIds;
+    let sawSingleBatch = false;
+    for (let attempt = 0; attempt < 6 && remaining.length > 0; attempt++) {
+      if (remaining.length === 1) sawSingleBatch = true;
+      const next = await callTool("job_wait", { job_ids: remaining });
+      expect(next.isError).toBeUndefined();
+      expect(Array.isArray(next.structuredContent.jobs)).toBe(true);
+      remaining = (next.structuredContent.jobs as { id: string; status: string }[])
+        .filter((job) => job.status === "running")
+        .map((job) => job.id);
+    }
+    expect(remaining).toEqual([]);
+    // Explicitly confirm single-element job_ids keeps the batch shape.
+    if (!sawSingleBatch) {
+      const single = await callTool("job_wait", { job_ids: [secondId] });
+      expect(single.structuredContent.jobs).toEqual([expect.objectContaining({ id: secondId, status: "done" })]);
+    }
     child.stdin!.end();
     await new Promise((resolve) => child.once("exit", resolve));
   }, 30_000);
