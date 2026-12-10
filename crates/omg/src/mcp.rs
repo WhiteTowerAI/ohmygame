@@ -100,7 +100,7 @@ fn handle(state: &State, message: &Value) {
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             let (value, succeeded) = call(state, name, params.get("arguments").cloned().unwrap_or(json!({})));
-            if succeeded && matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev") {
+            if succeeded && matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable") {
                 *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                 tools_changed = true;
             } else if succeeded && name == "job_wait" {
@@ -118,6 +118,9 @@ fn handle(state: &State, message: &Value) {
         "prompts/list" => Ok(json!({ "prompts": [] })),
         method => Err((-32601, format!("Method not found: {method}"))),
     };
+    if tools_changed {
+        send(state, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+    }
     send(
         state,
         &match result {
@@ -125,9 +128,6 @@ fn handle(state: &State, message: &Value) {
             Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
         },
     );
-    if tools_changed {
-        send(state, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
-    }
 }
 
 /// `gen image` is the tool `gen_image`.
