@@ -2065,6 +2065,21 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test.runIf(process.platform === "win32")("omg chat agents can run an npm-style wrapper with a stale PATH", () => {
+    const there = path.join(home, "stale-path");
+    mkdirSync(there);
+    const claude = path.join(there, "claude.cmd");
+    writeFileSync(claude, '@echo off\r\nwhere.exe where.exe >nul 2>&1 || exit /b 33\r\nif "%~1"=="--version" (echo 1.2.3 registry fixture) else (echo {"loggedIn":true})\r\n');
+    const options = { home: there, env: { PATH: there, OMG_CLAUDE: claude, OMG_CODEX: path.join(there, "no-codex") } };
+    try {
+      const result = run(options, ["chat", "agents", "--json"]);
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout).result.data.agents).toContainEqual(expect.objectContaining({ name: "claude", installed: true, program: claude, version: "1.2.3 registry fixture" }));
+    } finally {
+      run(options, ["stop", "--no-start"]);
+    }
+  });
+
   test("omg device pair shows a QR code and a code; omg device list lists none until one pairs", () => {
     const paired = omg("device", "pair");
     expect(paired).toMatchObject({ code: 0, stdout: expect.stringMatching(/█[\s\S]*open http:\/\/127\.0\.0\.1:\d+\/pair and type [2-9A-Z]{4}-[2-9A-Z]{4}\./) });

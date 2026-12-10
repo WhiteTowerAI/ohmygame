@@ -160,6 +160,12 @@ chat's + menu, or the `chat.auto` setting for new chats) answers the agent's
 questions and spending yes without asking, whichever agent it is; publishing
 still asks.
 
+On Windows, the engine warms and refreshes the registry PATH in the
+background (on discovery/diagnostics or lookup misses) so newly installed
+agents and plugin tools are found without restarting the engine. Child
+processes using the inherited PATH also receive the new directories,
+including when a command wrapper launches a second program.
+
 Pi (`--agent pi`) comes with OhMyGame and runs as `pi --mode rpc` with its
 settings, models and sessions in the engine's `pi/` folder, not your own
 `~/.pi`; keys reach it only through its environment. OhMyGame's Pi extension
