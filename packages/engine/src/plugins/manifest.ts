@@ -16,7 +16,7 @@ const ENTRY_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 const WORD = /^(?![0-9]+$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** What a plugin entry may be: `public` puts something in front of people (a build, a release), and asks first. */
 const RISKS = ["read", "write", "paid", "public"] as const;
-export const MEDIA = ["image", "video", "audio", "3d", "assets"] as const;
+export const MEDIA = ["image", "video", "audio", "3d"] as const;
 
 export interface Manifest {
   name: string;
@@ -46,8 +46,6 @@ export interface Manifest {
   categories?: string[];
   /** Its icon, an .svg, .png or .webp file in its folder: the plugins page, its panel's tab and the + menu show it. */
   icon?: string;
-  /** Sites to search for assets made by others, as OhMyGame's `assetSources`: `omg assets search`, the Assets panel's Sources. */
-  sources?: Source[];
   /**
    * Requests to try it with, as OhMyGame's plugin examples: up to MAX_TRIES sentences a person could send an agent.
    * "Try it" on the plugins page puts one in a new chat's box in a project they pick. Optional; older manifests have none.
@@ -90,25 +88,6 @@ export interface AgentSpec {
 /** A name in the person's language: text, or language → text with "en" among them. */
 export type Words = string | Record<string, string>;
 
-/** What a source finds. */
-export const SOURCE_MEDIA = ["image", "video", "audio", "3d"] as const;
-
-export interface Source {
-  id: string;
-  title: Words;
-  description?: Words;
-  media: (typeof SOURCE_MEDIA)[number][];
-  /** Its entries: `search` takes { query, collection?, cursor?, thumbnails? }; `fetch` takes { id } and downloads into host.data. */
-  search: string;
-  fetch: string;
-  /** How long a search or a download may take; 120 seconds when left out. */
-  timeoutSeconds?: number;
-  /** How long a search's answer is reused; 10 minutes when left out, 0 for never. */
-  cacheSeconds?: number;
-  /** Its parts, each a tab: "all" first, when it has one. */
-  collections?: { id: string; title: Words }[];
-}
-
 export interface Secret {
   /** One sentence on what it is and where to get it. */
   about: Words;
@@ -143,8 +122,6 @@ export async function iconOf(folder: string, manifest: Pick<Manifest, "icon">): 
   return `data:${ICON_TYPES[path.extname(manifest.icon).toLowerCase()]};base64,${bytes.toString("base64")}`;
 }
 
-const MAX_SOURCES = 4;
-
 /** Text, or language → text with "en" among them; undefined when it isn't either. */
 export function words(value: unknown, max: number): Words | undefined {
   if (typeof value === "string") return value.trim() && value.length <= max ? value.trim() : undefined;
@@ -156,57 +133,6 @@ export function words(value: unknown, max: number): Words | undefined {
 
 /** A name in `language`, else in English. */
 export const wordsIn = (value: Words, language = "en"): string => (typeof value === "string" ? value : (value[language] ?? value.en!));
-
-function readSources(raw: unknown): Source[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > MAX_SOURCES) throw bad(`${MANIFEST} "sources" must list at most ${MAX_SOURCES} sources`);
-  const seen = new Set<string>();
-  return raw.map((value, index) => {
-    const at = `${MANIFEST} "sources"[${index}]`;
-    const source = value as Record<string, unknown>;
-    if (!source || typeof source !== "object") throw bad(`${at} must be { "id", "title", "media", "search", "fetch" }`);
-    if (typeof source.id !== "string" || !PLUGIN_NAME.test(source.id) || source.id.length > 40 || seen.has(source.id)) throw bad(`${at} needs an "id" of its own: lowercase words joined by "-"`);
-    seen.add(source.id);
-    const title = words(source.title, 60);
-    if (!title) throw bad(`${at} "title" must be a name of up to 60 characters, or language → name with "en"`);
-    const description = source.description === undefined ? undefined : words(source.description, 400);
-    if (source.description !== undefined && !description) throw bad(`${at} "description" must be up to 400 characters, or language → text with "en"`);
-    // OhMyGame called 3D "model".
-    const media = Array.isArray(source.media) ? source.media.map((kind) => (kind === "model" ? "3d" : kind)) : [];
-    if (!media.length || !media.every((kind) => SOURCE_MEDIA.includes(kind as never)) || new Set(media).size !== media.length) throw bad(`${at} "media" must list what it finds: ${SOURCE_MEDIA.join(", ")}`);
-    for (const key of ["search", "fetch"] as const) if (typeof source[key] !== "string" || !ENTRY_NAME.test(source[key])) throw bad(`${at} "${key}" must name one of the plugin's entries`);
-    const seconds = (key: string, min: number, max: number) => {
-      const given = source[key];
-      if (given === undefined) return undefined;
-      if (typeof given !== "number" || !Number.isInteger(given) || given < min || given > max) throw bad(`${at} "${key}" must be whole seconds from ${min} to ${max}`);
-      return given;
-    };
-    const timeoutSeconds = seconds("timeoutSeconds", 1, 3600);
-    const cacheSeconds = seconds("cacheSeconds", 0, 7 * 86400);
-    let collections: Source["collections"];
-    if (source.collections !== undefined) {
-      const list = source.collections as { id?: unknown; title?: unknown }[];
-      if (!Array.isArray(list) || !list.length || list.length > 30) throw bad(`${at} "collections" must list 1 to 30 { "id", "title" }`);
-      collections = list.map((collection) => {
-        const title = words(collection?.title, 40);
-        if (typeof collection?.id !== "string" || !WORD.test(collection.id) || !title) throw bad(`${at} "collections" each need an "id" (a lowercase word) and a "title"`);
-        return { id: collection.id, title };
-      });
-      if (new Set(collections.map(({ id }) => id)).size !== collections.length) throw bad(`${at} "collections" ids must differ`);
-    }
-    return {
-      id: source.id,
-      title,
-      ...(description ? { description } : {}),
-      media: media as Source["media"],
-      search: source.search as string,
-      fetch: source.fetch as string,
-      ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
-      ...(cacheSeconds !== undefined ? { cacheSeconds } : {}),
-      ...(collections ? { collections } : {}),
-    };
-  });
-}
 
 /** OhMyGame's plugin categories, the same words its plugins use; others are left out, so newer ones don't break a plugin. */
 export const CATEGORIES = ["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"];
@@ -334,12 +260,10 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (raw.displayName !== undefined && !displayName) throw bad(`${MANIFEST} "displayName" must be a name of up to 60 characters, or language → name with "en"`);
   const description = words(raw.description, 500);
   if (!description) throw bad(`${MANIFEST} needs "description": a sentence of up to 500 characters, or language → text with "en"`);
-  const sources = readSources(raw.sources);
   const tries = raw.try === undefined ? [] : Array.isArray(raw.try) && raw.try.length <= MAX_TRIES ? raw.try.map((each) => words(each, 200)) : [undefined];
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
-  if (sources.length && !entries) throw bad(`${MANIFEST} "sources" need "entries", the module with their search and fetch`);
   const agents = readAgents(raw.agents);
-  return { ...(sources.length ? { sources } : {}), name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+  return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
 }
 
 const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;

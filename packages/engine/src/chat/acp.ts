@@ -186,7 +186,7 @@ class AcpSession {
       const skill = readSkill(folder);
       return skill ? [`- ${skill.name}: ${skill.description} (${path.join(folder, "SKILL.md")})`] : [];
     });
-    const base = withInstructions(INSTRUCTIONS, this.#start.instructions);
+    const base = withInstructions(INSTRUCTIONS, this.#start);
     return `<instructions from OhMyGame>\n${base}${listedSkills.length ? `\n\nSkills: read one's SKILL.md when the task needs it.\n${listedSkills.join("\n")}` : ""}\n</instructions from OhMyGame>`;
   }
 

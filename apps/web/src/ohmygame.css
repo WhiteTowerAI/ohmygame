@@ -4810,34 +4810,6 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.library-source-description {
-  margin: 0 0 var(--space-4);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-}
-.ui-media-preview > img.library-pixel-art {
-  position: absolute;
-  inset: 0;
-  object-fit: contain;
-}
-img.library-pixel-art,
-.library-sheet-preview.is-pixel-art img {
-  image-rendering: pixelated;
-}
-.ui-media-preview > img.library-source-thumb {
-  position: absolute;
-  inset: 0;
-  object-fit: contain;
-}
-.library-source-listen {
-  width: 100%;
-  margin-top: var(--space-2);
-}
-.library-source-more {
-  display: flex;
-  justify-content: center;
-  padding-bottom: var(--space-6);
-}
 /*  styles/shell.css  */
 :root {
   color: var(--color-text);

@@ -331,7 +331,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--permission-prompt-tool", "stdio",
         "--permission-mode", "acceptEdits",
         "--allowedTools", "Bash(omg:*)", "Bash(ohmygame:*)",
-        "--append-system-prompt", withInstructions(INSTRUCTIONS, start.instructions),
+        "--append-system-prompt", withInstructions(INSTRUCTIONS, start),
         // Going back: a new session from the old one, through the message `--resume-session-at` names.
         ...(start.fork ? ["--resume", start.fork.session, "--fork-session", ...(start.fork.through ? ["--resume-session-at", start.fork.through] : [])] : start.resume ? ["--resume", start.resume] : []),
         ...(start.model ? ["--model", relayModel(start.model)] : []),

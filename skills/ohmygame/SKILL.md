@@ -95,6 +95,13 @@ shared, with the same code:
 
 Both print how to use them; the SDK's guide is `ohmygame/AGENT_GUIDE.md`.
 
+## Plugins
+
+Installed plugins add commands under `omg <plugin> <command>` (or MCP tools
+`<plugin>_<command>`). Run `omg plugin list` to see installed plugins and what
+they do, `omg <plugin>` for a plugin's commands, and `omg panels` to read what
+open plugin panels currently show.
+
 ## Long work, results and errors
 
 - Commands wait up to 45 seconds (just under two minutes in an OhMyGame

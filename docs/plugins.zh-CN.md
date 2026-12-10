@@ -19,7 +19,7 @@
 - `name`：小写字母和数字，词之间用 `-`。它是命令的第一个词（`omg elevenlabs speak`），不能和引擎的命令重名。
 - `minAppVersion`：它要的最低 OhMyGame 版本，比如 `"0.1.0"`。用了某个版本才有的能力（`host` 的新参数、页面的新请求、清单的新字段）就写上那个版本。更旧的 OhMyGame 不装它，说先更新（`omg update`），插件页「发现」也不列这个版本（列它能装的最新一个）；装好以后 OhMyGame 退回了旧版本，它的条目停用，插件页说明原因。从源码跑的引擎比哪个发行版都新，都能装。不写就是哪个版本都能装。
 - `displayName`：给人看的名字，比如 `ElevenLabs`，插件页用它；没有就用 `name`。
-- 给人看的字（`displayName`、`description`、`secrets` 和 `programs` 的 `about`、页面的 `title`、`try`、素材来源和模板的 `title`、`description`）是一句英文，或语言 → 文字：`{"en": "Pixel Sprites", "zh-CN": "像素精灵"}`，必须有 `en`。界面按当前语言显示，没有的语言显示英文；命令行和 Agent 看到英文，`--json` 带全部语言。
+- 给人看的字（`displayName`、`description`、`secrets` 和 `programs` 的 `about`、页面的 `title`、`try` 和模板的 `title`、`description`）是一句英文，或语言 → 文字：`{"en": "Pixel Sprites", "zh-CN": "像素精灵"}`，必须有 `en`。界面按当前语言显示，没有的语言显示英文；命令行和 Agent 看到英文，`--json` 带全部语言。
 - `icon`：插件的图标，插件文件夹里的一个 `.svg`、`.png` 或 `.webp`（不超过 64 KB），插件页、面板的标签和「+」菜单都用；没有就用名字的第一个字。单色的标志放在白底上，深色浅色都看得见。
 - `secrets`：要用的密钥，名字 → `{ "about": "是什么、去哪拿", "hosts": [...] }`。`hosts` 是这个密钥能发往的主机（`*.example.com` 表示所有子域名），引擎只在发往它们的请求里填进去；下载结果这类不带密钥的请求不用列。人用 `omg plugin config elevenlabs apiKey <值>` 填。服务商列表里的公司（`omg provider list`）的 key 只存一份：内置插件里对应那家的密钥（OpenAI 插件的 `apiKey`）就是服务商的 key，`omg provider key openai` 和 `omg plugin config openai apiKey` 改的是同一个，Pi 也用它。
 - `entries`：条目模块。没有它的插件只装文件，不跑代码。
@@ -29,7 +29,6 @@
 - `skills`：一个文件夹，里面每个带 `SKILL.md` 的子文件夹是一个 [Skill](skills.zh-CN.md)。插件装着时每个对话的 Agent 都拿到，卸了就没了；「添加插件」的预览和 `omg plugin list` 列出来。
 - `programs`：`host.run` 能起的这台电脑上的程序，名字 → `{ "about": "是什么、去哪装", "find": [...] }`。`find` 里不带 `/` 的在 PATH 里找，带的是路径（`~/` 是家目录，Windows 上写 `C:/Program Files/...`、在 Windows 上找时补上 PATHEXT 的扩展名；路径的某一段可以有 `*`，比如 `/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity`，同一段里新的版本排前面），默认用第一个找到的。见下面「起程序」。
 - `web`：这个插件替哪种游戏做网页版：`{ "when": "project.godot", "build": "export", "folder": ".ohmygame/build/web" }`。项目里有 `when` 这个文件时（相对项目根，可以在子文件夹里，比如 Unity 的 `ProjectSettings/ProjectVersion.txt`），预览、`omg play`、`omg share publish` 用 `folder` 里的东西，项目在上次构建后改过就先跑条目 `build`。
-- `sources`：素材来源（照旧版 `assetSources`），插件替人去搜别人做的素材的网站，最多 4 个。见下面「素材来源」。
 - `categories`：插件是做什么的，插件页按它分组：`engine`（引擎与平台）、`gateway`（一个密钥用多家模型）、`art`、`3d`、`audio`、`video`、`design`、`story`、`templates`（创作工具）、`testing`、`publishing`、`online`（测试与发布）、`workflow`、`integration`（工作流与集成）、`theme`、`learning`、`agent`（带 Agent 的），和旧版插件用的词一样；不认识的词忽略。没写的插件，有密钥的算 AI 模型，别的算「其他」。
 - `try`：试一试（照旧版插件的示例，M34 任务 5），最多 3 句人会对 Agent 说的话，每句最长 200 字。插件页详情里列出来，点了选一个项目，打开它的新对话，输入框里放好这句（不直接发）。没写就没有「试一试」。
 - `agents`：插件带来的 Agent（M38），最多 5 个，每个 `{ "id", "title", "driver", "command", "args", "install": { "command", "url", "signIn" } }`。`driver` 现在插件只用 `acp`：`command` 是说 ACP 的程序的名字（在 PATH 里找，不带路径，`OMG_<ID>` 能指到别处），`args` 是让它走 ACP 的参数（比如 `["--acp"]`）；`install` 是官方的安装命令、说明安装的 https 页面、装好后怎么登录。对话、`omg chat agents`、设置 › Agent 里和自带的 Agent 一样列出来，没装时给 `install`。`claude`、`codex`、`pi` 是引擎自己的，插件写同样的 id 不算。随包的 `antigravity-cli`、`opencode` 就是这样的插件，不用装插件，装了程序就能用。分类写 `agent`。
@@ -47,7 +46,7 @@ export default [
     summary: "Read text aloud …",  // 一句话
     risk: "paid",                  // read、write、paid、public（拿给别人看的：发布、构建上架，先问人）
     scope: "project",              // 要在项目里跑时写；默认 global
-    provides: "audio",             // 可选：image、video、audio、3d、assets
+    provides: "audio",             // 可选：image、video、audio、3d
     positional: ["text"],
     input: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
     examples: [{ input: { text: "Hello" }, about: "A short line" }], // 可选：omg plugin check 用
@@ -63,8 +62,8 @@ export default [
 ### host
 
 - `host.fetch(url, init)`：和 `fetch` 一样，返回 `Response`。能去任何 https 地址（本机地址可以 http），走引擎的代理设置。请求头或地址里写 `{{secret:apiKey}}`，引擎在发出去时换成真密钥，只有地址的主机在这个密钥的 `hosts` 里才发；重定向到别的主机时照样跟过去，但不带密钥。插件自己拿不到密钥。body 可以是文字、字节或 `FormData`。
-- `host.save(file, bytes)`：存进项目的 `.ohmygame/media/plugins/<插件>/<file>`，返回完整路径，并自动列进结果的 `files`。生成的媒体放这里。
-- `host.write(file, bytes)`：写到项目里的 `file`（相对路径，出不了项目），同样列进 `files`。给游戏直接用的文件（`assets/sword.png`）用它。
+- `host.save(file, bytes, { credit? })`：存进项目的 `.ohmygame/media/plugins/<插件>/<file>`，返回完整路径，并自动列进结果的 `files`。生成的媒体放这里。带 `credit: { source?, author?, license?, url? }` 时还会记进 `.ohmygame/assets.json`（素材详情显示来源），许可需要署名（非 CC0、公有领域）时自动往项目的 `CREDITS.md` 加一行。
+- `host.write(file, bytes, { credit? })`：写到项目里的 `file`（相对路径，出不了项目），同样列进 `files`，也支持可选 `credit`。给游戏直接用的文件（`assets/sword.png`）用它。
 - `host.data`：插件自己的文件夹（`~/.ohmygame/plugin-data/<插件>/`），用 `node:fs` 直接读写，放下载的数据和缓存；卸载时一起删。
 - `host.read(file)`：读项目里的文件（相对路径，出不了项目）。
 - `host.list(folder)`：项目里一个文件夹有什么（`"."` 是项目本身），文件夹名后面带 `/`；同样出不了项目。
@@ -268,7 +267,7 @@ const call = (entry, input = {}) =>
 
 ## 生成（M8）
 
-模型商不另起一套接口：**一个生成就是一个带 `provides` 的条目**，模型能做什么就写在它的输入 Schema 里。带 `provides` 的条目不单独成命令，也不给 Agent 当 MCP 工具：人和 Agent 都通过 `omg gen`、`omg assets` 用到它，`omg call <条目名>` 也能直接调。
+模型商不另起一套接口：**一个生成就是一个带 `provides` 的条目**，模型能做什么就写在它的输入 Schema 里。带 `provides` 的条目不单独成命令，也不给 Agent 当 MCP 工具：人和 Agent 都通过 `omg gen` 用到它，`omg call <条目名>` 也能直接调。
 
 - `provides: "image" | "video" | "3d" | "audio"` 的条目按这几个输入约定：`prompt`（必填）；`model`（`enum` 列出模型，`default` 是这个插件推荐的；每个值可以在 `description` 里写一句）；可选的 `aspectRatio`（`enum`）、`seconds`（`minimum`、`maximum`）、`images`（参考图，项目里的路径）。结果的 `files[0]` 是生成的文件（用 `host.save`）。一个插件可以有几个生成条目（ElevenLabs 的 `speak`、`sound`、`music`）。
 - 模型的全名是 `<插件>/<模型>`，例如 `elevenlabs/eleven_flash_v2_5`；引擎自带的生成（Codex Image）是 `codex/codex-image`。
@@ -280,24 +279,6 @@ const call = (entry, input = {}) =>
 - **OhMyGame**（`ohmygame/<模型>`，M29）也是引擎自带的，登录了才有，跟着账号变：图片是中转里画图的模型（`ohmygame image`，花账号的额度；有参考图走 Images API 的 edits），3D 是云端每天的免费额度（`ohmygame 3d`，Hyper3D Rodin 的几档，只收图片不收提示词，`--options '{"polycount":10000}'`）。图片在对话里先问，3D 免费不问；额度用完说去 account.ohmygame.ai 充值。存进 `.ohmygame/media/ohmygame/`。视频要先传参考图、接口是中转分支自己的，还没接。
 
 为什么不用单独的 `models` 条目：模型的选项本来就要写成输入参数，命令行、MCP、Agent 都靠它；再写一份清单会对不上。旧版把这些写在 manifest 里，宿主要懂几十个字段（H10）。
-
-## 素材来源（M31）
-
-```json
-"sources": [{
-  "id": "models", "title": "Sketchfab", "description": { "en": "…", "zh-CN": "…" },
-  "media": ["3d"], "search": "search", "fetch": "fetch",
-  "timeoutSeconds": 600, "cacheSeconds": 3600,
-  "collections": [{ "id": "all", "title": { "en": "All", "zh-CN": "全部" } }]
-}]
-```
-
-- `title`、`description`、分类的 `title` 可以是一句话，也可以是语言 → 话（要有 `en`），网页按界面语言挑。`media` 是 `image`、`video`、`audio`、`3d`（旧版的 `model` 当 `3d`）。`timeoutSeconds` 默认 120，`cacheSeconds` 默认 600（0 是不留）。
-- `search` 是插件的一个条目，收 `{ query, collection?, cursor?, thumbnails? }` 里它认的那些，答 `data: { items: [{ id, name, media?, thumbnail?, preview?, width?, height?, duration?, author?, license?, url? }], next?, license? }`。`thumbnail` 只认 https 或 `data:image/`，`url` 只认 https，文字去掉换行；顶上的 `license` 给没写许可的结果。
-- `fetch` 也是条目，收 `{ id, media? }`，把文件下到 `host.data` 里，答 `data: { file, name?, author?, license?, url? }`（`file` 相对 `host.data` 或绝对路径，出了插件的文件夹不认）。
-- `omg assets sources` 列出来源（`<插件>:<id>`）；`omg assets search <词> [--source …] [--collection …] [--cursor …]` 问一个（只有一个来源时不用写 `--source`，插件名也行），答案按 `cacheSeconds` 留着，对话里的 Agent 每个来源每分钟最多 10 次（人不限）；`omg assets add <来源> <id>` 先问，把 `fetch` 下的文件挪进项目的 `.ohmygame/media/sources/<插件>/`（同名不同内容加 `-2`），记进 `.ohmygame/assets.json` 的 `sourcedFrom`，许可要署名的（不是 CC0、公有领域）在 `CREDITS.md` 加一行；加过的再加给原来那个文件，不再下载。
-- 素材面板上多出「本项目」和每个来源的标签：分类、搜索、结果、「显示更多」，点开看作者、许可、来源页，「添加到项目」就是那一次同意。
-- 自带的：Pixel Sprites（`pixel-sprites:sprites`，CC0 不用署名）和 Sketchfab（`sketchfab:models`，只搜 CC0、CC BY、CC BY-SA 的可下载模型，GLB 不超过 100 MB；搜不用账号，下载要 `omg plugin config sketchfab apiToken <令牌>`）。和旧版比：旧版 Sketchfab 还有「用 Sketchfab 登录」，它的 OAuth 应用一直没注册，没搬；音频预览、可交互的 3D 预览（`embed`）没搬。
 
 ## 还没做
 
