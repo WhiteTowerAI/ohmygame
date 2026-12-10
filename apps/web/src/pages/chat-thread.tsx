@@ -235,7 +235,7 @@ export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: (
     ) : item.kind === "switched" ? (
       <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: state.agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
     ) : item.kind === "changes" ? (
-      <TurnChanges key={item.id} item={item} busy={busy} onUndo={state.undo} onDiff={state.diff} />
+      <TurnChanges key={item.id} item={item} root={state.root} busy={busy} onUndo={state.undo} onDiff={state.diff} />
     ) : item.kind === "skill" ? (
       <SkillSaved key={item.id} item={item} root={state.root} />
     ) : null;
@@ -499,7 +499,7 @@ function revealAboveComposer(element: Element | null | undefined) {
 }
 
 /** What a turn changed in the project's files, under its answer, with Undo and Reapply (OhMyGame's turn changes). */
-function TurnChanges({ item, busy, onUndo, onDiff }: { item: Changes; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"] }) {
+function TurnChanges({ item, root, busy, onUndo, onDiff }: { item: Changes; root: string; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"] }) {
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [result, setResult] = useState<string>();
@@ -540,7 +540,7 @@ function TurnChanges({ item, busy, onUndo, onDiff }: { item: Changes; busy: bool
         <div>
           <ul className="turn-changes-list">
             {item.files.map((file) => (
-              <ChangedFile key={file.path} item={item.id} file={file} load={onDiff} />
+              <ChangedFile key={file.path} item={item.id} checkpoint={item.checkpoint} root={root} file={file} load={onDiff} />
             ))}
             {item.count > item.files.length ? <li className="turn-changes-note">{t("chat.changes.andMore", { count: item.count - item.files.length })}</li> : null}
           </ul>
@@ -600,9 +600,57 @@ function formatRename(from: string, to: string): string {
 }
 
 type ChangeEntry = Changes["files"][number];
+const AUDIO = /\.(?:mp3|wav|ogg|m4a)$/i;
+const PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
+const VIDEO = /\.(?:mp4|webm)$/i;
+const MODEL = /\.(?:glb|gltf)$/i;
+type PreviewMediaKind = "audio" | "image" | "video";
+const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
+
+/** Inline preview for added, removed, modified, or moved audio/image/video files from their kept checkpoint objects. */
+function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string; checkpoint: string; path: string; diff: FileDiff; kind: PreviewMediaKind }) {
+  const name = path.split("/").at(-1) ?? path;
+  const render = (side: "before" | "after") => {
+    const src = fileUrl(root, path, { id: checkpoint, side });
+    if (kind === "audio") return <audio className="turn-change-audio" src={src} controls preload="metadata" />;
+    if (kind === "video") return <video className="turn-change-video" src={src} controls preload="metadata" />;
+    return <img className="turn-change-image" src={src} alt={name} loading="lazy" />;
+  };
+  const hasBefore = (diff.bytes.before ?? 0) > 0;
+  const hasAfter = (diff.bytes.after ?? 0) > 0;
+  if (hasBefore && hasAfter && diff.change === "modified") {
+    return (
+      <div className={`turn-change-media turn-change-media-pair turn-change-media-${kind}`}>
+        <div className="turn-change-media-slot">
+          <span className="turn-change-media-label">
+            {t("chat.changes.before")} · {sizeOf(diff.bytes.before)}
+          </span>
+          {render("before")}
+        </div>
+        <div className="turn-change-media-slot">
+          <span className="turn-change-media-label">
+            {t("chat.changes.after")} · {sizeOf(diff.bytes.after)}
+          </span>
+          {render("after")}
+        </div>
+      </div>
+    );
+  }
+  const side: "before" | "after" = hasAfter ? "after" : "before";
+  const bytes = hasAfter ? diff.bytes.after : diff.bytes.before;
+  const label = hasAfter ? sizeOf(bytes) : `${t(diff.change === "removed" ? "chat.changes.beforeDeleted" : "chat.changes.before")} · ${sizeOf(bytes)}`;
+  return (
+    <div className={`turn-change-media turn-change-media-${kind}`}>
+      <div className="turn-change-media-slot">
+        <span className="turn-change-media-label">{label}</span>
+        {render(side)}
+      </div>
+    </div>
+  );
+}
 
 /** A file the turn changed; opening it shows what the turn did to it, line by line, as OhMyGame's. */
-function ChangedFile({ item, file, load }: { item: string; file: ChangeEntry; load: ChatState["diff"] }) {
+function ChangedFile({ item, checkpoint, root, file, load }: { item: string; checkpoint: string; root: string; file: ChangeEntry; load: ChatState["diff"] }) {
   const { path, change, from } = file;
   const [open, setOpen] = useState(false);
   const [diff, setDiff] = useState<FileDiff | { failed: string }>();
@@ -656,7 +704,17 @@ function ChangedFile({ item, file, load }: { item: string; file: ChangeEntry; lo
           {diff.failed}
         </p>
       );
-    if (diff.change === "renamed" && diff.from) return <p className="turn-changes-note">{t("chat.changes.renamed", { from: diff.from })}</p>;
+    const media = previewMediaKind(path);
+    const hasMedia = media && ((diff.bytes.before ?? 0) > 0 || (diff.bytes.after ?? 0) > 0);
+    if (diff.change === "renamed" && diff.from) {
+      return (
+        <>
+          <p className="turn-changes-note">{t("chat.changes.renamed", { from: diff.from })}</p>
+          {hasMedia ? <MediaDiffPreview root={root} checkpoint={checkpoint} path={path} diff={diff} kind={media} /> : null}
+        </>
+      );
+    }
+    if (hasMedia) return <MediaDiffPreview root={root} checkpoint={checkpoint} path={path} diff={diff} kind={media} />;
     if (diff.binary || diff.large) return <p className="turn-changes-note">{t(diff.binary ? "chat.changes.binary" : "chat.changes.large", { before: sizeOf(diff.bytes.before), after: sizeOf(diff.bytes.after) })}</p>;
     if (!diff.hunks?.length) return <p className="turn-changes-note">{t(diff.bytes.before && diff.bytes.after ? "chat.changes.sameLines" : "chat.changes.emptyFile")}</p>;
     return (
@@ -771,10 +829,6 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
     </div>
   );
 }
-
-const PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
-const VIDEO = /\.(?:mp4|webm)$/i;
-const MODEL = /\.(?:glb|gltf)$/i;
 
 /** Files steps made, as tiles of one size: a picture or video itself, a model or sound by its kind and name; each opens. */
 function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string; onOpenFile?: (file: string) => void }) {

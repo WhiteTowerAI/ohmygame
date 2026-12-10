@@ -10,7 +10,8 @@ import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectRenamedEvent
 import { Type } from "typebox";
 import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { serveFile } from "../core/files.ts";
+import { fileContentType, isSafeMedia, serveFile, streamFile } from "../core/files.ts";
+import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { fileEntries } from "./edit.ts";
@@ -103,9 +104,10 @@ export function projectModule(): EngineModule {
       response.writeHead(200, { "content-type": "image/webp", "cache-control": "max-age=86400" });
       response.end(bytes);
     });
-    // GET /v1/files?root=<project>&path=<file>: files of known projects, for <img> and the like; with for=plugin, as a
-    // plugin's page reads them, none of the chats' pictures either.
-    route("files", async (url, response) => {
+    // GET /v1/files?root=<project>&path=<file>[&checkpoint=<id>&side=before|after]: files of known projects, for <img>
+    // and the like; with checkpoint+side, the safe media object kept for a turn's diff; with for=plugin, as a plugin's
+    // page reads them (no chat pictures or checkpoints).
+    route("files", async (url, response, request) => {
       const root = url.searchParams.get("root") ?? "";
       const file = url.searchParams.get("path") ?? "";
       const known = (await registry.list()).some((project) => project.root === root && !project.missing);
@@ -114,7 +116,27 @@ export function projectModule(): EngineModule {
         response.end("Not a known project");
         return;
       }
-      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: url.searchParams.get("for") !== "plugin" });
+      const checkpoint = url.searchParams.get("checkpoint");
+      if (checkpoint !== null) {
+        const side = url.searchParams.get("side");
+        if (url.searchParams.get("for") === "plugin" || !isSafeMedia(file) || (side !== "before" && side !== "after")) {
+          response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+          response.end("Not found");
+          return;
+        }
+        const kept = await checkpointObject(root, checkpoint, file, side);
+        if (!kept) {
+          response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+          response.end("Not found");
+          return;
+        }
+        await streamFile(kept.file, kept.size, fileContentType(file), response, request, {
+          "cache-control": "private, immutable",
+          "x-content-type-options": "nosniff",
+        });
+        return;
+      }
+      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, { chatPictures: url.searchParams.get("for") !== "plugin", request });
     });
     /** The game's files as `omg share publish` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */
     const exportWeb = async (root: string, out: string, context: CallContext) => {

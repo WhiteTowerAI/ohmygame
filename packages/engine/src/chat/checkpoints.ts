@@ -223,6 +223,17 @@ async function readCheckpoint(root: string, id: string): Promise<Stored> {
   return stored;
 }
 
+/** The kept object file and byte size for one side of a checkpointed file, or undefined when absent/cleared. */
+export async function checkpointObject(root: string, id: string, file: string, side: "before" | "after"): Promise<{ file: string; size: number } | undefined> {
+  if (!/^[a-z0-9]+$/.test(id) || (side !== "before" && side !== "after")) return undefined;
+  const stored = await readCheckpoint(root, id).catch(() => undefined);
+  const sha = stored?.[side]?.[file];
+  if (!sha || !/^[0-9a-f]{64}$/.test(sha)) return undefined;
+  const target = objectFile(root, sha);
+  const info = await lstat(target).catch(() => undefined);
+  return info?.isFile() ? { file: target, size: info.size } : undefined;
+}
+
 /** The project's file history: how many turns, how much disk, from when; and what clearing before `before` takes. */
 export interface History {
   turns: number;
