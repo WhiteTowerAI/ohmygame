@@ -21,7 +21,7 @@ use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
-use tao::window::{Icon, WindowBuilder};
+use tao::window::{Icon, Theme, WindowBuilder};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE};
@@ -361,6 +361,13 @@ fn browse(hwnd: HWND, current: &Path) -> Option<PathBuf> {
     }
 }
 
+fn backdrop(theme: Theme) -> (u8, u8, u8, u8) {
+    match theme {
+        Theme::Light => (250, 250, 250, 255),
+        _ => (20, 20, 20, 255),
+    }
+}
+
 fn json<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
 }
@@ -405,7 +412,7 @@ fn window(exe: PathBuf, payload: Option<Arc<payload::Payload>>, installed: Optio
     let mut context = WebContext::new(Some(profile.clone()));
     let asks = proxy.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut context)
-        .with_background_color((20, 20, 20, 255))
+        .with_background_color(backdrop(window.theme()))
         .with_devtools(cfg!(debug_assertions))
         .with_initialization_script(format!("window.SETUP = {};", json(&start)))
         .with_custom_protocol("setup".into(), |_, request| {
@@ -442,6 +449,9 @@ fn window(exe: PathBuf, payload: Option<Arc<payload::Payload>>, installed: Optio
         };
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } if !busy.load(Ordering::SeqCst) => quit(flow),
+            Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => {
+                let _ = webview.set_background_color(backdrop(theme));
+            }
             Event::UserEvent(Do::Eval(script)) => {
                 let _ = webview.evaluate_script(&script);
             }

@@ -1,7 +1,7 @@
 <!doctype html>
-<!-- The installer's window: the OhMyGame icon, its name, one button. Colours and type are the web UI's
-     (apps/web/src/ui/tokens.css, dark). main.rs serves it, gives it window.SETUP, and answers what it posts on
-     window.ipc. -->
+<!-- The installer's window: the OhMyGame icon, its name, one button. Colours and type follow the web UI's
+     (apps/web/src/ui/tokens.css), matching the system's light or dark appearance. main.rs serves it, gives it
+     window.SETUP, and answers what it posts on window.ipc. -->
 <html>
 <head>
 <meta charset="utf-8" />
@@ -9,18 +9,33 @@
   @font-face { font-family: Inter; src: url("/inter-500.woff2") format("woff2"); font-weight: 500; }
   @font-face { font-family: Inter; src: url("/inter-600.woff2") format("woff2"); font-weight: 600; }
   :root {
+    color-scheme: dark;
     --app: #141414; --fill: #242424; --hover: #2a2a2a; --border: #303030; --strong: #3b3b3b;
+    --field-bg: transparent; --segment: var(--strong); --segment-shadow: 0 1px 2px rgb(0 0 0 / 30%);
     --text: #ececec; --text-2: #aeaeae; --text-3: #808080;
-    --accent: #2563eb; --danger: #e57b72;
+    --on-primary: #141414; --primary-hover: #fff; --on-danger: #1a0c0b;
+    --accent: #2563eb; --danger: #e57b72; --warning: #d6ad66;
+    --dot: #262626; --focus: rgb(236 236 236 / 60%); --icon-shadow: drop-shadow(0 10px 20px rgb(0 0 0 / 50%));
     --sans: Inter, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
     --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
     --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --app: #fafafa; --fill: #efefef; --hover: rgb(0 0 0 / 5%); --border: rgb(0 0 0 / 12%); --strong: rgb(0 0 0 / 22%);
+      --field-bg: #fff; --segment: #fff; --segment-shadow: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 6%);
+      --text: #161616; --text-2: #5c5c5c; --text-3: #808080;
+      --on-primary: #fff; --primary-hover: #2a2a2a; --on-danger: #fff;
+      --danger: #c4473f; --warning: #a8771f;
+      --dot: #dedede; --focus: rgb(22 22 22 / 55%); --icon-shadow: drop-shadow(0 8px 18px rgb(0 0 0 / 18%));
+    }
+  }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--app); color: var(--text); font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
-  body::before { content: ""; position: fixed; inset: 0; background: radial-gradient(circle, #262626 1px, transparent 1.4px) 0 0 / 20px 20px; mask: radial-gradient(60% 70% at 50% 38%, black, transparent 80%); }
+  body::before { content: ""; position: fixed; inset: 0; background: radial-gradient(circle, var(--dot) 1px, transparent 1.4px) 0 0 / 20px 20px; mask: radial-gradient(60% 70% at 50% 38%, black, transparent 80%); }
   button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
-  button:focus-visible { outline: 2px solid rgb(236 236 236 / 60%); outline-offset: 2px; }
+  button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
   .controls { position: fixed; top: 8px; right: 8px; display: flex; gap: 2px; z-index: 1; }
   .controls button { width: 30px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--text-3); }
@@ -28,7 +43,7 @@
   .controls button:disabled { opacity: 0.3; pointer-events: none; }
 
   main { position: relative; height: 100%; display: flex; flex-direction: column; align-items: center; padding: 52px 40px 28px; }
-  .icon { flex: none; width: 76px; height: 76px; filter: drop-shadow(0 10px 20px rgb(0 0 0 / 50%)); animation: in 0.6s var(--ease); transition: filter 0.5s, opacity 0.5s; }
+  .icon { flex: none; width: 76px; height: 76px; filter: var(--icon-shadow); animation: in 0.6s var(--ease); transition: filter 0.5s, opacity 0.5s; }
   .icon .lit { transition: fill 0.6s; }
   body.done .icon .lit { fill: var(--accent); }
   body.compact .icon { width: 44px; height: 44px; }
@@ -42,10 +57,11 @@
   .view { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; animation: in 0.35s var(--ease); }
   @keyframes in { from { opacity: 0; transform: translateY(4px); } }
 
-  .primary { min-width: 200px; height: 38px; padding: 0 22px; border-radius: 10px; background: var(--text); color: #141414; font-weight: 600; transition: background 0.15s, transform 0.1s; }
-  .primary:hover { background: #fff; }
+  .primary { min-width: 200px; height: 38px; padding: 0 22px; border-radius: 10px; background: var(--text); color: var(--on-primary); font-weight: 600; transition: background 0.15s, transform 0.1s; }
+  .primary:hover { background: var(--primary-hover); }
   .primary:active { transform: scale(0.98); }
-  .primary.danger { background: var(--danger); color: #1a0c0b; }
+  .primary.danger { background: var(--danger); color: var(--on-danger); }
+  .primary.danger:hover { background: var(--danger); filter: brightness(1.06); }
   .quiet { color: var(--text-3); font-size: 12px; display: flex; gap: 6px; align-items: center; max-width: 100%; }
   .quiet .path { font: 11.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
   .link { color: var(--text-2); }
@@ -67,8 +83,8 @@
   .row > span:first-child { width: 56px; color: var(--text-3); font-size: 12px; flex: none; }
   .segmented { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; padding: 2px; border-radius: 8px; background: var(--fill); }
   .segmented button { height: 28px; border-radius: 6px; color: var(--text-2); font-size: 12px; }
-  .segmented button.on { background: var(--strong); color: var(--text); }
-  .field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 10px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--border); }
+  .segmented button.on { background: var(--segment); box-shadow: var(--segment-shadow); color: var(--text); }
+  .field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 10px; border-radius: 8px; background: var(--field-bg); box-shadow: inset 0 0 0 1px var(--border); }
   .field:focus-within { box-shadow: inset 0 0 0 1px var(--text-3); }
   .field.bad { box-shadow: inset 0 0 0 1px var(--danger); }
   .field input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; padding: 0; background: none; font: 11.5px var(--mono); color: var(--text); user-select: text; }
@@ -87,7 +103,7 @@
   .shield { flex: none; vertical-align: -2px; margin-right: 6px; }
   .hint .shield { margin-right: 0; }
   .running { display: flex; align-items: center; gap: 7px; color: var(--text-2); font-size: 12px; }
-  .running::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #d6ad66; }
+  .running::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
   .quiet code { font: 11.5px var(--mono); color: var(--text-2); padding: 1px 5px; border-radius: 4px; background: var(--fill); }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
