@@ -4,20 +4,83 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crossSpawn from "cross-spawn";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { promisify } from "node:util";
 import { EngineError } from "./errors.ts";
 
 /** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
 export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
-
+const POWERSHELL = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 const WINDOWS_PROGRAM_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
+const WINDOWS_PATH_TTL_MS = 15_000;
+const execFileAsync = promisify(execFile);
+let cachedWindowsPath: string[] = [];
+let windowsPathReadAt = -Infinity;
+let windowsPathRefresh: Promise<void> | undefined;
+
+/** Reads `name` from `env`, matching case-insensitively on Windows where plain env copies may hold `Path` or `LocalAppData`. */
+export function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (env[name] !== undefined) return env[name];
+  if (platform !== "win32") return undefined;
+  const lower = name.toLowerCase();
+  for (const [key, value] of Object.entries(env)) if (key.toLowerCase() === lower) return value;
+  return undefined;
+}
+
+/** Windows PATH entries sometimes carry quotes. POSIX entries are literal folder names. */
+function pathEntries(value: string | undefined, platform: NodeJS.Platform): string[] {
+  const entries = (value ?? "").split(platform === "win32" ? ";" : ":");
+  return (platform === "win32" ? entries.map((entry) => entry.trim().replace(/^"(.*)"$/, "$1")) : entries).filter(Boolean);
+}
+
+export function parseWindowsPath(output: string): string[] {
+  const seen = new Set<string>();
+  return output.split(/[\r\n]+/).flatMap((line) =>
+    pathEntries(line, "win32").filter((folder) => {
+      const key = folder.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }),
+  );
+}
+
+/** Coalesce registry reads. Lookups can use the last good result while a refresh is in flight. */
+export function refreshWindowsPath(): Promise<void> | undefined {
+  if (process.platform !== "win32") return undefined;
+  if (windowsPathRefresh) return windowsPathRefresh;
+  if (performance.now() - windowsPathReadAt < WINDOWS_PATH_TTL_MS) return undefined;
+  windowsPathRefresh = Promise.resolve()
+    .then(async () => {
+      const { stdout } = await execFileAsync(
+        POWERSHELL,
+        ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path','User'); [Environment]::GetEnvironmentVariable('Path','Machine')"],
+        { encoding: "utf8", timeout: 3_000, windowsHide: true },
+      );
+      cachedWindowsPath = parseWindowsPath(stdout);
+    })
+    .catch(() => {})
+    .finally(() => {
+      windowsPathReadAt = performance.now();
+      windowsPathRefresh = undefined;
+    });
+  return windowsPathRefresh;
+}
+
+/** The inherited PATH, with new registry entries after the process's original entries. */
+export function inheritedPath(): string | undefined {
+  const current = envValue(process.env, "PATH");
+  if (process.platform !== "win32" || !cachedWindowsPath.length) return current;
+  const seen = new Set(pathEntries(current, "win32").map((folder) => folder.toLowerCase()));
+  return [current, ...cachedWindowsPath.filter((folder) => !seen.has(folder.toLowerCase()))].filter(Boolean).join(";");
+}
 
 /** The file `name` names in `folder`, if there is one (on Windows trying PATHEXT's extensions). */
 export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
-  const extensions = platform === "win32" && !path.extname(name) ? (env.PATHEXT ?? WINDOWS_PROGRAM_EXTENSIONS).split(";").filter(Boolean) : [""];
+  const extensions = platform === "win32" && !path.extname(name) ? (envValue(env, "PATHEXT", platform) ?? WINDOWS_PROGRAM_EXTENSIONS).split(";").filter(Boolean) : [""];
   for (const extension of extensions) {
     const file = path.join(folder, name + extension.toLowerCase());
     try {
@@ -30,11 +93,11 @@ export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv =
 }
 
 /** Whether `file` is a file with a program extension on Windows or execute permission elsewhere. */
-export function runnable(file: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export function runnable(file: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {
   try {
-    if (process.platform === "win32") {
+    if (platform === "win32") {
       const extension = path.extname(file).toLowerCase();
-      const extensions = [WINDOWS_PROGRAM_EXTENSIONS, env.PATHEXT ?? ""].flatMap((value) => value.split(";"));
+      const extensions = [WINDOWS_PROGRAM_EXTENSIONS, envValue(env, "PATHEXT", platform) ?? ""].flatMap((value) => value.split(";"));
       if (!extension || !extensions.some((candidate) => candidate.toLowerCase() === extension)) return false;
     } else accessSync(file, constants.X_OK);
     return statSync(file).isFile();
@@ -47,9 +110,9 @@ export function runnable(file: string, env: NodeJS.ProcessEnv = process.env): bo
  * The program at a path, as the engine will start it: the file, or on Windows the file that `…\editor` names
  * (`editor.exe`, `editor.cmd`). Undefined for a folder, or for anything else that isn't a program.
  */
-export function programAt(file: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const named = programIn(path.dirname(file), path.basename(file), env) ?? file;
-  return runnable(named, env) ? named : undefined;
+export function programAt(file: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+  const named = programIn(path.dirname(file), path.basename(file), env, platform) ?? file;
+  return runnable(named, env, platform) ? named : undefined;
 }
 
 /**
@@ -57,7 +120,22 @@ export function programAt(file: string, env: NodeJS.ProcessEnv = process.env): s
  * console window of its own (the engine has none), so it runs hidden; one started `detached` gets no console at all,
  * and isn't hidden, because hiding would hide the window of a program the person opened (an editor).
  */
-export const spawnProgram = (command: string, args: readonly string[], options: SpawnOptions): ChildProcess => crossSpawn(command, args, { windowsHide: !options.detached, ...options });
+export function spawnProgram(command: string, args: readonly string[], options: SpawnOptions): ChildProcess {
+  let env = options.env;
+  if (process.platform === "win32") {
+    const current = envValue(process.env, "PATH");
+    const updated = cachedWindowsPath.length ? inheritedPath() : current;
+    const paths = Object.entries(env ?? process.env).filter(([key]) => key.toLowerCase() === "path");
+    // A copied environment inherits the process PATH. Leave a caller's different PATH alone.
+    const inherited = !env || env === process.env || (paths.length > 0 && paths.every(([, value]) => value === current));
+    const effective = inherited ? updated : envValue(env!, "PATH");
+    if ((inherited && updated !== current) || paths.length > 1) {
+      env = { ...(env ?? process.env), PATH: effective };
+      for (const [key] of paths) if (key !== "PATH") delete env[key];
+    }
+  }
+  return crossSpawn(command, args, { windowsHide: !options.detached, ...options, ...(env ? { env } : {}) });
+}
 
 /**
  * Stops `child`. On Windows with everything it started: a `.cmd`'s program runs under cmd.exe, which `kill` alone
@@ -78,11 +156,33 @@ export function killProgram(child: ChildProcess, signal: NodeJS.Signals = "SIGTE
   });
 }
 
-/** Where `command` is on the PATH, if it is. */
-export function onPath(command: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  for (const folder of (env.PATH ?? "").split(path.delimiter)) {
-    const found = folder ? programIn(folder, command, env) : undefined;
+/**
+ * Where `command` is on the PATH (plus `extra` folders before falling back to the live Windows registry PATH when
+ * searching `process.env`).
+ */
+export function onPath(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: { extra?: readonly string[]; accept?: (file: string) => boolean; platform?: NodeJS.Platform } = {},
+): string | undefined {
+  const platform = options.platform ?? process.platform;
+  const folders = [...pathEntries(envValue(env, "PATH", platform), platform), ...(options.extra ?? [])];
+  const check = (folder: string) => {
+    const found = folder ? programIn(folder, command, env, platform) : undefined;
+    return found && (!options.accept || options.accept(found)) ? found : undefined;
+  };
+  for (const folder of folders) {
+    const found = check(folder);
     if (found) return found;
+  }
+  if (platform === "win32" && env === process.env) {
+    void refreshWindowsPath();
+    const seen = new Set(folders.filter(Boolean).map((folder) => folder.toLowerCase()));
+    for (const folder of cachedWindowsPath) {
+      if (seen.has(folder.toLowerCase())) continue;
+      const found = check(folder);
+      if (found) return found;
+    }
   }
   return undefined;
 }
@@ -91,9 +191,14 @@ export function onPath(command: string, env: NodeJS.ProcessEnv = process.env): s
  * Starts a program that outlives this call (a file manager, an editor) and resolves once it has started. The one on
  * the PATH, on Windows too, where Windows' own folder (explorer, notepad) would otherwise come first.
  */
-export function openProgram(command: string, args: readonly string[]): Promise<void> {
+export async function openProgram(command: string, args: readonly string[]): Promise<void> {
+  let found = onPath(command);
+  if (!found) {
+    await refreshWindowsPath();
+    found = onPath(command);
+  }
   return new Promise((resolve, reject) => {
-    const child = spawnProgram(onPath(command) ?? command, args, { stdio: "ignore", detached: true });
+    const child = spawnProgram(found ?? command, args, { stdio: "ignore", detached: true });
     child.once("error", reject);
     child.once("spawn", () => {
       child.unref();

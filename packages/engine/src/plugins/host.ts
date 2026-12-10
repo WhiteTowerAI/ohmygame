@@ -12,6 +12,7 @@ import { askFirst } from "../core/consent.ts";
 import type { EntryCatalog } from "../core/catalog.ts";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { refreshWindowsPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { describeFetchError, netFetch } from "../core/network.ts";
 import { relativePath } from "../core/relative.ts";
@@ -183,11 +184,15 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
             const saved: string[] = [];
             const data = dataOf(name);
             /** Where one of its programs is, for `how` (host.run, host.mcp). */
-            const programPlaces = (how: string, wanted: string) => {
+            const programPlaces = async (how: string, wanted: string) => {
               const declared = manifest.programs[wanted];
               if (!declared) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
               const program = programOf(home, name, wanted, declared);
-              const found = findPrograms(program, data);
+              let found = findPrograms(program, data);
+              if (!found.length) {
+                await refreshWindowsPath();
+                found = findPrograms(program, data);
+              }
               if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${wordsIn(program.about)}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
               return found;
             };
@@ -212,7 +217,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
                 return target;
               },
               exec: async (request, signal) => {
-                const found = programPlaces("host.run", request.program);
+                const found = await programPlaces("host.run", request.program);
                 // `at` picks one of the places found (a version of an editor), never anything else.
                 const at = request.options.at;
                 if (at !== undefined && !found.includes(at)) throw new Error(`host.run: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
@@ -221,7 +226,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
                 const cwd = request.options.cwd === undefined ? (project ?? os.tmpdir()) : await folderInside(inProject(project, "host.run", request.options.cwd), request.options.cwd);
                 return runProgram(executable, request, cwd, signal, (line) => context.progress(line));
               },
-              mcp: async (request, signal) => runner.servers.ask(name, programPlaces("host.mcp", request.program)[0]!, request, project ?? os.tmpdir(), environment(request.env), signal),
+              mcp: async (request, signal) => runner.servers.ask(name, (await programPlaces("host.mcp", request.program))[0]!, request, project ?? os.tmpdir(), environment(request.env), signal),
               call: async (wanted, given) => {
                 const result = await hostCall(name, manifest, spec.risk, wanted, given, context, project);
                 saved.push(...(result.files ?? []));
@@ -230,7 +235,11 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
               which: async (program, all) => {
                 const known = manifest.programs[program];
                 if (!known) throw new Error(`host.which: ${program} isn't one of the plugin's "programs"`);
-                return all ? findPrograms(programOf(home, name, program, known), data) : (programAt(name, program, known) ?? null);
+                const read = () => (all ? findPrograms(programOf(home, name, program, known), data) : (programAt(name, program, known) ?? null));
+                const first = read();
+                if (all ? (first as string[]).length : first) return first;
+                await refreshWindowsPath();
+                return read();
               },
               read: async (file) => {
                 const root = inProject(project, "host.read", file);

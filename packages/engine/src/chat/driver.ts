@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execProgram, killProgram, type Message, programIn, readRecords, recordLine } from "../core/process.ts";
+import { envValue, execProgram, killProgram, type Message, onPath, programIn, readRecords, recordLine } from "../core/process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { relativePath } from "../core/relative.ts";
 
@@ -253,17 +253,22 @@ export const isFound = (program: string): boolean => path.isAbsolute(program) &&
 
 /**
  * An agent's program: `override` (an `OMG_…` setting), else the PATH, else where installers usually put it, since
- * an engine started from the desktop app doesn't get the shell's PATH. The bare name when none is there.
+ * an engine started from the desktop app doesn't get the shell's PATH (and on Windows a running engine keeps the
+ * PATH it started with, so `onPath` also checks the live Windows registry PATH). The bare name when none is there.
  */
-export function findProgram(name: string, override: string | undefined, more: string[] = [], env: NodeJS.ProcessEnv = process.env): string {
+export function findProgram(name: string, override: string | undefined, more: string[] = [], env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
   // On Windows `OMG_CLAUDE=C:\…\claude` names claude.cmd or claude.exe as well.
-  if (override) return programIn(path.dirname(override), path.basename(override), env) ?? override;
-  const folders = [...(env.PATH ?? "").split(path.delimiter), path.join(os.homedir(), ".local/bin"), ...more, "/opt/homebrew/bin", "/usr/local/bin"];
-  for (const folder of folders) {
-    const found = folder ? programIn(folder, name, env) : undefined;
-    if (found) return found;
-  }
-  return name;
+  if (override) return programIn(path.dirname(override), path.basename(override), env, platform) ?? override;
+  const localAppData = envValue(env, "LOCALAPPDATA", platform);
+  const appData = envValue(env, "APPDATA", platform);
+  const extra = [
+    path.join(os.homedir(), ".local/bin"),
+    ...more,
+    ...(platform === "win32"
+      ? [localAppData ? path.join(localAppData, name, "bin") : "", appData ? path.join(appData, "npm") : ""]
+      : ["/opt/homebrew/bin", "/usr/local/bin"]),
+  ];
+  return onPath(name, env, { extra, platform }) ?? name;
 }
 
 /** Picture types a chat takes, by extension; what agents' image inputs accept. */

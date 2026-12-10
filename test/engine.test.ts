@@ -9,7 +9,9 @@ import { connectLocal } from "../packages/client/src/node.ts";
 import type { CallResponse, Catalog, Endpoint, EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
+import { execProgram, onPath, parseWindowsPath, refreshWindowsPath } from "../packages/engine/src/core/process.ts";
 import { editedSince } from "../packages/engine/src/core/watch.ts";
+import { findProgram } from "../packages/engine/src/chat/driver.ts";
 import { fakeProxy } from "./fakes.ts";
 
 let home: string;
@@ -343,5 +345,65 @@ describe("file watching", () => {
     expect(edited("rename", path.join("src", "main.js"))).toBe(true);
     rmSync(file);
     expect(edited("rename", "index.html")).toBe(true);
+  });
+});
+
+describe("program lookup", () => {
+  test("Windows lookup strips quotes, matches Path/Pathext case-insensitively, checks user install folders, and deduplicates registry PATH", () => {
+    const quotedBin = path.join(home, "with space");
+    const localAppData = path.join(home, "local");
+    const agyBin = path.join(localAppData, "agy", "bin");
+    const npmBin = path.join(home, "roaming", "npm");
+    mkdirSync(quotedBin, { recursive: true });
+    mkdirSync(agyBin, { recursive: true });
+    mkdirSync(npmBin, { recursive: true });
+    writeFileSync(path.join(quotedBin, "tool.exe"), "");
+    writeFileSync(path.join(agyBin, "agy.exe"), "");
+    writeFileSync(path.join(npmBin, "fake-cli.cmd"), "");
+
+    expect(onPath("tool", { Path: `"${quotedBin}";`, Pathext: ".EXE;.CMD" }, { platform: "win32" })).toBe(path.join(quotedBin, "tool.exe"));
+    expect(findProgram("agy", undefined, [], { Path: "", LocalAppData: localAppData }, "win32")).toBe(path.join(agyBin, "agy.exe"));
+    expect(findProgram("fake-cli", undefined, [], { Path: "", AppData: path.join(home, "roaming") }, "win32")).toBe(path.join(npmBin, "fake-cli.cmd"));
+    expect(parseWindowsPath(` "C:\\Users\\Alice\\AppData\\Local\\agy\\bin" ; C:\\Windows\\System32\r\nc:\\windows\\system32;C:\\Tools `)).toEqual([
+      "C:\\Users\\Alice\\AppData\\Local\\agy\\bin",
+      "C:\\Windows\\System32",
+      "C:\\Tools",
+    ]);
+    expect(parseWindowsPath("")).toEqual([]);
+  });
+
+  test.runIf(process.platform !== "win32")("POSIX PATH lookups preserve spaces at the end of a directory name", () => {
+    const dir = path.join(home, "tools ");
+    const executable = path.join(dir, "omg-space-test");
+    mkdirSync(dir);
+    writeFileSync(executable, "", { mode: 0o755 });
+    expect(onPath("omg-space-test", { PATH: dir })).toBe(executable);
+  });
+
+  test.runIf(process.platform === "win32")("Windows looks up new registry entries and exposes them to a wrapper's child process", async () => {
+    const saved = process.env.PATH;
+    process.env.PATH = home;
+    try {
+      const refreshing = refreshWindowsPath();
+      if (refreshing) expect(refreshWindowsPath()).toBe(refreshing);
+      await refreshing;
+      expect(onPath("where")?.toLowerCase()).toMatch(/\\system32\\where\.exe$/);
+
+      const wrapper = path.join(home, "requires-registry-path.cmd");
+      writeFileSync(wrapper, "@echo off\r\nwhere.exe where.exe\r\nexit /b %ERRORLEVEL%\r\n");
+      const found = await execProgram(wrapper, [], { cwd: home, env: { ...process.env } });
+      expect(found.code).toBe(0);
+      expect(found.stdout.toLowerCase()).toContain("\\system32\\where.exe");
+
+      const customPath = path.join(home, "custom");
+      mkdirSync(customPath);
+      const customEnv = { ...process.env, PATH: customPath };
+      const custom = await execProgram(wrapper, [], { cwd: home, env: customEnv });
+      expect(custom.code).not.toBe(0);
+      expect(process.env.PATH).toBe(home);
+    } finally {
+      if (saved === undefined) delete process.env.PATH;
+      else process.env.PATH = saved;
+    }
   });
 });

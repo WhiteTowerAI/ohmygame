@@ -17,6 +17,7 @@ import { Jobs } from "./core/jobs.ts";
 import { Devices, Lan, lanAddress, lanEntries } from "./lan/module.ts";
 import type { Check, EngineModule } from "./core/module.ts";
 import { networkEntries, useProxy } from "./core/network.ts";
+import { refreshWindowsPath } from "./core/process.ts";
 import { listenHttp, listenSteadily } from "./core/listen.ts";
 import { UiChoices } from "./core/ui.ts";
 import { EngineError } from "./core/errors.ts";
@@ -72,6 +73,7 @@ export class EngineRunningError extends Error {}
 /** Starts the engine: one per home, announced in `run/endpoint.json`. */
 export async function startEngine(options: EngineOptions): Promise<RunningEngine> {
   const { home } = options;
+  void refreshWindowsPath();
   mkdirSync(path.join(home, "run"), { recursive: true, mode: 0o700 });
   const releaseLock = acquireLock(path.join(home, LOCK_FILE));
   const token = randomBytes(32).toString("base64url");

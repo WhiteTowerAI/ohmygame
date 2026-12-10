@@ -1,7 +1,7 @@
 // The programs a plugin may start (`programs` in omg-plugin.json), found and run by the engine for it: a plugin's
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
-import { killProgram, programAt, programIn, runnable, spawnProgram } from "../core/process.ts";
+import { killProgram, onPath, programAt, runnable, spawnProgram } from "../core/process.ts";
 import { readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -50,7 +50,6 @@ function expand(pattern: string): string[] {
  * folder `data`.
  */
 export function findPrograms(program: Program, data?: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const folders = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
   const found: string[] = [];
   for (const place of program.find) {
     if (place === NODE) {
@@ -63,7 +62,7 @@ export function findPrograms(program: Program, data?: string, env: NodeJS.Proces
       continue;
     }
     if (!place.includes("/")) {
-      const first = folders.map((folder) => programIn(folder, place, env)).find((file) => file !== undefined && runnable(file, env));
+      const first = onPath(place, env, { accept: (file) => runnable(file, env) });
       if (first) found.push(first);
       continue;
     }

@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
+import { inheritedPath, refreshWindowsPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
@@ -259,7 +260,11 @@ export class Chats {
    */
   async signedIn(agent: string): Promise<boolean | undefined> {
     const driver = this.#drivers[agent];
-    if (!driver?.signedIn || !this.installed(agent)) return undefined;
+    if (!driver?.signedIn) return undefined;
+    if (!this.installed(agent)) {
+      await refreshWindowsPath();
+      if (!this.installed(agent)) return undefined;
+    }
     const known = this.#signedIn.get(agent);
     // Signed out is asked again sooner: the person may be signing in in a terminal now.
     if (known && Date.now() - known.at < (known.value === false ? 5_000 : 60_000)) return known.value;
@@ -1467,7 +1472,7 @@ const AS_THEN = "The project's files are as they were at that point.";
 /** The folder of the omg that started the engine (`OMG_CLI`) first on the agent's PATH, so its `omg` reaches this engine. */
 function agentPath(): { PATH?: string } {
   const cli = process.env.OMG_CLI;
-  return cli ? { PATH: [path.dirname(cli), process.env.PATH].filter(Boolean).join(path.delimiter) } : {};
+  return cli ? { PATH: [path.dirname(cli), inheritedPath()].filter(Boolean).join(path.delimiter) } : {};
 }
 
 const key = (project: string, id: string) => `${project}\0${id}`;
