@@ -19,7 +19,8 @@ import { isPluginSection, isSettingsSection, rememberOutsideSettings, Settings }
 import { Community, CommunityCreator, CommunityGame } from "./pages/community.tsx";
 import { watchRuns } from "./run-alerts.ts";
 import { SignedOut } from "./pages/signed-out.tsx";
-import { followChoices, keepChoicesHere } from "./choices.ts";
+import { Onboarding } from "./pages/onboarding.tsx";
+import { followChoices, keepChoice, keepChoicesHere } from "./choices.ts";
 
 function usePath(): string {
   return useSyncExternalStore(
@@ -36,11 +37,22 @@ export function navigate(to: string): void {
   dispatchEvent(new PopStateEvent("popstate"));
 }
 
+const ONBOARDING_KEY = "omg.onboarding";
+const readOnboardingDone = () => {
+  try {
+    return localStorage.getItem(ONBOARDING_KEY) === "done";
+  } catch {
+    return false;
+  }
+};
+
 export function App() {
   const path = usePath();
   const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
   // Paid entries are the generators: their jobs show as "generating".
   const [paid, setPaid] = useState(new Set<string>());
+  const [onboardingDone, setOnboardingDone] = useState(readOnboardingDone);
+  const [choicesReady, setChoicesReady] = useState(() => !isLocal() || readOnboardingDone());
 
   useEffect(() => {
     if (path === "/login" || path === "/pair") return;
@@ -59,9 +71,31 @@ export function App() {
   useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);
   // This computer's choices, kept by the engine for all its pages; a phone keeps its own.
   useEffect(() => {
-    if (!isLocal()) keepChoicesHere();
-    else if (signedIn) return followChoices(onNewEvents);
+    if (!isLocal()) {
+      keepChoicesHere();
+      setChoicesReady(true);
+      return;
+    }
+    if (!signedIn) return;
+    return followChoices(onNewEvents, () => {
+      setOnboardingDone(readOnboardingDone());
+      setChoicesReady(true);
+    });
   }, [signedIn]);
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === ONBOARDING_KEY || event.key === null) setOnboardingDone(readOnboardingDone());
+    };
+    addEventListener("storage", sync);
+    return () => removeEventListener("storage", sync);
+  }, []);
+
+  const finishOnboarding = () => {
+    keepChoice(ONBOARDING_KEY, "done");
+    setOnboardingDone(true);
+    if (path === "/welcome") navigate("/");
+  };
 
   // ?then=/p/<project> goes on to a page of this site once signed in (the desktop shell's OMG_DESKTOP_DEV_URL).
   if (path === "/login") return <Login onDone={() => navigate(afterLogin())} />;
@@ -85,6 +119,23 @@ export function App() {
   }
   const settingsSection = settings?.[1] && decodeURIComponent(settings[1]);
   rememberOutsideSettings(path);
+  const replayingWelcome = path === "/welcome" && new URLSearchParams(location.search).get("replay") === "1";
+  const showOnboarding = isLocal() && (path === "/welcome" || (signedIn === true && choicesReady && path === "/" && !onboardingDone));
+  if (showOnboarding) {
+    return (
+      <>
+        <Onboarding
+          replaying={replayingWelcome}
+          onFinish={() => {
+            if (replayingWelcome) navigate("/settings/about");
+            else finishOnboarding();
+          }}
+          onClose={replayingWelcome ? () => navigate("/settings/about") : undefined}
+        />
+        <SignInHost />
+      </>
+    );
+  }
   return (
     <>
       {project ? (

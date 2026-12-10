@@ -91,7 +91,7 @@ export const isPluginSection = (value: string | undefined): value is PluginSecti
 /** The page Settings was opened from, for the way back. */
 let before = "/";
 export function rememberOutsideSettings(path: string): void {
-  if (!path.startsWith("/settings")) before = path + location.search;
+  if (!path.startsWith("/settings") && path !== "/welcome") before = path + location.search;
 }
 
 /** `section` absent: General, or on a phone the list of sections. */

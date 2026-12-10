@@ -272,11 +272,12 @@ export async function fakeCloud(): Promise<FakeCloud> {
     author: { id: `author-${index}`, displayName: game.author },
     ...(metrics ? { stats: { viewCount: game.views, likeCount: game.likes + (fake.liked.has(game.id) ? 1 : 0), commentCount: fake.comments.get(game.id)?.length ?? 0, ...(signedIn ? { liked: fake.liked.has(game.id) } : {}) } } : {}),
   });
+  let profileName = FAKE_USER.name;
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
     // The relay and its key are the model gateway's (fake.relay); `seen` is the publish API's.
-    if (url.pathname !== "/api/credential" && url.pathname !== "/api/usage" && !url.pathname.startsWith("/relay/") && !url.pathname.startsWith("/v1/cloud/") && url.pathname !== "/v1/me/quotas")
+    if (url.pathname !== "/api/credential" && url.pathname !== "/api/usage" && url.pathname !== "/api/profile" && !url.pathname.startsWith("/relay/") && !url.pathname.startsWith("/v1/cloud/") && url.pathname !== "/v1/me/quotas")
       fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
     const json = reply(response);
     // The community: anyone may look. FAKE_USER's listed games, newest first, then the others.
@@ -395,6 +396,17 @@ export async function fakeCloud(): Promise<FakeCloud> {
       job.polls++;
       const status = job.polls < 2 ? "running" : fake.free3d.fail ? "failed" : "succeeded";
       return json(200, { id: job.id, provider: job.body.provider, modelId: job.body.modelId, status, pollAfterMs: 0, ...(status === "failed" ? { message: fake.free3d.fail } : {}) });
+    }
+    if (request.method === "GET" && url.pathname === "/api/profile") {
+      return json(200, { data: { id: FAKE_USER.id, displayName: profileName } });
+    }
+    if (request.method === "PATCH" && url.pathname === "/api/profile") {
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as { displayName?: string };
+      const name = (parsed.displayName ?? "").normalize("NFC").replace(/\s+/gu, " ").trim();
+      if (!name || Array.from(name).length > 24) return json(400, { error: "name_invalid", message: "Display name must be 1 to 24 characters." });
+      if (name.toLowerCase().includes("official") || name.toLowerCase().includes("ohmygame")) return json(400, { error: "name_reserved", message: "This display name is reserved." });
+      profileName = name;
+      return json(200, { data: { id: FAKE_USER.id, displayName: name } });
     }
     // The account's credits, 20 requests a page, as the account dashboard reads them.
     if (request.method === "GET" && url.pathname === "/api/usage") {

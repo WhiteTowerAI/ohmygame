@@ -46,6 +46,9 @@ const env = { ...process.env, ...(github ? { OMG_GITHUB_API: github.origin, OMG_
 const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd, env, encoding: "utf8" }).trim();
 
 try {
+  // Seed first-run onboarding as completed so default "/" screenshots render Home; "/welcome" still renders Onboarding directly.
+  mkdirSync(env.OMG_HOME, { recursive: true });
+  writeFileSync(path.join(env.OMG_HOME, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
   for (const name of process.env.OMG_SHOTS_EMPTY === "1" ? [] : ["meteor-run", "tiny-farm"]) {
     omg(["new", name]);
     omg(["play", "--step", "hold right 400", "--settle", "300"], path.join(work, name));
@@ -132,7 +135,7 @@ try {
       const [route = "/", ...clicks] = shot.split(">");
       if (index > 0 || route !== "/") await page.goto(new URL(route, page.url()).href);
       // Not "networkidle": the page keeps the event stream open.
-      await page.waitForSelector("header:visible, .gate-page:visible, .settings-nav:visible");
+      await page.waitForSelector("header:visible, .gate-page:visible, .settings-nav:visible, .onboarding:visible");
       await page.waitForTimeout(1500);
       for (const click of clicks) {
         if (click.startsWith("~")) {
