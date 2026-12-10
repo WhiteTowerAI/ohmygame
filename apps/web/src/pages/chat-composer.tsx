@@ -17,7 +17,7 @@ import { size } from "./file-history.tsx";
 import { AgentUsageInline } from "./agent-usage.tsx";
 import { ModelPicker } from "./model-picker.tsx";
 import { type PickedElement, type ChatState, pickLabel } from "./chat.tsx";
-import { type ChatDropItem, clearActiveDrag, dropItemToComposer, getActiveDrag } from "./chat-drop.ts";
+import { type ChatDropItem, clearActiveDrag, dropItemToComposer, getActiveDrag, registerDropTarget } from "./chat-drop.ts";
 
 /** OhMyGame's prompt box: the text, then the agent in the model selector's place, then send or stop. */
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -117,6 +117,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   // "make": Skills › Add › Make with AI opened this new chat; the message says what the Skill is for.
   const [savingSkill, setSavingSkill] = useState<false | "skill" | "style" | "make">(() => (asks?.skill ? "make" : false));
   const field = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState(false);
   const depth = useRef(0);
@@ -202,6 +203,16 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     if (!attachedAsk) return;
     void attachRef.current(attachedAsk.item);
   }, [attachedAsk]);
+  useEffect(() => {
+    const element = formRef.current;
+    if (!element) return;
+    return registerDropTarget({
+      project: state.root,
+      element,
+      onHover: setDropping,
+      onDrop: (item) => void attachRef.current(item),
+    });
+  }, [state.root]);
   const remove = (id: string) =>
     setPictures((list) => {
       const gone = list.find((picture) => picture.id === id);
@@ -347,7 +358,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
         onSendNow={state.sendNow}
         onRemove={(id) => void state.unqueue(id)}
       />
-      <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
+      <form ref={formRef} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropFiles")}</div> : null}
         {carried || picks?.list.length || savingSkill || asks?.document ? (
           <div className="composer-contexts" aria-label={t("chat.contexts")}>

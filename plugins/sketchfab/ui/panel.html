@@ -3,19 +3,21 @@
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
+<script type="module" src="/_ohmygame/ui/1/index.js"></script>
 <style>
   html, body { height: 100%; }
   body { margin: 0; padding: 0; display: flex; flex-direction: column; font: var(--text-sm, 13px) / 1.4 var(--font-sans, system-ui); color: var(--color-text); background: var(--color-surface); }
-  header { flex: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border-bottom: 1px solid var(--color-border); }
-  header .omg-input { flex: 1 1 160px; }
+  header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--color-border); }
+  header omg-input { flex: 1 1 160px; }
+  header omg-select { flex: none; }
   .scroll { flex: 1; min-height: 0; overflow: auto; }
   main { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; padding: 12px; }
-  button.card { display: grid; gap: 6px; padding: 6px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; user-select: none; -webkit-user-select: none; }
+  button.card { display: grid; gap: 6px; padding: 6px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: pan-y; }
   button.card:active { cursor: grabbing; }
   button.card:hover { background: var(--color-hover); }
   button.card.selected { border-color: var(--color-accent, var(--color-ink)); background: var(--color-selected, var(--color-hover)); }
   .thumb { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--radius-sm, 6px); overflow: hidden; background: var(--color-fill); }
-  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; -webkit-user-drag: none; }
   .name { overflow: hidden; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
   .meta { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 12px); white-space: nowrap; text-overflow: ellipsis; }
   footer { padding: 8px 12px 16px; color: var(--color-text-secondary); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
@@ -38,8 +40,8 @@
 </head>
 <body>
 <header>
-  <input id="query" class="omg-input" type="search">
-  <select id="collection" class="omg-select"></select>
+  <omg-input id="query" type="search"></omg-input>
+  <omg-select id="collection" value="all"></omg-select>
 </header>
 <div class="scroll">
   <main id="grid" aria-live="polite"></main>
@@ -51,17 +53,17 @@
       <div id="detail-title" class="detail-title"></div>
       <div id="detail-sub" class="detail-sub"></div>
     </div>
-    <button id="close" class="omg-button" type="button">×</button>
+    <omg-button id="close" variant="ghost">×</omg-button>
   </div>
   <div class="detail-actions">
-    <button id="add" class="omg-button" data-variant="primary" type="button"></button>
-    <button id="send" class="omg-button" type="button"></button>
+    <omg-button id="add" variant="primary"></omg-button>
+    <omg-button id="send"></omg-button>
     <a id="open" target="_blank" rel="noreferrer"></a>
   </div>
   <div id="status" class="status"></div>
 </section>
 <ul id="menu" class="omg-menu context-menu" role="menu" hidden></ul>
-<script>
+<script type="module">
   let asked = 0;
   const waiting = new Map();
   addEventListener("message", (event) => {
@@ -121,10 +123,10 @@
   const status = document.getElementById("status");
   const menu = document.getElementById("menu");
 
-  query.placeholder = text.example;
+  query.setAttribute("placeholder", text.example);
   query.setAttribute("aria-label", text.search);
   collection.setAttribute("aria-label", text.collection);
-  collection.append(...Object.entries(text.collections).map(([value, name]) => new Option(name, value)));
+  collection.append(...Object.entries(text.collections).map(([value, name]) => new Option(name, value, value === "all", value === "all")));
   sendButton.textContent = text.sendToChat;
   openLink.textContent = text.open;
   closeButton.setAttribute("aria-label", text.close);
@@ -178,12 +180,12 @@
     publishState();
   }
 
-  closeButton.onclick = () => {
+  closeButton.addEventListener("click", () => {
     selected = null;
     detail.hidden = true;
     for (const node of grid.querySelectorAll("button.card.selected")) node.classList.remove("selected");
     publishState();
-  };
+  });
 
   function closeMenu() {
     menu.hidden = true;
@@ -228,6 +230,47 @@
   addEventListener("blur", closeMenu);
   document.querySelector(".scroll").addEventListener("scroll", closeMenu);
 
+  /** Pointer-capture drag across the sandboxed iframe boundary (works on WebKit/WKWebView and Chromium). */
+  function bindPointerDrag(element, item) {
+    let active = null;
+    let suppressClick = false;
+    element.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      active = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, dragging: false };
+      try { element.setPointerCapture(event.pointerId); } catch {}
+    });
+    element.addEventListener("pointermove", (event) => {
+      if (!active || event.pointerId !== active.pointerId) return;
+      if (!active.dragging) {
+        if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < 6) return;
+        active.dragging = true;
+        closeMenu();
+        parent.postMessage({ omg: "drag-start", item: dragPayload(item), x: event.clientX, y: event.clientY }, "*");
+      } else {
+        parent.postMessage({ omg: "drag-move", x: event.clientX, y: event.clientY }, "*");
+      }
+    });
+    const finish = (event) => {
+      if (!active || event.pointerId !== active.pointerId) return;
+      const wasDragging = active.dragging;
+      active = null;
+      try { element.releasePointerCapture(event.pointerId); } catch {}
+      if (wasDragging) {
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 0);
+        parent.postMessage({ omg: "drag-end", x: event.clientX, y: event.clientY, cancelled: event.type === "pointercancel" }, "*");
+      }
+    };
+    element.addEventListener("pointerup", finish);
+    element.addEventListener("pointercancel", finish);
+    element.addEventListener("click", (event) => {
+      if (suppressClick) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
   function report(item, message, error = false) {
     feedback.set(item.id, { text: message, error });
     if (selected?.id === item.id) syncDetail();
@@ -271,32 +314,29 @@
     }
   }
 
-  addButton.onclick = () => void addToProject(selected);
-  sendButton.onclick = () => void sendToChat(selected);
+  addButton.addEventListener("click", () => void addToProject(selected));
+  sendButton.addEventListener("click", () => void sendToChat(selected));
 
   async function load(cursor) {
     const mine = cursor ? searchId : ++searchId;
     if (!cursor) grid.replaceChildren();
     footer.textContent = text.loading;
     try {
-      const result = await call("sketchfab_search", { query: query.value, collection: collection.value, ...(cursor ? { cursor } : {}) });
+      const result = await call("sketchfab_search", { query: query.value, collection: collection.value || "all", ...(cursor ? { cursor } : {}) });
       if (mine !== searchId) return;
       for (const item of result.data.items) {
         const card = document.createElement("button");
         card.className = "card";
         card.type = "button";
-        card.draggable = true;
         if (selected?.id === item.id) card.classList.add("selected");
         const thumb = document.createElement("div");
         thumb.className = "thumb";
-        let thumbImg = null;
         if (item.thumbnail) {
           const img = new Image();
           img.src = item.thumbnail;
           img.alt = "";
           img.draggable = false;
           img.referrerPolicy = "no-referrer";
-          thumbImg = img;
           thumb.append(img);
         }
         const name = document.createElement("div");
@@ -308,27 +348,15 @@
         card.append(thumb, name, meta);
         card.onclick = () => showDetail(item, card);
         card.oncontextmenu = (event) => openMenu(event, item, card);
-        card.addEventListener("dragstart", (event) => {
-          closeMenu();
-          const payload = dragPayload(item);
-          event.dataTransfer.setData("text/plain", payload.text);
-          event.dataTransfer.effectAllowed = "copy";
-          if (thumbImg && thumbImg.complete && thumbImg.naturalWidth) event.dataTransfer.setDragImage(thumbImg, 48, 30);
-          parent.postMessage({ omg: "drag", item: payload }, "*");
-        });
-        card.addEventListener("dragend", () => {
-          parent.postMessage({ omg: "drag", item: null }, "*");
-        });
+        bindPointerDrag(card, item);
         grid.append(card);
       }
       footer.replaceChildren();
       if (!grid.children.length) footer.textContent = text.none;
       if (result.data.next) {
-        const more = document.createElement("button");
-        more.className = "omg-button";
-        more.type = "button";
+        const more = document.createElement("omg-button");
         more.textContent = text.more;
-        more.onclick = () => load(result.data.next);
+        more.addEventListener("click", () => load(result.data.next));
         footer.append(more);
       }
     } catch (error) {
@@ -336,11 +364,9 @@
       const reason = document.createElement("div");
       reason.className = "error-text";
       reason.textContent = error.message;
-      const retry = document.createElement("button");
-      retry.className = "omg-button";
-      retry.type = "button";
+      const retry = document.createElement("omg-button");
       retry.textContent = text.retry;
-      retry.onclick = () => load(cursor);
+      retry.addEventListener("click", () => load(cursor));
       footer.replaceChildren(reason, retry);
     }
   }

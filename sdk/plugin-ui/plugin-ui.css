@@ -119,7 +119,7 @@ body { margin: 0; padding: var(--space-4); }
 @media (min-width: 720px) {
   body { padding: var(--space-6); }
 }
-:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+:focus-visible { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
 
 .omg-row { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
 .omg-row + .omg-row { border-top: 1px solid var(--color-border); }
@@ -164,8 +164,9 @@ a { color: var(--omg-accent, var(--color-accent)); }
   background-position: right 8px center;
 }
 .omg-input:hover, .omg-select:hover { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
-/* The caret shows where typing goes; a select keeps its keyboard ring. */
-.omg-input:focus { outline: none; }
+/* The caret shows where typing goes; fields use a subtle hairline focus instead of an outline ring. */
+.omg-input:focus, .omg-input:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
+.omg-select:focus:not(:focus-visible) { outline: none; }
 
 .omg-menu {
   list-style: none; margin: 0; padding: var(--space-1); border-radius: var(--radius-lg);

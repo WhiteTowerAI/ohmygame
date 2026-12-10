@@ -22,7 +22,7 @@ const BASE = css(`
   [hidden] { display: none !important; }
   /* A paragraph placed in a component is spaced by the component, not by its margins. */
   ::slotted(p) { margin: 0; }
-  :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+  :focus-visible { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
   @keyframes omg-spin { to { transform: rotate(360deg); } }
   .spinner {
     width: 12px; height: 12px; flex: none; border-radius: var(--radius-pill);
@@ -41,6 +41,20 @@ function warnOnce(message) {
   if (warned.has(message)) return;
   warned.add(message);
   console.warn(`[OhMyGame] ${message}`);
+}
+
+const NAV_KEYS = new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Escape"]);
+let modalityWatched = false;
+
+/** Suppresses WebKit/Chromium pointer-click `:focus-visible` rings globally while preserving keyboard navigation rings. */
+function watchModality(doc) {
+  if (modalityWatched || !doc?.documentElement) return;
+  modalityWatched = true;
+  const root = doc.documentElement;
+  doc.addEventListener("pointerdown", () => root.style.setProperty("--_omg-focus-ring", "none"), true);
+  doc.addEventListener("keydown", (event) => {
+    if (NAV_KEYS.has(event.key)) root.style.removeProperty("--_omg-focus-ring");
+  }, true);
 }
 
 /** A component: its template is static HTML, and attributes fill it as text. */
@@ -68,6 +82,7 @@ export class OmgElement extends HTMLElement {
   }
 
   connectedCallback() {
+    watchModality(this.ownerDocument);
     const type = /** @type {typeof OmgElement} */ (this.constructor);
     if (type.deprecated) warnOnce(`<${this.localName}> is deprecated: ${type.deprecated}`);
     for (const name of Object.keys(type.deprecatedAttributes)) if (this.hasAttribute(name)) this.#warnAttribute(name);
