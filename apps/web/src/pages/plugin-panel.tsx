@@ -22,9 +22,11 @@ import { useEffect, useRef, useState } from "react";
 import { fileUrl, onNewEvents } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
+import { type ChatDropItem, clearActiveDrag, copyFromPlugin, parsePluginDropItem, setActiveDrag } from "./chat-drop.ts";
 
 const TOKENS = [
   "--color-app",
+  "--color-stage",
   "--color-surface",
   "--color-surface-raised",
   "--color-fill",
@@ -41,6 +43,7 @@ const TOKENS = [
   "--color-focus",
   "--color-success",
   "--color-danger",
+  "--shadow-float",
   "--font-sans",
   "--font-mono",
   "--text-xs",
@@ -99,13 +102,15 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 }
 
 /** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
-export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0 }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number }) {
+export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, onAttach }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; onAttach?: (item: ChatDropItem) => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
   const [page, setPage] = useState<{ html: string; base: string; page: string; load: number }>();
   // The page loaded now, which answers go to.
   const loaded = useRef(page);
   loaded.current = page;
+  const attachRef = useRef(onAttach);
+  attachRef.current = onAttach;
   // This frame, for what it says it shows: the same page open twice says what each shows.
   const [instance] = useState(() => crypto.randomUUID());
   // The events the page asked for (`subscribe`).
@@ -145,7 +150,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0 
     if (!page) return;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
-      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown };
+      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown };
       if (!window || event.source !== window || typeof message?.omg !== "string") return;
       // Said, not asked: nothing to answer.
       if (message.omg === "state") {
@@ -157,10 +162,33 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0 
         heard.current = new Set(Array.isArray(message.events) ? message.events.filter(isPluginEvent) : []);
         return;
       }
+      if (message.omg === "drag") {
+        if (message.item === null || message.item === undefined) clearActiveDrag(instance);
+        else {
+          const parsed = parsePluginDropItem(message.item);
+          if (parsed) setActiveDrag(parsed, root, instance);
+        }
+        return;
+      }
+      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) =>
+        message.id !== undefined && loaded.current === page && window.postMessage({ ...body, id: message.id }, "*", transfer);
+      if (message.omg === "attach") {
+        const parsed = parsePluginDropItem(message.item);
+        if (!attachRef.current) return void answer({ omg: "error", message: "Chat isn't available from this page" });
+        if (!parsed) return void answer({ omg: "error", message: "Nothing to attach" });
+        attachRef.current(parsed);
+        return void answer({ omg: "result", result: { ok: true } });
+      }
       if (message.id === undefined) return;
-      // Not to the page loaded after it (a plugin in development saved), whose requests have the same ids again; but
-      // still when this listener was replaced while it worked (the panel drawn again), or the page would wait for good.
-      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => loaded.current === page && window.postMessage({ ...body, id: message.id }, "*", transfer);
+      if (message.omg === "copy") {
+        try {
+          await copyFromPlugin(message);
+          answer({ omg: "result", result: { ok: true } });
+        } catch (cause) {
+          answer({ omg: "error", message: cause instanceof Error ? cause.message : String(cause) });
+        }
+        return;
+      }
       if (message.omg === "file") {
         setCalls((count) => count + 1);
         try {
@@ -222,6 +250,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0 
     addEventListener("message", listen);
     return () => {
       removeEventListener("message", listen);
+      clearActiveDrag(instance);
     };
   }, [client, root, page, plugin, confirm, instance]);
 

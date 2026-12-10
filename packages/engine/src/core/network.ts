@@ -141,6 +141,31 @@ function sendWithProxy(url: URL, init: RequestInit | undefined, bypassList: read
   return fetch(url, { ...init, dispatcher: agent } as RequestInit);
 }
 
+/** Unwraps Node/undici `fetch failed` errors to their underlying cause and hides any proxy password. */
+export function fetchErrorReason(cause: unknown, timeoutText = "timed out"): string {
+  if ((cause as Error | undefined)?.name === "TimeoutError") return timeoutText;
+  const inner = (cause as { cause?: { message?: string; code?: string; errors?: { message?: string; code?: string }[] } } | undefined)?.cause;
+  const nested = inner?.errors?.find((item) => item?.message || item?.code);
+  const raw = nested?.message || nested?.code || inner?.message || inner?.code || (cause instanceof Error ? cause.message : String(cause));
+  const code = nested?.code ?? inner?.code;
+  const reason = code && !raw.includes(code) ? `${raw} (${code})` : raw;
+  const password = proxy && new URL(proxy).password;
+  if (!password) return reason;
+  let decoded = password;
+  try {
+    decoded = decodeURIComponent(password);
+  } catch {}
+  return reason.replaceAll(password, "***").replaceAll(decoded, "***");
+}
+
+/** Human-readable explanation when a `netFetch` call fails before completing. */
+export function describeFetchError(target: URL, cause: unknown): string {
+  const reason = fetchErrorReason(cause);
+  const activeProxy = proxy && !shouldBypass(target, bypass) ? proxy : undefined;
+  const how = activeProxy ? `through ${shownProxy(activeProxy)}` : "directly";
+  return `Couldn't reach ${target.host} (${how}): ${reason}`;
+}
+
 /** `fetch`, through the proxy when one is set and the address isn't bypassed, re-evaluating bypass on every redirect hop. */
 export const netFetch: typeof fetch = async (input, init) => {
   const activeProxy = proxy;
@@ -228,10 +253,7 @@ export function networkEntries(): Entry[] {
           const response = await netFetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
           await response.body?.cancel();
         } catch (cause) {
-          const reason = (cause as { cause?: { message?: string } }).cause?.message ?? (cause instanceof Error ? cause.message : String(cause));
-          // The proxy's password, should an error quote its address.
-          const password = proxy && new URL(proxy).password;
-          error = (cause as Error).name === "TimeoutError" ? "no answer in 10 s" : password ? reason.replaceAll(password, "***").replaceAll(decodeURIComponent(password), "***") : reason;
+          error = fetchErrorReason(cause, "no answer in 10 s");
         }
         const ms = Date.now() - start;
         const system = await systemProxy();

@@ -44,6 +44,7 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import type { ChatDropItem } from "./chat-drop.ts";
 import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.tsx";
@@ -450,6 +451,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const toast = useToast();
   const [designReference, setDesignReference] = useState<DesignReference>();
   const [quote, setQuote] = useState<{ text: string; at: number }>();
+  const [attached, setAttached] = useState<{ id: number; item: ChatDropItem }>();
+  const attachSeq = useRef(0);
+  const attachToChat = (item: ChatDropItem) => {
+    setAttached({ id: ++attachSeq.current, item });
+    if (narrow) show("chat");
+  };
   const [starter, setStarter] = useState<{ text: string; at: number }>();
   const [styleAsked, setStyleAsked] = useState(0);
   const design = useDesign({
@@ -515,7 +522,18 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     design: () => design.content,
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
-    assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} actions={fileActions} onChanged={loadContents} />,
+    assets: () => (
+      <AssetsPanel
+        root={project.root}
+        cover={project.cover}
+        icon={project.icon}
+        assets={assets}
+        jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))}
+        actions={fileActions}
+        onChanged={loadContents}
+        onAttach={attachToChat}
+      />
+    ),
     browser: () => <BrowserPanel root={project.root} client={client} />,
     files: () => <CodePanel root={project.root} files={files} folders={folders} git={git} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
   };
@@ -587,7 +605,17 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     ...(pluginProject
       ? []
-      : (pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) => pluginPanel(page, () => <PluginPanel client={client} root={project.root} plugin={page.plugin} page={page.id} />))),
+      : (pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) =>
+          pluginPanel(page, () => (
+            <PluginPanel
+              client={client}
+              root={project.root}
+              plugin={page.plugin}
+              page={page.id}
+              onAttach={attachToChat}
+            />
+          )),
+        )),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
   // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
@@ -674,7 +702,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             placeholder={chatKind && kindPlaceholder(chatKind)}
             focus={canvasShown ? canvasFocus : undefined}
             picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
-            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
+            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, attach: attached, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
           />,
           chatInput,
         )}

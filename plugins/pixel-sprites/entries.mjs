@@ -278,26 +278,79 @@ function fileName(caption, sprite) {
 /** A search in the words the data knows: Chinese ones by `WORDS`, the rest as typed. */
 const english = (query) => String(query ?? "").trim().toLowerCase().split(/[\s,，、]+/).filter(Boolean).map((word) => WORDS[word] ?? word).join(" ");
 
-/** A file of the search data or a page of sprites: from host.data, else downloaded once and kept there. */
+const RETRY_DELAYS = [400, 1200];
+const DOWNLOAD_CONCURRENCY = 4;
+
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason ?? new Error("Aborted"));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error("Aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** A file of the search data or a page of sprites: from host.data, else downloaded once (with transient retries) and kept there. */
 async function dataFile(host, name) {
   const file = path.join(host.data, COMMIT, name);
   const kept = await readFile(file).catch(() => undefined);
   if (kept) return kept;
-  const response = await host.fetch(`${DATA}/${name}`, { signal: host.signal });
-  if (!response.ok) throw new Error(`Hugging Face answered ${response.status} for ${name}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  await mkdir(path.dirname(file), { recursive: true });
-  // Written whole or not at all, so a stopped download isn't read later.
-  await writeFile(`${file}.part`, bytes);
-  await rename(`${file}.part`, file);
-  return bytes;
+  let lastError;
+  for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
+    if (attempt > 0) await wait(RETRY_DELAYS[attempt - 1], host.signal);
+    let response;
+    try {
+      response = await host.fetch(`${DATA}/${name}`, { signal: host.signal });
+    } catch (error) {
+      if (host.signal?.aborted) throw error;
+      lastError = error;
+      continue;
+    }
+    if (!response.ok) {
+      const error = new Error(`Hugging Face answered ${response.status} for ${name}`);
+      if (response.status === 429 || response.status >= 500) {
+        lastError = error;
+        continue;
+      }
+      throw error;
+    }
+    try {
+      const bytes = Buffer.from(await response.arrayBuffer());
+      await mkdir(path.dirname(file), { recursive: true });
+      // Written whole or not at all, so a stopped download isn't read later.
+      await writeFile(`${file}.part`, bytes);
+      await rename(`${file}.part`, file);
+      return bytes;
+    } catch (error) {
+      if (host.signal?.aborted) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
 }
 
 let atlas;
 const load = (host) =>
   (atlas ??= (async () => {
     host.progress("Getting the search data (12 MB, once)");
-    const files = new Map(await Promise.all(FILES.map(async (name) => [name, await dataFile(host, name)])));
+    const files = new Map();
+    let index = 0;
+    let done = 0;
+    const worker = async () => {
+      while (index < FILES.length) {
+        const name = FILES[index++];
+        files.set(name, await dataFile(host, name));
+        done += 1;
+        host.progress(`Getting the search data (${done}/${FILES.length})`, done / FILES.length);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, FILES.length) }, worker));
     const loaded = loadAtlas((name) => files.get(name));
     loaded.addCaptions(files.get("catalog-captions.bin.z"));
     return loaded;

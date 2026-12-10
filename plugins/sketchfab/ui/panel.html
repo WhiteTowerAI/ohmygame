@@ -2,28 +2,24 @@
 <html>
 <head>
 <meta charset="utf-8">
+<link rel="stylesheet" href="/_ohmygame/plugin-ui.css">
 <style>
-  * { box-sizing: border-box; }
   html, body { height: 100%; }
-  body { margin: 0; display: flex; flex-direction: column; font: var(--text-sm, 13px) / 1.4 var(--font-sans, system-ui); color: var(--color-text); background: var(--color-surface); }
+  body { margin: 0; padding: 0; display: flex; flex-direction: column; font: var(--text-sm, 13px) / 1.4 var(--font-sans, system-ui); color: var(--color-text); background: var(--color-surface); }
   header { flex: none; display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; border-bottom: 1px solid var(--color-border); }
-  input, select { height: 32px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); padding: 0 10px; font: inherit; color: inherit; background: var(--color-surface); }
-  input { flex: 1 1 160px; min-width: 0; }
-  input:focus, select:focus { outline: 2px solid var(--color-focus); outline-offset: -1px; }
+  header .omg-input { flex: 1 1 160px; }
   .scroll { flex: 1; min-height: 0; overflow: auto; }
   main { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; padding: 12px; }
-  button.card { display: grid; gap: 6px; padding: 6px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  button.card { display: grid; gap: 6px; padding: 6px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; user-select: none; -webkit-user-select: none; }
+  button.card:active { cursor: grabbing; }
   button.card:hover { background: var(--color-hover); }
   button.card.selected { border-color: var(--color-accent, var(--color-ink)); background: var(--color-selected, var(--color-hover)); }
   .thumb { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--radius-sm, 6px); overflow: hidden; background: var(--color-fill); }
-  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
   .name { overflow: hidden; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
   .meta { overflow: hidden; color: var(--color-text-secondary); font-size: var(--text-xs, 12px); white-space: nowrap; text-overflow: ellipsis; }
-  footer { padding: 4px 12px 16px; color: var(--color-text-secondary); text-align: center; }
-  button.action { height: 32px; padding: 0 12px; border: 1px solid var(--color-border); border-radius: var(--radius-md, 8px); background: transparent; color: inherit; font: inherit; cursor: pointer; }
-  button.action:hover:not(:disabled) { background: var(--color-hover); }
-  button.action.primary { border-color: var(--color-ink); background: var(--color-ink); color: var(--color-on-ink); }
-  button.action:disabled { opacity: 0.55; cursor: default; }
+  footer { padding: 8px 12px 16px; color: var(--color-text-secondary); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .error-text { max-width: 520px; color: var(--color-danger); overflow-wrap: anywhere; }
   .detail { flex: none; display: grid; gap: 8px; padding: 12px; border-top: 1px solid var(--color-border); background: var(--color-surface-raised, var(--color-surface)); }
   .detail[hidden] { display: none; }
   .detail-head { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
@@ -33,13 +29,17 @@
   .detail-actions a { color: var(--color-text-secondary); font-size: var(--text-xs, 12px); text-decoration: none; }
   .detail-actions a:hover { text-decoration: underline; }
   .status { font-size: var(--text-xs, 12px); color: var(--color-text-secondary); }
+  .status:empty { display: none; }
   .status.error { color: var(--color-danger); }
+  .context-menu { position: fixed; z-index: 20; min-width: 156px; }
+  .context-menu[hidden] { display: none; }
+  .context-menu > li { font-size: var(--text-sm, 12px); user-select: none; -webkit-user-select: none; }
 </style>
 </head>
 <body>
 <header>
-  <input id="query" type="search">
-  <select id="collection"></select>
+  <input id="query" class="omg-input" type="search">
+  <select id="collection" class="omg-select"></select>
 </header>
 <div class="scroll">
   <main id="grid" aria-live="polite"></main>
@@ -51,14 +51,16 @@
       <div id="detail-title" class="detail-title"></div>
       <div id="detail-sub" class="detail-sub"></div>
     </div>
-    <button id="close" class="action" type="button">×</button>
+    <button id="close" class="omg-button" type="button">×</button>
   </div>
   <div class="detail-actions">
-    <button id="add" class="action primary" type="button"></button>
+    <button id="add" class="omg-button" data-variant="primary" type="button"></button>
+    <button id="send" class="omg-button" type="button"></button>
     <a id="open" target="_blank" rel="noreferrer"></a>
   </div>
   <div id="status" class="status"></div>
 </section>
+<ul id="menu" class="omg-menu context-menu" role="menu" hidden></ul>
 <script>
   let asked = 0;
   const waiting = new Map();
@@ -73,24 +75,34 @@
     waiting.delete(reply.id);
     reply.omg === "result" ? resolve(reply.result) : reject(new Error(reply.message));
   });
-  const call = (entry, input, onProgress) => new Promise((resolve, reject) => {
+  const request = (payload, onProgress) => new Promise((resolve, reject) => {
     const id = ++asked;
     waiting.set(id, { resolve, reject, onProgress });
-    parent.postMessage({ omg: "call", id, entry, input, ...(onProgress ? { progress: true } : {}) }, "*");
+    parent.postMessage({ ...payload, id }, "*");
   });
+  const call = (entry, input, onProgress) =>
+    request({ omg: "call", entry, input, ...(onProgress ? { progress: true } : {}) }, onProgress);
 
   const TEXT = {
     en: {
       search: "Search Sketchfab", example: "Search 3D models, e.g. low poly tree", collection: "Category",
       collections: { all: "All", characters: "Characters", animals: "Animals", vehicles: "Vehicles", weapons: "Weapons", nature: "Nature", buildings: "Buildings", furniture: "Furniture", food: "Food", tech: "Tech" },
       loading: "Loading…", none: "No models match", more: "Show more", retry: "Retry",
-      add: "Add to project", adding: "Downloading…", added: (file) => `Added ${file}`, open: "Open on Sketchfab", close: "Close",
+      add: "Add to project", adding: "Downloading…", added: (file) => `Added ${file}`,
+      sendToChat: "Send to chat", sentToChat: "Sent to chat",
+      copyId: "Copy model ID", copiedId: "Copied model ID",
+      copyLink: "Copy link", copiedLink: "Copied link",
+      open: "Open on Sketchfab", close: "Close",
     },
     "zh-CN": {
       search: "搜索 Sketchfab", example: "搜索 3D 模型，比如 low poly tree", collection: "分类",
       collections: { all: "全部", characters: "角色", animals: "动物", vehicles: "载具", weapons: "武器", nature: "自然", buildings: "建筑", furniture: "家具", food: "食物", tech: "科技" },
       loading: "加载中…", none: "没有匹配的模型", more: "显示更多", retry: "重试",
-      add: "添加到项目", adding: "正在下载…", added: (file) => `已添加 ${file}`, open: "在 Sketchfab 打开", close: "关闭",
+      add: "添加到项目", adding: "正在下载…", added: (file) => `已添加 ${file}`,
+      sendToChat: "发送到对话框", sentToChat: "已发送到对话框",
+      copyId: "复制模型 ID", copiedId: "已复制模型 ID",
+      copyLink: "复制链接", copiedLink: "已复制链接",
+      open: "在 Sketchfab 打开", close: "关闭",
     },
   };
   const text = TEXT[document.documentElement.lang] ?? TEXT.en;
@@ -103,14 +115,17 @@
   const detailTitle = document.getElementById("detail-title");
   const detailSub = document.getElementById("detail-sub");
   const addButton = document.getElementById("add");
+  const sendButton = document.getElementById("send");
   const openLink = document.getElementById("open");
   const closeButton = document.getElementById("close");
   const status = document.getElementById("status");
+  const menu = document.getElementById("menu");
 
   query.placeholder = text.example;
   query.setAttribute("aria-label", text.search);
   collection.setAttribute("aria-label", text.collection);
   collection.append(...Object.entries(text.collections).map(([value, name]) => new Option(name, value)));
+  sendButton.textContent = text.sendToChat;
   openLink.textContent = text.open;
   closeButton.setAttribute("aria-label", text.close);
 
@@ -119,20 +134,37 @@
   let downloadingId = null;
   const feedback = new Map();
 
+  function dragPayload(item) {
+    const details = [item.author, item.license].filter(Boolean).join(", ");
+    const ref = `Sketchfab 3D model: ${item.name} (id: ${item.id}${details ? `, ${details}` : ""}${item.url ? `, ${item.url}` : ""})`;
+    return { name: item.name, text: ref };
+  }
+
+  function publishState() {
+    parent.postMessage(
+      {
+        omg: "state",
+        summary: selected ? `Selected Sketchfab 3D model "${selected.name}" (id ${selected.id})` : "",
+        state: selected ? { selected: { id: selected.id, name: selected.name, author: selected.author, license: selected.license, url: selected.url } } : null,
+      },
+      "*",
+    );
+  }
+
   function syncDetail() {
     if (!selected) return;
     const isThis = downloadingId === selected.id;
     addButton.textContent = isThis ? text.adding : text.add;
     addButton.disabled = downloadingId !== null;
-    const note = feedback.get(selected.id);
-    status.textContent = note?.text ?? "";
-    status.className = note?.error ? "status error" : "status";
+    const noteEntry = feedback.get(selected.id);
+    status.textContent = noteEntry?.text ?? "";
+    status.className = noteEntry?.error ? "status error" : "status";
   }
 
   function showDetail(item, card) {
     selected = item;
     for (const node of grid.querySelectorAll("button.card.selected")) node.classList.remove("selected");
-    card.classList.add("selected");
+    card?.classList.add("selected");
     detailTitle.textContent = item.name;
     detailSub.textContent = [item.author, item.license].filter(Boolean).join(" · ");
     if (item.url) {
@@ -143,36 +175,104 @@
     }
     syncDetail();
     detail.hidden = false;
+    publishState();
   }
 
   closeButton.onclick = () => {
     selected = null;
     detail.hidden = true;
     for (const node of grid.querySelectorAll("button.card.selected")) node.classList.remove("selected");
+    publishState();
   };
 
-  addButton.onclick = async () => {
-    if (!selected || downloadingId !== null) return;
-    const target = selected;
+  function closeMenu() {
+    menu.hidden = true;
+    menu.replaceChildren();
+  }
+
+  function openMenu(event, item, card) {
+    event.preventDefault();
+    showDetail(item, card);
+    const items = [
+      { label: text.add, run: () => void addToProject(item) },
+      { label: text.sendToChat, run: () => void sendToChat(item) },
+      { label: text.copyId, run: () => void copyTextValue(item, item.id, text.copiedId) },
+      ...(item.url ? [{ label: text.copyLink, run: () => void copyTextValue(item, item.url, text.copiedLink) }] : []),
+    ];
+    menu.replaceChildren(
+      ...items.map((entry) => {
+        const li = document.createElement("li");
+        li.setAttribute("role", "menuitem");
+        li.textContent = entry.label;
+        li.onclick = () => {
+          closeMenu();
+          entry.run();
+        };
+        return li;
+      }),
+    );
+    menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    const x = Math.min(event.clientX, Math.max(8, innerWidth - rect.width - 8));
+    const y = Math.min(event.clientY, Math.max(8, innerHeight - rect.height - 8));
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+  }
+
+  addEventListener("pointerdown", (event) => {
+    if (!menu.hidden && !menu.contains(event.target)) closeMenu();
+  });
+  addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeMenu();
+  });
+  addEventListener("blur", closeMenu);
+  document.querySelector(".scroll").addEventListener("scroll", closeMenu);
+
+  function report(item, message, error = false) {
+    feedback.set(item.id, { text: message, error });
+    if (selected?.id === item.id) syncDetail();
+  }
+
+  async function addToProject(target) {
+    if (!target || downloadingId !== null) return;
     downloadingId = target.id;
     feedback.delete(target.id);
     syncDetail();
     try {
       const result = await call("sketchfab_add", { id: target.id }, (message) => {
-        if (message) {
-          feedback.set(target.id, { text: message, error: false });
-          if (selected?.id === target.id) syncDetail();
-        }
+        if (message) report(target, message);
       });
       const file = (result.data?.name ?? result.files?.[0] ?? target.name).split(/[\\/]/).pop();
-      feedback.set(target.id, { text: text.added(file), error: false });
+      report(target, text.added(file));
     } catch (error) {
-      feedback.set(target.id, { text: error.message, error: true });
+      report(target, error.message, true);
     } finally {
       downloadingId = null;
       syncDetail();
     }
-  };
+  }
+
+  async function sendToChat(item) {
+    if (!item) return;
+    try {
+      await request({ omg: "attach", item: dragPayload(item) });
+      report(item, text.sentToChat);
+    } catch (error) {
+      report(item, error.message, true);
+    }
+  }
+
+  async function copyTextValue(item, value, doneMessage) {
+    try {
+      await request({ omg: "copy", text: value });
+      report(item, doneMessage);
+    } catch (error) {
+      report(item, error.message, true);
+    }
+  }
+
+  addButton.onclick = () => void addToProject(selected);
+  sendButton.onclick = () => void sendToChat(selected);
 
   async function load(cursor) {
     const mine = cursor ? searchId : ++searchId;
@@ -185,14 +285,18 @@
         const card = document.createElement("button");
         card.className = "card";
         card.type = "button";
+        card.draggable = true;
+        if (selected?.id === item.id) card.classList.add("selected");
         const thumb = document.createElement("div");
         thumb.className = "thumb";
+        let thumbImg = null;
         if (item.thumbnail) {
           const img = new Image();
           img.src = item.thumbnail;
           img.alt = "";
           img.draggable = false;
           img.referrerPolicy = "no-referrer";
+          thumbImg = img;
           thumb.append(img);
         }
         const name = document.createElement("div");
@@ -203,13 +307,25 @@
         meta.textContent = [item.author, item.license].filter(Boolean).join(" · ");
         card.append(thumb, name, meta);
         card.onclick = () => showDetail(item, card);
+        card.oncontextmenu = (event) => openMenu(event, item, card);
+        card.addEventListener("dragstart", (event) => {
+          closeMenu();
+          const payload = dragPayload(item);
+          event.dataTransfer.setData("text/plain", payload.text);
+          event.dataTransfer.effectAllowed = "copy";
+          if (thumbImg && thumbImg.complete && thumbImg.naturalWidth) event.dataTransfer.setDragImage(thumbImg, 48, 30);
+          parent.postMessage({ omg: "drag", item: payload }, "*");
+        });
+        card.addEventListener("dragend", () => {
+          parent.postMessage({ omg: "drag", item: null }, "*");
+        });
         grid.append(card);
       }
       footer.replaceChildren();
       if (!grid.children.length) footer.textContent = text.none;
       if (result.data.next) {
         const more = document.createElement("button");
-        more.className = "action";
+        more.className = "omg-button";
         more.type = "button";
         more.textContent = text.more;
         more.onclick = () => load(result.data.next);
@@ -217,13 +333,15 @@
       }
     } catch (error) {
       if (mine !== searchId) return;
-      footer.replaceChildren(document.createTextNode(error.message + " "));
+      const reason = document.createElement("div");
+      reason.className = "error-text";
+      reason.textContent = error.message;
       const retry = document.createElement("button");
-      retry.className = "action";
+      retry.className = "omg-button";
       retry.type = "button";
       retry.textContent = text.retry;
       retry.onclick = () => load(cursor);
-      footer.append(retry);
+      footer.replaceChildren(reason, retry);
     }
   }
 

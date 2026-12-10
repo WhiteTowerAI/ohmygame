@@ -1398,6 +1398,7 @@ export default {
     noMatch: "No assets match",
     revealFinder: "Show in Finder",
     revealFolder: "Show in folder",
+    sendToChat: "Send to chat",
     revealFailed: "Couldn't show the file",
     saved: "Saved {{path}}",
     made: "Saved {{count}} files",

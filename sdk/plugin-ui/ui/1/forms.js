@@ -22,7 +22,10 @@ const BOX = css(`
     width: 100%; min-width: 0; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-md);
     background: var(--color-stage); color: var(--color-text); font: inherit;
     box-shadow: inset 0 0 0 1px var(--color-border); transition: box-shadow var(--duration-fast);
+    -webkit-appearance: none; appearance: none;
   }
+  .box::-webkit-search-decoration,
+  .box::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
   .box:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
   .box[aria-invalid="true"], .box[aria-invalid="true"]:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--color-danger); }
   .box:disabled { opacity: 0.4; cursor: default; }
@@ -338,9 +341,19 @@ class OmgSelect extends OmgChoice {
     css(`
       :host { display: inline-flex; min-width: 0; }
       /* Still a native select, so the browser keeps its keyboard, its form and its
-         screen reader behaviour; a browser without base-select draws its own list. */
-      select, ::picker(select) { appearance: base-select; }
-      select { height: 32px; display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+         screen reader behaviour. WebKit and Firefox without base-select use our flat
+         field styling with a chevron instead of falling back to OS-native chrome. */
+      select {
+        height: 32px; padding-right: 28px; cursor: pointer;
+        -webkit-appearance: none; appearance: none;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23808080' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 8px center;
+      }
+      @supports (appearance: base-select) {
+        select, ::picker(select) { appearance: base-select; }
+        select { display: flex; align-items: center; gap: var(--space-2); padding-right: var(--space-2); background-image: none; }
+      }
       select::picker-icon {
         content: ""; width: 6px; height: 6px; margin: -3px 2px 0 auto; rotate: 45deg;
         border: solid var(--color-text-tertiary); border-width: 0 1.5px 1.5px 0; transition: none;

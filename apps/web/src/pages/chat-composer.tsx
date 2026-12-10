@@ -16,6 +16,7 @@ import { size } from "./file-history.tsx";
 import { AgentUsageInline } from "./agent-usage.tsx";
 import { ModelPicker } from "./model-picker.tsx";
 import { type PickedElement, type ChatState, pickLabel } from "./chat.tsx";
+import { type ChatDropItem, clearActiveDrag, dropItemToComposer, getActiveDrag } from "./chat-drop.ts";
 
 /** OhMyGame's prompt box: the text, then the agent in the model selector's place, then send or stop. */
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -82,6 +83,8 @@ export interface Asks {
   draft?: string | { text: string; at: number };
   /** The chat was started to make a Skill (Skills › Add › Make with AI): the first message asks for one. */
   skill?: boolean;
+  /** An image or reference sent from a plugin panel or the Assets panel. */
+  attach?: { id: number; item: ChatDropItem };
 }
 
 export interface Picks {
@@ -178,6 +181,26 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
     setAttached((list) => [...list, ...others.map((file) => ({ id: crypto.randomUUID(), file }))]);
   };
+  const attachItem = async (item: ChatDropItem) => {
+    try {
+      const converted = await dropItemToComposer(item);
+      if (converted.files.length) add(converted.files);
+      if (converted.text) {
+        const snippet = converted.text;
+        setText((written) => (written.trim() ? `${written.trimEnd()}\n${snippet}` : snippet));
+      }
+      field.current?.focus();
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+  const attachRef = useRef(attachItem);
+  attachRef.current = attachItem;
+  const attachedAsk = asks?.attach;
+  useEffect(() => {
+    if (!attachedAsk) return;
+    void attachRef.current(attachedAsk.item);
+  }, [attachedAsk]);
   const remove = (id: string) =>
     setPictures((list) => {
       const gone = list.find((picture) => picture.id === id);
@@ -258,7 +281,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
       void submit();
     }
   };
-  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
+  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files") || Boolean(getActiveDrag(state.root));
   const drop = {
     onDragEnter: (event: DragEvent) => {
       if (!carriesFiles(event)) return;
@@ -281,7 +304,15 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
       event.preventDefault();
       depth.current = 0;
       setDropping(false);
-      add([...event.dataTransfer.files]);
+      if (event.dataTransfer.files.length) {
+        add([...event.dataTransfer.files]);
+        return;
+      }
+      const active = getActiveDrag(state.root);
+      if (active) {
+        clearActiveDrag();
+        void attachItem(active);
+      }
     },
     onPaste: (event: ClipboardEvent) => {
       const files = [...event.clipboardData.files];

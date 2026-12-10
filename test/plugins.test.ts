@@ -442,6 +442,14 @@ describe("running", () => {
     expect((await client().run("demo_ask", { url: `${origin}/away` }, { yes: true })).text).toBe("200 no key");
     expect((await client().run("demo_get", { url: `${elsewhere}/data` })).text).toBe("200 no key");
     await expect(client().run("demo_get", { url: "http://example.com/" })).rejects.toMatchObject({ body: { message: expect.stringContaining("host.fetch only uses https") } });
+    // Network failures unwrap undici's `fetch failed` to the target host and underlying cause.
+    const unused = createServer();
+    await new Promise<void>((resolve) => unused.listen(0, "127.0.0.1", resolve));
+    const closedPort = (unused.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => unused.close(() => resolve()));
+    const failed = await client().run("demo_get", { url: `http://127.0.0.1:${closedPort}/` }).catch((cause: unknown) => cause);
+    expect(failed).toMatchObject({ body: { message: expect.stringMatching(/^Couldn't reach 127\.0\.0\.1:\d+ \(directly\): .+/) } });
+    expect((failed as { body: { message: string } }).body.message).not.toMatch(/: fetch failed$/);
     expect(seen.filter((request) => request.key).every((request) => request.key === "sk-test" && request.host.startsWith("127.0.0.1:"))).toBe(true);
     expect(seen.filter((request) => request.host.startsWith("localhost:")).some((request) => request.key)).toBe(false);
   });
