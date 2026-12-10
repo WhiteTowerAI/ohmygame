@@ -748,7 +748,7 @@ export function useOpenFile(root: string, onMade?: () => void): [(path: string, 
   const made = (paths: string[]) => {
     close();
     onMade?.();
-    toast({ title: paths.length === 1 ? t("videoTrim.saved", { path: paths[0]! }) : t("assets.made", { count: paths.length }) });
+    toast({ title: paths.length === 1 ? t("assets.saved", { path: paths[0]! }) : t("assets.made", { count: paths.length }) });
   };
   const kind = MEDIA[extensionOf(path)];
   const dialog = viewable(path) ? (

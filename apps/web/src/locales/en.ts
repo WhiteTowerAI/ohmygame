@@ -1210,6 +1210,7 @@ export default {
     revealFinder: "Show in Finder",
     revealFolder: "Show in folder",
     revealFailed: "Couldn't show the file",
+    saved: "Saved {{path}}",
     made: "Saved {{count}} files",
     play: "Play",
     pause: "Pause",
@@ -1293,7 +1294,6 @@ export default {
     fileName: "{{name}} (trimmed)",
     noWebCodecs: "Trimming needs WebCodecs, which this browser doesn't offer here. Open OhMyGame in Chrome, Edge or Safari on this computer.",
     trim: "Trim video",
-    saved: "Saved {{path}}",
   },
   usage: {
     title: "Token usage",

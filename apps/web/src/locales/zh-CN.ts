@@ -1211,6 +1211,7 @@ const zhCN: typeof en = {
     revealFinder: "在访达中显示",
     revealFolder: "在文件夹中显示",
     revealFailed: "无法显示文件",
+    saved: "已保存 {{path}}",
     made: "已保存 {{count}} 个文件",
     play: "播放",
     pause: "暂停",
@@ -1294,7 +1295,6 @@ const zhCN: typeof en = {
     fileName: "{{name}}（剪辑）",
     noWebCodecs: "剪辑需要 WebCodecs，这个浏览器在这里用不了。请在这台电脑上用 Chrome、Edge 或 Safari 打开 OhMyGame。",
     trim: "剪辑视频",
-    saved: "已保存 {{path}}",
   },
   usage: {
     title: "Token 用量",
