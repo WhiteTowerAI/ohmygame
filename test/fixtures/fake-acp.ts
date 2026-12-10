@@ -5,6 +5,7 @@
 // so a new process can resume one. What a turn does depends on words in the message:
 //   which model / what effort  says the session's model or thought level
 //   edit    reports an edit tool call on notes.txt, writes the file, then "Wrote it."
+//   tools   reports execute, other, search, fetch, and read tool calls with partial/empty updates, then "Done."
 //   run     asks permission to run `rm -rf build` (allow always, allow once, reject) and says what it was told
 //   slow    streams a line every 20 ms until session/cancel
 //   die     quits with an error
@@ -109,11 +110,26 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     });
     cancelled = undefined;
     return { stopReason: "cancelled" };
+  } else if (/tools/.test(asked)) {
+    update(id, { sessionUpdate: "tool_call", toolCallId: "c1", title: "python3 - <<'EOF'\nprint(1)\nEOF", kind: "execute", status: "in_progress", rawInput: { CommandLine: "python3 - <<'EOF'\nprint(1)\nEOF" } });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "c1", title: "", rawInput: {}, status: "completed", content: [{ type: "content", content: { type: "text", text: "1" } }] });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "c2", title: "npm test", kind: "execute", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o1", title: "Update checklist", name: "update_steps", kind: "other", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o1", title: "Update checklist", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o2", title: "Plan layout", kind: "think", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o2", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o3", kind: "other", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "s1", title: "Search", kind: "search", status: "in_progress", rawInput: { query: "playerSpeed" } });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "s1", locations: [], status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "f1", title: "Fetch docs", kind: "fetch", status: "completed", rawInput: { url: "https://example.com/docs" } });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "r1", title: "Read main", kind: "read", status: "completed", rawInput: { file_path: path.join(session.cwd, "notes.txt") } });
+    say(id, "Done.");
   } else if (/edit/.test(asked)) {
     const file = path.join(session.cwd, "notes.txt");
     update(id, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write notes.txt", kind: "edit", status: "in_progress", locations: [{ path: file }] });
     writeFileSync(file, "notes\n");
-    update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Write notes.txt", locations: [], status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
     say(id, "Wrote it.");
   } else if (/run/.test(asked)) {
     const toolCall = { toolCallId: `run-${session.messages.length}`, title: "Run rm -rf build", kind: "execute", status: "pending", rawInput: { command: "rm -rf build" } };

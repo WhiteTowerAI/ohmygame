@@ -1197,13 +1197,26 @@ describe("ACP agent", () => {
     const session = sessionOf(first.chat.id);
     expect(session).toBeTruthy();
 
-    const edited = texts((await send("edit the notes")).items);
-    expect(edited.slice(0, 3)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it."]);
+    const edited = await send("edit the notes");
+    expect(texts(edited.items).slice(0, 3)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it."]);
+    expect(edited.items.find((item) => item.kind === "tool")).toMatchObject({ step: { action: "edit", target: "notes.txt" } });
     expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
+
+    const toolItems = (await send("check tools")).items.filter((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(toolItems.map((item) => item.step)).toEqual([
+      { action: "command", target: "python3 - <<'EOF' print(1) EOF" },
+      { action: "command", target: "npm test" },
+      { action: "other", name: "update_steps" },
+      { action: "other", name: "Plan layout" },
+      { action: "other" },
+      { action: "search", target: "playerSpeed" },
+      { action: "web_fetch", target: "https://example.com/docs" },
+      { action: "read", target: "notes.txt" },
+    ]);
 
     await engine.close();
     await start();
-    expect(texts((await send("recall")).items).at(-1)).toBe("agent:Messages: 4");
+    expect(texts((await send("recall")).items).at(-1)).toBe("agent:Messages: 5");
     expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
     expect(sessionOf(first.chat.id)).toBe(session);
   });

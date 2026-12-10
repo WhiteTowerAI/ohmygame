@@ -1090,8 +1090,12 @@ const zhCN: typeof en = {
   // A tool call's line in the chat, as OhMyGame's timeline words them.
   steps: {
     running: "正在运行 {{command}}",
+    runningCommand: "正在运行命令",
     ran: "运行了 {{command}}",
+    ranCommand: "运行了命令",
     used: "使用了 {{tool}}",
+    usingTool: "正在使用工具",
+    usedTool: "使用了工具",
     serverTool: "{{server}}：{{tool}}",
     group: { edit: "编辑文件", read: "读取文件", search: "搜索文件", list: "列出文件", web: "联网搜索" },
     target: {
