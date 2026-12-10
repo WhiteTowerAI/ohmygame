@@ -23,6 +23,10 @@ const BASE = css(`
   /* A paragraph placed in a component is spaced by the component, not by its margins. */
   ::slotted(p) { margin: 0; }
   :focus-visible { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
+  *::-webkit-scrollbar { width: 8px; height: 8px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: var(--radius-pill, 999px); background: var(--scrollbar-thumb, rgb(128 128 128 / 25%)); background-clip: padding-box; }
+  *::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover, rgb(128 128 128 / 40%)); }
   @keyframes omg-spin { to { transform: rotate(360deg); } }
   .spinner {
     width: 12px; height: 12px; flex: none; border-radius: var(--radius-pill);

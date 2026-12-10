@@ -444,7 +444,7 @@ class OmgSelect extends OmgChoice {
       if (match) this.setAttribute("value", match.value);
     }
     this.#display();
-    this.#drawList();
+    if (this.#open) this.#drawList();
   }
 
   #display() {
