@@ -1130,6 +1130,15 @@ a.settings-nav-item {
 }
 
 /* This computer (settings): a check's mark and name, then what to do about it. */
+.settings-diagnostics-checks .settings-row {
+  min-height: 0;
+  padding: var(--space-2) 0;
+}
+
+.settings-diagnostics-checks .settings-row + .settings-row {
+  border-top: 1px solid var(--color-border);
+}
+
 .settings-check {
   display: inline-flex;
   align-items: center;

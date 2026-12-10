@@ -1913,7 +1913,7 @@ describe("with the engine", () => {
         expect.stringMatching(/^  OpenCode: .+$/),
         "  CodeBuddy Code: npm install -g @tencent-ai/codebuddy-code",
         "  Command Code: npm install -g command-code",
-        `✗ Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
+        `! Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
         "  Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
         "! Plugin needs-tool: 0.1.0; omg-nothere isn't on this computer, so the entries that start it fail",
         "  omg-nothere: get it from example.com",

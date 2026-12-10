@@ -676,7 +676,7 @@ export function Plugins({ selected }: { selected?: string }) {
               }}
               tabs={[
                 { value: "discover", label: t("plugins.discoverTab") },
-                { value: "installed", label: t("plugins.installedTab"), attention: updates.length ? t("plugins.updatesAvailable") : plugins?.some(needsKey) ? t("plugins.needsKey") : undefined },
+                { value: "installed", label: t("plugins.installedTab"), attention: plugins?.some((plugin) => plugin.problems.length) ? t("plugins.problem") : updates.length ? t("plugins.updatesAvailable") : plugins?.some(needsKey) ? t("plugins.needsKey") : undefined },
                 { value: "mine", label: t("plugins.mineTab") },
               ]}
             />
