@@ -104,6 +104,8 @@ class AcpSession {
   #session: string | undefined;
   /** The session is new: the first message carries OhMyGame's instructions. */
   #fresh = false;
+  /** Whether a prompt has succeeded or `model` was explicitly set in this process (for reactive default-model confirm). */
+  #modelConfirmed = false;
   /** A loaded session replays its conversation as updates, which the chat already has. */
   #loading = false;
   #config: ConfigOption[] = [];
@@ -230,13 +232,17 @@ class AcpSession {
     }));
   }
 
-  /** Sets a session option to `value` unless it already is: the agent answers with every option as it now is. */
-  async #choose(category: string, value: string | undefined): Promise<void> {
+  /** Sets a session option to `value` unless it already is (`force` confirms an unchanged default). Returns whether it sent a request. */
+  async #choose(category: string, value: string | undefined, force = false): Promise<boolean> {
     const option = this.#option(category);
-    if (!value || !option || option.currentValue === value || !option.options.some((each) => each.value === value)) return;
-    const answer = await this.#request("session/set_config_option", { sessionId: this.#session, configId: option.id, value });
+    if (!option) return false;
+    const valid = (candidate: string | undefined) => Boolean(candidate && option.options.some((each) => each.value === candidate));
+    const chosen = valid(value) ? value : force && valid(option.currentValue) ? option.currentValue : undefined;
+    if (!chosen || (!force && option.currentValue === chosen)) return false;
+    const answer = await this.#request("session/set_config_option", { sessionId: this.#session, configId: option.id, value: chosen });
     if (Array.isArray(answer.configOptions)) this.#setConfig(answer.configOptions);
-    else option.currentValue = value;
+    else option.currentValue = chosen;
+    return true;
   }
 
   send(message: UserMessage): void {
@@ -246,7 +252,7 @@ class AcpSession {
     void (async () => {
       try {
         await this.ready;
-        await this.#choose("model", message.model);
+        if (await this.#choose("model", message.model)) this.#modelConfirmed = true;
         await this.#choose("thought_level", message.effort);
         const ownPlan = await this.#planMode(Boolean(message.plan));
         this.#planning = Boolean(message.plan);
@@ -258,7 +264,23 @@ class AcpSession {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
         }
-        const answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
+        let answer: Message;
+        try {
+          answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
+        } catch (cause) {
+          // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-10. Some ACP servers (e.g. agy 1.5.28)
+          // advertise a default model in configOptions without binding it until session/set_config_option runs.
+          if (this.#modelConfirmed || this.#stopped || !/model not specified/i.test(cause instanceof Error ? cause.message : String(cause)) || !(await this.#choose("model", message.model, true))) throw cause;
+          this.#modelConfirmed = true;
+          await this.#choose("thought_level", message.effort);
+          await this.#planMode(Boolean(message.plan));
+          if (this.#stopped) {
+            this.#busy = false;
+            return this.#sink.ended({ stopped: true });
+          }
+          answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
+        }
+        this.#modelConfirmed = true;
         this.#busy = false;
         const reason = answer.stopReason;
         if (reason === "cancelled" || this.#stopped) return this.#sink.ended({ stopped: true });
