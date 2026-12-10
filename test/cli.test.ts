@@ -1415,6 +1415,14 @@ describe("with the engine", () => {
     const recordGone = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "write .ohmygame/assets.json {}"]).stdout)![1]!;
     expect(run({ home, cwd: game }, ["chat", "undo", recordGone]).stdout).toBe("Put back 1 file: .ohmygame/assets.json");
     expect(readFileSync(path.join(game, ".ohmygame/assets.json"), "utf8")).toContain("hero.png");
+    // And a picture sent with a message, which a turn deleted.
+    const sent = path.join(game, ".ohmygame/chats/c0ffee00/files/sent.png");
+    mkdirSync(path.dirname(sent), { recursive: true });
+    writeFileSync(sent, "png");
+    const sentGone = /~ \[(\d+)\]/.exec(run({ home, cwd: game }, ["chat", "send", "delete .ohmygame/chats/c0ffee00/files/sent.png"]).stdout)![1]!;
+    expect(existsSync(sent)).toBe(false);
+    expect(run({ home, cwd: game }, ["chat", "undo", sentGone]).stdout).toBe("Put back 1 file: .ohmygame/chats/c0ffee00/files/sent.png");
+    expect(readFileSync(sent, "utf8")).toBe("png");
     // What the turn did, line by line: the chat's latest changes by default.
     expect(run({ home, cwd: game }, ["chat", "send", "write notes.txt one\\ntwo\\n"]).code).toBe(0);
     expect(run({ home, cwd: game }, ["chat", "diff"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Changes \[\d+\]: 2 lines added, 1 removed in 1 file\n\n--- a\/notes\.txt\n\+\+\+ b\/notes\.txt\n@@ -1,1 \+1,2 @@\n-hi\n\+one\n\+two$/) });

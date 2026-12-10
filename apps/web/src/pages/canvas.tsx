@@ -146,7 +146,7 @@ function toFlow(data: CanvasBoardData, root: string, before: Shown[]): Shown[] {
       ...(SIZED[node.type] ? { style: { width: node.width ?? SIZED[node.type]!.width, height: node.height ?? SIZED[node.type]!.height } } : {}),
       selected: old?.selected ?? false,
       dragging: old?.dragging ?? false,
-      data: { node, ...(asset ? { file: fileUrl(root, asset.path) } : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}), ...(typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}) },
+      data: { node, ...(asset ? (asset.missing ? { missing: asset.path } : { file: fileUrl(root, asset.path) }) : {}), ...(data.runs[node.id] ? { run: data.runs[node.id] } : {}), ...(data.versions[node.id] ? { versions: data.versions[node.id] } : {}), ...(typeof node.data.documentId === "string" && data.documents?.[node.data.documentId] ? { document: data.documents[node.data.documentId] } : {}), ...(typeof node.data.tableId === "string" && data.tables?.[node.data.tableId] ? { table: data.tables[node.data.tableId] } : {}), ...(typeof node.data.path === "string" && data.files?.[node.data.path] ? { stats: data.files[node.data.path] } : {}) },
     };
   });
 }

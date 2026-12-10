@@ -14,7 +14,7 @@ import type { MediaTool } from "../media-tools.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
-export type Shown = Node<{ node: CanvasNode; file?: string; stats?: CanvasBoardData["files"][string]; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable }>;
+export type Shown = Node<{ node: CanvasNode; file?: string; /** The project path of a file the node made that isn't there any more. */ missing?: string; stats?: CanvasBoardData["files"][string]; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable }>;
 
 /** The board's actions, for nodes to reach without passing them through React Flow's data. */
 export const Actions = createContext<{
@@ -221,7 +221,7 @@ export const handles = (
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
 /** Image, video, audio and 3D nodes, as OhMyGame's: a label above the picture, and under a selected one its form. */
-export const MediaNode = memo(function MediaNode({ data: { node, file, run, versions }, selected }: NodeProps<Shown>) {
+export const MediaNode = memo(function MediaNode({ data: { node, file, missing, run, versions }, selected }: NodeProps<Shown>) {
   const { readOnly, change, root, placeBeside, tools } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
@@ -279,7 +279,13 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, run, vers
         {file && node.type === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
         {file && tone === "model" && turnable && <ModelView url={file} label={label} interactive={selected} controls={selected} />}
         {file && tone === "model" && !turnable && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
-        {!file && !running && (
+        {missing && !running && (
+          <div className="canvas-media-empty" title={missing}>
+            <Icon size={34} aria-hidden="true" />
+            <strong>{t("canvas.fileMissing")}</strong>
+          </div>
+        )}
+        {!file && !missing && !running && (
           <div className="canvas-media-empty">
             <Icon size={34} aria-hidden="true" />
             <strong>{t(`canvas.none.${tone}`)}</strong>

@@ -76,8 +76,17 @@ test("reads a board whole: nodes, lines, the files they made, their latest runs 
   expect(data.board?.nodes.map((node) => `${node.type}:${node.id}`)).toEqual(["image:ship", "image:enemy", "text:note"]);
   expect(data.board?.nodes[2]).toMatchObject({ width: 240, height: 120, data: { text: "Enemies come down" } });
   expect(data.board?.edges).toEqual([{ id: "e1", source: "note", target: "enemy" }]);
-  // Only the files this board's nodes made.
-  expect(data.assets).toEqual({ "asset-ship": { path: ".ohmygame/media/generated/ship.png", name: "ship.png" } });
+  // Only the files this board's nodes made; one not in the project any more says so, and its record stays.
+  expect(data.assets).toEqual({ "asset-ship": { path: ".ohmygame/media/generated/ship.png", name: "ship.png", missing: true } });
+  mkdirSync(path.join(project, ".ohmygame/media/generated"), { recursive: true });
+  writeFileSync(path.join(project, ".ohmygame/media/generated/ship.png"), "png");
+  expect((await board()).data.assets).toEqual({ "asset-ship": { path: ".ohmygame/media/generated/ship.png", name: "ship.png" } });
+  // An asset path outside the project is treated as missing rather than probing outside `root`.
+  const outside = path.join(temp, "outside.png");
+  writeFileSync(outside, "png");
+  writeFileSync(path.join(project, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { "asset-ship": { name: "outside.png", path: "../outside.png" } } }));
+  expect((await board()).data.assets).toEqual({ "asset-ship": { path: "../outside.png", name: "outside.png", missing: true } });
+  writeFileSync(path.join(project, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { "asset-ship": { name: "ship.png", path: ".ohmygame/media/generated/ship.png" } } }));
   expect(data.runs).toEqual({
     ship: { status: "succeeded", at: "2026-12-04T14:45:00.000Z" },
     enemy: { status: "failed", at: "2026-12-04T14:46:00.000Z", error: "The model refused" },
@@ -463,7 +472,11 @@ test("canvas read says what is on the canvas, for an agent to work on it", async
   seed();
   const text = (await client.run("canvas_read", {})).text;
   expect(text).toContain(`Board ${BOARD} "Untitled": 3 nodes`);
-  expect(text).toContain('- ship image "Player ship": codex-cli/codex-image: Player ship → .ohmygame/media/generated/ship.png');
+  // Its file isn't there: the agent is told, not shown a path as if it were.
+  expect(text).toContain('- ship image "Player ship": codex-cli/codex-image: Player ship → .ohmygame/media/generated/ship.png (file missing)\n');
+  mkdirSync(path.join(project, ".ohmygame/media/generated"), { recursive: true });
+  writeFileSync(path.join(project, ".ohmygame/media/generated/ship.png"), "png");
+  expect((await client.run("canvas_read", {})).text).toContain('- ship image "Player ship": codex-cli/codex-image: Player ship → .ohmygame/media/generated/ship.png\n');
   expect(text).toContain('- enemy image "Enemy ship": codex-cli/codex-image: Enemy ship [last run failed: The model refused]');
   expect(text).toContain("- note text: Enemies come down");
   const full = (await client.run("canvas_read", { nodes: ["enemy"] })).text;

@@ -472,8 +472,8 @@ export interface CanvasBoardData {
   boards: { id: string; name: string }[];
   /** The board asked for, or the first; absent when there is none. */
   board?: { id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[] };
-  /** The files the board's nodes made (their current versions), by asset id. */
-  assets: Record<string, { path: string; name: string }>;
+  /** The files the board's nodes made (their current versions), by asset id; `missing` when the file isn't in the project any more (the record stays, so an undo that puts it back shows it again). */
+  assets: Record<string, { path: string; name: string; missing?: true }>;
   /** Each node's latest generation. */
   runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string }>;
   /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */

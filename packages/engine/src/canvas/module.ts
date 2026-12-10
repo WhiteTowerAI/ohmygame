@@ -30,6 +30,14 @@ const CANVAS_FILES = /^\.ohmygame[\\/](?:canvas[\\/](?:.*[\\/])?[^\\/]+\.\w+|job
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** Whether `file` resolves inside `root` and is a regular file there. */
+async function hasProjectFile(root: string, file: string): Promise<boolean> {
+  const full = path.resolve(root, file);
+  const relative = path.relative(root, full);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) return false;
+  return Boolean((await stat(full).catch(() => undefined))?.isFile());
+}
+
 /** A file's JSON; undefined when it isn't there, an Error when it can't be read. */
 async function readJson(file: string): Promise<unknown> {
   let text: string;
@@ -102,7 +110,9 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
     else
       for (const id of wanted) {
         const asset = registry[id];
-        if (isObject(asset) && typeof asset.path === "string") data.assets[id] = { path: asset.path, name: typeof asset.name === "string" ? asset.name : path.basename(asset.path) };
+        if (!isObject(asset) || typeof asset.path !== "string") continue;
+        const there = await hasProjectFile(root, asset.path);
+        data.assets[id] = { path: asset.path, name: typeof asset.name === "string" ? asset.name : path.basename(asset.path), ...(there ? {} : { missing: true as const }) };
       }
   }
 
@@ -229,7 +239,7 @@ async function summarize(root: string, input: { board?: string; nodes?: string[]
           node.parentId ? ` in ${node.parentId}` : "",
           `: ${gist(node)}`,
           node.type === "table" ? await tableSize(root, node) : "",
-          made ? ` → ${assets[made]?.path ?? `asset ${made} (not recorded)`}` : "",
+          made ? ` → ${assets[made] ? `${assets[made].path}${(await hasProjectFile(root, assets[made].path)) ? "" : " (file missing)"}` : `asset ${made} (not recorded)`}` : "",
           job?.status === "running" ? " [generating]" : job?.status === "failed" ? ` [last run failed: ${excerpt(job.error ?? "", 160)}]` : "",
           reads.length ? ` reads ${reads.join(", ")}` : "",
         ].join(""),

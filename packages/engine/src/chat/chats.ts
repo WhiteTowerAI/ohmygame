@@ -657,7 +657,7 @@ export class Chats {
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
     // A clearing of the file history running now goes first: it may remove contents the snapshot would keep.
     await this.#clearing.get(chat.project);
-    const before = await snapshot(chat.project).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
+    const before = await snapshot(chat.project, this.#queuedFiles(chat.project)).catch((cause: unknown) => void this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`));
     const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
     agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(message.plan ? { plan: true } : {}) });
     // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
@@ -817,10 +817,23 @@ export class Chats {
       });
   }
 
+  /** Project-relative paths of attachments belonging to queued messages not started yet, so the running turn doesn't claim them. */
+  #queuedFiles(project: string): Set<string> {
+    const paths = new Set<string>();
+    for (const chat of this.#chats.values()) {
+      if (chat.project !== project) continue;
+      for (const waiting of chat.queue) {
+        for (const file of waiting.message.images ?? []) paths.add(relativeTo(project, file));
+        for (const file of waiting.message.files ?? []) paths.add(relativeTo(project, file));
+      }
+    }
+    return paths;
+  }
+
   /** Adds what the turn changed in the project's files, if anything, as an item that can be undone. */
   async #noteChanges(chat: Chat, before: Snapshot): Promise<ChatItem | undefined> {
     try {
-      const after = await snapshot(chat.project);
+      const after = await snapshot(chat.project, this.#queuedFiles(chat.project));
       const files = diff(before, after);
       if (!files.length) return undefined;
       const checkpoint = await saveCheckpoint(chat.project, before, after);

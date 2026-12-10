@@ -175,7 +175,7 @@ try {
   rmSync(work, { recursive: true, force: true });
 }
 
-/** A canvas as the old daemon writes it: the sketch's art on a board, a note read by the enemy, one node generating, one failed. */
+/** A canvas as the old daemon writes it: the sketch's art on a board, a note read by the enemy, one node generating, one failed, one whose picture is gone. */
 function seedCanvas(game: string) {
   const board = "b0a4d000-0000-4000-8000-000000000001";
   const art = path.join(root, "test/fixtures/art");
@@ -196,11 +196,12 @@ function seedCanvas(game: string) {
         image("enemy", "Enemy ship", 300, "top-down alien fighter, red and purple, pointing down", "asset-enemy"),
         image("background", "Background", 600, "deep space, vertical scrolling, stars and a faint nebula"),
         { id: "hero", type: "model-3d", title: "Hero", position: { x: 900, y: 40 }, data: { prompt: "a small friendly robot", images: [], assetId: "asset-hero" } },
+        { ...image("logo", "Logo", 300, "the game's logo, chunky letters", "asset-logo"), position: { x: 300, y: 400 } },
         { id: "waves", type: "text", position: { x: -10, y: 400 }, width: 250, height: 96, data: { text: "Enemies come down from the top in waves of five; the third wave fires back." } },
       ],
       edges: [{ id: "waves-enemy", source: "waves", target: "enemy" }],
     },
-    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" }, "asset-hero": { name: "hero.glb", path: ".ohmygame/media/generated/hero.glb", origin: "generated" } } },
+    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" }, "asset-hero": { name: "hero.glb", path: ".ohmygame/media/generated/hero.glb", origin: "generated" }, "asset-logo": { name: "a-logo.png", path: ".ohmygame/media/generated/a-logo.png", origin: "generated" } } },
     ".ohmygame/jobs/j-enemy.json": { id: "j-enemy", status: "running", createdAt: new Date(Date.now() - 12_000).toISOString(), context: { boardId: board, nodeId: "enemy" } },
     ".ohmygame/jobs/j-background.json": { id: "j-background", status: "failed", error: "The model refused the prompt", createdAt: new Date().toISOString(), context: { boardId: board, nodeId: "background" } },
   };
