@@ -168,7 +168,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [preview, setPreview] = useState<string>();
   // The project has no game page yet (an assets project, a game not made yet), or never will here (TapTap Maker).
   const [noPage, setNoPage] = useState<false | "empty" | "taptap-maker">(false);
-  const [playtest, setPlaytest] = useState<Playtest | null>();
+  // The playtests kept (the last ten), newest first.
+  const [playtests, setPlaytests] = useState<Playtest[]>();
   const [playing, setPlaying] = useState(false);
   const [playError, setPlayError] = useState<string>();
   const [assets, setAssets] = useState<Asset[]>();
@@ -201,8 +202,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const loadPlaytest = useCallback(
     () =>
       client
-        .run("playtest_list", { limit: 1 })
-        .then((result) => setPlaytest((result.data as { playtests: Playtest[] }).playtests[0] ?? null))
+        .run("playtest_list", {})
+        .then((result) => setPlaytests((result.data as { playtests: Playtest[] }).playtests))
         .catch(fail),
     [client, fail],
   );
@@ -329,13 +330,20 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       });
   }, [jobs.length, project.root]);
 
-  const playtestNow = async (record = false) => {
+  // AI playtest: the chat's agent plays the game itself with `omg play`, as only it knows the controls; the panel's
+  // quick check below just watches it for two seconds. Desktop brings Playtest to front beside the chat; narrow/phone
+  // views switch to Chat so the person sees the agent running or any setup prompt.
+  const askPlaytest = () => {
+    show(narrow ? "chat" : "playtest");
+    void chat.send(PLAYTEST_REQUEST).catch(() => {});
+  };
+  const playtestNow = async () => {
     setPlaying(true);
     setPlayError(undefined);
     show("playtest");
     try {
-      // Without knowing the controls: watch it for two seconds.
-      await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"], ...(record ? { record } : {}) });
+      // The quick check, without knowing the controls: watch it for two seconds.
+      await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"] });
       await loadPlaytest();
     } catch (cause) {
       setPlayError(cause instanceof Error ? cause.message : String(cause));
@@ -343,7 +351,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setPlaying(false);
   };
   // The game follows its files: reloaded a moment after they change, or, while an agent is at work, once its turn
-  // ends.
+  // ends. Every `omg play` run (from an agent mid-turn, quick check, or CLI) refreshes the Playtest panel at once.
   useEffect(() => {
     // onEvents first replays what the page has seen; only what comes after counts.
     let live = false;
@@ -355,8 +363,14 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       void loadPreview();
     };
     const stop = onEvents((event) => {
+      if (!live) return;
+      if (event.type === "plugin.event") {
+        const plugin = event.data as { event?: string; project?: string; data?: { entry?: string } };
+        if (plugin.event === "job.finished" && plugin.project === project.root && plugin.data?.entry === "play") void loadPlaytest();
+        return;
+      }
       const data = event.data as { project?: string; status?: string };
-      if (!live || data.project !== project.root) return;
+      if (data.project !== project.root) return;
       if (event.type === "chat.status") {
         working = data.status === "working" || data.status === "waiting";
         if (!working && pending) refresh();
@@ -367,7 +381,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     });
     live = true;
     return stop;
-  }, [project.root, loadContents, loadPreview]);
+  }, [project.root, loadContents, loadPreview, loadPlaytest]);
 
   const [shareWanted, setShareWanted] = useState(false);
   // A project file a chat reply links to.
@@ -521,7 +535,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       </Suspense>
     ),
     design: () => design.content,
-    playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
+    playtest: () => <PlaytestPanel root={project.root} playtests={playtests} error={playError} playing={playing} onPlaytest={() => void playtestNow()} onAsk={askPlaytest} />,
     assets: () => (
       <AssetsPanel
         root={project.root}
@@ -567,8 +581,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         <IconButton size="sm" className="preview-pick-button" label={picking ? t("game.stopPicking") : t("game.pickElement")} active={picking} disabled={!pickable && !picking} onClick={() => setPicking((now) => !now)}>
           <MousePointer2 size="md" />
         </IconButton>
-        <IconButton size="sm" label={t("game.playtest")} onClick={() => void playtestNow()} disabled={playing}>
-          {playing ? <Spinner size="md" /> : <Running size="md" />}
+        <IconButton size="sm" label={t("game.playtest")} onClick={askPlaytest}>
+          <Running size="md" />
         </IconButton>
         <IconButton size="sm" label={t("game.reload")} onClick={() => void loadPreview()}>
           <RefreshCw size="md" />
@@ -711,6 +725,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     </Browse.Provider>
   );
 }
+
+/** What the AI playtest button asks the chat's agent; in English, as all text sent to agents. */
+const PLAYTEST_REQUEST = "Playtest the game like a player with `omg play`: get past the start screen into the game, try its main controls and goals, look at the screenshots, and tell me what works and what's broken. Pass --record on the run that plays the most, so I can watch it. Don't change any files.";
 
 /** The collapsed sidebar: in a game project it switches games; in a plugin project it returns to Plugins › Mine and switches plugin workspaces. */
 function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectInfo[] }) {
