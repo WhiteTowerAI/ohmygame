@@ -19,6 +19,9 @@ const write = (file: string, text: string | Buffer) => {
   writeFileSync(path.join(game, file), text);
 };
 
+const zipRead = (zip: string, entry: string) =>
+  execFileSync("python3", ["-c", "import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))", zip, entry]);
+
 beforeEach(() => {
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-share-")));
   game = path.join(home, "game");
@@ -94,13 +97,14 @@ describe("the zip", () => {
     const data = readFileSync(zip);
     expect(bytes).toBe(data.length);
     expect(sha256).toBe(createHash("sha256").update(data).digest("hex"));
-    // Python's zipfile reads the UTF-8 name flag; macOS's unzip lists such names garbled.
-    expect(JSON.parse(execFileSync("python3", ["-c", "import json, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(json.dumps(z.namelist()))", zip], { encoding: "utf8" }))).toEqual(["assets/ship.png", "assets/名字.txt", "index.html", "src/game.js"]);
-    expect(execFileSync("unzip", ["-p", zip, "src/game.js"], { encoding: "utf8" })).toBe(script);
-    expect(execFileSync("unzip", ["-p", zip, "assets/ship.png"]).equals(picture)).toBe(true);
-    const listing = execFileSync("unzip", ["-v", zip], { encoding: "utf8" });
-    expect(listing).toMatch(/Stored.*assets\/ship\.png/);
-    expect(listing).toMatch(/Defl:N.*src\/game\.js/);
+    // Python's zipfile reads the UTF-8 name flag; macOS's unzip lists such names garbled, and newer Windows runners omit unzip.
+    const infos = JSON.parse(execFileSync("python3", ["-c", "import json, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(json.dumps([[i.filename, i.compress_type] for i in z.infolist()]))", zip], { encoding: "utf8" })) as [string, number][];
+    expect(infos.map(([name]) => name)).toEqual(["assets/ship.png", "assets/名字.txt", "index.html", "src/game.js"]);
+    expect(zipRead(zip, "src/game.js").toString("utf8")).toBe(script);
+    expect(zipRead(zip, "assets/ship.png").equals(picture)).toBe(true);
+    const methods = Object.fromEntries(infos);
+    expect(methods["assets/ship.png"]).toBe(0);
+    expect(methods["src/game.js"]).toBe(8);
     expect(bytes).toBeLessThan(script.length);
 
     const again = path.join(home, "again.zip");
@@ -222,7 +226,7 @@ describe("omg share publish", () => {
     const zip = path.join(home, "cover.zip");
     writeFileSync(zip, cloud.games.get("game-1")!.deployments[0]!);
     expect(zipNames(readFileSync(zip))).toContain("__ohmygame/cover.webp");
-    const cover = execFileSync("unzip", ["-p", zip, "__ohmygame/cover.webp"]);
+    const cover = zipRead(zip, "__ohmygame/cover.webp");
     expect([cover.toString("latin1", 0, 4), cover.toString("latin1", 8, 12)]).toEqual(["RIFF", "WEBP"]);
     // Drawn no wider than a card needs: VP8 or VP8L, its width is in the header.
     const width = cover.toString("latin1", 12, 16) === "VP8L" ? (cover.readUInt16LE(21) & 0x3fff) + 1 : cover.toString("latin1", 12, 16) === "VP8 " ? cover.readUInt16LE(26) & 0x3fff : (cover.readUIntLE(24, 3) + 1);
@@ -233,7 +237,7 @@ describe("omg share publish", () => {
     await client().run("share", {}, { yes: true });
     const again = path.join(home, "again.zip");
     writeFileSync(again, cloud.games.get("game-1")!.deployments[1]!);
-    expect(execFileSync("unzip", ["-p", again, "__ohmygame/cover.webp"]).equals(cover)).toBe(true);
+    expect(zipRead(again, "__ohmygame/cover.webp").equals(cover)).toBe(true);
   }, 30_000);
 
   test("a game with a build script is built and shares its build; a game deleted elsewhere is made again", async () => {
@@ -264,7 +268,7 @@ describe("omg share publish", () => {
     expect(cloud.seen.map((request) => `${request.method} ${request.path}`)).toEqual(["POST /v1/games", "POST /v1/games/game-1/deployments", "PUT /v1/games/game-1/listing"]);
     const zip = path.join(home, "sdk.zip");
     writeFileSync(zip, cloud.games.get("game-1")!.deployments[0]!);
-    expect(JSON.parse(execFileSync("unzip", ["-p", zip, "manifest.json"], { encoding: "utf8" }))).toEqual({ name: "Moon", cloud: { serverUrl: "https://games.example.test/", gameId: "game-1" } });
+    expect(JSON.parse(zipRead(zip, "manifest.json").toString("utf8"))).toEqual({ name: "Moon", cloud: { serverUrl: "https://games.example.test/", gameId: "game-1" } });
     expect(JSON.parse(readFileSync(path.join(game, "manifest.json"), "utf8"))).toEqual({ name: "Moon", account: { issuer: "http://127.0.0.1:9" } });
     expect(zipNames(cloud.games.get("game-1")!.deployments[0]!)).toContain("ohmygame/client.js");
     // Set up again: the client is copied again, the manifest kept.
@@ -298,7 +302,7 @@ describe("omg share publish", () => {
       expect(registered).toEqual([{ path: "/v1/games/game-2/deployments", auth: "Bearer access-1", body: { mode: "turn-based", adapterId: "gomoku", maxClients: 2, roomPolicy: "invite-or-public", reconnectSeconds: 120 } }]);
       const zip = path.join(home, "rooms.zip");
       writeFileSync(zip, cloud.games.get("game-2")!.deployments[0]!);
-      expect(JSON.parse(execFileSync("unzip", ["-p", zip, "manifest.json"], { encoding: "utf8" })).multiplayer).toMatchObject({ serverUrl: "https://games.example.test", gameId: "game-2", deploymentId: "d-gomoku-2", adapterId: "gomoku" });
+      expect(JSON.parse(zipRead(zip, "manifest.json").toString("utf8")).multiplayer).toMatchObject({ serverUrl: "https://games.example.test", gameId: "game-2", deploymentId: "d-gomoku-2", adapterId: "gomoku" });
       expect(readFileSync(path.join(game, "manifest.json"), "utf8")).toBe(local);
       // A refusal stops the share and says why; the version isn't uploaded.
       refuse = true;
