@@ -1,6 +1,6 @@
 // Light or dark: the system's (as it changes), or one picked in Settings and kept for this computer's pages (choices.ts), and the palette of
 // greys (OhMyGame's: neutral, warm, high contrast), and the chat's font (default or serif). index.html applies the kept choices before the first paint, so a
-// page never flashes the other one; OhMyGame's tokens read data-appearance and data-palette. In the desktop shell the window's own title bar follows too (apps/desktop: omg-appearance:).
+// page never flashes the other one; OhMyGame's tokens read data-appearance and data-palette. In the desktop shell the window's own title bar follows too.
 import { keepChoice } from "./choices.ts";
 
 export type AppearanceChoice = "system" | "light" | "dark";
@@ -51,7 +51,6 @@ function apply(): void {
     void getComputedStyle(root).color;
     requestAnimationFrame(() => still.remove());
   }
-  tellShell(choice);
 }
 
 /** In the desktop shell on macOS the window has no title bar of its own: the page's top row is it, as OhMyGame's
@@ -80,17 +79,16 @@ export function shellInvoke(command: string, args: Record<string, unknown> = {},
   return internals.invoke(command, window ? { label: internals.metadata?.currentWindow?.label, ...args } : args);
 }
 
-/** The desktop shell marks the page (data-shell) and hears the choice as a navigation it cancels. */
+/** The desktop shell matches the chosen mode, including following the OS in system mode. */
 function tellShell(choice: AppearanceChoice): void {
-  if (document.documentElement.dataset.shell !== "desktop") return;
-  const link = document.createElement("a");
-  link.href = `omg-appearance:${choice}`;
-  link.click();
+  if (!inShell()) return;
+  void shellInvoke("set_appearance", { appearance: choice }).catch(() => {});
 }
 
 export function setAppearance(choice: AppearanceChoice): void {
   keepChoice(KEY, choice === "system" ? null : choice);
   apply();
+  tellShell(choice);
 }
 
 export function chatFontChoice(): ChatFont {
@@ -154,8 +152,10 @@ export function followAppearance(): void {
   });
   // Another tab of the page changed it.
   addEventListener("storage", (event) => {
-    if (event.key === KEY) apply();
-    else if (event.key === PALETTE_KEY) applyPalette();
+    if (event.key === KEY) {
+      apply();
+      tellShell(appearanceChoice());
+    } else if (event.key === PALETTE_KEY) applyPalette();
     else if (event.key === CHAT_FONT_KEY) applyChatFont();
     else if (event.key === ZOOM_KEY) applyZoomToShell(zoomChoice());
   });

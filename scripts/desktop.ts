@@ -46,26 +46,26 @@ const env = {
   OMG_DESKTOP_SMOKE: "1",
 };
 
-/** The first page the shell loaded, and the appearance the page told it (Settings → Appearance), if it did. */
-function firstPage(extra: Record<string, string>): { page: string; appearance?: string } {
+/** The first page the shell loaded and the appearance notifications it received. */
+function firstPage(extra: Record<string, string>): { page: string; appearances: string[] } {
   const result = spawnSync(shell, [], { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
   if (result.status !== 0) throw new Error(`The shell failed (${result.status ?? result.signal}):\n${result.stderr}`);
   const lines = result.stdout.split("\n");
   if (extra.OMG_DESKTOP_SMOKE_TRAY && !lines.some((line) => line.trimEnd() === "checked game view in the tray")) throw new Error("The shell did not finish the tray check.");
   const line = lines.find((text) => text.startsWith("loaded "));
   if (!line) throw new Error(`The shell loaded nothing (${result.status ?? result.signal}):\n${result.stdout}${result.stderr}`);
-  const appearance = lines.find((text) => text.startsWith("appearance "))?.slice("appearance ".length);
-  return { page: line.slice("loaded ".length), ...(appearance ? { appearance } : {}) };
+  const appearances = lines.filter((text) => text.startsWith("appearance ")).map((text) => text.slice("appearance ".length).trimEnd());
+  return { page: line.slice("loaded ".length), appearances };
 }
 
 try {
-  const { page, appearance } = firstPage({ OMG_BIN: omgBinary });
+  const { page, appearances } = firstPage({ OMG_BIN: omgBinary });
   if (!/^http:\/\/127\.0\.0\.1:\d+\/login$/.test(page.replace(/#.*/, ""))) throw new Error(`Expected the engine's sign-in page, got ${page}`);
   if (spawnSync(omgBinary, ["status", "--no-start"], { env }).status !== 0) throw new Error("The engine the shell started isn't running.");
   step(`  started the engine and loaded ${page.replace(/#.*/, "#…")}`);
-  // The window's title bar follows the page's appearance: the page says which once the shell marks it.
-  if (appearance !== "system") throw new Error(`Expected the page to tell the shell its appearance ("system"), got ${appearance ?? "nothing"}`);
-  step("  the page told the shell its appearance");
+  // Reporting the appearance once must not trigger extra page loads and send it again.
+  if (appearances.length !== 1 || appearances[0] !== "system") throw new Error(`Expected one "system" appearance notification, got ${JSON.stringify(appearances)}`);
+  step("  the page told the shell its appearance once");
 
   const missing = firstPage({ OMG_BIN: path.join(temp, "no-omg") }).page;
   if (!missing.includes("index.html?error=Could+not+run")) throw new Error(`Expected the shell's own error page, got ${missing}`);

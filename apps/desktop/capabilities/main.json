@@ -19,6 +19,7 @@
     "allow-community-window",
     "allow-open-terminal",
     "allow-pick-folder",
+    "allow-set-appearance",
     "allow-set-zoom",
     "allow-focus-window",
     "allow-set-badge",

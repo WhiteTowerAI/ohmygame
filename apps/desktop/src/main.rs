@@ -252,6 +252,23 @@ fn apply_zoom(app: &AppHandle, percent: u32) -> u32 {
     step
 }
 
+/// Follows the page's appearance without starting a WebView navigation.
+#[tauri::command]
+fn set_appearance(webview: tauri::Webview, app: AppHandle, appearance: &str) -> Result<(), String> {
+    require_page(&webview)?;
+    let theme = match appearance {
+        "system" => None,
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => return Err("Unknown appearance.".to_owned()),
+    };
+    app.set_theme(theme);
+    if smoke() {
+        println!("appearance {appearance}");
+    }
+    Ok(())
+}
+
 /// Sets the desktop zoom from Settings › Appearance or startup restore.
 #[tauri::command]
 fn set_zoom(webview: tauri::Webview, app: AppHandle, percent: u32) -> Result<u32, String> {
@@ -541,18 +558,6 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, engine: Opt
     let builder = new_window(app, label, url)
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
-            // The page's appearance (Settings), so the title bar matches it: omg-appearance:system|light|dark.
-            if url.scheme() == "omg-appearance" {
-                if smoke() {
-                    println!("appearance {}", url.path());
-                }
-                retry.set_theme(match url.path() {
-                    "light" => Some(Theme::Light),
-                    "dark" => Some(Theme::Dark),
-                    _ => None,
-                });
-                return false;
-            }
             if url.scheme() == "retry" {
                 if let Some(window) = retry.get_webview_window(MAIN) {
                     let _ = window.destroy();
@@ -981,6 +986,7 @@ fn main() {
             community_window,
             open_terminal,
             pick_folder,
+            set_appearance,
             set_zoom,
             focus_window,
             set_badge,
