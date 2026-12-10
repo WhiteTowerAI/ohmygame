@@ -390,6 +390,10 @@ WKWebView 把这几件事交给应用的 UIDelegate，wry 都没做：指针锁�
 
 壳的命令原来按窗口授权，游戏视图在主窗口里，本机的项目游戏能调壳的所有命令，包括开终端跑命令。现在按视图授权：页面（`main`、`page-*`）照旧，游戏视图（`game-*`）只有 `game_tell`，也只认 127.0.0.1 上的页面（`capabilities/game.json`）。安全只守这一层。游戏主页面留在游戏自己的源，点外站链接交给浏览器（macOS 上在 `webkit.rs` 里区分主框架与子框架，Windows 的 WebView2 本来只问主框架），和旧版 Electron 一样；游戏里的 iframe 哪个 http(s) 地址都能去，别的协议交给系统。它用 `window.open` 带宽高开的窗口（登录弹窗就是这样）在壳里开、不限源、保留 opener，页面 `window.close()` 就关掉（macOS 上需要 `webkit.rs` 补 `webViewDidClose:`，否则窗口留在屏幕上）；只有这种弹窗能这样关，游戏视图自己关会关掉主窗口。普通的新标签页链接交给浏览器。社区游戏的独立窗口也一样。
 
+### macOS 游戏视图打开 WebGPU 和 `requestIdleCallback`，不开 2D 滤镜开关（2026-12-10）
+
+对社区全部 342 个游戏做系统 WebKit 与 Chromium 对照后，决定先留在 WebKit 并把 WebKit 当成要兼容的目标（iOS 玩家同样运行在 WebKit 上，换壳只能让创作者看不到问题）。嵌入式 WKWebView 默认关着 `WebGPUEnabled` 和 `RequestIdleCallbackEnabled`，现在在项目游戏视图和独立社区游戏窗口里一并打开；`CanvasFiltersEnabled` 在 WebKit 里仍属 Preview，实测会让部分 2D 游戏出现立绘半透明串底、掉帧（60 → 40 fps）和约 1 秒卡顿，保持关闭。
+
 ### Windows：包也是 `.tar.gz`，路径用 `/`，没有系统标题栏，开始菜单里叫 OhMyGame（2026-12-08）
 
 Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的会把 `C:` 当远程主机）。项目里的相对路径在哪个系统都用 `/`。窗口和旧版一样没有系统标题栏：页面顶行就是标题栏，可以拖动，右上角是页面自己画的最小化、最大化、关闭；菜单栏藏起来，快捷键照常（同事试用时要求和旧版一样）。引擎在 Windows 上启动的命令行程序一律不弹控制台窗口（`windowsHide`），只有 `detached` 启动的不藏，因为它可能是人要看的窗口。`install.ps1` 在开始菜单建 `OhMyGame` 快捷方式，接管旧版的同名快捷方式（同名同 id，系统当同一个应用）。测试在 GitHub Actions 的 Windows 机器上跑。

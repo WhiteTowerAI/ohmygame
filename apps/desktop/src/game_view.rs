@@ -462,27 +462,52 @@ mod mac {
         });
     }
 
-    /// The game view's configuration: on a 120 Hz screen WebKit draws a page at 60 frames a second unless told not
-    /// to (the private PreferPageRenderingUpdatesNear60FPSEnabled, on by default); a game wants the screen's rate.
+    /// Game WebKit features: embedded WKWebView caps rendering at 60 fps on 120 Hz displays and leaves WebGPU and
+    /// `requestIdleCallback` off even though Safari ships them. `CanvasFiltersEnabled` stays off: it is still Preview
+    /// in WebKit and caused visual corruption and frame drops when tested against community games.
+    fn apply_features(preferences: *mut AnyObject) {
+        unsafe {
+            let features: *mut AnyObject = msg_send![class!(WKPreferences), _features];
+            if features.is_null() {
+                return;
+            }
+            let count: usize = msg_send![features, count];
+            for index in 0..count {
+                let feature: *mut AnyObject = msg_send![features, objectAtIndex: index];
+                let key: *mut AnyObject = msg_send![feature, key];
+                let utf8: *const c_char = if key.is_null() { std::ptr::null() } else { msg_send![key, UTF8String] };
+                if utf8.is_null() {
+                    continue;
+                }
+                let enabled = match std::ffi::CStr::from_ptr(utf8).to_bytes() {
+                    b"PreferPageRenderingUpdatesNear60FPSEnabled" => Bool::NO,
+                    b"WebGPUEnabled" | b"RequestIdleCallbackEnabled" => Bool::YES,
+                    _ => continue,
+                };
+                let _: () = msg_send![preferences, _setEnabled: enabled, forFeature: feature];
+            }
+        }
+    }
+
     pub fn configuration() -> Option<Retained<WKWebViewConfiguration>> {
         let marker = MainThreadMarker::new()?;
-        unsafe {
-            let configuration = WKWebViewConfiguration::new(marker);
-            let preferences = configuration.preferences();
-            let features: *mut AnyObject = msg_send![class!(WKPreferences), _features];
-            if !features.is_null() {
-                let count: usize = msg_send![features, count];
-                for index in 0..count {
-                    let feature: *mut AnyObject = msg_send![features, objectAtIndex: index];
-                    let key: *mut AnyObject = msg_send![feature, key];
-                    let utf8: *const c_char = if key.is_null() { std::ptr::null() } else { msg_send![key, UTF8String] };
-                    if !utf8.is_null() && std::ffi::CStr::from_ptr(utf8).to_bytes() == b"PreferPageRenderingUpdatesNear60FPSEnabled" {
-                        let _: () = msg_send![&*preferences, _setEnabled: Bool::NO, forFeature: feature];
-                    }
+        let configuration = unsafe { WKWebViewConfiguration::new(marker) };
+        let preferences = unsafe { configuration.preferences() };
+        apply_features(Retained::as_ptr(&preferences).cast::<AnyObject>().cast_mut());
+        Some(configuration)
+    }
+
+    pub fn configure_window(window: &tauri::WebviewWindow) {
+        let _ = window.with_webview(|platform| unsafe {
+            let view = platform.inner().cast::<AnyObject>();
+            let configuration: *mut AnyObject = msg_send![view, configuration];
+            if !configuration.is_null() {
+                let preferences: *mut AnyObject = msg_send![configuration, preferences];
+                if !preferences.is_null() {
+                    apply_features(preferences);
                 }
             }
-            Some(configuration)
-        }
+        });
     }
 
     /// A JPEG of the WKWebView at `view`, sent once WebKit has drawn it (`None` when it couldn't).
@@ -589,4 +614,10 @@ mod mac {
 pub fn keep_pointer() {
     #[cfg(target_os = "macos")]
     mac::keep_pointer();
+}
+
+/// Applies the game view's WebKit feature flags to a standalone community game window.
+pub fn configure_window(_window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    mac::configure_window(_window);
 }
