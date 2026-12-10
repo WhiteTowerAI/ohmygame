@@ -160,8 +160,8 @@ fn community_game(url: &Url) -> bool {
 
 /// A community game in a window of its own, from its page's button (`/community/<id>`): one window a game, which comes
 /// forward when asked again; `close` closes it. When it closes, the page that opened it hears so (`omg-community-window`
-/// with the game's address) and plays the game itself again. The window stays on the game's own host; links elsewhere
-/// open in the browser. Async: on Windows a window made from a synchronous command deadlocks (Tauri's docs).
+/// with the game's address) and plays the game itself again. Its page goes and opens windows as the game's view's
+/// (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a synchronous command deadlocks (Tauri's docs).
 #[tauri::command]
 async fn community_window(webview: tauri::Webview, url: String, title: String, close: bool) -> Result<(), String> {
     let address = Url::parse(&url).map_err(|cause| cause.to_string())?;
@@ -186,19 +186,17 @@ async fn community_window(webview: tauri::Webview, url: String, title: String, c
         .title(title)
         .inner_size(1280.0, 760.0)
         .disable_drag_drop_handler()
-        .on_navigation(|url| {
-            let stays = community_game(url) || matches!(url.scheme(), "about" | "blob" | "data");
-            if !stays {
-                open_in_browser(url.as_str());
-            }
-            stays
+        .on_navigation({
+            let home = address.clone();
+            move |url| game_view::navigates(url, Some(&home))
         })
-        .on_new_window(|url, _| {
-            open_in_browser(url.as_str());
-            NewWindowResponse::Deny
+        .on_new_window({
+            let app = app.clone();
+            move |url, features| game_view::new_window(&app, url, features)
         })
         .build()
         .map_err(|cause| cause.to_string())?;
+    game_view::configure_window(&window);
     let page = webview.label().to_owned();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {

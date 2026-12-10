@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "game",
+  "description": "A game's own view (src/game_view.rs) answers its window's page through the game's bridge (game_tell), and only from the project's game on this computer; nothing else. Its pages and the windows they open reach no other command.",
+  "webviews": ["game-*"],
+  "remote": { "urls": ["http://127.0.0.1:*"] },
+  "permissions": ["allow-game-tell"]
+}
