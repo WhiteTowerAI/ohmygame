@@ -12,7 +12,8 @@ export interface DiffLine {
 /** One file's change as the engine gives it (`omg chat diff`, `omg file diff`): lines for text, sizes otherwise. */
 export interface FileDiff {
   path: string;
-  change?: "added" | "modified" | "removed";
+  change?: "added" | "modified" | "removed" | "renamed";
+  from?: string;
   added: number;
   removed: number;
   hunks?: DiffLine[][];
@@ -45,12 +46,12 @@ export function DiffHunks({ hunks }: { hunks: DiffLine[][] }) {
   );
 }
 
-/** Lines added and removed, as OhMyGame's. */
-export function ChangeCounts({ added, removed }: { added: number; removed: number }) {
+/** Lines (or sizes for binary/large files) added and removed; either side can be omitted (e.g. +N on an added file). */
+export function ChangeCounts({ added, removed }: { added?: number | string; removed?: number | string }) {
   return (
     <span className="change-counts">
-      <span className={`change-count-added${added ? "" : " is-zero"}`}>+{added}</span>
-      <span className={`change-count-removed${removed ? "" : " is-zero"}`}>−{removed}</span>
+      {added !== undefined ? <span className={`change-count-added${added === 0 ? " is-zero" : ""}`}>+{added}</span> : null}
+      {removed !== undefined ? <span className={`change-count-removed${removed === 0 ? " is-zero" : ""}`}>−{removed}</span> : null}
     </span>
   );
 }

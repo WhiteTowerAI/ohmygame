@@ -837,9 +837,19 @@ export class Chats {
       const files = diff(before, after);
       if (!files.length) return undefined;
       const checkpoint = await saveCheckpoint(chat.project, before, after);
-      // The lines, as OhMyGame's summary shows them (+36 −1).
-      const lines = (await checkpointDiff(chat.project, checkpoint)).reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
-      return this.#add(chat, { kind: "changes", checkpoint, files: files.slice(0, 200), count: files.length, ...lines });
+      // The lines, as OhMyGame's summary shows them (+36 −1), kept per file as well as for the whole turn.
+      const diffs = await checkpointDiff(chat.project, checkpoint);
+      const lines = diffs.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
+      const summary = diffs.slice(0, 200).map((file) => ({
+        path: file.path,
+        change: file.change,
+        ...(file.from ? { from: file.from } : {}),
+        ...(file.binary ? { binary: true as const } : {}),
+        ...(file.large ? { large: true as const } : {}),
+        ...(!file.binary && !file.large && file.change !== "renamed" ? { added: file.added, removed: file.removed } : {}),
+        ...(file.binary || file.large || file.change === "renamed" ? { bytes: file.bytes } : {}),
+      }));
+      return this.#add(chat, { kind: "changes", checkpoint, files: summary, count: files.length, ...lines });
     } catch (cause) {
       this.#context.log(`chat ${chat.meta.id}: changes not noted: ${cause instanceof Error ? cause.message : String(cause)}`);
       return undefined;
@@ -1044,7 +1054,7 @@ export class Chats {
     let handoff: string | null = null;
     if (back && chat.items.has(back.seen)) {
       const since = visible.filter((each) => Number(each.id) > Number(back.seen));
-      const changed = [...new Set(since.flatMap((each) => (each.kind === "changes" && !each.undone ? each.files.map((file) => file.path) : [])))];
+      const changed = [...new Set(since.flatMap((each) => (each.kind === "changes" && !each.undone ? each.files.flatMap((file) => (file.from ? [file.from, file.path] : [file.path])) : [])))];
       if (since.some((each) => each.kind === "user")) handoff = handoffOf(since, BACK, changed.length ? `Files changed since: ${changed.slice(0, 50).join(", ")}${changed.length > 50 ? `, and ${changed.length - 50} more` : ""}. Read them again before relying on what you remember of them.` : "No project files changed since.", who, "What was said since you left");
     } else if (visible.some((each) => each.kind === "user")) handoff = handoffOf(visible, JOINED, AS_NOW, who);
     const resumed = back && chat.items.has(back.seen) ? back : undefined;

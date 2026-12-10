@@ -123,7 +123,7 @@ export async function gitChanges(root: string): Promise<GitChanges> {
 }
 
 /** One file against the last commit, line by line; links and submodules aren't compared. */
-export async function gitDiff(root: string, given: string): Promise<FileDiff & { unsupported?: true; head?: string }> {
+export async function gitDiff(root: string, given: string): Promise<FileDiff & { change: "added" | "modified" | "removed"; unsupported?: true; head?: string }> {
   const file = given.trim().replace(/\\/g, "/").replace(/^\.\/+/, "");
   const full = path.resolve(root, file);
   if (!file || !full.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
@@ -133,7 +133,7 @@ export async function gitDiff(root: string, given: string): Promise<FileDiff & {
   // What the last commit has there: a file, a link (120000) or a submodule (160000).
   const entry = repo.head ? /^(\d{6}) (\w+) (\w+)\t/.exec((await git(root, ["ls-tree", "-z", repo.head, "--", relative])).toString()) : null;
   const info = await lstat(full).catch(() => undefined);
-  const change: FileDiff["change"] = entry && info ? "modified" : entry ? "removed" : "added";
+  const change: "added" | "modified" | "removed" = entry && info ? "modified" : entry ? "removed" : "added";
   const head = repo.head ? { head: repo.head } : {};
   if ((entry && entry[1] !== "100644" && entry[1] !== "100755") || info?.isSymbolicLink() || info?.isDirectory()) return { path: relative, change, added: 0, removed: 0, bytes: {}, unsupported: true, ...head };
   if (!entry && !info) throw new EngineError("not_found", `There is no ${relative} in the project or its last commit.`);
@@ -141,7 +141,7 @@ export async function gitDiff(root: string, given: string): Promise<FileDiff & {
   if (beforeSize > MAX_BYTES || (info?.size ?? 0) > MAX_BYTES) return { path: relative, change, added: 0, removed: 0, large: true, bytes: { ...(entry ? { before: beforeSize } : {}), ...(info ? { after: info.size } : {}) }, ...head };
   const before = entry ? await git(root, ["cat-file", "blob", entry[3]!]) : undefined;
   const after = info ? await readFile(full) : undefined;
-  return { ...compareBytes({ path: relative, change }, before, after), ...head };
+  return { ...compareBytes({ path: relative, change }, before, after), change, ...head };
 }
 
 export function gitEntries(): Entry[] {
