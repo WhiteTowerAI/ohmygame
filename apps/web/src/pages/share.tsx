@@ -1,21 +1,28 @@
-// "Publish" in the project's title bar, as OhMyGame's: a menu, then its publish dialog: the cover, name and description, then `share`
-// puts the game in the community; once it is there, its link (whose page name can change), a QR code for phones, and
-// Publish update. It reaches other people, so the engine previews it first (a public entry); the dialog's button is
-// the confirmation. Loaded after the first screen (H3), with the QR code.
+// "Publish" in the project's title bar, as OhMyGame's: a menu, then its publish dialog: the cover, name, description,
+// and publish contents size breakdown, then `share` puts the game in the community; once it is there, its link (whose
+// page name can change), a QR code for phones, View in Community, and Publish update. It reaches other people, so the
+// engine previews it first (a public entry); the dialog's button is the confirmation.
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import qrcode from "qrcode-generator";
-import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { navigate } from "../app.tsx";
 import { fileUrl } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Check, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
+import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { Button, Dialog, DropdownMenu, Field, IconButton, Input, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 
+interface PackFile {
+  path: string;
+  bytes: number;
+}
+
 interface Preview {
+  gameId?: string;
   title: string;
   description: string;
   /** The end of its page's address, once shared. */
@@ -23,7 +30,7 @@ interface Preview {
   url?: string;
   sharedAt?: string;
   source: "files" | "build" | "unbuilt";
-  files: unknown[];
+  files: PackFile[];
   bytes: number;
   build?: string;
   /** The picture the community shows for it, inside the project. */
@@ -34,8 +41,19 @@ interface Preview {
   multiplayer?: { mode: string; maxClients: number };
 }
 
+export interface PublishedGameUpdate {
+  gameId?: string;
+  title: string;
+  description: string;
+  name?: string;
+  url: string;
+  playUrl?: string;
+}
+
+const MAX_SHARE_BYTES = 100 * 1024 * 1024;
 const message = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const code = (cause: unknown) => (cause as { body?: { code?: string } }).body?.code;
+const isReservedError = (cause: unknown) => code(cause) === "invalid_input" && /reserved/i.test(message(cause));
 const readable = (url: string) => url.replace(/^https?:\/\//, "");
 /** The cloud's rule for a page name. */
 const PAGE_NAME = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
@@ -93,13 +111,34 @@ export function Share({ client, root, openAtFirst = false }: { client: EngineCli
   );
 }
 
-function PublishDialog({ client, root, onClose }: { client: EngineClient; root: string; onClose: () => void }) {
+export function PublishDialog({
+  client,
+  root,
+  onClose,
+  expectedGameId,
+  initialEditing = false,
+  initialTitle,
+  initialDescription,
+  onPublished,
+  onRenamed,
+}: {
+  client: EngineClient;
+  root: string;
+  onClose: () => void;
+  /** When updating from a Community game page/card, verify the project still targets that exact game. */
+  expectedGameId?: string;
+  initialEditing?: boolean;
+  initialTitle?: string;
+  initialDescription?: string;
+  onPublished?: (update: PublishedGameUpdate) => void;
+  onRenamed?: (renamed: { name: string; url: string }) => void;
+}) {
   const user = useUser();
   const [preview, setPreview] = useState<Preview>();
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
+  const [title, setTitle] = useState(initialTitle ?? "");
+  const [description, setDescription] = useState(initialDescription ?? "");
   // Changing a published game's details before publishing it again.
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(initialEditing);
   const [published, setPublished] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -112,16 +151,20 @@ function PublishDialog({ client, root, onClose }: { client: EngineClient; root: 
     } catch (cause) {
       if (!(cause instanceof ConfirmRequired)) return void setFailed(message(cause));
       const data = cause.confirm.data as Preview;
+      if (expectedGameId && data.gameId !== expectedGameId) {
+        setFailed(t("share.wrongGame"));
+        return;
+      }
       setPreview(data);
       return data;
     }
-  }, [client]);
+  }, [client, expectedGameId]);
   useEffect(() => {
     if (!user) return;
     void look().then((data) => {
       if (!data) return;
-      setTitle(data.title);
-      setDescription(data.description ?? "");
+      if (initialTitle === undefined) setTitle(data.title);
+      if (initialDescription === undefined) setDescription(data.description ?? "");
     });
   }, [user, look]);
 
@@ -133,11 +176,11 @@ function PublishDialog({ client, root, onClose }: { client: EngineClient; root: 
     setFailed(undefined);
     try {
       const { data } = await client.run("share", { title: typed, description: description.trim() }, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
-      // Only what the dialog shows: the result's cover says what went up, not the project's picture.
-      const { title: saved, description: about, name, url } = data as Pick<Preview, "title" | "description" | "name" | "url">;
-      setPreview((current) => current && { ...current, title: saved, description: about, ...(name ? { name } : {}), url, sharedAt: new Date().toISOString() });
+      const result = data as { gameId?: string; title: string; description: string; name?: string; url: string; playUrl?: string };
+      setPreview((current) => current && { ...current, ...(result.gameId ? { gameId: result.gameId } : {}), title: result.title, description: result.description, ...(result.name ? { name: result.name } : {}), url: result.url, sharedAt: new Date().toISOString() });
       setEditing(false);
       setPublished(true);
+      onPublished?.(result);
     } catch (cause) {
       setFailed(message(cause));
     }
@@ -169,14 +212,21 @@ function PublishDialog({ client, root, onClose }: { client: EngineClient; root: 
   if (shown)
     return (
       <Dialog open onClose={close} size="md" className="publish-dialog" title={heading}>
-        <Publication client={client} root={root} preview={shown} published={published} onRenamed={(renamed) => setPreview((current) => current && { ...current, ...renamed })} onUpdate={() => setEditing(true)} />
+        <Publication
+          client={client}
+          root={root}
+          preview={shown}
+          published={published}
+          onClose={close}
+          onRenamed={(renamed) => {
+            setPreview((current) => current && { ...current, ...renamed });
+            onRenamed?.(renamed);
+          }}
+          onUpdate={() => setEditing(true)}
+        />
       </Dialog>
     );
 
-  const contents =
-    preview.source === "unbuilt"
-      ? t("share.buildsFirst", { tool: preview.build ?? "" })
-      : `${t(preview.files.length === 1 ? "share.oneFile" : "share.files", { count: preview.files.length, size: size(preview.bytes) })}${preview.source === "build" ? ` ${t("share.builtWith", { tool: preview.build ?? "" })}` : ""}`;
   return (
     <Dialog
       open
@@ -201,8 +251,8 @@ function PublishDialog({ client, root, onClose }: { client: EngineClient; root: 
         <Field label={t("share.description")}>
           {(props) => <Textarea {...props} value={description} maxLength={2000} disabled={!!busy} rows={4} placeholder={t("share.descriptionPlaceholder")} onChange={(event) => setDescription(event.target.value)} />}
         </Field>
-        {/* Sharing lists it: there are no unlisted shares. */}
-        <p className="publish-cover-status">{preview.url ? contents : `${t("share.explain")} ${contents}`}</p>
+        <PublishContentsReport preview={preview} />
+        {!preview.url ? <p className="publish-cover-status">{t("share.explain")}</p> : null}
         {preview.multiplayer && <p className="publish-cover-status">{t("share.rooms", { count: preview.multiplayer.maxClients })}</p>}
         {failed && (
           <p className="publish-error" role="alert">
@@ -211,6 +261,82 @@ function PublishDialog({ client, root, onClose }: { client: EngineClient; root: 
         )}
       </form>
     </Dialog>
+  );
+}
+
+/** How big the game is as it publishes, with a 100 MB meter and collapsible largest files & folders breakdown. */
+function PublishContentsReport({ preview }: { preview: Preview }) {
+  const { largest, folders } = useMemo(() => {
+    const files = Array.isArray(preview.files) ? preview.files : [];
+    const sorted = [...files].sort((a, b) => b.bytes - a.bytes).slice(0, 8);
+    const byFolder = new Map<string, number>();
+    for (const file of files) {
+      const slash = file.path.indexOf("/");
+      const folder = slash === -1 ? "./" : `${file.path.slice(0, slash)}/`;
+      byFolder.set(folder, (byFolder.get(folder) ?? 0) + file.bytes);
+    }
+    const topFolders = [...byFolder.entries()]
+      .map(([path, bytes]) => ({ path, bytes }))
+      .sort((a, b) => b.bytes - a.bytes)
+      .slice(0, 8);
+    return { largest: sorted, folders: topFolders };
+  }, [preview.files]);
+
+  const heading = <span className="publish-cover-label">{t("share.contents")}</span>;
+  if (preview.source === "unbuilt") {
+    return (
+      <div className="publish-contents">
+        {heading}
+        <p className="publish-cover-status">{t("share.buildsFirst", { tool: preview.build ?? "" })}</p>
+      </div>
+    );
+  }
+  const over = preview.bytes > MAX_SHARE_BYTES;
+  const list = (entries: PackFile[]) => (
+    <ul>
+      {entries.map((entry) => (
+        <li key={entry.path}>
+          <span title={entry.path}>{entry.path}</span>
+          <span>{size(entry.bytes)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="publish-contents">
+      <div className="publish-contents-heading">
+        {heading}
+        <span>{t(preview.files.length === 1 ? "share.oneFile" : "share.files", { count: preview.files.length, size: size(preview.bytes) })}</span>
+      </div>
+      <div
+        className={`publish-contents-meter${over ? " over" : ""}`}
+        role="meter"
+        aria-label={t("share.contents")}
+        aria-valuemin={0}
+        aria-valuemax={MAX_SHARE_BYTES}
+        aria-valuenow={Math.min(preview.bytes, MAX_SHARE_BYTES)}
+        aria-valuetext={size(preview.bytes)}
+      >
+        <span style={{ width: `${Math.min(100, (preview.bytes / MAX_SHARE_BYTES) * 100)}%` }} />
+      </div>
+      {preview.source === "build" ? <p className="publish-cover-status">{t("share.contentsFromBuild", { tool: preview.build ?? "" })}</p> : null}
+      {over ? <p className="publish-contents-notice">{t("share.contentsOverLimit", { limit: size(MAX_SHARE_BYTES) })}</p> : null}
+      {largest.length ? (
+        <details className="publish-contents-details">
+          <summary>
+            <ChevronRight size="xs" aria-hidden="true" />
+            {t("share.contentsLargest")}
+          </summary>
+          {list(largest)}
+          {folders.length > 1 ? (
+            <>
+              <span className="publish-contents-subheading">{t("share.contentsFolders")}</span>
+              {list(folders)}
+            </>
+          ) : null}
+        </details>
+      ) : null}
+    </div>
   );
 }
 
@@ -276,8 +402,24 @@ function CoverField({ client, root, preview, disabled, onChanged, onFailed }: { 
   );
 }
 
-/** A published game, as OhMyGame's: its cover and when, its link (whose page name can change), and Publish update. */
-function Publication({ client, root, preview, published, onRenamed, onUpdate }: { client: EngineClient; root: string; preview: Preview & { url: string }; published: boolean; onRenamed: (renamed: { name: string; url: string }) => void; onUpdate: () => void }) {
+/** A published game, as OhMyGame's: its cover and when, its link (whose page name can change), View in Community, and Publish update. */
+function Publication({
+  client,
+  root,
+  preview,
+  published,
+  onClose,
+  onRenamed,
+  onUpdate,
+}: {
+  client: EngineClient;
+  root: string;
+  preview: Preview & { url: string };
+  published: boolean;
+  onClose: () => void;
+  onRenamed: (renamed: { name: string; url: string }) => void;
+  onUpdate: () => void;
+}) {
   const [renaming, setRenaming] = useState(false);
   const when = preview.sharedAt ? new Date(preview.sharedAt) : undefined;
   return (
@@ -312,7 +454,20 @@ function Publication({ client, root, preview, published, onRenamed, onUpdate }: 
         <Qr text={preview.url} />
       </div>
       <div className="publication-secondary-actions">
-        <span />
+        {preview.gameId ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              onClose();
+              navigate(`/community/${encodeURIComponent(preview.gameId!)}`);
+            }}
+          >
+            {t("share.viewInCommunity")}
+          </Button>
+        ) : (
+          <span />
+        )}
         <Button size="sm" icon={<Upload size="sm" />} onClick={onUpdate}>
           {t("share.again")}
         </Button>
@@ -354,7 +509,7 @@ function LinkField({ url, onRename }: { url: string; onRename?: () => void }) {
   );
 }
 
-type NameCheck = { name: string; status: "checking" | "available" | "taken" | "invalid" | "error"; text?: string };
+type NameCheck = { name: string; status: "checking" | "available" | "taken" | "reserved" | "invalid" | "error" };
 
 /** The end of the page's address, as OhMyGame's: checked as typing pauses (`omg share rename` without yes), saved on ✓. */
 function PageName({ client, url, name: current, onCancel, onRenamed }: { client: EngineClient; url: string; name: string; onCancel: () => void; onRenamed: (renamed: { name: string; url: string }) => void }) {
@@ -380,8 +535,9 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
         (cause: unknown) => {
           if (!active) return;
           if (cause instanceof ConfirmRequired) setCheck({ name, status: "available" });
-          else if (code(cause) === "conflict") setCheck({ name, status: "taken", text: message(cause) });
-          else if (code(cause) === "invalid_input") setCheck({ name, status: "invalid", text: message(cause) });
+          else if (code(cause) === "conflict") setCheck({ name, status: "taken" });
+          else if (isReservedError(cause)) setCheck({ name, status: "reserved" });
+          else if (code(cause) === "invalid_input") setCheck({ name, status: "invalid" });
           else setCheck({ name, status: "error" });
         },
       );
@@ -401,7 +557,10 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
       const { data } = await client.run("share_name", { name }, { yes: true });
       onRenamed(data as { name: string; url: string });
     } catch (cause) {
-      setFailed(message(cause));
+      if (code(cause) === "conflict") setFailed(t("share.nameTaken"));
+      else if (isReservedError(cause)) setFailed(t("share.nameReserved"));
+      else if (code(cause) === "invalid_input") setFailed(t("share.nameRules"));
+      else setFailed(message(cause));
       setSaving(false);
     }
   };
@@ -418,10 +577,12 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
             ? { text: t("share.nameAvailable"), error: false }
             : check.status === "taken"
               ? { text: t("share.nameTaken"), error: true }
-              : check.status === "invalid"
-                ? { text: check.text ?? t("share.nameRules"), error: true }
-                : { text: t("share.nameCheckFailed"), error: true };
-  const blocked = !valid || (check?.name === name && (check.status === "taken" || check.status === "invalid"));
+              : check.status === "reserved"
+                ? { text: t("share.nameReserved"), error: true }
+                : check.status === "invalid"
+                  ? { text: t("share.nameRules"), error: true }
+                  : { text: t("share.nameCheckFailed"), error: true };
+  const blocked = !valid || (check?.name === name && (check.status === "taken" || check.status === "reserved" || check.status === "invalid"));
   const prefix = url.endsWith(`/${current}`) ? readable(url).slice(0, -current.length) : undefined;
 
   return (
@@ -465,7 +626,7 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
 }
 
 /** Dark modules on white, whatever the theme: phone cameras read that best. */
-function Qr({ text }: { text: string }) {
+export function Qr({ text, size: px = 148 }: { text: string; size?: number }) {
   const qr = qrcode(0, "M");
   qr.addData(text);
   qr.make();
@@ -473,7 +634,7 @@ function Qr({ text }: { text: string }) {
   let d = "";
   for (let row = 0; row < count; row++) for (let column = 0; column < count; column++) if (qr.isDark(row, column)) d += `M${column} ${row}h1v1h-1z`;
   return (
-    <svg viewBox={`0 0 ${count} ${count}`} width={148} height={148} role="img" aria-label={t("share.qr")} shapeRendering="crispEdges">
+    <svg viewBox={`0 0 ${count} ${count}`} width={px} height={px} role="img" aria-label={t("share.qr")} shapeRendering="crispEdges">
       <path d={d} fill="#000" />
     </svg>
   );

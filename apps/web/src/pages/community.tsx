@@ -1,19 +1,19 @@
 // Community (/community): the games people published to OhMyGame, as OhMyGame's Community pages list them
 // (games.tsx, community-filters.tsx, community-game-card.tsx, community-profile.tsx, community-comments.tsx): the sort
 // chips, the time and the search over cover cards with the maker and likes, over `omg community` (every listed game,
-// filtered and sorted here as OhMyGame's are). A card opens the game's page (/community/<id>, `omg community <id>`),
-// where it plays, with its views, likes (`omg like`) and comments (`omg comment`); a maker's name opens their page
-// (/community/creators/<id>, `omg creator <id>`), and My games is the account's own, unlisted ones too. What each page
-// read last shows at once when it opens again (kept.ts), while it is read anew.
-import { type FormEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+// filtered and sorted here as OhMyGame's are, revealed incrementally). A card opens the game's page (/community/<id>,
+// `omg community <id>`), where it plays, with its views, likes (`omg like`), comments (`omg comment`), F fullscreen,
+// Share dialog (link + QR), and More games; a maker's name opens their page (/community/creators/<id>, `omg creator <id>`),
+// and My games is the account's own, unlisted ones too.
+import { type FormEvent, lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
 import { isComposing } from "../keys.ts";
-import { engine } from "../engine.ts";
+import { engine, projectClient } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, CircleStop, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, Search, Share2, Spinner, Trash2 } from "../icons.ts";
+import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
@@ -21,6 +21,9 @@ import { follow, PageFrame, projectPath } from "../shell.tsx";
 import { Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { GameLoader } from "./community-loader.tsx";
+
+const LazyPublishDialog = lazy(() => import("./share.tsx").then((mod) => ({ default: mod.PublishDialog })));
+const LazyQr = lazy(() => import("./share.tsx").then((mod) => ({ default: mod.Qr })));
 
 interface Game {
   id: string;
@@ -67,10 +70,15 @@ interface Filters {
 const DEFAULT_FILTERS: Filters = { search: "", sort: "latest", period: "all" };
 /** The cloud's limit on a comment (COMMUNITY_COMMENT_MAX_LENGTH); the count shows from 100 before it. */
 const COMMENT_MAX = 500;
+const RELATED_GAMES_LIMIT = 10;
+/** How old the community list may get before returning to the window silently reloads it. */
+const REFRESH_AFTER_MS = 60_000;
+const PAGE_BATCH = 24;
 
 const count = (value: number) => new Intl.NumberFormat(language(), { notation: "compact", maximumFractionDigits: 1 }).format(value);
 const day = (value: string) => new Date(value).toLocaleDateString(language(), { year: "numeric", month: "short", day: "numeric" });
 const creatorPath = (id: string) => `/community/creators/${encodeURIComponent(id)}`;
+const readable = (url: string) => url.replace(/^https?:\/\//, "");
 
 /** OhMyGame's filterCommunityGames: words in the title, description or maker; first listed in the period; sorted. */
 function filtered(games: Game[], filters: Filters, now = Date.now()): Game[] {
@@ -85,6 +93,32 @@ function filtered(games: Game[], filters: Filters, now = Date.now()): Game[] {
     });
 }
 
+/** Keeps how many cards were revealed on a scrolling list so navigating back restores the exact scroll position. */
+const keptPageLimit = new Map<string, number>();
+
+function useListPage(total: number, keepAs?: string) {
+  const [limit, setLimit] = useState(() => (keepAs ? Math.max(PAGE_BATCH, keptPageLimit.get(keepAs) ?? PAGE_BATCH) : PAGE_BATCH));
+  const sentinel = useRef<HTMLDivElement>(null);
+  const shown = Math.min(limit, total);
+  useEffect(() => {
+    if (keepAs) keptPageLimit.set(keepAs, limit);
+  }, [keepAs, limit]);
+  useEffect(() => {
+    const node = sentinel.current;
+    if (!node || shown >= total || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setLimit((value) => Math.min(total, value + PAGE_BATCH));
+      },
+      { rootMargin: "400px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [shown, total]);
+  const more = shown < total ? <div ref={sentinel} className="community-list-sentinel" aria-hidden="true" /> : null;
+  return { limit: shown, more };
+}
+
 /** Who is signed in ("" for nobody), undefined until known: likes and one's own games depend on it. */
 function useAccount(): string | undefined {
   const user = useUser();
@@ -97,15 +131,27 @@ function useAccount(): string | undefined {
  */
 function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt: number) {
   const [value, setValue] = useState(() => (key ? kept<T>(key) : undefined));
+  const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState<{ message: string; missing: boolean }>();
+  const loadedAt = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!key) return;
     let current = true;
     setValue(kept<T>(key));
     setFailed(undefined);
+    setLoading(true);
     read().then(
-      (next) => current && setValue(keep(key, next)),
-      (cause: Error & { body?: { code?: string } }) => current && setFailed({ message: cause.message, missing: cause.body?.code === "not_found" }),
+      (next) => {
+        if (!current) return;
+        loadedAt.current = Date.now();
+        setValue(keep(key, next));
+        setLoading(false);
+      },
+      (cause: Error & { body?: { code?: string } }) => {
+        if (!current) return;
+        setFailed({ message: cause.message, missing: cause.body?.code === "not_found" });
+        setLoading(false);
+      },
     );
     return () => {
       current = false;
@@ -114,12 +160,12 @@ function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt
   const update = (change: (value: T) => T) => setValue((previous) => (previous === undefined || !key ? previous : keep(key, change(previous))));
   /** In place of what was read: one's own unlisted game, which only one's page has, edited. */
   const set = (next: T) => key && setValue(keep(key, next));
-  return { value, failed, update, set };
+  return { value, loading, failed, loadedAt, update, set };
 }
 
-/** A game changed on one page (a like, a comment), in what the others keep for this account, so they show it. */
+/** A game changed on one page (a like, a comment, a republish), in what the others keep for this account, so they show it. */
 function changedEverywhere(account: string, game: Game) {
-  const merged = (each: Game) => (each.id === game.id ? { ...each, ...game, listed: each.listed } : each);
+  const merged = (each: Game) => (each.id === game.id ? { ...each, ...game, listed: game.listed ?? each.listed } : each);
   const list = kept<Game[]>(`community:${account}`);
   if (list) keep(`community:${account}`, list.map(merged));
   const creator = kept<Creator>(`creator:${account}:${game.authorId}`);
@@ -151,12 +197,22 @@ export function Community() {
   const account = useAccount();
   const user = useUser();
   const [attempt, setAttempt] = useState(0);
-  const { value: games, failed, update } = useKeptRead<Game[]>(account === undefined ? undefined : `community:${account}`, async () => ((await engine.run("community", {})).data as { games: Game[] }).games, attempt);
+  const { value: games, loading, failed, loadedAt, update } = useKeptRead<Game[]>(account === undefined ? undefined : `community:${account}`, async () => ((await engine.run("community", {})).data as { games: Game[] }).games, attempt);
   const [filters, setFilters] = useState(lastFilters);
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
     lastFilters = filters;
   }, [filters]);
+  // Silently refresh when the window returns after a while.
+  useEffect(() => {
+    const refreshIfStale = () => {
+      if (document.visibilityState === "visible" && !loading && loadedAt.current && Date.now() - loadedAt.current > REFRESH_AFTER_MS) {
+        setAttempt((value) => value + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", refreshIfStale);
+    return () => document.removeEventListener("visibilitychange", refreshIfStale);
+  }, [loading, loadedAt]);
   // Back from a game, the list is where it was.
   useLayoutEffect(() => {
     const scroller = section.current?.closest(".sidebar-page");
@@ -171,6 +227,7 @@ export function Community() {
     if (account !== undefined) changedEverywhere(account, game);
   };
   const shown = games ? filtered(games, filters) : [];
+  const page = useListPage(shown.length, "community-games");
 
   return (
     <PageFrame active="community">
@@ -221,11 +278,14 @@ export function Community() {
               {t("community.noMatches")}
             </State>
           ) : (
-            <div className="community-grid">
-              {shown.map((game) => (
-                <GameCard key={game.id} game={game} onChange={changed} />
-              ))}
-            </div>
+            <>
+              <div className="community-grid">
+                {shown.slice(0, page.limit).map((game) => (
+                  <GameCard key={game.id} game={game} onChange={changed} />
+                ))}
+              </div>
+              {page.more}
+            </>
           )}
         </section>
       </div>
@@ -273,13 +333,14 @@ function State({ children, tone, art, icon, action }: { children: ReactNode; ton
   );
 }
 
-/** A page under the list (a game, a maker) starts with the way back to it. */
-function Back() {
+/** A page under the list (a game, a maker) starts with the way back to it and optional right-side actions. */
+function Back({ actions }: { actions?: ReactNode }) {
   return (
     <div className="community-page-head">
       <Button variant="ghost" className="community-back" icon={<ArrowLeft size="sm" />} onClick={() => navigate("/community")}>
         {t("sidebar.community")}
       </Button>
+      {actions ? <span className="community-page-head-actions">{actions}</span> : null}
     </div>
   );
 }
@@ -394,9 +455,13 @@ export function CommunityCreator({ id }: { id: string }) {
   const account = useAccount();
   const [attempt, setAttempt] = useState(0);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
-  const { value: creator, failed, update } = useKeptRead<Creator>(account === undefined ? undefined : `creator:${account}:${id}`, async () => (await engine.run("community_creator", { id })).data as Creator, attempt);
+  const { value: creator, loading, failed, update } = useKeptRead<Creator>(account === undefined ? undefined : `creator:${account}:${id}`, async () => (await engine.run("community_creator", { id })).data as Creator, attempt);
   const changed = (game: Game) => {
-    update((profile) => ({ ...profile, likes: profile.likes + (game.likes ?? 0) - (profile.games.find((each) => each.id === game.id)?.likes ?? 0), games: profile.games.map((each) => (each.id === game.id ? { ...game, listed: each.listed } : each)) }));
+    update((profile) => ({
+      ...profile,
+      likes: profile.likes + (game.likes ?? 0) - (profile.games.find((each) => each.id === game.id)?.likes ?? 0),
+      games: profile.games.map((each) => (each.id === game.id ? { ...game, listed: game.listed ?? each.listed } : each)),
+    }));
     if (account !== undefined) changedEverywhere(account, game);
   };
   // The other pages' copies first: this page's then keeps its own over the profile's.
@@ -408,10 +473,17 @@ export function CommunityCreator({ id }: { id: string }) {
   const projects = useSharedProjects(!!creator?.mine);
   const views = creator?.games.every((game) => game.views !== undefined) ? creator.games.reduce((sum, game) => sum + game.views!, 0) : undefined;
   const shown = creator ? filtered(creator.games, filters) : [];
+  const page = useListPage(shown.length);
   return (
     <PageFrame active="community">
       <div className="community-page-body page-wide">
-        <Back />
+        <Back
+          actions={
+            <IconButton label={t("common.refresh")} disabled={loading} onClick={() => setAttempt((value) => value + 1)}>
+              <RefreshCw size="sm" className={loading ? "spin" : undefined} />
+            </IconButton>
+          }
+        />
         {failed && !creator ? (
           <State tone={failed.missing ? undefined : "error"} icon={<Gamepad2 size="md" />} action={failed.missing ? undefined : <Button onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</Button>}>
             {failed.missing ? t("community.creatorMissing") : failed.message}
@@ -422,7 +494,10 @@ export function CommunityCreator({ id }: { id: string }) {
               <header className="community-profile">
                 <Avatar name={creator.author.name} url={creator.author.avatarUrl} large />
                 <div className="community-profile-text">
-                  <h1>{creator.author.name}</h1>
+                  <h1>
+                    {creator.author.name}
+                    {creator.mine ? <small className="community-my-profile-tag">{t("community.myProfile")}</small> : null}
+                  </h1>
                   <p>{[creator.games.length === 1 ? t("community.oneGame") : t("community.publishedGames", { count: count(creator.games.length) }), ...(views !== undefined ? [t("community.views", { count: count(views) })] : []), t("community.likes", { count: count(creator.likes) })].join(" · ")}</p>
                 </div>
               </header>
@@ -453,11 +528,14 @@ export function CommunityCreator({ id }: { id: string }) {
               ) : !shown.length ? (
                 <State icon={<Search size="md" />}>{t("community.noMatches")}</State>
               ) : (
-                <div className="community-grid">
-                  {shown.map((game) => (
-                    <GameCard key={game.id} game={game} onChange={changed} maker={false} menu={creator.mine ? <OwnerMenu game={game} project={projects.get(game.id)} onChange={changed} onGone={() => gone(game)} /> : undefined} />
-                  ))}
-                </div>
+                <>
+                  <div className="community-grid">
+                    {shown.slice(0, page.limit).map((game) => (
+                      <GameCard key={game.id} game={game} onChange={changed} maker={false} menu={creator.mine ? <OwnerMenu game={game} project={projects.get(game.id)} onChange={changed} onGone={() => gone(game)} /> : undefined} />
+                    ))}
+                  </div>
+                  {page.more}
+                </>
               )}
             </section>
           </>
@@ -486,10 +564,11 @@ function useSharedProjects(on: boolean): Map<string, string> {
 
 /**
  * One's own game's menu, on its page and its card, as OhMyGame's (community-game-actions.tsx): edit its title and
- * description (`omg share edit`), open the project it came from, and unpublish it (`omg share remove`).
+ * description (`omg share edit`), open the project it came from, publish an update from it, and unpublish it (`omg share remove`).
  */
 function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: string; onChange: (game: Game) => void; onGone: () => void }) {
   const [editing, setEditing] = useState(false);
+  const [publishing, setPublishing] = useState<{ title: string; description: string }>();
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const unpublish = async () => {
@@ -518,14 +597,59 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
           </IconButton>
         )}
       />
-      {editing ? <EditGame game={game} onClose={() => setEditing(false)} onSaved={(about) => (setEditing(false), onChange({ ...game, ...about }))} /> : null}
+      {editing ? (
+        <EditGame
+          game={game}
+          project={project}
+          onClose={() => setEditing(false)}
+          onSaved={(about) => {
+            setEditing(false);
+            onChange({ ...game, ...about });
+          }}
+          onPublish={
+            project
+              ? (about) => {
+                  setEditing(false);
+                  setPublishing(about);
+                }
+              : undefined
+          }
+        />
+      ) : null}
+      {publishing && project ? (
+        <Suspense fallback={null}>
+          <LazyPublishDialog
+            client={projectClient(project)}
+            root={project}
+            expectedGameId={game.id}
+            initialEditing
+            initialTitle={publishing.title}
+            initialDescription={publishing.description}
+            onClose={() => setPublishing(undefined)}
+            onPublished={(updated) => onChange({ ...game, title: updated.title, description: updated.description, url: updated.url, ...(updated.playUrl ? { playUrl: updated.playUrl } : {}), listed: true })}
+            onRenamed={(renamed) => onChange({ ...game, url: renamed.url })}
+          />
+        </Suspense>
+      ) : null}
       {confirmDialog}
     </>
   );
 }
 
-/** Edit game: what the community shows for it; its files and cover change only by publishing again. */
-function EditGame({ game, onClose, onSaved }: { game: Game; onClose: () => void; onSaved: (about: { title: string; description: string }) => void }) {
+/** Edit game: what the community shows for it; when the source project is here, lets you jump to it or publish an update directly. */
+function EditGame({
+  game,
+  project,
+  onClose,
+  onSaved,
+  onPublish,
+}: {
+  game: Game;
+  project?: string;
+  onClose: () => void;
+  onSaved: (about: { title: string; description: string }) => void;
+  onPublish?: (about: { title: string; description: string }) => void;
+}) {
   const form = useId();
   const [title, setTitle] = useState(game.title);
   const [description, setDescription] = useState(game.description ?? "");
@@ -549,7 +673,7 @@ function EditGame({ game, onClose, onSaved }: { game: Game; onClose: () => void;
       onClose={() => !busy && onClose()}
       size="md"
       title={t("community.editGame")}
-      description={t("community.editHint")}
+      description={project ? undefined : t("community.editHint")}
       footer={
         <>
           <Button disabled={busy} onClick={onClose}>
@@ -566,6 +690,27 @@ function EditGame({ game, onClose, onSaved }: { game: Game; onClose: () => void;
         <Field label={t("share.description")}>
           {(props) => <Textarea {...props} value={description} maxLength={2000} rows={4} disabled={busy} placeholder={t("share.descriptionPlaceholder")} onChange={(event) => setDescription(event.target.value)} />}
         </Field>
+        {project ? (
+          <div className="community-editor-links">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<FolderOpen size="sm" />}
+              disabled={busy}
+              onClick={() => {
+                onClose();
+                navigate(projectPath({ name: pathName(project) }));
+              }}
+            >
+              {t("community.openProject")}
+            </Button>
+            {onPublish ? (
+              <Button size="sm" variant="ghost" icon={<Upload size="sm" />} disabled={busy || !title.trim()} onClick={() => onPublish({ title: title.trim(), description: description.trim() })}>
+                {t("share.again")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         {failed ? (
           <p className="publish-error" role="alert">
             {failed}
@@ -588,15 +733,14 @@ function NativePlayer({ url, title }: { url: string; title: string }) {
 }
 
 /**
- * A game's page (/community/<id>): it plays here, under its title, maker, views and likes, then its comments, as on
- * OhMyGame's. The play button gives it a window of its own (the desktop shell's) or a tab (a browser), and the page
- * stops its copy meanwhile.
+ * A game's page (/community/<id>): it plays here, under its title, maker, views and likes, then its comments and More
+ * games, as on OhMyGame's. F toggles fullscreen; Share opens link + QR; the play button gives it a window of its own.
  */
 export function CommunityGame({ id }: { id: string }) {
   const account = useAccount();
   const [attempt, setAttempt] = useState(0);
   const key = account === undefined ? undefined : `community-game:${account}:${id}`;
-  const { value: read, failed, set } = useKeptRead<Game>(key, async () => ((await engine.run("community", { id })).data as { game: Game }).game, attempt);
+  const { value: read, failed, update, set } = useKeptRead<Game>(key, async () => ((await engine.run("community", { id })).data as { game: Game }).game, attempt);
   // Opened from a list, the game shows at once from it while its page is read; one's own unlisted game, which the
   // community doesn't have, only from one's page.
   const game =
@@ -604,16 +748,71 @@ export function CommunityGame({ id }: { id: string }) {
     (account === undefined
       ? undefined
       : (kept<Game[]>(`community:${account}`)?.find((each) => each.id === id) ?? kept<Creator>(`creator:${account}:${account}`)?.games.find((each) => each.id === id)));
+  const [related, setRelated] = useState<Game[]>(() =>
+    account === undefined ? [] : (kept<Game[]>(`community:${account}`) ?? []).filter((each) => each.id !== id).slice(0, RELATED_GAMES_LIMIT),
+  );
   const player = useRef<HTMLDivElement>(null);
   const [away, setAway] = useState(() => !!game && poppedOut.has(game.playUrl));
   const [windowFailed, setWindowFailed] = useState<string>();
+  const [sharing, setSharing] = useState(false);
   // The loading screen covers the player until its game's page has loaded (the frame's, or the shell's view's).
   const [loaded, setLoaded] = useState<string>();
+  const refreshedViewsFor = useRef<string | undefined>(undefined);
+
   useEffect(() => {
     const heard = (event: Event) => setLoaded((event as CustomEvent<{ url: string }>).detail.url);
     addEventListener("omg-game-loaded", heard);
     return () => removeEventListener("omg-game-loaded", heard);
   }, []);
+
+  // Refresh stats once after the game loads so the play server's new view count shows up without clobbering newer likes/comments.
+  useEffect(() => {
+    if (!game || loaded !== game.playUrl || refreshedViewsFor.current === game.playUrl) return;
+    refreshedViewsFor.current = game.playUrl;
+    const gameId = game.id;
+    let active = true;
+    void engine
+      .run("community", { id: gameId })
+      .then((result) => {
+        if (!active) return;
+        const freshViews = (result.data as { game?: Game }).game?.views;
+        if (freshViews === undefined) return;
+        update((current) => {
+          const views = Math.max(freshViews, current.views ?? 0);
+          if (views === current.views) return current;
+          const next = { ...current, views };
+          if (account !== undefined) changedEverywhere(account, next);
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [game?.id, game?.playUrl, loaded, account]);
+
+  // More games below comments: show cached community games immediately, or load a small batch if opened directly.
+  useEffect(() => {
+    if (account === undefined) return;
+    const cached = kept<Game[]>(`community:${account}`);
+    if (cached?.length) {
+      setRelated(cached.filter((each) => each.id !== id).slice(0, RELATED_GAMES_LIMIT));
+      return;
+    }
+    let active = true;
+    void engine
+      .run("community", { limit: RELATED_GAMES_LIMIT + 2 })
+      .then((result) => {
+        if (!active) return;
+        const list = (result.data as { games: Game[] }).games ?? [];
+        setRelated(list.filter((each) => each.id !== id).slice(0, RELATED_GAMES_LIMIT));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [id, account]);
+
   // In the shell's view the game fills the window in full screen; Escape or the window's control ends it.
   const [filling, setFilling] = useState(false);
   useEffect(() => {
@@ -625,11 +824,31 @@ export function CommunityGame({ id }: { id: string }) {
       void shellInvoke("game_fullscreen", { on: false }).catch(() => {});
     };
   }, [filling]);
-  const fullscreen = () => {
-    if (!nativeGame()) return void player.current?.requestFullscreen().catch(() => {});
-    setFilling(true);
-    void shellInvoke("game_fullscreen", { on: true }).catch(() => setFilling(false));
-  };
+  const toggleFullscreen = useCallback(() => {
+    if (!nativeGame()) {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      else void player.current?.requestFullscreen().catch(() => {});
+      return;
+    }
+    const next = !filling;
+    setFilling(next);
+    void shellInvoke("game_fullscreen", { on: next }).catch(() => setFilling(false));
+  }, [filling]);
+
+  // F toggles fullscreen while the page (not an input or dialog) has focus.
+  useEffect(() => {
+    if (!game || away) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (isComposing(event) || event.key.toLowerCase() !== "f" || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], [role='dialog']")) return;
+      event.preventDefault();
+      toggleFullscreen();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [game, away, toggleFullscreen]);
+
   useEffect(() => {
     setAway(!!game && poppedOut.has(game.playUrl));
     const heard = (event: Event) => {
@@ -639,17 +858,27 @@ export function CommunityGame({ id }: { id: string }) {
     addEventListener("omg-community-window", heard);
     return () => removeEventListener("omg-community-window", heard);
   }, [game?.playUrl]);
+
   const changed = (next: Game) => {
     set(next);
     if (account !== undefined) changedEverywhere(account, next);
   };
+  const changedRelated = (next: Game) => {
+    setRelated((list) => list.map((each) => (each.id === next.id ? next : each)));
+    if (account !== undefined) changedEverywhere(account, next);
+  };
   const mine = !!account && game?.authorId === account;
   const projects = useSharedProjects(mine);
-  const toast = useToast();
-  const share = async (url: string) => {
-    if (await copyText(url)) toast({ title: t("community.linkCopied") });
-    else toast({ title: t("common.copyFailed"), description: url, tone: "danger" });
+
+  const openShare = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    if (filling) {
+      setFilling(false);
+      void shellInvoke("game_fullscreen", { on: false }).catch(() => {});
+    }
+    setSharing(true);
   };
+
   async function popOut(close = false) {
     if (!game) return;
     setWindowFailed(undefined);
@@ -728,13 +957,13 @@ export function CommunityGame({ id }: { id: string }) {
                     </span>
                   ) : null}
                   <Like game={game} onChange={changed} />
-                  <IconButton label={t("community.share")} onClick={() => void share(game.url)}>
+                  <IconButton label={t("community.share")} aria-haspopup="dialog" onClick={openShare}>
                     <Share2 size="sm" />
                   </IconButton>
                   <IconButton label={t("community.openWindow")} disabled={away} onClick={() => void popOut()}>
                     <Play size="sm" />
                   </IconButton>
-                  <IconButton label={t("community.fullscreen")} disabled={away} onClick={fullscreen}>
+                  <IconButton label={`${t("community.fullscreen")} (F)`} disabled={away} onClick={toggleFullscreen}>
                     <Maximize size="sm" />
                   </IconButton>
                   <IconButton label={t("community.openPage")} onClick={() => window.open(game.url, "_blank", "noopener,noreferrer")}>
@@ -763,12 +992,88 @@ export function CommunityGame({ id }: { id: string }) {
             )}
             {windowFailed ? <p role="alert">{windowFailed}</p> : null}
             {game?.description ? <p className="community-game-description">{game.description}</p> : null}
+            {game && sharing ? <GameShareDialog game={game} onClose={() => setSharing(false)} /> : null}
             {/* Only listed games take comments. */}
             {game && game.listed !== false ? <Comments key={game.id} game={game} onCount={(comments) => changed({ ...game, comments })} /> : null}
+            {related.length ? (
+              <section className="community-section" aria-label={t("community.moreGames")}>
+                <h2>{t("community.moreGames")}</h2>
+                <div className="community-grid">
+                  {related.map((each) => (
+                    <GameCard key={each.id} game={each} onChange={changedRelated} />
+                  ))}
+                </div>
+              </section>
+            ) : null}
           </div>
         )}
       </div>
     </PageFrame>
+  );
+}
+
+/** Compact share dialog for a community game: readable link + copy, QR code for phones, and Web Share when available. */
+function GameShareDialog({ game, onClose }: { game: Game; onClose: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string>();
+  const shareRef = useRef<HTMLDivElement>(null);
+  const data = { title: game.title, ...(game.description ? { text: game.description } : {}), url: game.url };
+  const canShare = !inShell() && typeof navigator.share === "function" && (!navigator.canShare || navigator.canShare(data));
+
+  const copyLink = async () => {
+    setError(undefined);
+    if (await copyText(game.url)) {
+      setCopied(true);
+    } else {
+      setCopied(false);
+      setError(t("community.copyFailed"));
+      const link = shareRef.current?.querySelector("input");
+      link?.focus();
+      link?.select();
+    }
+  };
+
+  const shareNative = async () => {
+    setError(undefined);
+    try {
+      await navigator.share(data);
+      onClose();
+    } catch (cause) {
+      if (!(cause instanceof DOMException && cause.name === "AbortError")) setError(t("community.shareUnavailable"));
+    }
+  };
+
+  return (
+    <Dialog open onClose={onClose} title={t("community.shareTitle")} description={game.title} size="sm">
+      <div className="community-share" ref={shareRef}>
+        <Input
+          readOnly
+          value={readable(game.url)}
+          aria-label={t("share.link")}
+          onFocus={(event) => event.currentTarget.select()}
+          suffix={
+            <IconButton size="sm" label={copied ? t("community.linkCopied") : t("share.copyLink")} onClick={() => void copyLink()}>
+              {copied ? <Check size="sm" /> : <Copy size="sm" />}
+            </IconButton>
+          }
+        />
+        <div className="share-qr">
+          <Suspense fallback={<Skeleton width={132} height={132} radius={8} />}>
+            <LazyQr text={game.url} size={132} />
+          </Suspense>
+        </div>
+        {error ? (
+          <p className="community-share-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        {canShare ? (
+          <Button icon={<Share2 size="sm" />} onClick={() => void shareNative()}>
+            {t("community.moreSharing")}
+          </Button>
+        ) : null}
+      </div>
+    </Dialog>
   );
 }
 

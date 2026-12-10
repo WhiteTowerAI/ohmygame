@@ -391,7 +391,7 @@ export function projectModule(): EngineModule {
         scope: "global",
         input: Type.Object({}),
         async run() {
-          const templates = (await allTemplates(home)).map(({ name, title, description, plugin }) => ({ name, title, description, ...(plugin ? { plugin } : {}), default: name === DEFAULT_TEMPLATE }));
+          const templates = (await allTemplates(home)).map(({ name, title, description, plugin, icon }) => ({ name, title, description, ...(plugin ? { plugin } : {}), ...(icon ? { icon } : {}), default: name === DEFAULT_TEMPLATE }));
           const width = Math.max(...templates.map((template) => template.name.length));
           return { text: templates.map((template) => `${template.name.padEnd(width)}  ${wordsIn(template.title)}${template.default ? " (default)" : ""}  ${wordsIn(template.description)}`).join("\n"), data: { templates } };
         },

@@ -202,7 +202,8 @@ describe("omg share publish", () => {
     cloud.games.set("other", { id: "other", title: "Other", name: "taken-name", deployments: [] });
     await expect(client().run("share_name", { name: "taken-name" })).rejects.toMatchObject({ body: { code: "conflict", message: "Another game has this name." } });
     await expect(client().run("share_name", { name: "No!" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("3 to 32 lowercase letters") } });
-    await expect(client().run("share_name", { name: "admin" })).rejects.toMatchObject({ body: { message: "This name is reserved." } });
+    await expect(client().run("share_name", { name: "admin" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "This name is reserved." } });
+    await expect(client().run("share_name", { name: "admin" }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "This name is reserved." } });
     const check = (await client().run("share_name", { name: "Meteor-Run" }).catch((cause: ConfirmRequired) => cause)) as ConfirmRequired;
     expect(check.confirm).toMatchObject({ text: 'Moves "Meteor Run 2" to https://ohmygame.example/g/meteor-run; https://ohmygame.example/g/game-1 keeps leading to it until it is renamed again.', data: { name: "meteor-run", available: true } });
     expect(cloud.games.get("game-1")!.name).toBeUndefined();
