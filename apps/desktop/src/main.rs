@@ -13,6 +13,7 @@ mod webkit;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -24,6 +25,22 @@ use tauri::{AppHandle, Manager, Theme, Url, WebviewUrl, WebviewWindowBuilder, Wi
 
 const MAIN: &str = "main";
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
+
+fn require_page(webview: &tauri::Webview) -> Result<(), String> {
+    let label = webview.label();
+    if label != MAIN && !label.starts_with("page-") {
+        return Err("Only OhMyGame's page may use this.".to_owned());
+    }
+    let current = webview.url().map_err(|cause| cause.to_string())?;
+    let expected = ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone());
+    if let Some(engine) = expected {
+        if !same_origin(&current, &engine) {
+            return Err("Only OhMyGame's page may use this.".to_owned());
+        }
+    }
+    Ok(())
+}
 
 fn smoke() -> bool {
     std::env::var("OMG_DESKTOP_SMOKE").is_ok_and(|value| value == "1")
@@ -121,6 +138,118 @@ fn open_terminal(command: String) -> Result<(), String> {
     started.map(|_| ()).map_err(|cause| cause.to_string())
 }
 
+/// Opens the system folder picker and returns the chosen path, or None if cancelled.
+/// Runs on a blocking thread so the window stays responsive; `initial` is passed out-of-band (never interpolated).
+#[tauri::command]
+async fn pick_folder(webview: tauri::Webview, initial: Option<String>) -> Result<Option<String>, String> {
+    require_page(&webview)?;
+    let start = initial.and_then(|raw| {
+        let trimmed = raw.trim();
+        let expanded = if let Some(rest) = trimmed.strip_prefix('~') {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(rest.trim_start_matches(['/', '\\'])))
+        } else if !trimmed.is_empty() {
+            Some(PathBuf::from(trimmed))
+        } else {
+            None
+        };
+        expanded.filter(|path| path.is_dir())
+    });
+    tauri::async_runtime::spawn_blocking(move || pick_folder_blocking(start.as_deref()))
+        .await
+        .map_err(|cause| cause.to_string())?
+}
+
+fn pick_folder_blocking(initial: Option<&Path>) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = "on run argv\n\
+            if (count of argv) > 0 then\n\
+                set chosen to choose folder default location (POSIX file (item 1 of argv))\n\
+            else\n\
+                set chosen to choose folder\n\
+            end if\n\
+            return POSIX path of chosen\n\
+        end run";
+        let mut command = Command::new("osascript");
+        command.args(["-e", script, "--"]);
+        if let Some(dir) = initial {
+            command.arg(dir);
+        }
+        let output = command.output().map_err(|cause| cause.to_string())?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
+                return Ok(None);
+            }
+            return Err(stderr.trim().to_owned());
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let clean = if chosen.len() > 1 { chosen.trim_end_matches('/').to_owned() } else { chosen };
+        Ok(Some(clean))
+    }
+    #[cfg(windows)]
+    {
+        let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+            Add-Type -AssemblyName System.Windows.Forms; \
+            $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+            if ($env:OMG_PICK_INITIAL -and (Test-Path -LiteralPath $env:OMG_PICK_INITIAL)) { $d.SelectedPath = $env:OMG_PICK_INITIAL }; \
+            if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }";
+        let mut command = quiet("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
+        if let Some(dir) = initial {
+            command.env("OMG_PICK_INITIAL", dir);
+        } else {
+            command.env_remove("OMG_PICK_INITIAL");
+        }
+        let output = command.output().map_err(|cause| cause.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok((!chosen.is_empty()).then_some(chosen))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let mut command = Command::new("zenity");
+        command.args(["--file-selection", "--directory"]);
+        if let Some(dir) = initial {
+            command.arg(format!("--filename={}/", dir.display()));
+        }
+        let output = command.output().map_err(|cause| cause.to_string())?;
+        if !output.status.success() {
+            if output.status.code() == Some(1) {
+                return Ok(None);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(if stderr.is_empty() { "Folder picker failed.".to_owned() } else { stderr });
+        }
+        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok((!chosen.is_empty()).then_some(chosen))
+    }
+}
+
+/// Applies `percent` (snapped to the nearest allowed zoom step) to every window and notifies the page.
+fn apply_zoom(app: &AppHandle, percent: u32) -> u32 {
+    let step = ZOOMS.into_iter().min_by_key(|each| each.abs_diff(percent)).unwrap_or(100);
+    ZOOM.store(step, Ordering::Relaxed);
+    for each in app.webview_windows().values() {
+        let _ = each.set_zoom(f64::from(step) / 100.0);
+        // The page persists the zoom and places the game's view again (native-game.ts), in the new zoom's points.
+        let _ = each.eval(format!("dispatchEvent(new CustomEvent('omg-zoom', {{ detail: {{ percent: {step} }} }}))"));
+    }
+    step
+}
+
+/// Sets the desktop zoom from Settings › Appearance or startup restore.
+#[tauri::command]
+fn set_zoom(webview: tauri::Webview, app: AppHandle, percent: u32) -> Result<u32, String> {
+    require_page(&webview)?;
+    Ok(apply_zoom(&app, percent))
+}
+
 /// `name` in `folder`, or with " 2", " 3"… before its extension when that is taken.
 fn free_path(folder: &Path, name: &str) -> PathBuf {
     let (stem, extension) = match name.rfind('.') {
@@ -160,8 +289,8 @@ fn community_game(url: &Url) -> bool {
 
 /// A community game in a window of its own, from its page's button (`/community/<id>`): one window a game, which comes
 /// forward when asked again; `close` closes it. When it closes, the page that opened it hears so (`omg-community-window`
-/// with the game's address) and plays the game itself again. The window stays on the game's own host; links elsewhere
-/// open in the browser. Async: on Windows a window made from a synchronous command deadlocks (Tauri's docs).
+/// with the game's address) and plays the game itself again. Its page goes and opens windows as the game's view's
+/// (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a synchronous command deadlocks (Tauri's docs).
 #[tauri::command]
 async fn community_window(webview: tauri::Webview, url: String, title: String, close: bool) -> Result<(), String> {
     let address = Url::parse(&url).map_err(|cause| cause.to_string())?;
@@ -186,19 +315,17 @@ async fn community_window(webview: tauri::Webview, url: String, title: String, c
         .title(title)
         .inner_size(1280.0, 760.0)
         .disable_drag_drop_handler()
-        .on_navigation(|url| {
-            let stays = community_game(url) || matches!(url.scheme(), "about" | "blob" | "data");
-            if !stays {
-                open_in_browser(url.as_str());
-            }
-            stays
+        .on_navigation({
+            let home = address.clone();
+            move |url| game_view::navigates(url, Some(&home))
         })
-        .on_new_window(|url, _| {
-            open_in_browser(url.as_str());
-            NewWindowResponse::Deny
+        .on_new_window({
+            let app = app.clone();
+            move |url, features| game_view::new_window(&app, url, features)
         })
         .build()
         .map_err(|cause| cause.to_string())?;
+    game_view::configure_window(&window);
     let page = webview.label().to_owned();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
@@ -253,6 +380,11 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
             (WebviewUrl::App(format!("index.html?{}", page.query().unwrap_or_default()).into()), None)
         }
     };
+    if let Some(ref origin) = engine {
+        if let Ok(mut guard) = ENGINE_ORIGIN.lock() {
+            *guard = Some(origin.clone());
+        }
+    }
     let window = page_window(app, MAIN, url, engine.clone())
         .title("OhMyGame")
         .inner_size(1280.0, 820.0)
@@ -501,7 +633,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// The page zoom the View menu sets, in percent, as OhMyGame's (Electron's) steps; for this run of the app.
+/// The page zoom the View menu and Settings › Appearance set, in percent, as OhMyGame's (Electron's) steps.
 static ZOOM: AtomicU32 = AtomicU32::new(100);
 const ZOOMS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 
@@ -617,14 +749,6 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
     let Some(window) = windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)) else {
         return;
     };
-    let zoom = |percent: u32| {
-        ZOOM.store(percent, Ordering::Relaxed);
-        for each in app.webview_windows().values() {
-            let _ = each.set_zoom(f64::from(percent) / 100.0);
-            // The page places the game's view again (native-game.ts), in the new zoom's points.
-            let _ = each.eval("dispatchEvent(new Event('omg-zoom'))");
-        }
-    };
     let now = ZOOM.load(Ordering::Relaxed);
     match event.id().as_ref() {
         "reload" => {
@@ -646,9 +770,15 @@ fn on_app_menu(app: &AppHandle, event: MenuEvent) {
         "fullscreen" => {
             let _ = window.set_fullscreen(!window.is_fullscreen().unwrap_or(false));
         }
-        "zoom-reset" => zoom(100),
-        "zoom-in" => zoom(ZOOMS.into_iter().find(|step| *step > now).unwrap_or(now)),
-        "zoom-out" => zoom(ZOOMS.into_iter().rev().find(|step| *step < now).unwrap_or(now)),
+        "zoom-reset" => {
+            apply_zoom(app, 100);
+        }
+        "zoom-in" => {
+            apply_zoom(app, ZOOMS.into_iter().find(|step| *step > now).unwrap_or(now));
+        }
+        "zoom-out" => {
+            apply_zoom(app, ZOOMS.into_iter().rev().find(|step| *step < now).unwrap_or(now));
+        }
         _ => {}
     }
 }
@@ -665,7 +795,7 @@ fn main() {
         .menu(app_menu)
         .on_menu_event(on_app_menu)
         .on_window_event(game_view::window_event)
-        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, game_view::game_fullscreen, community_window, open_terminal])
+        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, game_view::game_fullscreen, community_window, open_terminal, pick_folder, set_zoom])
         .setup(|app| {
             game_view::keep_pointer();
             game_view::watch_escape(app.handle().clone());

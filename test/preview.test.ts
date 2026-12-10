@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { EngineEvent, PreviewChangedEvent } from "../packages/protocol/src/index.ts";
-import { previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
+import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
 let home: string;
@@ -167,6 +167,7 @@ describe("play", () => {
     await expect(client().run("play", { players: 2, step: ["3: press space"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("there are players 1 to 2") } });
     await expect(client().run("play", { players: 2, step: ["type {{3:#code}}"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("names a player there isn't") } });
     await expect(client().run("play", { players: 2, record: true })).rejects.toMatchObject({ body: { message: expect.stringContaining("--record films one player") } });
+    await expect(client().run("play", { engine: "webkit", record: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("--record uses Chromium") } });
     await expect(client().run("play", { step: ["jump 3"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("unknown step jump") } });
     await expect(client().run("play", { step: ["hold Space"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     await expect(client().run("play", { step: ["wait 40000", "wait 30000"] })).rejects.toMatchObject({ body: { message: expect.stringContaining("60 seconds") } });
@@ -197,6 +198,58 @@ describe("play", () => {
     const [latest, before] = ((await client().run("playtest_list", { limit: 2 })).data as { playtests: { incomplete?: boolean; title?: string }[] }).playtests;
     expect(latest).toMatchObject({ incomplete: true });
     expect(before).toMatchObject({ title: "Clean", errors: [] });
+  }, 60_000);
+
+  test("webkit engine fails cleanly when missing, and reports frame and compatibility diagnostics when installed", async () => {
+    const previous = process.env.OMG_WEBKIT;
+    process.env.OMG_WEBKIT = path.join(home, "no-webkit");
+    try {
+      await expect(client().run("play", { engine: "webkit", settle: 0 })).rejects.toMatchObject({
+        body: { code: "unavailable", message: expect.stringContaining("OMG_WEBKIT") },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.OMG_WEBKIT;
+      else process.env.OMG_WEBKIT = previous;
+    }
+    if (!findWebKit()) return;
+    writeFileSync(
+      path.join(game, "index.html"),
+      `<!doctype html><title>WK</title><canvas id="c" width="120" height="80"></canvas><video id="v"></video>
+<script>
+  const ctx = document.getElementById("c").getContext("2d");
+  const filterSupported = "filter" in ctx;
+  ctx.filter = "blur(4px)";
+  for (let i = 0; i < 60; i++) { ctx.createRadialGradient(10, 10, 1, 10, 10, 10); ctx.shadowBlur = 4; }
+  document.getElementById("v").canPlayType("video/ogg");
+  addEventListener("load", () => {
+    requestAnimationFrame(() => {
+      const end = performance.now() + 220;
+      while (performance.now() < end) {}
+    });
+  });
+  window.__OHMYGAME_PLAYTEST__ = () => ({ ok: true, filterSupported });
+</script>`,
+    );
+    const result = await client().run("play", { engine: "webkit", settle: 500 });
+    const data = result.data as {
+      engine: string;
+      title: string;
+      state: { ok: boolean; filterSupported: boolean };
+      diagnostics: { fps: number; maxStallMs: number; unsupportedMedia?: string[]; canvas2d?: { radial?: number; shadow?: number; filter?: true } };
+    };
+    expect(data).toMatchObject({
+      engine: "webkit",
+      title: "WK",
+      state: { ok: true, filterSupported: false },
+      diagnostics: {
+        unsupportedMedia: ["video/ogg"],
+        canvas2d: { radial: 60, shadow: 60, filter: true },
+      },
+    });
+    expect(data.diagnostics.maxStallMs).toBeGreaterThanOrEqual(150);
+    expect(result.text).toContain('Played "WK" in WebKit with 0 steps; 1 screenshot.');
+    expect(result.text).toContain("Unsupported media types: video/ogg");
+    expect(result.text).toContain("Canvas 2D hotspots: ctx.filter used (ignored in WebKit), 60 radial gradients, 60 shadowBlur calls");
   }, 60_000);
 });
 

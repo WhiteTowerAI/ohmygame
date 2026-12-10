@@ -1974,10 +1974,10 @@ a.project-row-open {
   background: color-mix(in srgb, var(--color-text) 7%, transparent);
 }
 
-.usage-heatmap-cell.is-level-1 { background: color-mix(in srgb, var(--color-accent) 30%, transparent); }
-.usage-heatmap-cell.is-level-2 { background: color-mix(in srgb, var(--color-accent) 55%, transparent); }
-.usage-heatmap-cell.is-level-3 { background: color-mix(in srgb, var(--color-accent) 80%, transparent); }
-.usage-heatmap-cell.is-level-4 { background: var(--color-accent); }
+.usage-heatmap-cell.is-level-1 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 30%, transparent); }
+.usage-heatmap-cell.is-level-2 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 55%, transparent); }
+.usage-heatmap-cell.is-level-3 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 80%, transparent); }
+.usage-heatmap-cell.is-level-4 { background: var(--usage-color, var(--color-accent)); }
 .usage-heatmap-cell.is-future { visibility: hidden; }
 
 /* The chosen period stands out; days before it fade back. */
@@ -2044,7 +2044,7 @@ a.project-row-open {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--color-accent);
+  background: var(--usage-color, var(--color-accent));
 }
 
 .usage-row-tokens {
@@ -2889,3 +2889,223 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .canvas-settings { display: grid; gap: var(--space-3); width: 264px; padding: var(--space-3); }
 .canvas-setting { display: grid; gap: 6px; font-size: 12px; color: var(--color-text-secondary); }
 .canvas-setting:has(> .ui-switch) { grid-template-columns: 1fr auto; align-items: center; }
+
+/* Settings › Providers: disabled state, model visibility controls, and fetched model picker. */
+.settings-provider-row.is-disabled > .settings-row-icon,
+.settings-provider-row.is-disabled > .settings-row-text {
+  opacity: 0.55;
+}
+
+.provider-models-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.provider-models-bulk {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.provider-fetch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.provider-fetch-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.provider-fetch-bulk {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.provider-fetch-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.provider-fetch-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.provider-fetch-item:last-child {
+  border-bottom: 0;
+}
+
+.provider-fetch-item:hover {
+  background: var(--color-hover);
+}
+
+.provider-fetch-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-fetch-extra {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.provider-fetch-extra > .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Settings › MCP connections: inline probe status and remote OAuth box. */
+.mcp-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+}
+
+.mcp-auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface);
+}
+
+.mcp-auth-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mcp-auth-complete {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mcp-auth-complete > .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Settings › Usage: actions, heatmap color swatches, and share card dialog. */
+.usage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.usage-heatmap-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.usage-colors {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.usage-color-swatch {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--color-text) 18%, transparent);
+  border-radius: 50%;
+  background: var(--swatch, var(--color-accent));
+  cursor: pointer;
+}
+
+.usage-color-swatch.is-selected {
+  outline: 2px solid var(--color-text);
+  outline-offset: 2px;
+}
+
+.usage-color-swatch:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.usage-share-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.usage-share-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.usage-share-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-stage);
+  overflow: hidden;
+}
+
+.usage-share-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+}
+
+.usage-share-canvas.is-portrait {
+  max-height: 460px;
+  width: auto;
+}
+
+/* Settings › About: collapsible release notes. */
+.settings-changelog {
+  font-size: var(--text-sm);
+}
+
+.settings-changelog a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.settings-changelog a:hover {
+  text-decoration: underline;
+}
+
+.settings-changelog-empty {
+  color: var(--color-text-secondary);
+}

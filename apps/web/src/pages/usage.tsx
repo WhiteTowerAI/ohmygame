@@ -1,12 +1,15 @@
 // Settings › Usage, as OhMyGame's (usage-stats.tsx), signed in or not: what agents used in chats on
 // this computer (`omg chat usage`), the period's totals, a year of days as a heatmap with streaks, and the models and
 // projects that used the most. The engine adds the turns up by day in this browser's time zone.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { engine } from "../engine.ts";
 import { language, t } from "../i18n.ts";
+import { Share2 } from "../icons.ts";
 import { pathName } from "../paths.ts";
-import { Empty, Loading, SegmentedControl, Stat } from "../ui/index.ts";
+import { Button, Empty, Loading, SegmentedControl, Stat } from "../ui/index.ts";
+import { useUser } from "./account.tsx";
 import { Group } from "./settings.tsx";
+import { ColorSwatches, readUsageColor, saveUsageColor, type UsageColor, usageColorValue, UsageShareDialog } from "./usage-card.tsx";
 
 interface Totals {
   input: number;
@@ -24,15 +27,15 @@ interface Row extends Totals {
   model: string;
 }
 
-interface Stats {
+export interface Stats {
   rows: Row[];
   today: string;
   projects: { root: string; name: string }[];
   agents: Record<string, string>;
 }
 
-type Range = "7d" | "30d" | "all";
-const RANGES: readonly Range[] = ["7d", "30d", "all"];
+export type Range = "7d" | "30d" | "all";
+export const RANGES: readonly Range[] = ["7d", "30d", "all"];
 
 interface UsageGroup extends Totals {
   key: string;
@@ -58,7 +61,7 @@ function add(target: Totals, value: Totals): Totals {
   target.durationMs += value.durationMs;
   return target;
 }
-const tokensOf = (value: Totals) => value.input + value.output + value.cacheRead + value.cacheWrite;
+export const tokensOf = (value: Totals) => value.input + value.output + value.cacheRead + value.cacheWrite;
 
 /** The calendar day `days` after `date`, both `YYYY-MM-DD`. */
 function shift(date: string, days: number): string {
@@ -67,9 +70,9 @@ function shift(date: string, days: number): string {
   return moved.toISOString().slice(0, 10);
 }
 
-const startOf = (range: Range, today: string) => (range === "7d" ? shift(today, -6) : range === "30d" ? shift(today, -29) : undefined);
+export const startOf = (range: Range, today: string) => (range === "7d" ? shift(today, -6) : range === "30d" ? shift(today, -29) : undefined);
 
-function summarize(stats: Stats, range: Range) {
+export function summarize(stats: Stats, range: Range) {
   const start = startOf(range, stats.today);
   const totals = empty();
   const models = new Map<string, UsageGroup>();
@@ -109,7 +112,7 @@ function streaks(active: Set<string>, today: string) {
 }
 
 /** 53 weeks, Sunday to Saturday, the last holding today; a day's level is its rank among the busy days shown. */
-function heatmap(rows: Row[], today: string, weeks = 53): Cell[][] {
+export function heatmap(rows: Row[], today: string, weeks = 53): Cell[][] {
   const days = new Map<string, number>();
   for (const row of rows) days.set(row.date, (days.get(row.date) ?? 0) + tokensOf(row));
   const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
@@ -139,11 +142,11 @@ function heatmap(rows: Row[], today: string, weeks = 53): Cell[][] {
   );
 }
 
-const compact = (value: number) => new Intl.NumberFormat(language(), { notation: "compact", maximumFractionDigits: 1 }).format(value);
+export const compact = (value: number) => new Intl.NumberFormat(language(), { notation: "compact", maximumFractionDigits: 1 }).format(value);
 const whole = (value: number) => new Intl.NumberFormat(language()).format(value);
 const dayName = (date: string) => new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
 
-function duration(ms: number): string {
+export function duration(ms: number): string {
   const minutes = Math.round(ms / 60_000);
   if (minutes < 1) return t("usage.underMinute");
   if (minutes < 60) return t("usage.minutes", { count: minutes });
@@ -152,9 +155,16 @@ function duration(ms: number): string {
 }
 
 export function TokenUsage() {
+  const user = useUser();
   const [stats, setStats] = useState<Stats>();
   const [error, setError] = useState<string>();
   const [range, setRange] = useState<Range>("30d");
+  const [color, setColor] = useState<UsageColor>(() => readUsageColor());
+  const [shareOpen, setShareOpen] = useState(false);
+  const changeColor = (next: UsageColor) => {
+    setColor(next);
+    saveUsageColor(next);
+  };
   // Narrower than a year of weeks (a phone), the heatmap scrolls; it starts at today.
   const map = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -184,10 +194,19 @@ export function TokenUsage() {
   const read = totals.input + totals.cacheRead + totals.cacheWrite;
 
   return (
-    <>
+    <div className="usage" style={{ "--usage-color": usageColorValue(color) } as CSSProperties}>
       <Group
         title={t("usage.title")}
-        actions={<SegmentedControl<Range> size="sm" label={t("usage.range")} value={range} onChange={setRange} options={RANGES.map((value) => ({ value, label: t(`usage.${value}`) }))} />}
+        actions={
+          <div className="usage-actions">
+            <SegmentedControl<Range> size="sm" label={t("usage.range")} value={range} onChange={setRange} options={RANGES.map((value) => ({ value, label: t(`usage.${value}`) }))} />
+            {stats && used ? (
+              <Button size="sm" icon={<Share2 size="sm" />} onClick={() => setShareOpen(true)}>
+                {t("usage.share.open")}
+              </Button>
+            ) : null}
+          </div>
+        }
       >
         {error ? (
           <Empty tone="error" title={t("usage.failed", { message: error })} />
@@ -226,12 +245,15 @@ export function TokenUsage() {
                   </div>
                 ))}
               </div>
-              <div className="usage-heatmap-legend" aria-hidden="true">
-                <span>{t("usage.less")}</span>
-                {([0, 1, 2, 3, 4] as const).map((level) => (
-                  <span key={level} className={`usage-heatmap-cell is-level-${level}`} />
-                ))}
-                <span>{t("usage.more")}</span>
+              <div className="usage-heatmap-foot">
+                <ColorSwatches value={color} onChange={changeColor} />
+                <div className="usage-heatmap-legend" aria-hidden="true">
+                  <span>{t("usage.less")}</span>
+                  {([0, 1, 2, 3, 4] as const).map((level) => (
+                    <span key={level} className={`usage-heatmap-cell is-level-${level}`} />
+                  ))}
+                  <span>{t("usage.more")}</span>
+                </div>
               </div>
             </div>
           </>
@@ -243,7 +265,18 @@ export function TokenUsage() {
           <Breakdown title={t("usage.byProject")} groups={summary.projects.slice(0, 8)} total={tokensOf(totals)} />
         </>
       ) : null}
-    </>
+      {stats ? (
+        <UsageShareDialog
+          open={shareOpen}
+          onClose={() => setShareOpen(false)}
+          stats={stats}
+          range={range}
+          color={color}
+          onColor={changeColor}
+          userName={user?.name}
+        />
+      ) : null}
+    </div>
   );
 }
 

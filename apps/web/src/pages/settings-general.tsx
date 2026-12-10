@@ -1,12 +1,30 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
 import { type ReactNode, useEffect, useState } from "react";
+import { entries as CHANGELOG_ENTRIES } from "virtual:changelog";
+import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ExternalLink, Globe2, MessageCircle } from "../icons.ts";
 import { engine, isLocal } from "../engine.ts";
-import { type AppearanceChoice, appearanceChoice, type ChatFont, chatFontChoice, type Palette, paletteChoice, setAppearance, setChatFont, setPalette } from "../appearance.ts";
+import {
+  type AppearanceChoice,
+  appearanceChoice,
+  type ChatFont,
+  chatFontChoice,
+  inShell,
+  type Palette,
+  paletteChoice,
+  setAppearance,
+  setChatFont,
+  setPalette,
+  setZoom,
+  shellInvoke,
+  ZOOMS,
+  zoomChoice,
+} from "../appearance.ts";
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
-import { Alert, Button, Input, SegmentedControl, Select, Switch, Tooltip } from "../ui/index.ts";
+import { Markdown } from "../markdown.tsx";
+import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, notificationsAvailable } from "../run-alerts.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
@@ -38,6 +56,22 @@ export function General() {
     { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
   ];
   const folder = config.value("projects.folder");
+  const local = isLocal();
+  const desktop = inShell();
+  const [pickingFolder, setPickingFolder] = useState(false);
+  const [pickerUnavailable, setPickerUnavailable] = useState(false);
+  const pickFolder = async () => {
+    setPickingFolder(true);
+    try {
+      const chosen = (await shellInvoke("pick_folder", { initial: folder ?? null })) as string | null;
+      if (chosen) await config.change("projects.folder", chosen);
+    } catch {
+      // Picker unavailable on this OS (e.g. missing zenity): fall back to manual text entry.
+      setPickerUnavailable(true);
+    } finally {
+      setPickingFolder(false);
+    }
+  };
   return (
     <>
       {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
@@ -54,7 +88,7 @@ export function General() {
             }}
           />
         </Row>
-        <Row title={t("settings.general.openTo")} description={t("settings.general.browserHint")}>
+        <Row title={t("settings.general.openTo")} description={!local ? t("settings.general.browserHint") : undefined}>
           <Select
             size="sm"
             label={t("settings.general.openTo")}
@@ -88,15 +122,33 @@ export function General() {
       </Group>
       <Group title={t("settings.general.projects")}>
         <Row title={t("settings.general.projectLocation")} description={folder ?? t("settings.general.projectLocationDefault")}>
-          {isLocal() ? <TextControl label={t("settings.general.projectLocation")} placeholder="~/Games" value={folder} onChange={(next) => config.change("projects.folder", next)} /> : null}
+          {local && folder ? (
+            <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
+              {t("settings.general.projectLocationReset")}
+            </Button>
+          ) : null}
+          {local && desktop && !pickerUnavailable ? (
+            <Button size="sm" disabled={pickingFolder} onClick={() => void pickFolder()}>
+              {t("settings.change")}
+            </Button>
+          ) : local ? (
+            <TextControl label={t("settings.general.projectLocation")} placeholder="~/Games" value={folder} onChange={(next) => config.change("projects.folder", next)} />
+          ) : null}
         </Row>
-        {platform === "darwin" ? (
-          <Row title={t("settings.general.keepAwake")} description={t("settings.general.keepAwakeHint")}>
-            <Switch checked={config.value("power.keepAwake") !== "off"} label={t("settings.general.keepAwake")} onChange={(on) => void config.change("power.keepAwake", on ? "" : "off")} />
-          </Row>
-        ) : null}
         <FileHistoryAutoClear />
       </Group>
+      {local ? (
+        <Group title={t("settings.general.system")}>
+          {platform === "darwin" || platform === "win32" ? (
+            <Row title={t("settings.general.keepAwake")} description={t("settings.general.keepAwakeHint")}>
+              <Switch checked={config.value("power.keepAwake") !== "off"} label={t("settings.general.keepAwake")} onChange={(on) => void config.change("power.keepAwake", on ? "" : "off")} />
+            </Row>
+          ) : null}
+          <Row title={t("settings.general.autoUpdate")} description={t("settings.general.autoUpdateHint")}>
+            <Switch checked={config.value("update.auto") === "on"} label={t("settings.general.autoUpdate")} onChange={(on) => void config.change("update.auto", on ? "on" : "")} />
+          </Row>
+        </Group>
+      ) : null}
       <Group title={t("settings.general.notifications")}>
         <Row title={t("settings.general.runNotifications")} description={!notificationsAvailable() ? t("settings.general.notificationsUnavailable") : permission === "denied" ? t("settings.general.notificationsBlocked") : t("settings.general.runNotificationsHint")}>
           <Switch
@@ -144,6 +196,20 @@ export function Appearance() {
   const [appearance, chooseAppearance] = useState<AppearanceChoice>(appearanceChoice);
   const [palette, choosePalette] = useState<Palette>(paletteChoice);
   const [font, chooseFont] = useState<ChatFont>(chatFontChoice);
+  const [zoom, chooseZoom] = useState<number>(zoomChoice);
+  const desktop = inShell();
+  useEffect(() => {
+    const sync = (event: Event) => {
+      const percent = (event as CustomEvent<{ percent?: number }>).detail?.percent;
+      chooseZoom(typeof percent === "number" ? percent : zoomChoice());
+    };
+    addEventListener("omg-zoom", sync);
+    addEventListener("storage", sync);
+    return () => {
+      removeEventListener("omg-zoom", sync);
+      removeEventListener("storage", sync);
+    };
+  }, []);
   const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   const shown = appearance === "system" ? system : appearance;
   return (
@@ -183,7 +249,22 @@ export function Appearance() {
           ))}
         </div>
       </Group>
-      <Group>
+      <Group title={t("settings.display")}>
+        {desktop ? (
+          <Row title={t("settings.zoom")} description={t("settings.zoomHint", { zoomIn: IS_MAC ? "⌘+" : "Ctrl+=", zoomOut: IS_MAC ? "⌘−" : "Ctrl+−" })}>
+            <Select<string>
+              size="sm"
+              label={t("settings.zoom")}
+              value={String(zoom)}
+              options={ZOOMS.map((step) => ({ value: String(step), label: `${step}%` }))}
+              onChange={(next) => {
+                const percent = Number(next);
+                chooseZoom(percent);
+                setZoom(percent);
+              }}
+            />
+          </Row>
+        ) : null}
         <Row title={t("settings.chatFont")} description={<span className={`font-sample${font === "serif" ? " is-serif" : ""}`}>{t("settings.chatFontSample")}</span>}>
           <SegmentedControl
             label={t("settings.chatFont")}
@@ -316,12 +397,15 @@ interface NetworkCheck {
 export function Network() {
   const config = useConfig();
   const proxy = config.value("network.proxy");
+  const bypass = config.value("network.bypass") ?? "";
   const local = isLocal();
   const [mode, setMode] = useState<"direct" | "proxy">();
   const shownMode = mode ?? (proxy ? "proxy" : "direct");
   // The address as typed; a saved one with a password comes back hidden, so it starts empty.
   const [typed, setTyped] = useState<string>();
+  const [typedBypass, setTypedBypass] = useState<string>();
   const address = typed ?? (proxy?.includes("***") ? "" : (proxy ?? ""));
+  const bypassText = typedBypass ?? bypass;
   const [check, setCheck] = useState<NetworkCheck | "checking" | { failed: string }>();
   const test = async () => {
     setCheck("checking");
@@ -335,6 +419,10 @@ export function Network() {
     await config.change("network.proxy", next);
     setTyped(undefined);
     setCheck(undefined);
+  };
+  const saveBypass = async (next: string) => {
+    await config.change("network.bypass", next);
+    setTypedBypass(undefined);
   };
   const choose = (next: "direct" | "proxy") => {
     setMode(next);
@@ -358,20 +446,36 @@ export function Network() {
           />
         </Row>
         {shownMode === "proxy" ? (
-          <Row title={t("settings.network.address")} description={t("settings.network.addressHint")}>
-            <form
-              className="settings-key"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void use(address.trim());
-              }}
-            >
-              <Input size="sm" aria-label={t("settings.network.address")} value={address} placeholder={proxy?.includes("***") ? proxy : "http://127.0.0.1:7890"} spellCheck={false} disabled={!local} onChange={(event) => setTyped(event.target.value)} />
-              <Button size="sm" type="submit" disabled={!local || !address.trim() || address.trim() === proxy}>
-                {t("common.save")}
-              </Button>
-            </form>
-          </Row>
+          <>
+            <Row title={t("settings.network.address")} description={t("settings.network.addressHint")}>
+              <form
+                className="settings-key"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void use(address.trim());
+                }}
+              >
+                <Input size="sm" aria-label={t("settings.network.address")} value={address} placeholder={proxy?.includes("***") ? proxy : "http://127.0.0.1:7890"} spellCheck={false} disabled={!local} onChange={(event) => setTyped(event.target.value)} />
+                <Button size="sm" type="submit" disabled={!local || !address.trim() || address.trim() === proxy}>
+                  {t("common.save")}
+                </Button>
+              </form>
+            </Row>
+            <Row title={t("settings.network.bypass")} description={t("settings.network.bypassHint")}>
+              <form
+                className="settings-key"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void saveBypass(bypassText.trim());
+                }}
+              >
+                <Input size="sm" aria-label={t("settings.network.bypass")} value={bypassText} placeholder="*.local, internal.example.com" spellCheck={false} disabled={!local} onChange={(event) => setTypedBypass(event.target.value)} />
+                <Button size="sm" type="submit" disabled={!local || bypassText.trim() === bypass.trim()}>
+                  {t("common.save")}
+                </Button>
+              </form>
+            </Row>
+          </>
         ) : null}
       </Group>
       <Group title={t("settings.network.status")}>
@@ -491,6 +595,11 @@ export function About() {
         </div>
         {version ? (
           <Row title={t("settings.updates")} description={description}>
+            {update.state === "error" ? (
+              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/network")}>
+                {t("settings.about.networkSettings")}
+              </Button>
+            ) : null}
             {action && local ? (
               <Button size="sm" variant={update.state === "available" || update.state === "ready" ? "primary" : "secondary"} disabled={checking === "checking"} onClick={action.run}>
                 {action.label}
@@ -499,6 +608,7 @@ export function About() {
           </Row>
         ) : null}
       </Group>
+      {version ? <ChangelogPanel currentVersion={version} availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined} /> : null}
       <Diagnostics />
       <Group title={t("settings.about.acknowledgements")}>
         {CREDITS.map((credit) => (
@@ -512,5 +622,52 @@ export function About() {
         ))}
       </Group>
     </>
+  );
+}
+
+const RELEASES_URL = "https://github.com/WhiteTowerAI/ohmygame/releases";
+const SHOWN_RELEASES = 6;
+
+/** Release notes bundled from CHANGELOG.md, with the incoming or running version open by default. */
+function ChangelogPanel({ currentVersion, availableVersion }: { currentVersion: string; availableVersion?: string }) {
+  const entries = [...CHANGELOG_ENTRIES];
+  if (!entries.some((entry) => entry.version === currentVersion)) entries.unshift({ version: currentVersion, notes: "" });
+  if (availableVersion && availableVersion !== currentVersion && !entries.some((entry) => entry.version === availableVersion)) {
+    entries.unshift({ version: availableVersion, notes: "" });
+  }
+  const open = availableVersion ?? currentVersion;
+  const shown = entries.slice(0, SHOWN_RELEASES);
+  if (!shown.some((entry) => entry.version === open)) {
+    const target = entries.find((entry) => entry.version === open);
+    if (target) shown.push(target);
+  }
+  return (
+    <Group
+      title={t("settings.about.changelog")}
+      actions={
+        entries.length > shown.length ? (
+          <a className="ui-button ui-button-ghost ui-button-sm" href={RELEASES_URL} target="_blank" rel="noreferrer">
+            {t("settings.about.allReleases")}
+          </a>
+        ) : undefined
+      }
+    >
+      {shown.map((entry) => (
+        <Collapsible key={`${entry.version}:${open}`} title={`v${entry.version}`} meta={entry.date ? <time dateTime={entry.date}>{entry.date}</time> : undefined} defaultOpen={entry.version === open}>
+          {entry.notes ? (
+            <div className="settings-changelog">
+              <Markdown text={entry.notes} />
+            </div>
+          ) : (
+            <p className="settings-changelog settings-changelog-empty">
+              {t("settings.about.notesUnavailable")}{" "}
+              <a href={`${RELEASES_URL}/tag/v${encodeURIComponent(entry.version)}`} target="_blank" rel="noreferrer">
+                {t("settings.about.viewRelease")}
+              </a>
+            </p>
+          )}
+        </Collapsible>
+      ))}
+    </Group>
   );
 }

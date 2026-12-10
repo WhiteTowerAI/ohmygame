@@ -386,7 +386,15 @@ describe("providers", () => {
     const begin = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] }));
     await begin();
     const openai = async () => ((await client().run("providers")).data as { providers: { id: string }[] }).providers.find((provider) => provider.id === "openai");
-    expect(await openai()).toEqual({ id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", set: false, pi: "openai", plugin: "openai", pluginKey: "apiKey" });
+    expect(await openai()).toEqual({ id: "openai", title: "OpenAI", kinds: ["language", "image"], keyUrl: "https://platform.openai.com/api-keys", set: false, enabled: true, canBaseUrl: true, pi: "openai", plugin: "openai", pluginKey: "apiKey" });
+
+    // Built-in language provider Base URL override writes into Pi's models.json and clears cleanly.
+    await client().run("provider_url", { provider: "openai", url: "https://relay.example.test/v1/" });
+    expect(await openai()).toMatchObject({ baseUrl: "https://relay.example.test/v1" });
+    expect(JSON.parse(readFileSync(path.join(home, "pi/models.json"), "utf8")).providers.openai).toEqual({ baseUrl: "https://relay.example.test/v1" });
+    await client().run("provider_url", { provider: "openai", url: "" });
+    expect(await openai()).not.toHaveProperty("baseUrl");
+    expect(JSON.parse(readFileSync(path.join(home, "pi/models.json"), "utf8")).providers.openai).toBeUndefined();
 
     const set = await client().run("provider_key", { provider: "openai", value: " sk-test " });
     expect(set.text).toBe("Set OpenAI's key (kept in a file only you can read)\nInstalled the openai plugin for image");

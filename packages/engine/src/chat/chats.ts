@@ -3,7 +3,7 @@
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
 import { isOwnModel } from "../gateway/module.ts";
-import { OHMYGAME_PROVIDER } from "../providers/custom.ts";
+import { OHMYGAME_PROVIDER, readHiddenModels } from "../providers/custom.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -12,7 +12,7 @@ import path from "node:path";
 import type { ChatAnswer, ChatChangedEvent, ChatQuestion, ChatQuestionAnswers, ChatCommand, ChatItem, ChatItemEvent, ChatModel, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatStep, ChatSummary, ChatDeltaEvent, ChatFinishedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
-import { providerKeys } from "../providers/module.ts";
+import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { UNNAMED_FILE } from "../project/paths.ts";
@@ -472,16 +472,27 @@ export class Chats {
     this.#limitsAt.set(agent, Date.now());
   }
 
-  /** The agent's models, asked once in a while: listing starts the agent's program. */
-  models(agent: string): Promise<ChatModel[]> {
+  /** The agent's models, asked once in a while: listing starts the agent's program. Hidden models and disabled providers are omitted unless `all` is true. */
+  async models(agent: string, all = false): Promise<ChatModel[]> {
     const driver = this.#driver(agent);
-    const known = this.#models.get(agent);
-    if (known && Date.now() - known.at < MODELS_TTL_MS) return known.models;
-    const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
-    this.#models.set(agent, { at: Date.now(), models });
-    // A failure is asked again next time.
-    models.catch(() => this.#models.delete(agent));
-    return models;
+    let known = this.#models.get(agent);
+    if (!known || Date.now() - known.at >= MODELS_TTL_MS) {
+      const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
+      known = { at: Date.now(), models };
+      this.#models.set(agent, known);
+      // A failure is asked again next time.
+      models.catch(() => this.#models.delete(agent));
+    }
+    const raw = await known.models;
+    if (!driver.providerKeys) return raw;
+    const disabledPi = disabledProviderOwners(this.#context.home, "pi");
+    const hidden = all ? undefined : readHiddenModels(this.#context.home);
+    return raw.filter((model) => {
+      const owner = model.id.slice(0, model.id.indexOf("/"));
+      if (owner && disabledPi.has(owner)) return false;
+      if (hidden?.has(model.id)) return false;
+      return true;
+    });
   }
 
   /** The `/` commands `agent` runs in `project`; none when its driver can't say. */
@@ -572,6 +583,12 @@ export class Chats {
       appendMeta(chat.project, chat.meta.id, { model: message.model });
       // Another model has levels of its own: it starts at its own unless the message says one.
       if (chat.meta.effort && message.effort === undefined) message = { ...message, effort: "default" };
+    }
+    if (this.#drivers[chat.meta.agent]?.providerKeys && chat.meta.model?.includes("/")) {
+      const owner = chat.meta.model.slice(0, chat.meta.model.indexOf("/"));
+      if (disabledProviderOwners(this.#context.home, "pi").has(owner)) {
+        throw new EngineError("invalid_input", `Provider ${owner} is disabled in Settings › Providers. Enable it or choose another model.`);
+      }
     }
     const effort = message.effort === "default" ? null : message.effort;
     if (effort !== undefined && effort !== (chat.meta.effort ?? null)) {

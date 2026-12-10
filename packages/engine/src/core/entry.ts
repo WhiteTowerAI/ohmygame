@@ -32,6 +32,8 @@ interface EntrySpecBase<S extends TObject> {
   agents?: false;
   /** It has the person's agent answer or work: plugins need their yes first (see EntryDescriptor). */
   ai?: true;
+  /** Refused on the LAN listener (paired phones/tablets): only available on this computer. */
+  localOnly?: true;
   run(input: Static<S>, context: CallContext): Promise<CallResult>;
 }
 
@@ -56,6 +58,7 @@ export type EntrySpec<S extends TObject> =
 export interface Entry {
   descriptor: EntryDescriptor;
   schema: TObject;
+  localOnly?: true;
   run(input: unknown, context: CallContext): Promise<CallResult>;
   preview?(input: unknown, context: CallContext): Promise<ConfirmBody | undefined>;
   cost?(input: unknown, context: CallContext): Promise<Cost | undefined>;
@@ -80,6 +83,7 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
   return {
     descriptor,
     schema: spec.input,
+    ...(spec.localOnly ? { localOnly: true } : {}),
     run: (input, context) => spec.run(input as Static<S>, context),
     ...(spec.preview ? { preview: (input: unknown, context: CallContext) => spec.preview!(input as Static<S>, context) } : {}),
     ...(spec.risk === "paid" && spec.cost ? { cost: (input: unknown, context: CallContext) => spec.cost!(input as Static<S>, context) } : {}),

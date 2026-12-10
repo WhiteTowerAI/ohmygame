@@ -127,7 +127,18 @@ describe("with plugins", () => {
       const drawn = await client().run("gen_image", { prompt: "a cat", model: "pixel-place/px-2", aspectRatio: "3:2" });
       expect(drawn.text).toMatch(/^Drew it with Pixel Place px-2:\n\.ohmygame\/media\/pixel-place\/px-2-[0-9a-f]{10}\.png: 1 × 1 PNG/);
       expect(service.requests.at(-1)).toMatchObject({ model: "px-2", key: "Bearer px-key", messages: [{ content: "a cat (1536x1024)" }] });
-      expect(((await client().run("providers")).data as { providers: unknown[] }).providers).toContainEqual({ id: "pixel-place", title: "Pixel Place", kinds: ["image"], set: true, custom: { url: service.url, api: "openai-images", models: ["px-1", "px-2"] } });
+      expect(((await client().run("providers")).data as { providers: unknown[] }).providers).toContainEqual({ id: "pixel-place", title: "Pixel Place", kinds: ["image"], set: true, enabled: true, custom: { url: service.url, api: "openai-images", models: ["px-1", "px-2"] } });
+
+      // Hiding one model and disabling the whole provider filter `models`, while `all: true` still reveals them.
+      await client().run("provider_models", { hide: ["pixel-place/px-1"] });
+      expect((await client().run("models", { media: "image" })).text).not.toContain("pixel-place/px-1");
+      expect((await client().run("models", { media: "image" })).text).toContain("pixel-place/px-2");
+      expect(((await client().run("models", { media: "image", all: true })).data as { media: { models: { name: string; hidden?: boolean }[] }[] }).media[0]!.models).toContainEqual(expect.objectContaining({ name: "pixel-place/px-1", hidden: true }));
+      await client().run("provider_models", { show: ["pixel-place/px-1"] });
+      await client().run("provider_enable", { provider: "pixel-place", enabled: false });
+      expect((await client().run("models", { media: "image" })).text).not.toContain("pixel-place/");
+      await client().run("provider_enable", { provider: "pixel-place", enabled: true });
+      expect((await client().run("models", { media: "image" })).text).toContain("pixel-place/px-1");
 
       expect((await client().run("provider_remove", { provider: "pixel-place" })).text).toBe("Removed Pixel Place with its key");
       expect((await client().run("models", { media: "image" })).text).not.toContain("pixel-place");

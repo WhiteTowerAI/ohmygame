@@ -7,18 +7,23 @@
 //! The page (apps/web/src/native-game.ts) places it (`game_place`, in its own pixels, clipped and hidden under its
 //! menus), takes it away (`game_remove`), and talks to the game's bridge (`game_post`); the bridge answers through
 //! `__omgHost` (`game_tell`). Under a menu the page shows a still of the game (`game_capture`) where the view was.
-//! One view per window, labelled `game-<window>`; only the window's page may place it and only the view may tell.
-//! It shows this computer's pages (the project's game) and the community's games; a view shows once its page has
-//! loaded, and the page hears so (`omg-game-loaded`), so the page's loading screen stands until then. For full screen
+//! One view per window, labelled `game-<window>`; only the window's page may place it and only the view may tell, the
+//! one command a game's view has (capabilities/game.json). Its frames go anywhere on the web while the page itself
+//! stays on its game's site (another site opens in the browser), and a window it opens with a size (`window.open`, as
+//! a sign-in's popup) opens beside it (`new_window`). A view shows
+//! once its page has loaded, and the page hears so (`omg-game-loaded`), so the page's loading screen stands until then;
+//! on macOS it is see-through meanwhile, not hidden, since WebKit doesn't draw a hidden view and the game would start
+//! only once shown, a black pause after its own loading screen. For full screen
 //! the window goes full screen and the page fills it with the game's box (`game_fullscreen`); Escape, the window's own
 //! control or the View menu end it, and the page hears so (`omg-game-fullscreen`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use tauri::ipc::Response;
-use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
-use tauri::{LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
+use tauri::webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebviewBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, Url, Webview, WebviewUrl, WebviewWindowBuilder};
 
 pub const GAME: &str = "game-";
 
@@ -75,13 +80,13 @@ fn zoom() -> f64 {
 pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, width: f64, height: f64, visible: bool) -> Result<(), String> {
     let label = label_for(&webview)?;
     let address: Url = url.parse().map_err(|_| format!("Not an address: {url}"))?;
-    if !crate::loopback(&address) && !crate::community_game(&address) {
-        return Err("The game's view shows this computer's pages and the community's games only.".to_owned());
+    if !matches!(address.scheme(), "http" | "https") {
+        return Err(format!("Not a web address: {url}"));
     }
     let scale = zoom();
     let position = LogicalPosition::new(x * scale, y * scale);
     let size = LogicalSize::new(width.max(1.0) * scale, height.max(1.0) * scale);
-    let view = match webview.app_handle().get_webview(&label) {
+    match webview.app_handle().get_webview(&label) {
         Some(view) => {
             // Another address waits for its page again; a reload keeps showing the game.
             let before = showing(|map| {
@@ -96,19 +101,18 @@ pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, wi
             }
             view.set_position(position).map_err(|cause| cause.to_string())?;
             view.set_size(size).map_err(|cause| cause.to_string())?;
-            return set_visible(&view, visible && loaded).map_err(|cause| cause.to_string());
+            set_visible(&view, visible, loaded)
         }
-        None if !visible => return Ok(()),
+        None if !visible => Ok(()),
         None => {
             showing(|map| map.insert(label.clone(), Shown { url, reload, visible, loaded: false }));
-            let view = webview.window().add_child(builder(&label, address), position, size).map_err(|cause| cause.to_string())?;
+            let view = webview.window().add_child(builder(webview.app_handle(), &label, address), position, size).map_err(|cause| cause.to_string())?;
             #[cfg(target_os = "macos")]
             mac::remember(&view);
-            view
+            set_visible(&view, visible, false)
         }
-    };
-    // Until its page has loaded the view stays hidden, the page's loading screen showing where it goes.
-    view.hide().map_err(|cause| cause.to_string())
+    }
+    .map_err(|cause| cause.to_string())
 }
 
 /// A view's page has loaded: it shows if the page wants it, and the page hears so.
@@ -120,21 +124,31 @@ fn loaded(view: &Webview) {
     })) else {
         return;
     };
-    let _ = set_visible(view, visible);
+    let _ = set_visible(view, visible, true);
     if let Some(page) = label.strip_prefix(GAME).and_then(|page| view.app_handle().get_webview(page)) {
         let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-loaded', {{ detail: {} }}))", serde_json::json!({ "url": url })));
     }
 }
 
-/// WebView2 keeps rendering when the native window hides unless its view is hidden as well.
-fn set_visible(view: &Webview, wanted: bool) -> tauri::Result<()> {
+/// Shows the view if the page wants it and its window is showing (WebView2 keeps rendering when the native window
+/// hides unless its view is hidden as well). Until its page has loaded, the page's loading screen shows where it goes:
+/// on macOS through it, elsewhere it stays hidden.
+fn set_visible(view: &Webview, wanted: bool, loaded: bool) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    mac::see_through(view, !loaded);
+    #[cfg(not(target_os = "macos"))]
+    let wanted = wanted && loaded;
     if wanted && view.window().is_visible()? { view.show() } else { view.hide() }
 }
 
 pub fn sync_window_views(window: &tauri::Window) {
     for view in window.webviews() {
-        let wanted = !view.label().starts_with(GAME) || showing(|map| map.get(view.label()).is_some_and(|each| each.visible && each.loaded));
-        let _ = set_visible(&view, wanted);
+        let (wanted, loaded) = if view.label().starts_with(GAME) {
+            showing(|map| map.get(view.label()).map_or((false, false), |each| (each.visible, each.loaded)))
+        } else {
+            (true, true)
+        };
+        let _ = set_visible(&view, wanted, loaded);
     }
 }
 
@@ -175,9 +189,61 @@ pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
     game_remove(page)
 }
 
-fn builder(label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
-    // The bridge is the project's game's; a community game has none, and the shell's commands refuse its host anyway.
+/// Where a game's page may go: its frames anywhere on the web, as in a browser's tab; the page itself stays on its
+/// game's site (`home`), and another site opens in the browser, as in OhMyGame's Electron app. A popup (no `home`)
+/// goes anywhere, a sign-in's from site to site. Another kind of address (`mailto:`, an app's link) is the system's.
+pub fn navigates(url: &Url, home: Option<&Url>) -> bool {
+    let stays = match url.scheme() {
+        "about" | "blob" | "data" => true,
+        "http" | "https" => !crate::webkit::main_frame() || home.is_none_or(|home| crate::same_origin(url, home)),
+        _ => false,
+    };
+    if !stays {
+        crate::open_in_browser(url.as_str());
+    }
+    stays
+}
+
+/// The address the page has `label`'s view show.
+fn home(label: &str) -> Option<Url> {
+    showing(|map| map.get(label).and_then(|shown| shown.url.parse().ok()))
+}
+
+static POPUPS: AtomicU32 = AtomicU32::new(0);
+
+/// A window a game's page opens: one it gives a size (`window.open(url, name, "width=…")`, as a sign-in's popup)
+/// opens in the shell, keeps its opener (the popup posts back to the game) and closes when its page asks; any other
+/// (a link's new tab) opens in the browser. The popup can do no more than its opener (capabilities/game.json).
+pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowFeatures) -> NewWindowResponse<R> {
+    // A popup may start blank (`window.open("", …)`) and be sent to its address once the game knows it.
+    if features.size().is_none() || !matches!(url.scheme(), "http" | "https" | "about") {
+        crate::open_in_browser(url.as_str());
+        return NewWindowResponse::Deny;
+    }
+    let label = format!("popup-{}", POPUPS.fetch_add(1, Ordering::Relaxed));
+    let opener = app.clone();
+    // Made blank: WebKit and WebView2 load the address into it themselves (WebView2 refuses one already loading).
+    let blank = Url::parse("about:blank").expect("about:blank is an address");
+    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank))
+        .window_features(features)
+        .title("OhMyGame")
+        .on_navigation(|url| navigates(url, None))
+        .on_new_window(move |url, features| new_window(&opener, url, features))
+        .build();
+    match built {
+        Ok(window) => {
+            crate::webkit::popup(&window);
+            NewWindowResponse::Create { window }
+        }
+        Err(_) => NewWindowResponse::Deny,
+    }
+}
+
+fn builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
+    // The bridge is the project's game's; a community game has none, and its calls would be refused anyway.
     let host = crate::loopback(&url);
+    let opener = app.clone();
+    let view = label.to_owned();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url));
     let builder = if host { builder.initialization_script(HOST) } else { builder };
     let builder = builder
@@ -188,19 +254,8 @@ fn builder(label: &str, url: Url) -> WebviewBuilder<tauri::Wry> {
                 loaded(&view);
             }
         })
-        // As the window's frames: this computer's pages and the community's games stay, anything else opens in the
-        // browser.
-        .on_navigation(|url| {
-            let stays = crate::loopback(url) || crate::community_game(url) || matches!(url.scheme(), "about" | "blob" | "data");
-            if !stays {
-                crate::open_in_browser(url.as_str());
-            }
-            stays
-        })
-        .on_new_window(|url, _| {
-            crate::open_in_browser(url.as_str());
-            NewWindowResponse::Deny
-        });
+        .on_navigation(move |url| navigates(url, home(&view).as_ref()))
+        .on_new_window(move |url, features| new_window(&opener, url, features));
     #[cfg(target_os = "macos")]
     let builder = match mac::configuration() {
         Some(configuration) => builder.with_webview_configuration(configuration),
@@ -400,27 +455,59 @@ mod mac {
         });
     }
 
-    /// The game view's configuration: on a 120 Hz screen WebKit draws a page at 60 frames a second unless told not
-    /// to (the private PreferPageRenderingUpdatesNear60FPSEnabled, on by default); a game wants the screen's rate.
+    /// Makes the view see-through, or not, keeping it drawn (WebKit stops drawing a hidden view).
+    pub fn see_through(view: &tauri::Webview, clear: bool) {
+        let _ = view.with_webview(move |platform| unsafe {
+            let _: () = msg_send![platform.inner().cast::<AnyObject>(), setAlphaValue: if clear { 0.0f64 } else { 1.0f64 }];
+        });
+    }
+
+    /// Game WebKit features: embedded WKWebView caps rendering at 60 fps on 120 Hz displays and leaves WebGPU and
+    /// `requestIdleCallback` off even though Safari ships them. `CanvasFiltersEnabled` stays off: it is still Preview
+    /// in WebKit and caused visual corruption and frame drops when tested against community games.
+    fn apply_features(preferences: *mut AnyObject) {
+        unsafe {
+            let features: *mut AnyObject = msg_send![class!(WKPreferences), _features];
+            if features.is_null() {
+                return;
+            }
+            let count: usize = msg_send![features, count];
+            for index in 0..count {
+                let feature: *mut AnyObject = msg_send![features, objectAtIndex: index];
+                let key: *mut AnyObject = msg_send![feature, key];
+                let utf8: *const c_char = if key.is_null() { std::ptr::null() } else { msg_send![key, UTF8String] };
+                if utf8.is_null() {
+                    continue;
+                }
+                let enabled = match std::ffi::CStr::from_ptr(utf8).to_bytes() {
+                    b"PreferPageRenderingUpdatesNear60FPSEnabled" => Bool::NO,
+                    b"WebGPUEnabled" | b"RequestIdleCallbackEnabled" => Bool::YES,
+                    _ => continue,
+                };
+                let _: () = msg_send![preferences, _setEnabled: enabled, forFeature: feature];
+            }
+        }
+    }
+
     pub fn configuration() -> Option<Retained<WKWebViewConfiguration>> {
         let marker = MainThreadMarker::new()?;
-        unsafe {
-            let configuration = WKWebViewConfiguration::new(marker);
-            let preferences = configuration.preferences();
-            let features: *mut AnyObject = msg_send![class!(WKPreferences), _features];
-            if !features.is_null() {
-                let count: usize = msg_send![features, count];
-                for index in 0..count {
-                    let feature: *mut AnyObject = msg_send![features, objectAtIndex: index];
-                    let key: *mut AnyObject = msg_send![feature, key];
-                    let utf8: *const c_char = if key.is_null() { std::ptr::null() } else { msg_send![key, UTF8String] };
-                    if !utf8.is_null() && std::ffi::CStr::from_ptr(utf8).to_bytes() == b"PreferPageRenderingUpdatesNear60FPSEnabled" {
-                        let _: () = msg_send![&*preferences, _setEnabled: Bool::NO, forFeature: feature];
-                    }
+        let configuration = unsafe { WKWebViewConfiguration::new(marker) };
+        let preferences = unsafe { configuration.preferences() };
+        apply_features(Retained::as_ptr(&preferences).cast::<AnyObject>().cast_mut());
+        Some(configuration)
+    }
+
+    pub fn configure_window(window: &tauri::WebviewWindow) {
+        let _ = window.with_webview(|platform| unsafe {
+            let view = platform.inner().cast::<AnyObject>();
+            let configuration: *mut AnyObject = msg_send![view, configuration];
+            if !configuration.is_null() {
+                let preferences: *mut AnyObject = msg_send![configuration, preferences];
+                if !preferences.is_null() {
+                    apply_features(preferences);
                 }
             }
-            Some(configuration)
-        }
+        });
     }
 
     /// A JPEG of the WKWebView at `view`, sent once WebKit has drawn it (`None` when it couldn't).
@@ -527,4 +614,10 @@ mod mac {
 pub fn keep_pointer() {
     #[cfg(target_os = "macos")]
     mac::keep_pointer();
+}
+
+/// Applies the game view's WebKit feature flags to a standalone community game window.
+pub fn configure_window(_window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    mac::configure_window(_window);
 }

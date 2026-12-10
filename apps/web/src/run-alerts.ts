@@ -55,16 +55,26 @@ function claim(id: number): boolean {
 export function watchRuns(): () => void {
   const last = new Map<string, string>();
   const planned = new Set<string>();
+  const failed = new Set<string>();
   return onNewEvents((event) => {
-    // A turn that proposed a plan ends with "a plan is ready" rather than "finished".
-    if (event.type === "chat.item" && (event.data as ChatItemEvent).item.kind === "plan") planned.add((event.data as ChatItemEvent).chat);
+    if (event.type === "chat.item") {
+      const { chat, item } = event.data as ChatItemEvent;
+      // A turn that proposed a plan ends with "a plan is ready" rather than "finished".
+      if (item.kind === "plan") planned.add(chat);
+      if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) failed.add(chat);
+      return;
+    }
     if (event.type !== "chat.status") return;
     const { chat, project, status } = event.data as ChatStatusEvent;
     const before = last.get(chat);
     last.set(chat, status);
     const finished = status === "idle" && before === "working";
-    const kind = status === "waiting" ? "question" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
-    if (status === "idle" || status === "off") planned.delete(chat);
+    const crashed = status === "off" && before === "working" && failed.has(chat);
+    const kind = status === "waiting" ? "question" : (finished && failed.has(chat)) || crashed ? "failed" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
+    if (status === "idle" || status === "off") {
+      planned.delete(chat);
+      failed.delete(chat);
+    }
     if (!kind) return;
     const name = pathName(project);
     const where = projectPath({ name });
