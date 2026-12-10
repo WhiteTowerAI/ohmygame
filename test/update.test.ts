@@ -173,6 +173,22 @@ describe("omg update", () => {
     await engine.closed;
     expect(engine.relaunch).toBe(path.join(root, "bin", omg));
 
+    // update.auto = on stages a new release in the background and installs it on clean exit.
+    process.env.OMG_DOWNLOAD_URL = release;
+    publish("0.3.0");
+    engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
+    client = new EngineClient({ url: engine.url, token: engine.token });
+    await client.run("config_set", { key: "update.auto", value: "on" }, { yes: true });
+    await client.run("update", { check: true });
+    for (let tries = 0; tries < 60; tries++) {
+      const status = (await client.run("status", {})).data as { updateDownloaded?: string };
+      if (status.updateDownloaded === "0.3.0") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect((await client.run("status", {})).data).toMatchObject({ updateDownloaded: "0.3.0" });
+    await engine.close();
+    expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.3.0\n");
+
     process.env.OMG_DOWNLOAD_URL = release;
     const source = await startEngine({ home: path.join(temp, "home"), installRoot: undefined });
     publish("9.0.0");

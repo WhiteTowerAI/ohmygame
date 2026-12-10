@@ -5,7 +5,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
-import { proxyProblem, shownProxy } from "./network.ts";
+import { bypassProblem, proxyProblem, shownProxy } from "./network.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "./stored.ts";
 
 interface KeySpec {
@@ -87,10 +87,18 @@ export const CONFIG_KEYS = {
     env: "OMG_DOWNLOAD_URL",
     builtIn: true,
   },
+  "update.auto": {
+    description: "on: download new versions in the background and install them when OhMyGame exits; off (the default): wait until you ask",
+    check: (value: string) => (["on", "off"].includes(value) ? undefined : "update.auto is on or off"),
+  },
   "network.proxy": {
     description: "A proxy for reaching the internet, http://host:port (or with user:password@): generation, the cloud, updates and downloads go through it, and agents and plugins' programs get it as HTTPS_PROXY",
     check: proxyProblem,
     show: shownProxy,
+  },
+  "network.bypass": {
+    description: "Addresses that skip network.proxy, comma-separated (e.g. *.local, internal.example.com); localhost and 127.0.0.1 always skip it",
+    check: bypassProblem,
   },
   "skills.url": {
     description: "The Skills market's address (a pointer to its index); `off` turns the market off",
@@ -138,7 +146,7 @@ export const CONFIG_KEYS = {
     check: (value: string) => (["7", "30", "90", "365"].includes(value) ? undefined : "files.historyDays is 7, 30, 90 or 365"),
   },
   "power.keepAwake": {
-    description: "on (the default) keeps a Mac from sleeping while an agent works (caffeinate; the display may still sleep); off lets it sleep. Other systems aren't kept awake",
+    description: "on (the default) keeps macOS and Windows from sleeping while an agent works (the display may still sleep); off lets it sleep",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "power.keepAwake is on or off"),
   },
   "ui.sidebar": {

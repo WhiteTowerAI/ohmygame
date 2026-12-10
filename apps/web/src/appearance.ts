@@ -12,6 +12,8 @@ export type ChatFont = "sans" | "serif";
 const KEY = "omg.appearance";
 const PALETTE_KEY = "omg.palette";
 const CHAT_FONT_KEY = "omg.chatFont";
+const ZOOM_KEY = "omg.zoom";
+export const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300] as const;
 const scheme = matchMedia("(prefers-color-scheme: dark)");
 
 export function appearanceChoice(): AppearanceChoice {
@@ -105,12 +107,44 @@ function applyChatFont(): void {
   else delete document.documentElement.dataset.chatFont;
 }
 
+export function zoomChoice(): number {
+  const value = Number(localStorage.getItem(ZOOM_KEY));
+  return (ZOOMS as readonly number[]).includes(value) ? value : 100;
+}
+
+function applyZoomToShell(percent: number): void {
+  if (!inShell()) return;
+  void shellInvoke("set_zoom", { percent }).catch(() => {});
+}
+
+export function setZoom(percent: number): void {
+  const step = ZOOMS.reduce((best, each) => (Math.abs(each - percent) < Math.abs(best - percent) ? each : best), 100);
+  keepChoice(ZOOM_KEY, step === 100 ? null : String(step));
+  applyZoomToShell(step);
+}
+
 /** Follows the system while that's the choice, and the shell once it says it's there. */
 export function followAppearance(): void {
   scheme.addEventListener("change", apply);
-  addEventListener("omg-shell", () => tellShell(appearanceChoice()));
+  addEventListener("omg-shell", () => {
+    tellShell(appearanceChoice());
+    applyZoomToShell(zoomChoice());
+  });
+  // Desktop menu zoom shortcuts (Cmd+/Cmd-/Cmd+0) notify the page so the setting persists and UI stays in sync.
+  addEventListener("omg-zoom", (event) => {
+    const percent = (event as CustomEvent<{ percent?: number }>).detail?.percent;
+    if (typeof percent === "number" && (ZOOMS as readonly number[]).includes(percent) && percent !== zoomChoice()) {
+      keepChoice(ZOOM_KEY, percent === 100 ? null : String(percent));
+    }
+  });
   // Another tab of the page changed it.
-  addEventListener("storage", (event) => (event.key === KEY ? apply() : event.key === PALETTE_KEY ? applyPalette() : event.key === CHAT_FONT_KEY ? applyChatFont() : undefined));
+  addEventListener("storage", (event) => {
+    if (event.key === KEY) apply();
+    else if (event.key === PALETTE_KEY) applyPalette();
+    else if (event.key === CHAT_FONT_KEY) applyChatFont();
+    else if (event.key === ZOOM_KEY) applyZoomToShell(zoomChoice());
+  });
   apply();
   applyChatFont();
+  if (zoomChoice() !== 100) applyZoomToShell(zoomChoice());
 }

@@ -60,9 +60,9 @@ curl、浏览器、手机都能直接用；MCP 是 `omg mcp` 这个适配器（C
 
 macOS 用 `security`，Linux 用 `secret-tool`，会话从 stdin 传，不当参数（`ps` 看得到）；不带原生模块。每个引擎目录一项，测试目录碰不到真的。Windows 上放用户目录下的文件（默认只有本人能读），等有人要再接凭据管理器。机密不进输出、日志、`--json`。
 
-### 网络代理：一个设置，引擎的请求和它起的程序都走（2026-12-05）
+### 网络代理：一个设置，引擎的请求和它起的程序都走（2026-12-10）
 
-`network.proxy`（http/https 代理，可带账号密码，不做 SOCKS）。引擎往外的请求都经 `netFetch`；设置一变就写进引擎的 `HTTP(S)_PROXY`、`NO_PROXY`，之后起的 Agent、插件程序、游戏构建都继承。本机地址不走代理，密码不显示。不跟随系统代理（跟不了它的变化）；`omg network check` 试连一个地址、说花了多久，顺带读这台电脑设的代理（macOS 的 `scutil --proxy`、Windows 的 Internet 设置），设置页上一个按钮就用它，带密码的不读出来。（2026-12-08 加）
+`network.proxy`（http/https 代理，可带账号密码，不做 SOCKS）和 `network.bypass`（逗号或换行分隔的绕过主机/域名列表）。引擎往外的请求都经 `netFetch`；设置一变就写进引擎的 `HTTP(S)_PROXY`、`NO_PROXY`，之后起的 Agent、插件程序、游戏构建都继承。本机地址和 `network.bypass` 里的主机不走代理，密码不显示。不跟随系统代理（跟不了它的变化）；`omg network check` 试连一个地址、说花了多久，顺带读这台电脑设的代理（macOS 的 `scutil --proxy`、Windows 的 Internet 设置），设置页上一个按钮就用它，带密码的不读出来。
 
 ### 引擎的错误信息用英文，页面按 `code` 自己说（2026-12-06）
 
@@ -100,9 +100,9 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 包里带 Pi 的 CLI（+14 MB 解压、+3.3 MB 压缩），装好填个 key 就能聊。Pi 的设置、`models.json`、会话在 `<home>/pi`，不碰这个人的 `~/.pi`；key 只经环境变量给。每次启动 `--skill` 带上 `skills/ohmygame`。Pi 没有审批，OhMyGame 的扩展照 Codex 会问的去问：项目里的读写和单独一条 `omg` 命令直接放行，其余的问。会话只在同一个项目文件夹里续，否则重开。
 
-### 服务商：一家一个 key，语言模型给 Pi，媒体给随包插件；自定义的也一样（2026-12-05）
+### 服务商：一家一个 key，语言模型给 Pi，媒体给随包插件；自定义的也一样（2026-12-10）
 
-`providers.ts` 列出设置里能填的公司；key 和登录一样存，Pi 经环境变量拿，不写进它的文件；插件读服务商的 key 代替自己的机密，所以 `omg plugin config openai apiKey` 和 `omg provider key openai` 改的是同一个。key 一变，Pi 的进程重开（进程留着启动时的环境）。自定义服务商存在 `<home>/providers.json`：语言模型的写进 Pi 的 `models.json`（key 用 `$OMG_PROVIDER_KEY_<ID>`），图片的是引擎自己的一个条目，调 OpenAI 兼容的 `/images/generations`。
+`providers.ts` 列出设置里能填的公司；key 和登录一样存，Pi 经环境变量拿，不写进它的文件；插件读服务商的 key 代替自己的机密，所以 `omg plugin config openai apiKey` 和 `omg provider key openai` 改的是同一个。key 一变，Pi 的进程重开（进程留着启动时的环境）。`<home>/providers.json` 存自定义服务商（支持 OpenAI、Anthropic、Google 接口，可编辑和拉取/刷新模型：`provider update`、`provider fetch-models`）、内置语言服务商的自定义地址（`provider url`，只写进 Pi 的 `models.json`，不覆盖随包媒体插件绑定官方主机的机密）、停用列表（`provider enable`）和隐藏模型列表（`provider models`）；语言模型的同步进 Pi 的 `models.json`（key 用 `$OMG_PROVIDER_KEY_<ID>`），图片的是引擎自己的一个条目，调 OpenAI 兼容的 `/images/generations`。
 
 ### 随包的插件算装好的；设置只列已装插件添加的服务商；服务商有自己的页（2026-12-09）
 
@@ -150,9 +150,9 @@ Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、
 
 `@` 菜单列项目里有命令的插件和开着的 Skill，选了写 `@名字`。认 `@名字` 的是引擎（`chat_send`），告诉 Agent 那个插件的命令、让它用那个 Skill，所以命令行里写也一样；不是插件或 Skill 的 `@词` 原样留着（2026-12-09）。
 
-### 联网搜索给 Pi 用 Exa、Parallel 的公开 MCP；MCP 连接的值只走环境变量（2026-12-06）
+### 联网搜索给 Pi 用 Exa、Parallel 的公开 MCP；MCP 连接的值只走环境变量（2026-12-10）
 
-不带 key 也能搜，key 放机密；Claude Code、Codex 用自己的搜索。人加的 MCP 连接存在引擎目录，值在机密里，只在这次进程经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`），不改人自己的配置。
+不带 key 也能搜，key 放机密；Claude Code、Codex 用自己的搜索。人加的 MCP 连接存在引擎目录，值在机密里，只在这次进程经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`），不改人自己的配置。`omg mcp-server test` 对 HTTP 或 stdio 连接跑 `initialize` 与 `tools/list` 验证可用并数出工具数；远端 HTTP 服务返回 401 时，`omg mcp-server auth` / `auth-complete` 按 RFC 9728 / 8414 做 OAuth 2.1（PKCE + 本机临时回调，亦支持手动粘贴回调地址），换出的 Bearer 令牌写进该连接的机密请求头。
 
 ### Agent 拿到的 MCP 工具只留它用得上的（2026-12-07）
 
@@ -421,9 +421,9 @@ NTFS 更新访问时间也会发 `change`。预览、插件和画布共用元数
 
 维护者定的。签名和公证用旧版发布用的那几个密钥，工作流把 Apple ID 存成 notarytool 的配置（`OMG_NOTARY_PROFILE`）。打 tag 时包传到 R2 的 `desktop/omg/v<版本>/`，GitHub 上是草稿；维护者发布正式版后才复制到 `latest/`，先包后 `.version`。`install.sh`、`install.ps1`、`omg update` 先读镜像，连不上再读 GitHub：国内访问 GitHub 不稳。beta.6 标成正式的 latest（GitHub 的 latest 跳过预发布）。流程见 [maintaining](maintaining.md)。
 
-### 自己更新：和安装同一个地方，整个目录换掉；网页上照旧版的更新按钮（2026-12-08）
+### 自己更新：和安装同一个地方，整个目录换掉；网页上照旧版的更新按钮（2026-12-10）
 
-`omg update` 比 `lib/omg/VERSION` 新才下载，校验后解到安装目录旁边，两次改名换上，失败就原样不动。只换安装目录，游戏和 `~/.ohmygame` 不动；从源码跑的只报告。装好的引擎每天看一次，有新版发 `update.changed`。网页侧栏账户旁照旧版放一个强调色圆点：点了后台下载（`--download`，显示百分比），下好变「重启」。重启等正在跑的对话、生成和定时消息停下，换的那一刻起不接新活，然后用新的 `omg serve` 照原来的家目录、端口、空闲时间起来，网页看到新版本号自己刷新。下好的包引擎重启后还认得，没网也能装。只有本机的页面有这个按钮。不做增量包和回滚：包只有几十 MB。
+`omg update` 比 `lib/omg/VERSION` 新才下载，校验后解到安装目录旁边，两次改名换上，失败就原样不动。只换安装目录，游戏和 `~/.ohmygame` 不动；从源码跑的只报告。装好的引擎每天看一次，有新版发 `update.changed`。开启 `update.auto` 时发现新版会自动在后台下载并暂存，正常退出引擎时完成替换安装（默认关闭）。网页侧栏账户旁照旧版放一个强调色圆点：点了后台下载（`--download`，显示百分比），下好变「重启」。重启等正在跑的对话、生成和定时消息停下，换的那一刻起不接新活，然后用新的 `omg serve` 照原来的家目录、端口、空闲时间起来，网页看到新版本号自己刷新。下好的包引擎重启后还认得，没网也能装。只有本机的页面有这个按钮。不做增量包和回滚：包只有几十 MB。
 
 ### 旧版最后一版（beta.5.15）带人过来，旧版留着（2026-12-08）
 

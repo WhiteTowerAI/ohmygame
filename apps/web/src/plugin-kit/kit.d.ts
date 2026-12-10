@@ -5,3 +5,7 @@ declare module "virtual:plugin-ui" {
   /** ui/1, every component, as one module with no imports. */
   export const script: string;
 }
+
+declare module "virtual:changelog" {
+  export const entries: { version: string; date?: string; notes: string }[];
+}

@@ -2,11 +2,11 @@
 // address or a command, on or off. Added by address, by command, or by pasting another app's `mcpServers`. Values of
 // headers and variables are secrets: they're never shown again, and a name alone keeps the saved value. The
 // commands run on this computer, so a paired phone sees the list and turns them on or off, but doesn't add or change them.
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Pencil, Trash2 } from "../icons.ts";
-import { Alert, Button, Dialog, Field, IconButton, Input, SegmentedControl, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
+import { ExternalLink, Pencil, Trash2 } from "../icons.ts";
+import { Alert, Badge, Button, Dialog, Field, IconButton, Input, SegmentedControl, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { failure, Group, Row } from "./settings.tsx";
 
 interface McpServer {
@@ -26,10 +26,25 @@ export function words(line: string): string[] {
 const quoted = (parts: string[]) => parts.map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(" ");
 const lines = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 
+interface TestState {
+  status: "testing" | "connected" | "needs_auth" | "failed";
+  toolCount?: number;
+  error?: string;
+}
+
+interface AuthState {
+  authorizationUrl: string;
+  callback: string;
+  busy?: boolean;
+  error?: string;
+}
+
 export function McpConnections() {
   const [servers, setServers] = useState<McpServer[]>();
   const [failed, setFailed] = useState<string>();
   const [editing, setEditing] = useState<McpServer | "new">();
+  const [tests, setTests] = useState<Record<string, TestState>>({});
+  const [auths, setAuths] = useState<Record<string, AuthState>>({});
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
   const local = isLocal();
@@ -50,6 +65,42 @@ export function McpConnections() {
     }
     await load();
   };
+  const testServer = async (name: string) => {
+    setTests((prev) => ({ ...prev, [name]: { status: "testing" } }));
+    try {
+      const data = (await engine.run("mcp_test", { name })).data as { status: "connected" | "needs_auth" | "failed"; toolCount: number; error?: string };
+      setTests((prev) => ({ ...prev, [name]: data }));
+    } catch (cause) {
+      setTests((prev) => ({ ...prev, [name]: { status: "failed", error: failure(cause) } }));
+    }
+  };
+  const startAuth = async (name: string) => {
+    setTests((prev) => ({ ...prev, [name]: { status: "testing" } }));
+    try {
+      const data = (await engine.run("mcp_auth_start", { name }, { yes: true })).data as { authorizationUrl: string };
+      setAuths((prev) => ({ ...prev, [name]: { authorizationUrl: data.authorizationUrl, callback: "" } }));
+      setTests((prev) => ({ ...prev, [name]: { status: "needs_auth" } }));
+    } catch (cause) {
+      setTests((prev) => ({ ...prev, [name]: { status: "failed", error: failure(cause) } }));
+    }
+  };
+  const completeAuth = async (name: string) => {
+    const current = auths[name];
+    if (!current) return;
+    setAuths((prev) => ({ ...prev, [name]: { ...current, busy: true, error: undefined } }));
+    try {
+      const data = (await engine.run("mcp_auth_complete", { name, ...(current.callback.trim() ? { callback: current.callback.trim() } : {}) }, { yes: true })).data as { status: "connected" | "needs_auth" | "failed"; toolCount: number; error?: string };
+      setAuths((prev) => {
+        const next = { ...prev };
+        delete next[name];
+        return next;
+      });
+      setTests((prev) => ({ ...prev, [name]: data }));
+      await load();
+    } catch (cause) {
+      setAuths((prev) => ({ ...prev, [name]: { ...current, busy: false, error: failure(cause) } }));
+    }
+  };
   return (
     <>
       {failed ? <Alert tone="danger" title={failed} /> : null}
@@ -65,31 +116,102 @@ export function McpConnections() {
         }
       >
         {servers && !servers.length ? <Row title={t("settings.mcp.empty")} /> : null}
-        {servers?.map((server) => (
-          <Row
-            key={server.name}
-            title={server.name}
-            description={[server.command ? quoted([server.command, ...(server.args ?? [])]) : server.url, ...(server.env.length || server.headers.length ? [t("settings.mcp.secrets", { names: [...server.env, ...server.headers].join(", ") })] : [])].join(" · ")}
-          >
-            <Switch checked={server.enabled} label={t("settings.mcp.enable", { name: server.name })} onChange={(checked) => void run("mcp_update", { name: server.name, enabled: checked })} />
-            {local ? (
-              <>
-                <IconButton size="sm" label={t("settings.mcp.edit", { name: server.name })} onClick={() => setEditing(server)}>
-                  <Pencil size="sm" />
-                </IconButton>
-                <IconButton
-                  size="sm"
-                  label={t("settings.mcp.delete", { name: server.name })}
-                  onClick={async () => {
-                    if (await confirm({ title: t("settings.mcp.deleteTitle"), description: t("settings.mcp.deleteNote", { name: server.name }), confirmLabel: t("files.delete"), danger: true })) await run("mcp_remove", { name: server.name });
-                  }}
-                >
-                  <Trash2 size="sm" />
-                </IconButton>
-              </>
-            ) : null}
-          </Row>
-        ))}
+        {servers?.map((server) => {
+          const test = tests[server.name];
+          const auth = auths[server.name];
+          return (
+            <Fragment key={server.name}>
+              <Row
+                title={server.name}
+                description={[server.command ? quoted([server.command, ...(server.args ?? [])]) : server.url, ...(server.env.length || server.headers.length ? [t("settings.mcp.secrets", { names: [...server.env, ...server.headers].join(", ") })] : [])].join(" · ")}
+              >
+                {local ? (
+                  <Button size="sm" variant="ghost" disabled={test?.status === "testing"} onClick={() => void testServer(server.name)}>
+                    {test?.status === "testing" ? t("settings.mcp.testing") : t("settings.mcp.test")}
+                  </Button>
+                ) : null}
+                {local && server.url ? (
+                  <Button size="sm" variant="ghost" disabled={test?.status === "testing"} onClick={() => void startAuth(server.name)}>
+                    {t("settings.mcp.authorize")}
+                  </Button>
+                ) : null}
+                <Switch checked={server.enabled} label={t("settings.mcp.enable", { name: server.name })} onChange={(checked) => void run("mcp_update", { name: server.name, enabled: checked })} />
+                {local ? (
+                  <>
+                    <IconButton size="sm" label={t("settings.mcp.edit", { name: server.name })} onClick={() => setEditing(server)}>
+                      <Pencil size="sm" />
+                    </IconButton>
+                    <IconButton
+                      size="sm"
+                      label={t("settings.mcp.delete", { name: server.name })}
+                      onClick={async () => {
+                        if (await confirm({ title: t("settings.mcp.deleteTitle"), description: t("settings.mcp.deleteNote", { name: server.name }), confirmLabel: t("files.delete"), danger: true })) await run("mcp_remove", { name: server.name });
+                      }}
+                    >
+                      <Trash2 size="sm" />
+                    </IconButton>
+                  </>
+                ) : null}
+              </Row>
+              {test && test.status !== "testing" ? (
+                <div className="mcp-status-row">
+                  <Badge tone={test.status === "connected" ? "success" : test.status === "needs_auth" ? "outline" : "danger"}>
+                    {test.status === "connected"
+                      ? t("settings.mcp.connectedTools", { count: test.toolCount ?? 0 })
+                      : test.status === "needs_auth"
+                        ? t("settings.mcp.needsAuth")
+                        : t("settings.mcp.testFailed")}
+                  </Badge>
+                  {test.status === "failed" && test.error ? <span className="settings-meta">{test.error}</span> : null}
+                  {test.status === "needs_auth" && server.url && !auth ? (
+                    <Button size="sm" variant="ghost" onClick={() => void startAuth(server.name)}>
+                      {t("settings.mcp.authorize")}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {auth ? (
+                <div className="mcp-auth-box">
+                  <div className="mcp-auth-links">
+                    <a className="ui-button ui-button-secondary ui-button-sm" href={auth.authorizationUrl} target="_blank" rel="noreferrer">
+                      {t("settings.mcp.openAuth")} <ExternalLink size="sm" />
+                    </a>
+                    <span className="settings-meta">{t("settings.mcp.authHint")}</span>
+                  </div>
+                  <div className="mcp-auth-complete">
+                    <Input
+                      size="sm"
+                      value={auth.callback}
+                      placeholder={t("settings.mcp.callbackPlaceholder")}
+                      spellCheck={false}
+                      disabled={auth.busy}
+                      onChange={(event) => setAuths((prev) => ({ ...prev, [server.name]: { ...auth, callback: event.target.value } }))}
+                    />
+                    <Button size="sm" variant="primary" disabled={auth.busy} onClick={() => void completeAuth(server.name)}>
+                      {t("settings.mcp.completeAuth")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={auth.busy}
+                      onClick={() => {
+                        void engine.run("mcp_auth_complete", { name: server.name, cancel: true }).catch(() => {});
+                        setAuths((prev) => {
+                          const next = { ...prev };
+                          delete next[server.name];
+                          return next;
+                        });
+                      }}
+                    >
+                      {t("common.cancel")}
+                    </Button>
+                  </div>
+                  {auth.error ? <Alert tone="danger" title={auth.error} /> : null}
+                </div>
+              ) : null}
+            </Fragment>
+          );
+        })}
       </Group>
       {editing ? (
         <McpDialog

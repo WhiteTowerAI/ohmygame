@@ -13,6 +13,7 @@ import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, readStored, refuseUnreadable, type Stored, unreadableError, writeStored } from "../core/stored.ts";
+import { McpOAuth, probeMcpServer } from "./probe.ts";
 
 const FILE = "mcp-servers.json";
 const VERSION = 1;
@@ -106,6 +107,38 @@ export class McpServers {
       }));
   }
 
+  /** One connection (enabled or not) with its secret values, for testing. */
+  withValues(name: string): McpForAgent | undefined {
+    const server = this.list().find((each) => each.name === name);
+    if (!server) return undefined;
+    const values = this.#values();
+    return {
+      name: server.name,
+      ...(server.command ? { command: server.command, args: server.args ?? [] } : { url: server.url! }),
+      env: Object.fromEntries(server.env.map((key) => [key, values[server.name]?.env?.[key] ?? ""])),
+      headers: Object.fromEntries(server.headers.map((key) => [key, values[server.name]?.headers?.[key] ?? ""])),
+    };
+  }
+
+  /** Sets or replaces one secret header on an HTTP connection (case-insensitively), verifying the endpoint URL when provided. */
+  setHeader(name: string, header: string, value: string, expectedUrl?: string): void {
+    const servers = this.list();
+    const target = servers.find((each) => each.name === name);
+    if (!target || !target.url) throw new EngineError("invalid_input", `${name} is not an HTTP MCP connection.`);
+    if (expectedUrl && target.url !== expectedUrl) {
+      throw new EngineError("conflict", `${name}'s URL changed while authorizing; start authorization again.`);
+    }
+    const lower = header.toLowerCase();
+    const headers = [...target.headers.filter((each) => each.toLowerCase() !== lower), header];
+    const values = { ...this.#values() };
+    const existingHeaders = Object.fromEntries(Object.entries(values[name]?.headers ?? {}).filter(([key]) => key.toLowerCase() !== lower));
+    values[name] = { ...values[name], headers: { ...existingHeaders, [header]: value } };
+    this.save(
+      servers.map((each) => (each.name === name ? { ...each, headers } : each)),
+      values,
+    );
+  }
+
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -153,6 +186,7 @@ const shape = {
 export function mcpModule(): EngineModule {
   return ({ home, catalog }) => {
     const store = mcpServers(home);
+    const oauth = new McpOAuth();
     const find = (name: string) => {
       const server = store.list().find((each) => each.name === name);
       if (!server) throw new EngineError("not_found", `There is no MCP connection called ${name}.`, { next: "omg mcp-server list" });
@@ -233,6 +267,7 @@ export function mcpModule(): EngineModule {
             store.list().map((each) => (each.name === old.name ? changed : each)),
             { ...store.values, [old.name]: values },
           );
+          if (changed.url !== old.url) oauth.cancel(old.name);
           return { text: `Changed ${describe(changed)}.`, data: { server: changed } };
         },
       }),
@@ -254,11 +289,92 @@ export function mcpModule(): EngineModule {
             store.list().filter((each) => each.name !== old.name),
             values,
           );
+          oauth.cancel(old.name);
           return { text: `Removed ${old.name}.`, data: { name: old.name } };
         },
       }),
+      defineEntry({
+        name: "mcp_test",
+        command: ["mcp-server", "test"],
+        agents: false,
+        localOnly: true,
+        summary: "Test an MCP connection and count its tools",
+        description: "Connects to a configured MCP server (HTTP or stdio), runs initialize and tools/list, and reports whether it is connected, needs OAuth authorization, or failed.",
+        risk: "read",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({ name: Type.String({ minLength: 1 }) }),
+        async run(input, context) {
+          const target = store.withValues(input.name);
+          if (!target) throw new EngineError("not_found", `There is no MCP connection called ${input.name}.`, { next: "omg mcp-server list" });
+          const result = await probeMcpServer(target, context.signal);
+          const text =
+            result.status === "connected"
+              ? `${target.name}: connected (${result.toolCount} tool${result.toolCount === 1 ? "" : "s"}).`
+              : result.status === "needs_auth"
+                ? `${target.name}: authorization required.`
+                : `${target.name}: failed (${result.error ?? "unknown error"}).`;
+          return { text, data: { name: target.name, ...result } };
+        },
+      }),
+      defineEntry({
+        name: "mcp_auth_start",
+        command: ["mcp-server", "auth"],
+        agents: false,
+        localOnly: true,
+        summary: "Start OAuth authorization for an HTTP MCP connection",
+        description: "Discovers the server's OAuth 2.1 metadata, opens a temporary localhost callback listener, and returns the authorization URL to open in a browser.",
+        risk: "write",
+        scope: "global",
+        positional: ["name"],
+        input: Type.Object({ name: Type.String({ minLength: 1 }) }),
+        async run(input, context) {
+          const old = find(input.name);
+          if (!old.url) throw new EngineError("invalid_input", "OAuth authorization is only for HTTP MCP connections.");
+          const boundUrl = old.url;
+          const started = await oauth.start(old.name, boundUrl, (token) => store.setHeader(old.name, "Authorization", `Bearer ${token}`, boundUrl), context.signal);
+          return {
+            text: `Open this URL in your browser to authorize ${old.name}:\n${started.authorizationUrl}`,
+            data: { name: old.name, ...started },
+          };
+        },
+      }),
+      defineEntry({
+        name: "mcp_auth_complete",
+        command: ["mcp-server", "auth-complete"],
+        agents: false,
+        localOnly: true,
+        summary: "Complete or cancel OAuth authorization for an HTTP MCP connection",
+        description: "Finishes a pending authorization started by `omg mcp-server auth`: pass the callback URL if the browser could not reach localhost, omit it once the browser redirected back, or pass --cancel to discard it.",
+        risk: "write",
+        scope: "global",
+        positional: ["name", "callback"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          callback: Type.Optional(Type.String({ description: "Callback URL from the browser, if automatic redirect did not complete" })),
+          cancel: Type.Optional(Type.Boolean({ default: false, description: "Cancel a pending authorization without saving a token" })),
+        }),
+        async run(input, context) {
+          const old = find(input.name);
+          if (input.cancel) {
+            oauth.cancel(old.name);
+            return { text: `Cancelled authorization for ${old.name}.`, data: { name: old.name, cancelled: true } };
+          }
+          await oauth.complete(old.name, input.callback, context.signal);
+          const target = store.withValues(old.name)!;
+          const result = await probeMcpServer(target, context.signal);
+          return {
+            text: result.status === "connected" ? `Authorized ${old.name} (${result.toolCount} tool${result.toolCount === 1 ? "" : "s"}).` : `Saved authorization for ${old.name}.`,
+            data: { name: old.name, ...result },
+          };
+        },
+      }),
     );
-    return { stop: async () => {} };
+    return {
+      stop: async () => {
+        oauth.stop();
+      },
+    };
   };
 }
 

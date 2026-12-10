@@ -1,6 +1,6 @@
-// Custom providers: a service the list doesn't have, by its address and the API it speaks. A language model one is
-// written into Pi's models.json (its key named as a variable there, given through Pi's environment); an image one
-// becomes an entry of the engine's own that calls its OpenAI-compatible Images API. Kept in <home>/providers.json.
+// Custom providers and provider settings: custom services (by address and API), built-in provider Base URL overrides,
+// disabled providers, and hidden models. Kept in <home>/providers.json; language providers and Base URL overrides are
+// written into Pi's models.json (keys named as variables there, given through Pi's environment).
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -10,10 +10,10 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { projectRoot } from "../project/paths.ts";
-import { readStored, refuseUnreadable, type Stored, writeStored } from "../core/stored.ts";
+import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "../core/stored.ts";
 
-/** The APIs a custom provider may speak: three for language models (Pi's names), one for pictures. */
-export const CUSTOM_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "openai-images"] as const;
+/** The APIs a custom provider may speak: four for language models (Pi's names), one for pictures. */
+export const CUSTOM_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "openai-images"] as const;
 export type CustomApi = (typeof CUSTOM_APIS)[number];
 
 export interface CustomProvider {
@@ -25,6 +25,16 @@ export interface CustomProvider {
   models: string[];
 }
 
+export interface ProvidersState {
+  custom: CustomProvider[];
+  /** Built-in provider id -> custom Base URL override (for Pi language providers). */
+  urls: Record<string, string>;
+  /** Disabled provider ids (built-in, plugin, or custom): keys and models stay kept, not offered to agents/gen. */
+  disabled: string[];
+  /** Model ids hidden from pickers (`<owner>/<model>`), still shown in Settings › Providers to turn back on. */
+  hiddenModels: string[];
+}
+
 const FILE = "providers.json";
 /** Pi's own providers: a custom one by the same name would replace Pi's. */
 const PI_PROVIDERS = new Set("amazon-bedrock ant-ling anthropic azure baseten cerebras cloudflare-ai-gateway cloudflare-workers-ai deepseek fireworks github-copilot google-vertex google groq huggingface kimi-coding meta minimax-cn minimax mistral moonshotai-cn moonshotai nvidia openai-codex openai opencode-go opencode openrouter qwen-token-plan-cn qwen-token-plan-individual-cn qwen-token-plan-individual qwen-token-plan radius together typesafe vercel-ai-gateway xai xiaomi-token-plan-ams xiaomi-token-plan-cn xiaomi-token-plan-sgp xiaomi zai-coding-cn zai".split(" "));
@@ -34,29 +44,60 @@ export const isImageApi = (api: CustomApi) => api === "openai-images";
 /** The variable Pi reads a custom provider's key from. */
 export const keyVariable = (id: string) => `OMG_PROVIDER_KEY_${id.toUpperCase().replaceAll("-", "_")}`;
 
-const loadCustom = (home: string): Stored<CustomProvider[]> =>
-  readStored(path.join(home, FILE), [] as CustomProvider[], (value) => (value.version === 1 && Array.isArray(value.custom) ? (value.custom as CustomProvider[]) : undefined));
+const EMPTY_STATE: ProvidersState = { custom: [], urls: {}, disabled: [], hiddenModels: [] };
 
-export const readCustom = (home: string): CustomProvider[] => loadCustom(home).value;
+const loadState = (home: string): Stored<ProvidersState> =>
+  readStored(path.join(home, FILE), EMPTY_STATE, (value) => {
+    if (value.version !== 1 || !Array.isArray(value.custom)) return undefined;
+    const urls = value.urls && typeof value.urls === "object" && !Array.isArray(value.urls) ? (stringsOf(value.urls as Record<string, unknown>) ?? {}) : {};
+    const disabled = Array.isArray(value.disabled) ? value.disabled.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+    const hiddenModels = Array.isArray(value.hiddenModels) ? value.hiddenModels.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+    return { custom: value.custom as CustomProvider[], urls, disabled, hiddenModels };
+  });
+
+export const readProvidersState = (home: string): ProvidersState => loadState(home).value;
+export const readCustom = (home: string): CustomProvider[] => readProvidersState(home).custom;
+export const readDisabledProviders = (home: string): Set<string> => new Set(readProvidersState(home).disabled);
+export const readHiddenModels = (home: string): Set<string> => new Set(readProvidersState(home).hiddenModels);
 
 /**
- * Saves the custom providers and puts the language model ones into Pi's models.json, leaving everything else there
- * as it is; `dropped` are ids written before that are no longer custom providers. A models.json that can't be read
- * is left alone and stops the change.
+ * Saves providers.json and syncs custom language providers and built-in Base URL overrides into Pi's models.json,
+ * leaving everything else in models.json as it is. A models.json that can't be read is left alone and stops the change.
  */
-export function saveCustom(home: string, custom: CustomProvider[], dropped: string[] = []): void {
-  refuseUnreadable(loadCustom(home), path.join(home, FILE));
+export function saveProvidersState(
+  home: string,
+  state: ProvidersState,
+  options: { dropped?: string[]; piUrls?: Record<string, string>; droppedPiUrls?: string[] } = {},
+): void {
+  refuseUnreadable(loadState(home), path.join(home, FILE));
+  const disabled = new Set(state.disabled);
   const piFile = path.join(home, "pi", "models.json");
   const models = readPiModels(home);
-  const providers = { ...models.providers };
-  for (const id of dropped) delete providers[id];
-  for (const provider of custom) {
+  const providers = { ...models.providers } as Record<string, Record<string, unknown>>;
+  for (const id of options.dropped ?? []) delete providers[id];
+  for (const provider of state.custom) {
     delete providers[provider.id];
-    if (isImageApi(provider.api)) continue;
+    if (isImageApi(provider.api) || disabled.has(provider.id)) continue;
     providers[provider.id] = { baseUrl: provider.url, api: provider.api, apiKey: `$${keyVariable(provider.id)}`, models: provider.models.map((id) => ({ id })) };
   }
+  for (const piId of options.droppedPiUrls ?? []) {
+    const existing = providers[piId];
+    if (!existing) continue;
+    const { baseUrl: _removed, ...rest } = existing;
+    if (Object.keys(rest).length) providers[piId] = rest;
+    else delete providers[piId];
+  }
+  for (const [piId, url] of Object.entries(options.piUrls ?? {})) {
+    if (url) providers[piId] = { ...providers[piId], baseUrl: url };
+  }
   writeStored(piFile, { ...models, providers });
-  writeStored(path.join(home, FILE), { version: 1, custom });
+  writeStored(path.join(home, FILE), {
+    version: 1,
+    custom: state.custom,
+    ...(Object.keys(state.urls).length ? { urls: state.urls } : {}),
+    ...(state.disabled.length ? { disabled: state.disabled } : {}),
+    ...(state.hiddenModels.length ? { hiddenModels: state.hiddenModels } : {}),
+  });
 }
 
 /** Pi's provider for OhMyGame's models, through the engine's gateway (gateway.ts): written by the engine, not a custom one. */
@@ -100,15 +141,29 @@ export function customId(name: string, taken: (id: string) => boolean): string {
   return id;
 }
 
-/** The models the service lists (`GET <url>/models`), for one added without naming them. */
+/** The models the service lists (`GET <url>/models`), for discovery or adding without naming them. */
 export async function listModels(url: string, api: CustomApi, key: string | undefined, signal: AbortSignal): Promise<string[]> {
-  const headers: Record<string, string> = api === "anthropic-messages" ? { "anthropic-version": "2023-06-01", ...(key ? { "x-api-key": key } : {}) } : key ? { authorization: `Bearer ${key}` } : {};
-  const response = await netFetch(`${url.replace(/\/+$/, "")}/models`, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+  const base = url.replace(/\/+$/, "");
+  const headers: Record<string, string> =
+    api === "anthropic-messages"
+      ? { "anthropic-version": "2023-06-01", ...(key ? { "x-api-key": key } : {}) }
+      : api === "google-generative-ai"
+        ? key
+          ? { "x-goog-api-key": key }
+          : {}
+        : key
+          ? { authorization: `Bearer ${key}` }
+          : {};
+  const response = await netFetch(`${base}/models`, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body = (await response.json()) as { data?: { id?: unknown }[] };
-  const ids = (body.data ?? []).map((model) => model.id).filter((id): id is string => typeof id === "string" && id.length > 0);
+  const body = (await response.json()) as { data?: { id?: unknown }[]; models?: { name?: unknown }[] };
+  const raw =
+    api === "google-generative-ai" && Array.isArray(body.models)
+      ? body.models.map((model) => (typeof model.name === "string" ? model.name.replace(/^models\//, "") : undefined))
+      : (body.data ?? []).map((model) => model.id);
+  const ids = raw.filter((id): id is string => typeof id === "string" && id.length > 0);
   if (!ids.length) throw new Error("it lists none");
-  return ids.slice(0, 100);
+  return [...new Set(ids)].slice(0, 200);
 }
 
 /** The sizes OpenAI-compatible Images APIs take for each shape. */

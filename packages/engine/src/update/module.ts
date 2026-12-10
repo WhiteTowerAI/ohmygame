@@ -164,6 +164,8 @@ export interface Staged {
   version: string;
   /** The work folder beside the install; the package is `folder`/unpacked/<name>. */
   folder: string;
+  /** The source URL/path it was downloaded from, when recorded. */
+  source?: string;
 }
 
 /** Downloads and checks the package and unpacks it beside `root`; nothing in `root` changes. */
@@ -186,8 +188,9 @@ export async function stageUpdate(root: string, source: string, signal?: AbortSi
     if (!existsSync(path.join(unpacked, name, "bin", `omg${EXE}`))) throw new EngineError("failed", `The download has no bin/omg${EXE}. Nothing was changed.`);
     signal?.throwIfAborted();
     // Last, so a folder with it is a whole download: `findStaged` picks it up after the engine starts again.
+    await writeFile(path.join(folder, "source"), `${source}\n`);
     await writeFile(path.join(folder, "version"), `${version}\n`);
-    return { version, folder };
+    return { version, folder, source };
   } catch (cause) {
     await rm(folder, { recursive: true, force: true }).catch(() => {});
     throw cause;
@@ -202,7 +205,13 @@ export function findStaged(root: string): Staged | undefined {
     const folder = path.join(path.dirname(root), entry);
     try {
       const version = readFileSync(path.join(folder, "version"), "utf8").trim();
-      if (version && existsSync(path.join(folder, "unpacked", name, "bin", `omg${EXE}`))) return { version, folder };
+      let source: string | undefined;
+      try {
+        source = readFileSync(path.join(folder, "source"), "utf8").trim() || undefined;
+      } catch {
+        // Older staged folder without source metadata.
+      }
+      if (version && existsSync(path.join(folder, "unpacked", name, "bin", `omg${EXE}`))) return { version, folder, ...(source ? { source } : {}) };
     } catch {
       // Not a whole download.
     }
@@ -265,7 +274,7 @@ export function updateEntries(options: {
   hold: (message: string | undefined) => void;
   /** Tells frontends what there is to offer (`update.changed`). */
   changed: (event: UpdateChangedEvent) => void;
-}): { entries: Entry[]; available: () => string | undefined; downloaded: () => string | undefined; stop(): void } {
+}): { entries: Entry[]; available: () => string | undefined; downloaded: () => string | undefined; installOnExit(): Promise<void>; stop(): void } {
   const { config, root } = options;
   const current = installedVersion(root);
   const sources = () => {
@@ -273,24 +282,75 @@ export function updateEntries(options: {
     return chosen ? [chosen] : DEFAULT_DOWNLOADS;
   };
   let available: string | undefined;
+  let foundSource: string | undefined;
   // A download an earlier run of the engine made and didn't put in place.
   let staged = root ? findStaged(root) : undefined;
   if (staged && !newer(staged.version, current)) staged = undefined;
   let installing = false;
+  let autoDownload: AbortController | undefined;
+  let autoPromise: Promise<void> | undefined;
+  const stopAutoDownload = async () => {
+    const controller = autoDownload;
+    const running = autoPromise;
+    controller?.abort();
+    if (running) await running.catch(() => {});
+  };
   const offer = (next: { available: string | undefined; staged: Staged | undefined }) => {
     const changed = next.available !== available || next.staged?.version !== staged?.version;
     available = next.available;
     staged = next.staged;
     if (changed) options.changed({ ...(available ? { available } : {}), ...(staged ? { downloaded: staged.version } : {}) });
   };
+  const stageInBackground = () => {
+    if (!root || config.get("update.auto").value !== "on" || !available || !foundSource || installing || autoDownload) return;
+    if (staged?.version === available && staged.source === foundSource && existsSync(staged.folder)) return;
+    const version = available;
+    const source = foundSource;
+    const controller = new AbortController();
+    autoDownload = controller;
+    const work = stageUpdate(root, source, controller.signal)
+      .then((ready) => {
+        if (controller.signal.aborted || config.get("update.auto").value !== "on" || available !== version || !sources().includes(source)) {
+          void rm(ready.folder, { recursive: true, force: true }).catch(() => {});
+          return;
+        }
+        offer({ available, staged: ready });
+      })
+      .catch((cause) => {
+        if (!controller.signal.aborted) options.log(`auto-update download: ${cause instanceof Error ? cause.message : String(cause)}`);
+      })
+      .finally(() => {
+        if (autoDownload === controller) {
+          autoDownload = undefined;
+          autoPromise = undefined;
+        }
+      });
+    autoPromise = work;
+  };
   const look = async () => {
     try {
-      const { version } = await newest(sources());
-      offer({ available: newer(version, current) ? version : undefined, staged });
+      const found = await newest(sources());
+      foundSource = found.source;
+      offer({ available: newer(found.version, current) ? found.version : undefined, staged });
+      stageInBackground();
     } catch (cause) {
       options.log(`update check: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
   };
+  config.onChange((key) => {
+    if (key === "update.auto") {
+      if (config.get("update.auto").value === "on") stageInBackground();
+      else autoDownload?.abort();
+    } else if (key === "update.url") {
+      foundSource = undefined;
+      autoDownload?.abort();
+      if (staged && (!staged.source || !sources().includes(staged.source))) {
+        const old = staged.folder;
+        offer({ available: undefined, staged: undefined });
+        void rm(old, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  });
   // Only installed engines look by themselves: a source checkout updates with git.
   let timer: NodeJS.Timeout | undefined;
   if (root && !process.env.OMG_NO_UPDATE_CHECK) {
@@ -320,17 +380,20 @@ export function updateEntries(options: {
         if (!install || !root || !staged || !existsSync(staged.folder)) throw cause;
       }
       const latest = found?.version ?? staged!.version;
+      if (found) foundSource = found.source;
       const later = newer(latest, current);
       offer({ available: later ? latest : undefined, staged });
       if (input.check || !later) {
+        if (input.check && later) stageInBackground();
         const text = later ? `omg ${latest} is available (this is ${current}). \`omg update\` installs it.` : `omg ${current} is the newest version.`;
         return { text, data: { current, latest, available: later, installed: Boolean(root), ...(staged ? { downloaded: staged.version } : {}) } };
       }
       if (!root) throw new EngineError("invalid_input", `omg ${latest} is available, but this engine runs from the source repository; update that with git, or install the package with install.sh.`);
       if (install && installing) throw new EngineError("conflict", "OhMyGame is already being updated.");
+      await stopAutoDownload();
       installing = install;
       try {
-        if (found && (staged?.version !== latest || !existsSync(staged.folder))) {
+        if (found && (staged?.version !== latest || (staged.source && staged.source !== found.source) || !existsSync(staged.folder))) {
           offer({ available, staged: undefined });
           let shown = -1;
           context.progress(`Downloading omg ${latest}`, 0);
@@ -369,5 +432,30 @@ export function updateEntries(options: {
       }
     },
   });
-  return { entries: [entry], available: () => available, downloaded: () => staged?.version, stop: () => clearInterval(timer) };
+  return {
+    entries: [entry],
+    available: () => available,
+    downloaded: () => staged?.version,
+    async installOnExit() {
+      await stopAutoDownload();
+      if (!root || installing || config.get("update.auto").value !== "on" || !staged || !existsSync(staged.folder)) return;
+      if (!newer(staged.version, current)) return;
+      if (staged.source && !sources().includes(staged.source)) return;
+      installing = true;
+      try {
+        const version = await installStaged(root, staged);
+        staged = undefined;
+        available = undefined;
+        options.log(`auto-update installed omg ${version} on exit`);
+      } catch (cause) {
+        options.log(`auto-update install on exit: ${cause instanceof Error ? cause.message : String(cause)}`);
+      } finally {
+        installing = false;
+      }
+    },
+    stop() {
+      clearInterval(timer);
+      autoDownload?.abort();
+    },
+  };
 }

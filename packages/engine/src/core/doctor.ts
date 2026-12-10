@@ -1,7 +1,8 @@
 // `omg doctor`: whether this computer has what Next needs, one line a thing, with how to fix what's missing. The
 // engine and each module add their own checks (ModuleContext.check). `--bundle <file>` also writes a zip to send
 // with a problem report: the report, the end of the engine's log and the settings, tokens and keys taken out.
-import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -9,6 +10,7 @@ import { CONFIG_KEYS, type Config, type ConfigKey, shown } from "./config.ts";
 import { defineEntry, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import type { Check } from "./module.ts";
+import { openProgram } from "./process.ts";
 import type { RouteHandler } from "./server.ts";
 import { writeZip } from "../share/pack.ts";
 
@@ -143,6 +145,39 @@ export function doctorEntry(doctor: Doctor): Entry {
         data: { checks, problems, bundle: file, files },
         files: [file],
       };
+    },
+  });
+}
+
+/** `omg logs`: opens the engine's logs folder (revealing engine.log when present) on this computer. */
+export function doctorLogsEntry(home: string): Entry {
+  return defineEntry({
+    name: "doctor_logs",
+    command: ["logs"],
+    agents: false,
+    localOnly: true,
+    summary: "Open the engine's logs folder on this computer",
+    risk: "read",
+    scope: "global",
+    input: Type.Object({}),
+    async run() {
+      const folder = path.join(home, "run");
+      await mkdir(folder, { recursive: true });
+      const file = path.join(folder, "engine.log");
+      const hasFile = existsSync(file);
+      const mac = process.platform === "darwin";
+      const windows = process.platform === "win32";
+      const [command, ...args] = hasFile
+        ? mac
+          ? ["open", "-R", file]
+          : windows
+            ? ["explorer", `/select,${file}`]
+            : ["xdg-open", folder]
+        : [mac ? "open" : windows ? "explorer" : "xdg-open", folder];
+      await openProgram(command!, args).catch(() => {
+        throw new EngineError("unavailable", `${command} couldn't be started.`);
+      });
+      return { text: `Opened ${hasFile ? file : folder}.`, data: { folder, ...(hasFile ? { file } : {}) } };
     },
   });
 }

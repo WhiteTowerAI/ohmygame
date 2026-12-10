@@ -7,7 +7,7 @@ import { Account, accountEntries } from "./account/module.ts";
 import { EntryCatalog } from "./core/catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./core/config.ts";
 import { coreEntries, othersRunning } from "./core/status.ts";
-import { type CheckSource, doctorBundleRoute, doctorEntry } from "./core/doctor.ts";
+import { type CheckSource, doctorBundleRoute, doctorEntry, doctorLogsEntry } from "./core/doctor.ts";
 import { testEntries } from "./core/testing.ts";
 import { installedVersion, installRoot, updateEntries } from "./update/module.ts";
 import { ENGINE_VERSION } from "./core/version.ts";
@@ -87,8 +87,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
 
   const config = new Config(home, options.defaults ?? builtInDefaults());
   // The proxy is the process's: requests out and the programs it starts.
-  useProxy(config.get("network.proxy").value);
-  config.onChange((key) => key === "network.proxy" && useProxy(config.get("network.proxy").value));
+  const syncProxy = () => useProxy(config.get("network.proxy").value, config.get("network.bypass").value);
+  syncProxy();
+  config.onChange((key) => (key === "network.proxy" || key === "network.bypass") && syncProxy());
   const pending = new Set<Promise<unknown>>();
   const loading = (work: Promise<unknown>) => {
     const settledWork = work.catch(() => {}).finally(() => pending.delete(settledWork));
@@ -257,7 +258,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     return found;
   });
   const doctor = { checks, config, version, home };
-  catalog.register(doctorEntry(doctor));
+  catalog.register(doctorEntry(doctor), doctorLogsEntry(home));
   routes.set("doctor-bundle", doctorBundleRoute(doctor));
   writeCatalog();
   catalog.onChange = () => {
@@ -278,6 +279,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     for (const job of jobs.list()) if (job.status === "running") jobs.cancel(job.id, "OhMyGame stopped before this finished. Run it again once OhMyGame is running.");
     await Promise.allSettled(modules.map((module) => module.stop()));
     await lan.stop();
+    if (!relaunch) await updates.installOnExit();
     useProxy(undefined);
     rmSync(path.join(home, ENDPOINT_FILE), { force: true });
     server.closeAllConnections();

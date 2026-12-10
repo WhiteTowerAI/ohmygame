@@ -18,6 +18,8 @@
     "allow-game-capture",
     "allow-game-fullscreen",
     "allow-community-window",
-    "allow-open-terminal"
+    "allow-open-terminal",
+    "allow-pick-folder",
+    "allow-set-zoom"
   ]
 }
