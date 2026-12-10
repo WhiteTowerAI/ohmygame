@@ -1887,6 +1887,22 @@ describe("with the engine", () => {
       expect(there("plugin", "add", src, "--yes").code).toBe(0);
       const listed = JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins as { name: string; keys: Record<string, boolean> }[];
       expect(listed.find((each) => each.name === "spark")?.keys).toEqual({ apiKey: true });
+
+      // Skills CLI e2e: install global Skill, toggle per-project with `omg skill enable`, preview PNG, and move to project.
+      const gameDir = path.join(pluginHome, "skill-game");
+      expect(there("new", gameDir).code).toBe(0);
+      const skillSrc = path.join(pluginHome, "retro-fx");
+      mkdirSync(skillSrc, { recursive: true });
+      writeFileSync(path.join(skillSrc, "SKILL.md"), "---\nname: retro-fx\ndescription: Retro shader tips\n---\nKeep it crisp.\n");
+      writeFileSync(path.join(skillSrc, "shot.png"), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(12)]));
+      expect(there("skill", "add", skillSrc, "--yes").code).toBe(0);
+      const inGame = (...args: string[]) => run({ home: pluginHome, cwd: gameDir }, args);
+      expect(inGame("skill", "enable", "retro-fx", "--no-enabled", "--yes").code).toBe(0);
+      expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: false, off: "turned-off" });
+      expect(inGame("skill", "enable", "retro-fx", "--enabled", "--yes").code).toBe(0);
+      expect(JSON.parse(inGame("skill", "show", "retro-fx", "--file", "shot.png", "--json").stdout).result.data.image).toMatch(/^data:image\/png;base64,/);
+      expect(inGame("skill", "move", "retro-fx", "--to", "project", "--yes").code).toBe(0);
+      expect(existsSync(path.join(gameDir, ".agents", "skills", "retro-fx", "SKILL.md"))).toBe(true);
     } finally {
       there("stop", "--no-start");
     }
@@ -1913,7 +1929,7 @@ describe("with the engine", () => {
         expect.stringMatching(/^  OpenCode: .+$/),
         "  CodeBuddy Code: npm install -g @tencent-ai/codebuddy-code",
         "  Command Code: npm install -g command-code",
-        `✗ Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
+        `! Playtests: OMG_BROWSER is ${env.OMG_BROWSER}, which isn't there`,
         "  Point OMG_BROWSER at a Chrome or Chromium, or unset it.",
         "! Plugin needs-tool: 0.1.0; omg-nothere isn't on this computer, so the entries that start it fail",
         "  omg-nothere: get it from example.com",

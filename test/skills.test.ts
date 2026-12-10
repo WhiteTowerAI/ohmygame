@@ -210,8 +210,36 @@ describe("installing", () => {
 
     expect((await add({ source: "ada/juice", project: true })).text).toBe("Installed juice, feel in game");
     expect((await market()).installed.sort()).toEqual(["ada/feel", "ada/juice"]);
-    const { skills: listed } = (await client().run("skill_list")).data as { skills: { name: string; id?: string; source?: string }[] };
+    const { skills: listed } = (await client().run("skill_list")).data as { skills: { name: string; id?: string; source?: string; update?: string }[] };
     expect(listed.find((each) => each.name === "juice")).toMatchObject({ id: "ada/juice", source: "market:ada/juice" });
+
+    // A newer release of ada/juice in the market surfaces `update` on `skill_list`, warns if edited locally, and updates with `skill_update`.
+    const v2Dir = path.join(packs, "juice-v2");
+    skill(v2Dir, "juice", "name: juice\ndescription: The updated juice Skill");
+    await writeZip(v2Dir, [{ path: "juice/SKILL.md", bytes: readFileSync(path.join(v2Dir, "juice/SKILL.md")).length }], path.join(packs, "juice-v2.zip"));
+    const zipV2 = readFileSync(path.join(packs, "juice-v2.zip"));
+    const shaV2 = createHash("sha256").update(zipV2).digest("hex");
+    routes["/skills/packages/juice-v2.zip"] = { body: zipV2 };
+    const releaseV2 = { id: "ada/juice", version: "fedcba9876543210", url: `${origin}/skills/packages/juice-v2.zip`, size: zipV2.length, sha256: shaV2, key: "test-1", signature: "" };
+    releaseV2.signature = sign(null, Buffer.from(`ohmygame-skill-release:2\n${releaseV2.id}\n${releaseV2.version}\n${shaV2}`), privateKey).toString("base64");
+    const skillsV2 = [{ ...skills[0]!, description: "The updated juice Skill", release: releaseV2 }, ...skills.slice(1), unsigned];
+    const indexV2 = Buffer.from(JSON.stringify({ schemaVersion: 2, categories: [], publishers: {}, collections: [], skills: skillsV2 }));
+    const digestV2 = createHash("sha256").update(indexV2).digest("hex");
+    routes[`/skills/v2/index.${digestV2}.json`] = { body: indexV2 };
+    routes["/skills/v2/index.json"] = { body: JSON.stringify({ schemaVersion: 1, latest: `index.${digestV2}.json`, sha256: digestV2 }) };
+    await client().run("skill_market", { refresh: true });
+    const withUpdate = ((await client().run("skill_list")).data as { skills: { name: string; update?: string }[] }).skills;
+    expect(withUpdate.find((each) => each.name === "juice")?.update).toBe("fedcba9876543210");
+    // Local edit is flagged in `skill_update` preview before overwriting.
+    writeFileSync(path.join(game, ".agents/skills/juice/SKILL.md"), "---\nname: juice\ndescription: Local edit\n---\nEdited locally.\n");
+    const updatePreview = await client().call("skill_update", { name: "juice", project: true });
+    expect(updatePreview).toMatchObject({ confirm: { data: { updates: [{ name: "juice", from: "0123456789abcdef", to: "fedcba9876543210", modified: true }] } } });
+    const updated = await client().run("skill_update", { name: "juice", project: true }, { yes: true });
+    expect(updated.text).toContain("Updated juice");
+    expect(readFileSync(path.join(game, ".agents/skills/juice/SKILL.md"), "utf8")).toContain("The updated juice Skill");
+    const afterUpdate = ((await client().run("skill_list")).data as { skills: { name: string; update?: string }[] }).skills;
+    expect(afterUpdate.find((each) => each.name === "juice")?.update).toBeUndefined();
+
     await expect(add({ source: "ada/bent" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("didn't download as the market signed it") } });
     // An unsigned Skill isn't in the market: ada/sneaky is taken for a GitHub repository, which there is none of.
     process.env.OMG_GITHUB_API = origin;
@@ -242,6 +270,34 @@ describe("installing", () => {
     const { skills } = (await client().run("skill_list")).data as { skills: { name: string; source?: string }[] };
     expect(skills.find((each) => each.name === "dash")?.source).toBe("github:acme/skills@v2");
     expect((await add({ source: "https://github.com/acme/skills/tree/main/skills/jump", project: true })).text).toBe("Installed jump in game");
+  });
+
+  test("skill_enable toggles shared Skills in ohmygame.json, and skill_show returns size, scripts, and inline image preview", async () => {
+    const global = path.join(home, "skills");
+    skill(global, "fx", "name: fx\ndescription: Particle effects");
+    mkdirSync(path.join(global, "fx", "scripts"));
+    writeFileSync(path.join(global, "fx", "scripts", "gen.sh"), "echo ok\n");
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+    writeFileSync(path.join(global, "fx", "preview.png"), png);
+    skill(path.join(game, ".agents/skills"), "local-only", "name: local-only\ndescription: Only here");
+
+    // `skill_show` reports folder size, scripts flag, and inline PNG data URL.
+    const shown = (await client().run("skill_show", { name: "fx", scope: "global", file: "preview.png" })).data as { skill: { size: number; scripts: boolean }; image?: string };
+    expect(shown.skill.scripts).toBe(true);
+    expect(shown.skill.size).toBeGreaterThan(png.length);
+    expect(shown.image).toBe(`data:image/png;base64,${png.toString("base64")}`);
+
+    // `skill_enable` toggles a shared Skill in ohmygame.json and refuses turning off a project's own Skill.
+    await expect(client().run("skill_enable", { name: "local-only", enabled: false }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await client().run("skill_enable", { name: "fx", enabled: false }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toEqual({ skills: { fx: false } });
+    const afterOff = ((await client().run("skill_list")).data as { skills: { name: string; on: boolean; off?: string }[] }).skills;
+    expect(afterOff.find((each) => each.name === "fx")).toMatchObject({ on: false, off: "turned-off" });
+
+    await client().run("skill_enable", { name: "fx", enabled: true }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8"))).toEqual({});
+    const afterOn = ((await client().run("skill_list")).data as { skills: { name: string; on: boolean }[] }).skills;
+    expect(afterOn.find((each) => each.name === "fx")).toMatchObject({ on: true });
   });
 });
 

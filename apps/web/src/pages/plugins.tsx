@@ -676,7 +676,7 @@ export function Plugins({ selected }: { selected?: string }) {
               }}
               tabs={[
                 { value: "discover", label: t("plugins.discoverTab") },
-                { value: "installed", label: t("plugins.installedTab"), attention: updates.length ? t("plugins.updatesAvailable") : plugins?.some(needsKey) ? t("plugins.needsKey") : undefined },
+                { value: "installed", label: t("plugins.installedTab"), attention: plugins?.some((plugin) => plugin.problems.length) ? t("plugins.problem") : updates.length ? t("plugins.updatesAvailable") : plugins?.some(needsKey) ? t("plugins.needsKey") : undefined },
                 { value: "mine", label: t("plugins.mineTab") },
               ]}
             />
@@ -1290,14 +1290,14 @@ function TryList({ tries, onTry }: { tries: string[]; onTry?: (words: string) =>
  * Where to start a new chat, as OhMyGame's: a project (or a new one). Trying a plugin puts its words in the chat's box
  * (`query.try`); making a Skill starts the chat asking for one (`query.skill`).
  */
-export function TryProject({ label, description, words, query: start, onClose }: { label: string; description: string; words?: string; query: Record<string, string>; onClose: () => void }) {
+export function TryProject({ label, description, words, query: start, exclude, onClose }: { label: string; description: string; words?: string; query: Record<string, string>; exclude?: ReadonlySet<string>; onClose: () => void }) {
   const projects = useProjects();
   const [query, setQuery] = useState("");
   const [starting, setStarting] = useState(false);
   const [failed, setFailed] = useState<string>();
   const wanted = query.trim().toLowerCase();
   // Games to try it in: plugin projects make plugins, not games.
-  const shown = (projects ?? []).filter((project) => !project.missing && !project.plugin && (!wanted || project.name.toLowerCase().includes(wanted)));
+  const shown = (projects ?? []).filter((project) => !project.missing && !project.plugin && !exclude?.has(project.root) && (!wanted || project.name.toLowerCase().includes(wanted)));
   const fresh = async () => {
     setStarting(true);
     try {

@@ -119,6 +119,17 @@ interface Kept {
   index: MarketIndex;
 }
 
+/** The last cached market index for `url` without network I/O; undefined when absent or for another URL. */
+export function cachedMarket(home: string, url: string | undefined): MarketIndex | undefined {
+  if (!url) return undefined;
+  try {
+    const kept = JSON.parse(readFileSync(path.join(home, "skills-market.json"), "utf8")) as Kept;
+    return kept.url === url ? kept.index : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The market's index: the kept one while it is fresh, else read again; when that fails, the kept one with `saved`
  * set (`refresh` reads again regardless).

@@ -1,0 +1,161 @@
+// Project Skills dialog: view which Skills are active in a project and toggle shared Skills (global, plugin, built-in)
+// on or off in ohmygame.json (`omg skill enable <name> --enabled/--no-enabled`).
+import { useCallback, useEffect, useState } from "react";
+import { navigate } from "../app.tsx";
+import { type Project, projectClient } from "../engine.ts";
+import { t } from "../i18n.ts";
+import { Skill as SkillMark } from "../icons.ts";
+import { Alert, Button, Dialog, Empty, Loading, Switch } from "../ui/index.ts";
+
+interface ProjectSkill {
+  name: string;
+  description: string;
+  scope: "builtin" | "plugin" | "global" | "project";
+  plugin?: string;
+  on: boolean;
+  off?: "turned-off" | "shadowed";
+}
+
+const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+
+export function ProjectSkillsDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const [skills, setSkills] = useState<ProjectSkill[]>();
+  const [pending, setPending] = useState<string>();
+  const [failed, setFailed] = useState<string>();
+
+  const load = useCallback(async () => {
+    try {
+      const result = await projectClient(project.root).run("skill_list", {});
+      setSkills((result.data as { skills: ProjectSkill[] }).skills);
+      setFailed(undefined);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, [project.root]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const toggle = async (name: string, enabled: boolean) => {
+    setPending(name);
+    setFailed(undefined);
+    try {
+      await projectClient(project.root).run("skill_enable", { name, enabled }, { yes: true });
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+    setPending(undefined);
+  };
+
+  const openSkill = (skill: ProjectSkill) => {
+    const params = new URLSearchParams({
+      name: skill.name,
+      scope: skill.scope,
+      ...(skill.scope === "project" ? { root: project.root } : {}),
+      ...(skill.plugin ? { plugin: skill.plugin } : {}),
+    });
+    onClose();
+    navigate(`/skills?${params}`);
+  };
+
+  const own = (skills ?? []).filter((skill) => skill.scope === "project");
+  const shared = (skills ?? []).filter((skill) => skill.scope === "global");
+  const bundled = (skills ?? []).filter((skill) => skill.scope === "plugin" || skill.scope === "builtin");
+  const activeCount = skills ? new Set(skills.filter((skill) => skill.on).map((skill) => skill.name)).size : undefined;
+
+  const sharedRow = (skill: ProjectSkill) => {
+    const shadowed = skill.off === "shadowed";
+    const meta = shadowed
+      ? t("projectSkills.shadowed")
+      : skill.scope === "plugin"
+        ? `${skill.plugin}${skill.description ? ` · ${skill.description}` : ""}`
+        : skill.scope === "builtin"
+          ? `OhMyGame${skill.description ? ` · ${skill.description}` : ""}`
+          : skill.description || t("skills.noDescription");
+    return (
+      <div key={`${skill.scope}:${skill.plugin ?? ""}:${skill.name}`} className="project-skill-row">
+        <button type="button" className="project-skill-open" onClick={() => openSkill(skill)}>
+          <span className="plugin-tile skill-icon" aria-hidden="true">
+            <SkillMark size="sm" />
+          </span>
+          <span className="project-skill-text">
+            <strong>{skill.name}</strong>
+            <small>{meta}</small>
+          </span>
+        </button>
+        <Switch
+          size="sm"
+          checked={!shadowed && skill.on}
+          disabled={shadowed || pending !== undefined}
+          label={skill.name}
+          onChange={(on) => void toggle(skill.name, on)}
+        />
+      </div>
+    );
+  };
+
+  return (
+    <Dialog
+      open
+      size="md"
+      title={t("projectSkills.title")}
+      description={t("projectSkills.hint")}
+      onClose={onClose}
+      footer={
+        <div className="project-skills-footer">
+          <span className="project-skills-count">{activeCount !== undefined ? t("projectSkills.count", { count: activeCount }) : ""}</span>
+          <div className="project-skills-actions">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                onClose();
+                navigate("/skills");
+              }}
+            >
+              {t("projectSkills.manage")}
+            </Button>
+            <Button onClick={onClose}>{t("common.close")}</Button>
+          </div>
+        </div>
+      }
+    >
+      <div className="project-skills-body scroll-on-hover">
+        {failed ? <Alert tone="danger" title={failed} /> : null}
+        {!skills && !failed ? <Loading /> : null}
+        {skills && !own.length && !shared.length && !bundled.length ? <Empty title={t("skills.none")} /> : null}
+        {own.length ? (
+          <section className="project-skills-section" aria-label={t("projectSkills.here")}>
+            <h3>{t("projectSkills.here")}</h3>
+            <div className="project-skills-list">
+              {own.map((skill) => (
+                <button key={skill.name} type="button" className="project-skill-row project-skill-open" onClick={() => openSkill(skill)}>
+                  <span className="plugin-tile skill-icon" aria-hidden="true">
+                    <SkillMark size="sm" />
+                  </span>
+                  <span className="project-skill-text">
+                    <strong>{skill.name}</strong>
+                    <small>{skill.description || t("skills.noDescription")}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
+        {shared.length ? (
+          <section className="project-skills-section" aria-label={t("skills.everyProject")}>
+            <h3>{t("skills.everyProject")}</h3>
+            <div className="project-skills-list">{shared.map(sharedRow)}</div>
+          </section>
+        ) : null}
+        {bundled.length ? (
+          <section className="project-skills-section" aria-label={t("skills.bundled")}>
+            <h3>{t("skills.bundled")}</h3>
+            <div className="project-skills-list">{bundled.map(sharedRow)}</div>
+          </section>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
