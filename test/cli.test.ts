@@ -2065,6 +2065,20 @@ describe("with the engine", () => {
     expect(omg("device", "list").stdout).toBe("No paired devices. `omg device pair` pairs a phone.");
   });
 
+  // Windows won't delete a folder a program works in, and keeps it busy a moment after that program exits.
+  test("a stopped engine leaves its home free to delete at once", () => {
+    for (let round = 0; round < 3; round++) {
+      const own = path.join(home, `own-home-${round}`);
+      const env = process.platform === "win32" && round > 0 ? { HOME: path.join(own, "profile") } : undefined;
+      if (env && round === 2) mkdirSync(env.HOME, { recursive: true });
+      const options = { home: own, cwd: os.tmpdir(), env };
+      expect(run(options, ["status"]).code).toBe(0);
+      expect(run(options, ["stop", "--no-start"]).code).toBe(0);
+      rmSync(own, { recursive: true });
+      expect(existsSync(own)).toBe(false);
+    }
+  });
+
   test("a stopped engine starts again on the next command", () => {
     const before = JSON.parse(readFileSync(path.join(home, "run/endpoint.json"), "utf8")).pid;
     expect(omg("stop")).toMatchObject({ code: 0, stdout: "Stopping the engine." });

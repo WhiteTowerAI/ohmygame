@@ -24,8 +24,25 @@ pub fn home() -> PathBuf {
     if let Some(home) = env::var_os("OMG_HOME").filter(|value| !value.is_empty()) {
         return PathBuf::from(home);
     }
-    let user = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).unwrap_or_default();
-    PathBuf::from(user).join(".ohmygame")
+    user_dir().unwrap_or_default().join(".ohmygame")
+}
+
+/// The person's own folder: `HOME`, or `USERPROFILE` on Windows.
+fn user_dir() -> Option<PathBuf> {
+    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn engine_working_dir(home: &Path) -> Option<PathBuf> {
+    let real_home = real_path(home).ok()?;
+    let cmp_home = home.canonicalize().ok()?;
+    user_dir()
+        .into_iter()
+        .chain(env::var_os("USERPROFILE").map(PathBuf::from))
+        .chain([env::temp_dir()])
+        .chain(real_home.ancestors().last().map(Path::to_path_buf))
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .find(|dir| dir.canonicalize().is_ok_and(|real| !real.starts_with(&cmp_home)))
 }
 
 fn read_endpoint(home: &Path) -> Option<Endpoint> {
@@ -171,13 +188,24 @@ fn spawn(home: &Path) -> Result<(), CliError> {
         .append(true)
         .open(home.join("run/engine.log"))
         .map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not open the engine log: {cause}")))?;
+    #[cfg(windows)]
+    let absolute_home = std::path::absolute(home).map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not resolve {}: {cause}", home.display())))?;
+    #[cfg(windows)]
+    let home = absolute_home.as_path();
     let mut command = engine_command(home)?;
     keep_own_handles();
     command.arg("--idle-timeout").arg(AUTOSTART_IDLE_MINUTES).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
-    // Not in the folder this command ran in: the engine would hold it (Windows then won't rename or delete it), and
-    // every call says its own folder anyway.
+    // Not in the folder this command ran in, nor in the home: Windows won't rename or delete a folder a program works
+    // in, and keeps the home busy a moment after the engine has exited, so `omg stop` then deleting it would fail.
+    // Every call says its own folder. On Windows resolve even relative homes before choosing a working directory.
+    #[cfg(windows)]
+    {
+        let cwd = engine_working_dir(home).ok_or_else(|| CliError::new(Exit::Unavailable, format!("Could not find a working directory outside {}.", home.display())))?;
+        command.current_dir(cwd);
+    }
+    #[cfg(not(windows))]
     if home.is_absolute() {
-        command.current_dir(home);
+        command.current_dir(user_dir().filter(|dir| dir.is_absolute() && dir.is_dir()).unwrap_or_else(|| home.to_path_buf()));
     }
     #[cfg(unix)]
     {

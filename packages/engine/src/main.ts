@@ -73,7 +73,7 @@ async function main(): Promise<void> {
       mkdirSync(path.join(home, "run"), { recursive: true });
       const log = openSync(path.join(home, "run", "engine.log"), "a");
       const args = ["serve", "--home", path.resolve(home), ...(values.port ? ["--port", values.port] : []), ...(idleMinutes > 0 ? ["--idle-timeout", String(idleMinutes)] : [])];
-      spawn(engine.relaunch, args, { cwd: path.resolve(home), detached: true, stdio: ["ignore", "ignore", log], windowsHide: true }).unref();
+      spawn(engine.relaunch, args, { cwd: process.cwd(), detached: true, stdio: ["ignore", "ignore", log], windowsHide: true }).unref();
     }
     process.exit(0);
   } catch (cause) {
