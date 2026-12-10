@@ -217,6 +217,7 @@ describe("play", () => {
       `<!doctype html><title>WK</title><canvas id="c" width="120" height="80"></canvas><video id="v"></video>
 <script>
   const ctx = document.getElementById("c").getContext("2d");
+  const filterSupported = "filter" in ctx;
   ctx.filter = "blur(4px)";
   for (let i = 0; i < 60; i++) { ctx.createRadialGradient(10, 10, 1, 10, 10, 10); ctx.shadowBlur = 4; }
   document.getElementById("v").canPlayType("video/ogg");
@@ -226,29 +227,29 @@ describe("play", () => {
       while (performance.now() < end) {}
     });
   });
-  window.__OHMYGAME_PLAYTEST__ = () => ({ ok: true });
+  window.__OHMYGAME_PLAYTEST__ = () => ({ ok: true, filterSupported });
 </script>`,
     );
     const result = await client().run("play", { engine: "webkit", settle: 500 });
     const data = result.data as {
       engine: string;
       title: string;
-      state: { ok: boolean };
-      diagnostics: { fps: number; maxStallMs: number; unsupportedMedia?: string[]; canvas2d?: { radial?: number; shadow?: number; filter?: number } };
+      state: { ok: boolean; filterSupported: boolean };
+      diagnostics: { fps: number; maxStallMs: number; unsupportedMedia?: string[]; canvas2d?: { radial?: number; shadow?: number; filter?: true } };
     };
     expect(data).toMatchObject({
       engine: "webkit",
       title: "WK",
-      state: { ok: true },
+      state: { ok: true, filterSupported: false },
       diagnostics: {
         unsupportedMedia: ["video/ogg"],
-        canvas2d: { radial: 60, shadow: 60, filter: 1 },
+        canvas2d: { radial: 60, shadow: 60, filter: true },
       },
     });
     expect(data.diagnostics.maxStallMs).toBeGreaterThanOrEqual(150);
     expect(result.text).toContain('Played "WK" in WebKit with 0 steps; 1 screenshot.');
     expect(result.text).toContain("Unsupported media types: video/ogg");
-    expect(result.text).toContain("Canvas 2D hotspots: 1 ctx.filter call (ignored in WebKit), 60 radial gradients, 60 shadowBlur calls");
+    expect(result.text).toContain("Canvas 2D hotspots: ctx.filter used (ignored in WebKit), 60 radial gradients, 60 shadowBlur calls");
   }, 60_000);
 });
 

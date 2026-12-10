@@ -12,8 +12,8 @@ export type PlayEngine = "chromium" | "webkit";
 /** What to do without one: most people have one of these, or can install it in a minute. */
 export const BROWSER_HELP = "Install Google Chrome (google.com/chrome) or Microsoft Edge (microsoft.com/edge), then try again.";
 /** How to get Playwright's WebKit once, only when someone asks for `--engine webkit`. */
-export const WEBKIT_INSTALL = "npx playwright-core install webkit";
-export const WEBKIT_HELP = `Install Playwright's WebKit once with \`${WEBKIT_INSTALL}\`, then try again.`;
+const WEBKIT_INSTALL = "npx playwright-core install webkit";
+const WEBKIT_HELP = `Install Playwright's WebKit once with \`${WEBKIT_INSTALL}\`, then try again.`;
 
 function playwrightCache(): string {
   if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -67,12 +67,12 @@ export function findBrowser(): { path: string; from: "OMG_BROWSER" | "playwright
   return app ? { path: app, from: "installed" } : undefined;
 }
 
-/** Playwright's WebKit when installed (or OMG_WEBKIT), or undefined when absent. */
-export function findWebKit(): { path: string; from: "OMG_WEBKIT" | "playwright" } | undefined {
-  if (process.env.OMG_WEBKIT) return { path: process.env.OMG_WEBKIT, from: "OMG_WEBKIT" };
+/** Path to Playwright's WebKit when installed (or OMG_WEBKIT), or undefined when absent. */
+export function findWebKit(): string | undefined {
+  if (process.env.OMG_WEBKIT) return process.env.OMG_WEBKIT;
   try {
     const file = webkit.executablePath();
-    return file && existsSync(file) ? { path: file, from: "playwright" } : undefined;
+    return file && existsSync(file) ? file : undefined;
   } catch {
     return undefined;
   }
@@ -96,11 +96,11 @@ const couldNotStart = (where: string, next = BROWSER_HELP) => (cause: unknown) =
 /** Starts the headless browser playtests use; fails as unavailable with how to get one. */
 export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Browser> {
   if (engine === "webkit") {
-    const found = findWebKit();
-    if (!found) throw new EngineError("unavailable", `Playwright's WebKit isn't installed for playtesting. ${WEBKIT_HELP}`, { next: WEBKIT_INSTALL });
-    if (!existsSync(found.path))
-      throw new EngineError("unavailable", `OMG_WEBKIT is ${found.path}, which isn't there.`, { next: "Point OMG_WEBKIT at Playwright's WebKit, or unset it." });
-    return webkit.launch({ executablePath: found.path, headless: true }).catch(couldNotStart(found.path, WEBKIT_INSTALL));
+    const executablePath = findWebKit();
+    if (!executablePath) throw new EngineError("unavailable", `Playwright's WebKit isn't installed for playtesting. ${WEBKIT_HELP}`, { next: WEBKIT_INSTALL });
+    if (!existsSync(executablePath))
+      throw new EngineError("unavailable", `OMG_WEBKIT is ${executablePath}, which isn't there.`, { next: "Point OMG_WEBKIT at Playwright's WebKit, or unset it." });
+    return webkit.launch({ executablePath, headless: true }).catch(couldNotStart(executablePath, WEBKIT_INSTALL));
   }
   const executablePath = needBrowser("playtesting");
   return chromium.launch({ executablePath, headless: true, args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] }).catch(couldNotStart(executablePath));

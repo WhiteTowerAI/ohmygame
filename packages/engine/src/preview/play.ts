@@ -104,7 +104,7 @@ export interface PlayDiagnostics {
   /** Media MIME types `canPlayType()` refused. */
   unsupportedMedia?: string[];
   /** 2D canvas operations that are slow or ignored on WebKit when used. */
-  canvas2d?: { radial?: number; shadow?: number; filter?: number };
+  canvas2d?: { radial?: number; shadow?: number; filter?: true };
 }
 
 export interface PlayOptions {
@@ -152,8 +152,9 @@ const WEBKIT_PROBE = `(() => {
   if (window !== window.top) return;
   const d = (window.__omgDiagnostics = {
     frames: [], maxStallMs: 0, contextLost: 0, missingExtensions: [], unsupportedMedia: [],
-    canvas2d: { radial: 0, shadow: 0, filter: 0 },
+    canvas2d: { radial: 0, shadow: 0, filter: false },
   });
+  const contexts2d = [];
   const push = (list, value, max) => { if (value && list.length < max && !list.includes(value)) list.push(value); };
   let last = 0, loadedAt = null;
   addEventListener("load", () => { loadedAt = performance.now(); });
@@ -169,6 +170,7 @@ const WEBKIT_PROBE = `(() => {
   const getContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
     const context = getContext.call(this, kind, ...rest);
+    if (context && String(kind) === "2d" && contexts2d.length < 20 && !contexts2d.includes(context)) contexts2d.push(context);
     if (context && /webgl/.test(String(kind)) && !this.__omgWatched) {
       this.__omgWatched = true;
       this.addEventListener("webglcontextlost", () => { d.contextLost++; });
@@ -194,16 +196,17 @@ const WEBKIT_PROBE = `(() => {
     }
     const filter = Object.getOwnPropertyDescriptor(C2D, "filter");
     if (filter && filter.set) {
-      Object.defineProperty(C2D, "filter", { ...filter, set(value) { if (value && value !== "none") d.canvas2d.filter++; filter.set.call(this, value); } });
-    } else {
-      const stored = new WeakMap();
-      Object.defineProperty(C2D, "filter", {
-        configurable: true,
-        get() { return stored.get(this) ?? "none"; },
-        set(value) { if (value && value !== "none") d.canvas2d.filter++; stored.set(this, String(value)); },
-      });
+      Object.defineProperty(C2D, "filter", { ...filter, set(value) { if (value && value !== "none") d.canvas2d.filter = true; filter.set.call(this, value); } });
     }
   }
+  d.read = () => ({
+    ...d,
+    canvas2d: {
+      ...d.canvas2d,
+      // Without CanvasFiltersEnabled, assigning ctx.filter creates an own property; check it without altering "filter" in ctx.
+      filter: d.canvas2d.filter || contexts2d.some((ctx) => Object.prototype.hasOwnProperty.call(ctx, "filter")),
+    },
+  });
   const canPlayType = HTMLMediaElement.prototype.canPlayType;
   HTMLMediaElement.prototype.canPlayType = function (type) {
     const answer = canPlayType.call(this, type);
@@ -344,13 +347,13 @@ interface RawDiagnostics {
   contextLost: number;
   missingExtensions: string[];
   unsupportedMedia: string[];
-  canvas2d: { radial: number; shadow: number; filter: number };
+  canvas2d: { radial: number; shadow: number; filter: boolean };
 }
 
 /** Reads the frame timing and WebKit compatibility signals collected by `WEBKIT_PROBE`. */
 async function readDiagnostics(page: Page): Promise<PlayDiagnostics | undefined> {
   const raw = await page
-    .evaluate(() => (globalThis as unknown as { __omgDiagnostics?: RawDiagnostics }).__omgDiagnostics ?? null)
+    .evaluate(() => (globalThis as unknown as { __omgDiagnostics?: { read(): RawDiagnostics } }).__omgDiagnostics?.read() ?? null)
     .catch(() => null);
   if (!raw) return undefined;
   let fps = 0;
@@ -362,7 +365,7 @@ async function readDiagnostics(page: Page): Promise<PlayDiagnostics | undefined>
   const canvas2d: NonNullable<PlayDiagnostics["canvas2d"]> = {
     ...(raw.canvas2d.radial ? { radial: raw.canvas2d.radial } : {}),
     ...(raw.canvas2d.shadow ? { shadow: raw.canvas2d.shadow } : {}),
-    ...(raw.canvas2d.filter ? { filter: raw.canvas2d.filter } : {}),
+    ...(raw.canvas2d.filter ? { filter: true as const } : {}),
   };
   return {
     fps,

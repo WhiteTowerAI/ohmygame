@@ -354,7 +354,7 @@ function describeDiagnostics(report: PlayReport): string[] {
   const c2d = diagnostics.canvas2d;
   if (c2d) {
     const notes: string[] = [];
-    if (c2d.filter) notes.push(`${c2d.filter} ctx.filter ${c2d.filter === 1 ? "call" : "calls"} (ignored in WebKit)`);
+    if (c2d.filter) notes.push("ctx.filter used (ignored in WebKit)");
     if ((c2d.radial ?? 0) >= 50) notes.push(`${c2d.radial} radial gradients`);
     if ((c2d.shadow ?? 0) >= 50) notes.push(`${c2d.shadow} shadowBlur calls`);
     if (notes.length) lines.push(`Canvas 2D hotspots: ${notes.join(", ")}`);
