@@ -3,6 +3,7 @@
 import {
   CWD_HEADER,
   EVENTS_BOOT_HEADER,
+  EVENTS_LATEST_HEADER,
   EVENTS_OLDEST_HEADER,
   PAGE_HEADER,
   WEB_HEADER,
@@ -139,7 +140,11 @@ export class EngineClient {
       ...(options.signal ? { signal: options.signal } : {}),
     });
     if (!response.ok || !response.body) throw new Error(`Event stream failed with HTTP ${response.status}`);
-    options.onOpen?.({ boot: response.headers.get(EVENTS_BOOT_HEADER) ?? "", oldest: Number(response.headers.get(EVENTS_OLDEST_HEADER) ?? 1) || 1 });
+    options.onOpen?.({
+      boot: response.headers.get(EVENTS_BOOT_HEADER) ?? "",
+      oldest: Number(response.headers.get(EVENTS_OLDEST_HEADER) ?? 1) || 1,
+      latest: Number(response.headers.get(EVENTS_LATEST_HEADER) ?? 0) || 0,
+    });
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
     let stall: ReturnType<typeof setTimeout> | undefined;
@@ -182,4 +187,6 @@ export interface EventStreamInfo {
   boot: string;
   /** The oldest event id the engine still keeps. */
   oldest: number;
+  /** The latest event id already published when the stream opened (0 when none or unsupported). */
+  latest: number;
 }

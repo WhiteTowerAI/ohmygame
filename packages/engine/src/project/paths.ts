@@ -36,17 +36,17 @@ export const COVER_IMAGE = /\.(png|jpe?g|webp|gif)$/i;
  * The picture ohmygame.json names as the project's cover (`"cover": "art/title.png"`), as a full path, when it's
  * there: a cover pointing outside the project or at a file since deleted counts as none.
  */
-export const chosenCover = (root: string) => chosenPicture(root, "cover");
+export const chosenCover = (root: string, settings?: Record<string, unknown>) => chosenPicture(root, "cover", settings);
 
 /** The picture ohmygame.json names as the project's icon (`"icon": "art/logo.png"`), as `chosenCover` reads the cover. */
-export const chosenIcon = (root: string) => chosenPicture(root, "icon");
+export const chosenIcon = (root: string, settings?: Record<string, unknown>) => chosenPicture(root, "icon", settings);
 
 /**
  * The library icon and background ohmygame.json chose (`"symbol": {"icon": "rocket", "tone": 2}`, `omg project icon
  * --symbol`), keeping only what this version knows: an icon or tone from a later one counts as not chosen.
  */
-export async function chosenSymbol(root: string): Promise<{ icon?: string; tone?: number } | undefined> {
-  const symbol = await projectSetting(root, "symbol");
+export async function chosenSymbol(root: string, settings?: Record<string, unknown>): Promise<{ icon?: string; tone?: number } | undefined> {
+  const symbol = settings ? settings.symbol : await projectSetting(root, "symbol");
   if (!symbol || typeof symbol !== "object" || Array.isArray(symbol)) return undefined;
   const { icon, tone } = symbol as { icon?: unknown; tone?: unknown };
   const known = {
@@ -56,29 +56,36 @@ export async function chosenSymbol(root: string): Promise<{ icon?: string; tone?
   return Object.keys(known).length ? known : undefined;
 }
 
+/** Reads and parses ohmygame.json once (empty object when missing or malformed). */
+export async function readProjectSettings(root: string): Promise<Record<string, unknown>> {
+  const text = await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined);
+  if (text === undefined) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
 /** What ohmygame.json says under `key`. */
 export async function projectSetting(root: string, key: string): Promise<unknown> {
-  const text = await readFile(path.join(root, PROJECT_FILE), "utf8").catch(() => undefined);
-  try {
-    return text === undefined ? undefined : (JSON.parse(text) as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
+  return (await readProjectSettings(root))[key];
 }
 
 /**
  * A plugin project's plugin (`"plugin": "plugin"` in ohmygame.json, as `omg new --kind plugin` writes it): its folder
  * inside the project, as a full path, when it is there.
  */
-export async function chosenPlugin(root: string): Promise<string | undefined> {
-  const folder = await projectSetting(root, "plugin");
+export async function chosenPlugin(root: string, settings?: Record<string, unknown>): Promise<string | undefined> {
+  const folder = settings ? settings.plugin : await projectSetting(root, "plugin");
   if (typeof folder !== "string" || !folder.trim()) return undefined;
   const full = path.resolve(root, folder);
   return full.startsWith(`${root}${path.sep}`) && existsSync(full) ? full : undefined;
 }
 
-async function chosenPicture(root: string, key: "cover" | "icon"): Promise<string | undefined> {
-  const picture = await projectSetting(root, key);
+async function chosenPicture(root: string, key: "cover" | "icon", settings?: Record<string, unknown>): Promise<string | undefined> {
+  const picture = settings ? settings[key] : await projectSetting(root, key);
   if (typeof picture !== "string" || !COVER_IMAGE.test(picture)) return undefined;
   const file = path.resolve(root, picture);
   return file.startsWith(`${root}${path.sep}`) && existsSync(file) ? file : undefined;

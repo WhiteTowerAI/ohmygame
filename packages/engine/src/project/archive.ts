@@ -123,6 +123,6 @@ export async function forgetUploads(folder: string, age: number): Promise<void> 
   for (const name of await readdir(folder).catch(() => [] as string[])) {
     const file = path.join(folder, name);
     const info = await stat(file).catch(() => undefined);
-    if (info && Date.now() - info.mtimeMs > age) await rm(file, { force: true });
+    if (info && Date.now() - info.mtimeMs > age) await rm(file, { force: true }).catch(() => {});
   }
 }

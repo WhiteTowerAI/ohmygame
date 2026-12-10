@@ -42,6 +42,15 @@ interface Stored {
 
 /** Hashes already worked out, by file: a file whose size and time haven't changed isn't read again. */
 const known = new Map<string, { size: number; mtimeMs: number; sha: string }>();
+const MAX_KNOWN_HASHES = 20_000;
+
+/** Drops cached file hashes for `root` (called when a project is released or its file history is cleared). */
+export function forgetProjectHashes(root: string): void {
+  const prefix = `${root}${path.sep}`;
+  for (const file of known.keys()) {
+    if (file === root || file.startsWith(prefix)) known.delete(file);
+  }
+}
 
 const folder = (root: string) => path.join(root, CHECKPOINTS_FOLDER);
 const objectFile = (root: string, sha: string) => path.join(folder(root), "objects", sha.slice(0, 2), sha.slice(2));
@@ -60,11 +69,24 @@ function hashFile(file: string): Promise<string> {
 async function currentHash(root: string, relative: string): Promise<string | undefined> {
   const file = path.join(root, relative);
   const info = await lstat(file).catch(() => undefined);
-  if (!info?.isFile()) return undefined;
+  if (!info?.isFile()) {
+    known.delete(file);
+    return undefined;
+  }
   const cached = known.get(file);
-  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.sha;
+  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+    known.delete(file);
+    known.set(file, cached);
+    return cached.sha;
+  }
   const sha = await hashFile(file);
+  known.delete(file);
   known.set(file, { size: info.size, mtimeMs: info.mtimeMs, sha });
+  while (known.size > MAX_KNOWN_HASHES) {
+    const oldest = known.keys().next().value;
+    if (!oldest) break;
+    known.delete(oldest);
+  }
   return sha;
 }
 
@@ -314,6 +336,7 @@ export async function clearHistory(root: string, before: number): Promise<{ turn
     await rm(objectFile(root, sha), { force: true });
     bytes += objects.get(sha) ?? 0;
   }
+  forgetProjectHashes(root);
   return { turns: going.length, bytes };
 }
 

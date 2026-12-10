@@ -5,6 +5,7 @@
 // on stderr never leaves the engine: servers print tokens there.
 import { killProgram, type Message, readRecords, recordLine, spawnProgram } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { EngineError } from "../core/errors.ts";
 
@@ -120,7 +121,7 @@ class McpConnection {
 
 /** A plugin's MCP servers, one for each project and command line. */
 export class McpServers {
-  readonly #all = new Map<string, { connection: McpConnection; idle?: NodeJS.Timeout; busy: number }>();
+  readonly #all = new Map<string, { cwd: string; connection: McpConnection; idle?: NodeJS.Timeout; busy: number }>();
 
   /** Asks the server `executable args` (started in `cwd` when it isn't running) for `method`. */
   async ask(name: string, executable: string, request: McpRequest, cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<unknown> {
@@ -129,7 +130,7 @@ export class McpServers {
     let held = this.#all.get(key);
     if (!held?.connection.alive) {
       const connection = new McpConnection(name, executable, request.args, cwd, env);
-      held = { connection, busy: 0 };
+      held = { cwd, connection, busy: 0 };
       const mine = held;
       connection.onExit = () => {
         clearTimeout(mine.idle);
@@ -150,6 +151,17 @@ export class McpServers {
         idle.idle = setTimeout(() => idle.connection.close(), IDLE_MS);
         idle.idle.unref();
       }
+    }
+  }
+
+  /** Stops any MCP server whose working directory is `cwd` (or inside it). */
+  stopFor(cwd: string): void {
+    const prefix = `${cwd}${path.sep}`;
+    for (const [key, held] of this.#all) {
+      if (held.cwd !== cwd && !held.cwd.startsWith(prefix)) continue;
+      clearTimeout(held.idle);
+      held.connection.close();
+      this.#all.delete(key);
     }
   }
 

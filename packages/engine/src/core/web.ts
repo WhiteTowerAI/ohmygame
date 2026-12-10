@@ -36,7 +36,8 @@ const hashOf = (session: string) => createHash("sha256").update(session).digest(
  * finds the engine again after it restarts. Without a home (tests), they end with the engine.
  */
 export class WebAccess {
-  readonly #codes = new Map<string, number>();
+  readonly #codes = new Map<string, { expires: number; ephemeral?: boolean }>();
+  readonly #ephemeral = new Map<string, number>();
   readonly #file: string | undefined;
   #sessions: SessionRecord[] = [];
   /** The port the engine last listened on. */
@@ -75,18 +76,26 @@ export class WebAccess {
     }
   }
 
-  newCode(): string {
+  newCode(options: { ephemeral?: boolean } = {}): string {
+    const now = Date.now();
+    for (const [known, entry] of this.#codes) if (entry.expires < now) this.#codes.delete(known);
     const code = randomBytes(24).toString("base64url");
-    this.#codes.set(code, Date.now() + CODE_TTL_MS);
+    this.#codes.set(code, { expires: now + CODE_TTL_MS, ...(options.ephemeral ? { ephemeral: true } : {}) });
     return code;
   }
 
-  /** A new session for a valid, unused code. */
+  /** A new session for a valid, unused code. Ephemeral codes stay in memory and never evict saved browser sessions. */
   redeem(code: string): string | undefined {
-    const expires = this.#codes.get(code);
+    const entry = this.#codes.get(code);
     this.#codes.delete(code);
-    if (!expires || expires < Date.now()) return undefined;
+    const now = Date.now();
+    if (!entry || entry.expires < now) return undefined;
     const session = randomBytes(32).toString("base64url");
+    if (entry.ephemeral) {
+      for (const [hash, expires] of this.#ephemeral) if (expires < now) this.#ephemeral.delete(hash);
+      this.#ephemeral.set(hashOf(session), now + 10 * 60_000);
+      return session;
+    }
     this.#sessions = [...this.#current(), { hash: hashOf(session), createdAt: new Date().toISOString() }].slice(-SESSIONS_KEPT);
     this.#save();
     return session;
@@ -97,6 +106,11 @@ export class WebAccess {
     const session = readCookie(request, SESSION_COOKIE);
     if (!session || !browserMayAsk(request)) return false;
     const hash = hashOf(session);
+    const ephemeralUntil = this.#ephemeral.get(hash);
+    if (ephemeralUntil !== undefined) {
+      if (ephemeralUntil >= Date.now()) return true;
+      this.#ephemeral.delete(hash);
+    }
     return this.#current().some((each) => each.hash === hash);
   }
 }
@@ -149,7 +163,16 @@ async function compressedFile(file: string, modified: number, encoding: "br" | "
   const key = `${encoding} ${modified} ${file}`;
   let body = compressed.get(key);
   if (!body) {
-    body = readFile(file).then((data) => (encoding === "br" ? brotli(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } }) : gzipped(data, { level: 6 })));
+    // Drop stale cached versions of the same file/encoding after an app rebuild.
+    for (const existing of compressed.keys()) {
+      if (existing.startsWith(`${encoding} `) && existing.endsWith(` ${file}`)) compressed.delete(existing);
+    }
+    body = readFile(file)
+      .then((data) => (encoding === "br" ? brotli(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } }) : gzipped(data, { level: 6 })))
+      .catch((cause: unknown) => {
+        if (compressed.get(key) === body) compressed.delete(key);
+        throw cause;
+      });
     compressed.set(key, body);
   }
   return body;

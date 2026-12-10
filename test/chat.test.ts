@@ -259,7 +259,11 @@ describe("chats", () => {
     await client.run("chat_archive", { chat: chat.id });
     // The latest chat is one in use: none is left.
     expect(await failure(client.run("chat_show"))).toMatchObject({ code: "not_found" });
+    const attachmentDir = path.join(project, ".ohmygame", "chats", chat.id, "files");
+    mkdirSync(attachmentDir, { recursive: true });
+    writeFileSync(path.join(attachmentDir, "orphan.txt"), "bye");
     await client.run("chat_delete", { chat: chat.id }, { yes: true });
+    expect(existsSync(path.join(project, ".ohmygame", "chats", chat.id))).toBe(false);
     const changes = (await eventsUntil((event) => event.type === "chat.changed" && !!(event.data as { deleted?: true }).deleted)).filter((event) => event.type === "chat.changed").map((event) => event.data);
     expect(changes).toEqual([
       { chat: chat.id, project, summary: expect.objectContaining({ title: "A greeting" }) },

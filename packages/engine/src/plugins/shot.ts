@@ -75,8 +75,8 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
         const problems: string[] = [];
         view.on("pageerror", (error) => problems.push(`Script error: ${error.message}`));
         view.on("console", (message) => message.type() === "error" && problems.push(message.text()));
-        // Signed in as `omg open` signs a browser in; the app goes Home once the cookie is set.
-        await view.goto(`${engineUrl()}/login#${web.newCode()}`);
+        // Ephemeral session so repeated `omg plugin shot` runs never evict real browser sessions from web.json.
+        await view.goto(`${engineUrl()}/login#${web.newCode({ ephemeral: true })}`);
         await view.waitForURL((url) => url.pathname === "/", { timeout: SETTLE_MS });
         const address = `${engineUrl()}/shot/plugin/${encodeURIComponent(input.plugin)}/${encodeURIComponent(pageId)}${project ? `?${new URLSearchParams({ root: project })}` : ""}`;
         context.progress("Opening the page");
@@ -97,7 +97,7 @@ export function pluginShotEntry(catalog: EntryCatalog, web: WebAccess, engineUrl
         return { text: lines.join("\n"), data: { plugin: input.plugin, page: pageId, files, problems: seen } };
       } finally {
         context.signal.removeEventListener("abort", close);
-        close();
+        await browser.close().catch(() => {});
       }
     },
   });

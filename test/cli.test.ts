@@ -1518,6 +1518,12 @@ describe("with the engine", () => {
         expect(readFileSync(path.join(home, "Downloads", name)).subarray(0, 4).toString("latin1")).toBe("PK\x05\x06");
       }
       expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop" });
+      // A second project shares the same browser without spawning a duplicate context.
+      expect(omg("new", "shop-game-2").code).toBe(0);
+      const game2 = realpathSync(path.join(home, "shop-game-2"));
+      const opened2 = await runAsync({ home, cwd: game2 }, ["browser", "open", site]);
+      expect(opened2.code).toBe(0);
+      expect(opened2.stdout).toContain("Asset shop");
       // What the panel shows: JPEG frames of the same tab, while someone watches.
       const endpoint = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint;
       const frames = new AbortController();

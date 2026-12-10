@@ -242,7 +242,13 @@ export class PluginProcess {
     });
     child.stderr!.on("end", flushStderr);
     const ready = new Promise<unknown[]>((resolve, reject) => {
-      const timer = setTimeout(() => reject(this.#failure("didn't load within 15 s")), START_MS);
+      const failStartup = (message: string) => {
+        clearTimeout(timer);
+        const error = this.#failure(message);
+        if (this.#child === child) this.stop();
+        reject(error);
+      };
+      const timer = setTimeout(() => failStartup("didn't load within 15 s"), START_MS);
       child.on("message", (message: Message) => {
         if (message.type === "entries") {
           clearTimeout(timer);
@@ -263,7 +269,7 @@ export class PluginProcess {
         for (const running of this.#runs.values()) running.reject(error);
         this.#runs.clear();
       });
-      child.on("error", (cause) => reject(this.#failure(cause.message)));
+      child.on("error", (cause) => failStartup(cause.message));
     });
     this.#ready = ready;
     ready.catch(() => {});
@@ -365,6 +371,16 @@ export class PluginProcesses {
   /** What the module exports, from the process outside projects. */
   entries(): Promise<unknown[]> {
     return this.for().entries();
+  }
+
+  /** Stops and forgets any plugin process and MCP server bound to `project`. */
+  release(project: string): void {
+    const held = this.#all.get(project);
+    if (held) {
+      held.stop();
+      this.#all.delete(project);
+    }
+    this.servers.stopFor(project);
   }
 
   stop(): void {

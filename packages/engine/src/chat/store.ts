@@ -115,14 +115,33 @@ export function readChat(project: string, id: string): StoredChat | undefined {
     if (value.item?.id) items.set(value.item.id, value.item);
     if (typeof value.turn?.item === "string") turns.set(value.turn.item, value.turn);
   }
-  if (!meta.id || !meta.agent || (meta.version ?? 0) > VERSION) return undefined;
+  if (meta.id !== id || !meta.agent || (meta.version ?? 0) > VERSION) return undefined;
   const list = [...items.values()];
   return { meta: meta as ChatMeta, items: list, turns, updatedAt: list.at(-1)?.at ?? meta.createdAt ?? "" };
 }
 
-/** Removes a chat's record for good. */
+/** Removes a chat's record and its attached files folder when no surviving branch still references it. */
 export function deleteChat(project: string, id: string): void {
+  if (!/^[a-z0-9]+$/.test(id)) return;
   rmSync(file(project, id), { force: true });
+  const folder = path.join(project, CHATS_FOLDER);
+  const needlePosix = `/${CHATS_FOLDER}/${id}/`;
+  const needleWin = `\\${CHATS_FOLDER}\\${id}\\`;
+  let referenced = false;
+  try {
+    for (const name of readdirSync(folder)) {
+      if (!name.endsWith(".jsonl")) continue;
+      const text = readFileSync(path.join(folder, name), "utf8");
+      if (text.includes(needlePosix) || text.includes(needleWin)) {
+        referenced = true;
+        break;
+      }
+    }
+  } catch {
+    // If the chats folder can't be scanned, keep the attachment folder safe.
+    referenced = true;
+  }
+  if (!referenced) rmSync(path.join(folder, id), { recursive: true, force: true });
 }
 
 /** Every chat in the project, newest activity first. */

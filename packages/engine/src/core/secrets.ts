@@ -146,6 +146,8 @@ export class Secret {
   readonly #system: Store | undefined;
   readonly #file: FileStore;
   #where: string;
+  /** Cached result of system keychain reads so hot paths don't spawn `security` / `secret-tool` on every call. */
+  #cached: { value: string | undefined } | undefined;
 
   /** `item` names a second secret of the same home (the plugins' keys), kept apart from the sign-in. */
   constructor(home: string, file: string, item?: string) {
@@ -160,28 +162,35 @@ export class Secret {
   }
 
   read(): string | undefined {
+    let systemChecked = false;
     if (this.#system) {
+      if (this.#cached !== undefined) return this.#cached.value;
       try {
         const value = this.#system.read();
+        systemChecked = true;
         if (value !== undefined) {
           this.#where = this.#system.label;
+          this.#cached = { value };
           return value;
         }
       } catch {
-        // Fall back to the file.
+        // Keychain may be locked or unavailable: fall back to the file without caching a transient failure.
       }
     }
     const value = this.#file.read();
     if (value !== undefined) this.#where = this.#file.label;
+    if (systemChecked) this.#cached = { value };
     return value;
   }
 
   write(value: string): void {
+    this.#cached = undefined;
     if (this.#system) {
       try {
         this.#system.write(value);
         this.#file.delete();
         this.#where = this.#system.label;
+        this.#cached = { value };
         return;
       } catch {
         // Fall back to the file.
@@ -189,14 +198,17 @@ export class Secret {
     }
     this.#file.write(value);
     this.#where = this.#file.label;
+    if (this.#system) this.#cached = { value };
   }
 
   delete(): void {
+    this.#cached = undefined;
     try {
       this.#system?.delete();
     } catch {
       // Nothing there to remove.
     }
     this.#file.delete();
+    if (this.#system) this.#cached = { value: undefined };
   }
 }

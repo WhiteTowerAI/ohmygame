@@ -143,10 +143,12 @@ export class PairCodes {
   #wrong = 0;
 
   create(): { code: string; expiresAt: string } {
+    const now = Date.now();
+    for (const [known, expires] of this.#codes) if (expires < now) this.#codes.delete(known);
     const bytes = randomBytes(8);
     const raw = [...bytes].map((byte) => ALPHABET[byte % ALPHABET.length]).join("");
     const code = `${raw.slice(0, 4)}-${raw.slice(4)}`;
-    const expires = Date.now() + CODE_TTL_MS;
+    const expires = now + CODE_TTL_MS;
     this.#codes.set(code, expires);
     return { code, expiresAt: new Date(expires).toISOString() };
   }

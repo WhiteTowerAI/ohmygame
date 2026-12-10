@@ -65,9 +65,10 @@ export interface ModuleContext {
   check(source: () => Check[] | Promise<Check[]>): void;
   /**
    * Called before a project's folder is renamed or the project forgotten: let go of what this module holds for it
-   * (a preview server, an idle agent), or return why it can't now ("an agent is working in it").
+   * (a preview server, an idle agent), or return why it can't now ("an agent is working in it"). An optional `check`
+   * runs across all modules before any teardown starts so a conflict never disrupts in-flight work.
    */
-  onRelease(holder: (root: string) => Promise<string | undefined> | string | undefined): void;
+  onRelease(holder: (root: string) => Promise<string | undefined> | string | undefined, options?: { check?: (root: string) => Promise<string | undefined> | string | undefined }): void;
   /** Asks every module to let go of the project; a conflict error says why one can't. */
   releaseProject(root: string): Promise<void>;
 }

@@ -75,6 +75,7 @@ class SharedBrowser {
   }
 
   #open(): Promise<BrowserContext> {
+    if (this.#context) return this.#context;
     const opening: Promise<BrowserContext> = this.#closing.then(() => launchProfile(this.#profile, VIEWPORT)).then(
       (context) => {
         context.on("close", () => {
@@ -201,6 +202,17 @@ class SharedBrowser {
     if (!went && tab.pages.length > 1) await page.close().catch(() => {});
   }
 
+  /** Closes and drops `project`'s tab (e.g. before the project is renamed or forgotten). */
+  async closeTab(project: string): Promise<void> {
+    const opening = this.#opening.get(project);
+    if (opening) await opening.catch(() => {});
+    const tab = this.#tabs.get(project);
+    if (!tab) return;
+    const pages = [...tab.pages];
+    this.#drop(project, tab);
+    await Promise.all(pages.map((page) => page.close().catch(() => {})));
+  }
+
   /** Streams the tab's frames to `viewer` until it goes. */
   async watch(project: string, viewer: ServerResponse): Promise<void> {
     // Heard before the browser starts: a viewer gone meanwhile isn't kept.
@@ -323,8 +335,12 @@ async function snapshot(page: Page): Promise<{ text: string; data: { url: string
 }
 
 export function browserModule(): EngineModule {
-  return ({ home, catalog, publish, route, activity }) => {
+  return ({ home, catalog, publish, route, activity, onRelease }) => {
     const browser = new SharedBrowser(home, (project, state) => publish("browser.changed", { project, ...state }));
+    onRelease(async (root) => {
+      await browser.closeTab(root);
+      return undefined;
+    });
     // Someone watching the panel keeps the engine up.
     const keepUp = setInterval(() => browser.watched && activity(), 30_000);
     keepUp.unref();
