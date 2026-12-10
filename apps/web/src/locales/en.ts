@@ -1096,8 +1096,12 @@ export default {
   // A tool call's line in the chat, as OhMyGame's timeline words them.
   steps: {
     running: "Running {{command}}",
+    runningCommand: "Running command",
     ran: "Ran {{command}}",
+    ranCommand: "Ran command",
     used: "Used {{tool}}",
+    usingTool: "Using a tool",
+    usedTool: "Used a tool",
     serverTool: "{{server}}: {{tool}}",
     group: { edit: "Edit Files", read: "Read Files", search: "Search Files", list: "List Files", web: "Search Web" },
     target: {

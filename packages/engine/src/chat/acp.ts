@@ -80,6 +80,16 @@ interface ConfigOption {
   options: { value: string; name: string; description?: string }[];
 }
 
+interface ToolDetails {
+  title?: string;
+  name?: string;
+  kind?: string;
+  command?: string;
+  path?: string;
+  query?: string;
+  url?: string;
+}
+
 class AcpSession {
   readonly #process: AgentProcess;
   readonly #spec: AgentSpec;
@@ -112,7 +122,7 @@ class AcpSession {
   #segment = 0;
   /** Messages sent, for the to-do list's item: one a turn. */
   #sends = 0;
-  #tools = new Map<string, { title: string; step: ChatStep }>();
+  #tools = new Map<string, ToolDetails>();
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
 
@@ -357,7 +367,8 @@ class AcpSession {
     const allow = pick("allow_once", "allow_always");
     if (!this.#busy || this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     const call: Message = params.toolCall ?? {};
-    const { title, step } = describe(call, this.#start.cwd);
+    const known = typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-tool-${call.toolCallId}`) : undefined;
+    const { title, step } = describe(mergeTool(known, call), this.#start.cwd);
     // A plan changes nothing.
     if (this.#planning && CHANGES.has(String(call.kind))) return select(pick("reject_once", "reject_always"));
     // OhMyGame's own tools ask the person themselves about anything that spends or publishes.
@@ -406,8 +417,9 @@ class AcpSession {
         if (typeof update.toolCallId !== "string") return;
         const id = `${this.#prefix}-tool-${update.toolCallId}`;
         const known = this.#tools.get(id);
-        const described = update.title || update.kind || !known ? describe({ ...update, title: update.title ?? known?.title }, this.#start.cwd) : known;
-        this.#tools.set(id, described);
+        const details = mergeTool(known, update);
+        this.#tools.set(id, details);
+        const described = describe(details, this.#start.cwd);
         // The reply goes on in an item of its own after the tool.
         if (!known) this.#segment++;
         const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
@@ -418,15 +430,56 @@ class AcpSession {
   }
 }
 
+const nonEmpty = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+const oneLine = (text: string | undefined): string | undefined => text?.replace(/\\\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) || undefined;
+
+function inputString(rawInput: unknown, keys: readonly string[]): string | undefined {
+  const input = rawInput && typeof rawInput === "object" ? (rawInput as Message) : undefined;
+  if (!input) return undefined;
+  for (const key of keys) {
+    const raw = input[key];
+    const text = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.filter((each): each is string => typeof each === "string").join(" ") : undefined;
+    if (text?.trim()) return text;
+  }
+  return undefined;
+}
+
+/** Merges a `tool_call` or partial `tool_call_update` without wiping previously seen fields on empty payloads. */
+function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
+  const locationPath = Array.isArray(call.locations) ? nonEmpty(call.locations[0]?.path) : undefined;
+  return {
+    title: nonEmpty(call.title)?.slice(0, 300) ?? known?.title,
+    name: nonEmpty(call.name) ?? known?.name,
+    kind: nonEmpty(call.kind) ?? known?.kind,
+    command: oneLine(inputString(call.rawInput, ["command", "cmd", "commandLine", "CommandLine"])) ?? known?.command,
+    path: locationPath ?? nonEmpty(inputString(call.rawInput, ["path", "file_path", "filePath", "TargetFile", "AbsolutePath"])) ?? known?.path,
+    query: oneLine(inputString(call.rawInput, ["pattern", "query", "Query"])) ?? known?.query,
+    url: nonEmpty(inputString(call.rawInput, ["url", "Url", "uri"])) ?? known?.url,
+  };
+}
+
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
-function describe(call: Message, cwd: string): { title: string; step: ChatStep } {
-  const title = typeof call.title === "string" && call.title.trim() ? call.title.trim().slice(0, 200) : "Used a tool";
-  const where = Array.isArray(call.locations) && typeof call.locations[0]?.path === "string" ? relativePath(cwd, call.locations[0].path) || "." : undefined;
-  const mcp = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title) || (typeof call.name === "string" && /ohmygame/.test(call.name));
-  if (mcp) return { title, step: { action: "mcp", server: "ohmygame", name: title.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
+function describe(call: ToolDetails, cwd: string): { title: string; step: ChatStep } {
+  const suppliedTitle = nonEmpty(call.title);
+  const title = suppliedTitle?.slice(0, 200) ?? "Used a tool";
+  const where = call.path !== undefined ? relativePath(cwd, call.path) || "." : undefined;
+  const mcpTitle = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title);
+  const mcpName = typeof call.name === "string" && /ohmygame/.test(call.name);
+  if (mcpTitle || mcpName) {
+    const source = mcpTitle ? title : call.name!;
+    return { title, step: { action: "mcp", server: "ohmygame", name: source.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
+  }
   const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
-  const command = typeof call.rawInput?.command === "string" ? call.rawInput.command : Array.isArray(call.rawInput?.command) ? call.rawInput.command.join(" ") : undefined;
-  return { title, step: { action, ...(action === "command" && command ? { target: command } : where ? { target: where } : {}) } };
+  const target =
+    action === "command"
+      ? (call.command ?? oneLine(suppliedTitle))
+      : action === "search"
+        ? (call.query ?? where)
+        : action === "web_fetch"
+          ? (call.url ?? where)
+          : where;
+  const name = action === "other" ? (nonEmpty(call.name) ?? suppliedTitle) : undefined;
+  return { title, step: { action, ...(name ? { name } : {}), ...(target ? { target } : {}) } };
 }
 
 /** A finished tool call's text output, for its detail. */

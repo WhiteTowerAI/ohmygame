@@ -1053,7 +1053,10 @@ function approvalOf(item: ChatItem & { kind: "confirm" }, agent: string): { titl
   const step = item.step;
   if (step?.action === "command") return { title: t("chat.asksCommand", { agent }), code: step.target ?? item.title };
   if (step && ["edit", "write", "read", "list"].includes(step.action)) return { title: t("chat.asksFiles", { agent }), ...(step.target ? { path: step.target } : {}) };
-  if (step && step.action !== "todo") return { title: t("chat.asksTool", { agent, tool: step.action === "web_search" || step.action === "web_fetch" || step.action === "helper" ? stepLine({ ...item, kind: "tool", status: "running", step }).label : words(step.name ?? "") }) };
+  if (step && step.action !== "todo") {
+    const tool = step.action === "search" || step.action === "web_search" || step.action === "web_fetch" || step.action === "helper" ? stepLine({ ...item, kind: "tool", status: "running", step }).label : words(step.name ?? "");
+    if (tool) return { title: t("chat.asksTool", { agent, tool }) };
+  }
   return { title: t("chat.asks", { agent }), code: item.title };
 }
 

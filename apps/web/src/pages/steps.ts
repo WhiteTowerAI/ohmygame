@@ -130,7 +130,7 @@ export function stepLine(tool: Tool): { icon: IconComponent; label: string } {
   const target = step.target;
   switch (step.action) {
     case "command":
-      return { icon: Terminal, label: t(done ? "steps.ran" : "steps.running", { command: target ?? "" }) };
+      return { icon: Terminal, label: target ? t(done ? "steps.ran" : "steps.running", { command: target }) : t(done ? "steps.ranCommand" : "steps.runningCommand") };
     case "edit":
       return { icon: Pencil, label: targeted(done ? "edited" : "editing", target) };
     case "write":
@@ -153,8 +153,10 @@ export function stepLine(tool: Tool): { icon: IconComponent; label: string } {
       const name = step.server === "ohmygame" ? words(step.name ?? "") : t("steps.serverTool", { server: step.server ?? "", tool: words(step.name ?? "") });
       return { icon: Plug, label: done ? t("steps.used", { tool: name }) : name };
     }
-    default:
-      return { icon: Toolbox, label: done ? t("steps.used", { tool: words(step.name ?? "") }) : words(step.name ?? "") };
+    default: {
+      const name = words(step.name ?? "");
+      return { icon: Toolbox, label: name ? (done ? t("steps.used", { tool: name }) : name) : t(done ? "steps.usedTool" : "steps.usingTool") };
+    }
   }
 }
 
@@ -209,7 +211,8 @@ function phrase(category: string, tools: Tool[]): string {
     return lowerFirst(many ? t(`steps.tools.${key}.doneMany`, { count: tools.length }) : t(`steps.tools.${key}.done`));
   }
   if (category === "tool:helper") return lowerFirst(stepLine(tools.at(-1)!).label);
-  return t("steps.summary.usedTool", { name: category.slice(5) });
+  const name = category.slice(5);
+  return name ? t("steps.summary.usedTool", { name }) : t("steps.summary.usedTools");
 }
 
 /** Joined mid-sentence, as the other phrases are; the summary capitalizes its first. Chinese has no case. */
