@@ -1,6 +1,6 @@
-// The code panel's file actions, as OhMyGame's: new file and folder, rename, copy the path, delete, and on the computer
-// running the engine opening in the default app, the folder or an editor. Deleting can be undone: the engine keeps 7
-// days of recently deleted (OhMyGame deleted for good).
+// The project's file actions, as OhMyGame's code panel's: new file and folder, rename, copy the path, delete, and on
+// the computer running the engine opening in the default app, the folder or an editor; the assets panel takes some.
+// Deleting can be undone: the engine keeps 7 days of recently deleted (OhMyGame deleted for good).
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
 import { ago, isLocal, projectClient } from "../engine.ts";
@@ -101,6 +101,17 @@ export function useFileActions(root: string, { selected, onSelect, onChanged }: 
         ]
       : [];
 
+  /** Renaming and copying the path of a file or folder, for any list of them. */
+  const fileItems = (target: FileTarget): MenuEntry[] => [
+    { label: t("files.rename"), icon: <Pencil size="sm" />, onSelect: () => setNaming({ kind: "rename", target }) },
+    {
+      label: t("files.copyPath"),
+      icon: <Copy size="sm" />,
+      onSelect: () => void copyText(target.path).then((done) => toast(done ? { title: t("common.copied") } : { title: t("common.copyFailed"), tone: "danger" })),
+    },
+  ];
+  const deleteItem = (target: FileTarget): MenuEntry => ({ label: t("files.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove(target) });
+
   /** A right-clicked file or folder's actions; the tree's empty space (or the More button) has the first ones. */
   const menu = (target?: FileTarget): MenuEntry[] => {
     const at = target ? (target.folder ? target.path : parentOf(target.path)) : "";
@@ -109,18 +120,9 @@ export function useFileActions(root: string, { selected, onSelect, onChanged }: 
       { label: t("files.newFile"), icon: <FilePlus size="sm" />, onSelect: () => setNaming({ kind: "file", at }) },
       { label: t("files.newFolder"), icon: <FolderPlus size="sm" />, onSelect: () => setNaming({ kind: "folder", at }) },
       "separator",
-      ...(target
-        ? [
-            { label: t("files.rename"), icon: <Pencil size="sm" />, onSelect: () => setNaming({ kind: "rename", target }) },
-            {
-              label: t("files.copyPath"),
-              icon: <Copy size="sm" />,
-              onSelect: () => void copyText(target.path).then((done) => toast(done ? { title: t("common.copied") } : { title: t("common.copyFailed"), tone: "danger" })),
-            },
-          ]
-        : [{ label: t("files.recentlyDeleted"), icon: <RotateCcw size="sm" />, onSelect: () => setShowDeleted(true) }]),
+      ...(target ? fileItems(target) : [{ label: t("files.recentlyDeleted"), icon: <RotateCcw size="sm" />, onSelect: () => setShowDeleted(true) }]),
       ...(opens.length ? ["separator" as const, ...opens] : []),
-      ...(target ? ["separator" as const, { label: t("files.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove(target) }] : []),
+      ...(target ? ["separator" as const, deleteItem(target)] : []),
     ];
   };
 
@@ -148,7 +150,7 @@ export function useFileActions(root: string, { selected, onSelect, onChanged }: 
       {confirmDialog}
     </>
   );
-  return { menu, openItems, dialogs, local };
+  return { menu, fileItems, deleteItem, openItems, dialogs, local };
 }
 
 /** A name for a new file or folder, or a new name: as OhMyGame's, the name alone and why it couldn't be used. */

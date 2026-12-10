@@ -1671,6 +1671,38 @@ try {
   await page.waitForSelector(".project-rail img[src*='crate.png']", { state: "detached" });
   step("Assets: Set as icon puts the picture in the project rail; Remove icon takes it out");
 
+  // A generated picture opens in the viewer with what made it; the search reads prompts too.
+  await page.fill(".assets-search input", "slow1500");
+  await page.locator(".assets .ui-media").first().click();
+  await page.waitForSelector(".ui-dialog .asset-facts:has-text('slime, slow1500')");
+  await page.waitForSelector(".ui-dialog button:has-text('Crop')");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "asset-details.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "asset-details-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.keyboard.press("Escape");
+  step("Assets: a picture opens in the viewer (crop, grid, tools) with its prompt, size, time and path; the search reads prompts (light, dark)");
+
+  // Renamed and deleted from its menu; the delete can be undone.
+  await page.fill(".assets-search input", "crate");
+  await page.click("text=crate.png", { button: "right" });
+  await page.click("[role=menuitem]:has-text('Rename')");
+  await page.fill(".ui-dialog input", "box.png");
+  await page.keyboard.press("Enter");
+  await page.fill(".assets-search input", "box");
+  await page.waitForSelector(".assets .ui-media:has-text('box.png')");
+  if (!existsSync(path.join(work, "second/.ohmygame/media/imported/box.png"))) throw new Error("Rename didn't rename the file");
+  await page.click("text=box.png", { button: "right" });
+  await page.click("[role=menuitem]:has-text('Delete')");
+  await page.click(".ui-dialog button:has-text('Delete')");
+  await page.waitForSelector(".assets :text('No assets match')");
+  await page.click(".ui-toast button:has-text('Undo')");
+  await page.waitForSelector(".assets .ui-media:has-text('box.png')");
+  await page.fill(".assets-search input", "");
+  step("Assets: a file is renamed and deleted from its menu, and Undo brings it back");
+
   // An asset source: a plugin whose search gives pictures, each 16×16 and credited.
   const stock = path.join(work, "stock-plugin");
   mkdirSync(stock, { recursive: true });
@@ -1731,7 +1763,10 @@ try {
   const recordings = execFileSync("find", [work, "-name", "recording.webm", "-path", "*/.ohmygame/*"], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
   if (!recordings.length) throw new Error("No playtest recording to trim");
   copyFileSync(recordings[0]!, path.join(work, "second/clip.webm"));
-  await page.waitForSelector(".assets .ui-media:has-text('clip.webm')");
+  // Its tile shows its first frame.
+  await page.waitForSelector(".assets .ui-media:has-text('clip.webm') video");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "assets-video.png") });
   await page.click(".assets .ui-media:has-text('clip.webm')");
   await page.waitForSelector(".ui-dialog .video-trimmer-frames img");
   await page.focus(".ui-dialog .video-trimmer-handle.is-start");

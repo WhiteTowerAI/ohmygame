@@ -31,7 +31,9 @@ import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
 import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
+import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
+import { ImageDialog } from "../image-viewer.tsx";
+import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
@@ -80,7 +82,13 @@ export interface Asset {
   path: string;
   kind: "image" | "audio" | "video" | "model";
   size: number;
+  modifiedAt: string;
   inGame: boolean;
+  origin?: "generated" | "uploaded" | "source";
+  prompt?: string;
+  /** The model that made it, `<provider>/<id>`. */
+  model?: string;
+  credit?: { source: string; author?: string; license?: string; url?: string };
 }
 
 export interface ProjectFile {
@@ -356,7 +364,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 
   const [shareWanted, setShareWanted] = useState(false);
   // A project file a chat reply links to.
-  const [openFile, fileDialog] = useOpenFile(project.root);
+  const [openFile, fileDialog] = useOpenFile(project.root, loadContents);
   const toggleRail = () =>
     setRailHidden((hidden) => {
       if (!narrow) {
@@ -491,7 +499,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     ),
     design: () => design.content,
     playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
-    assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} />,
+    assets: () => <AssetsPanel root={project.root} cover={project.cover} icon={project.icon} assets={assets} jobs={jobs.map((job) => ({ id: job.id, subject: job.subject ?? job.progress?.message ?? t("assets.generating"), startedAt: job.startedAt }))} actions={fileActions} onChanged={loadContents} />,
     browser: () => <BrowserPanel root={project.root} client={client} />,
     files: () => <CodePanel root={project.root} files={files} folders={folders} git={git} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
   };
@@ -627,6 +635,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         </div>
       </header>
       {projectMenu.dialogs}
+      {fileActions.dialogs}
       {fileDialog}
       <div className="project-body">
         <Dock
@@ -724,17 +733,42 @@ function pickedElement(value: unknown): PickedElement | undefined {
   return { tag, ...(typeof text === "string" && text.trim() ? { text: text.replace(/\s+/g, " ").trim().slice(0, 120) } : {}), selector: selector.slice(0, 500), box: { x: x!, y: y!, width: width!, height: height! }, page: page.slice(0, 2000) };
 }
 
-/** Opens a file: a model in the viewer, a video where it can be trimmed, the rest in a tab of their own. */
-export function useOpenFile(root: string): [(path: string) => void, ReactNode] {
-  const [model, setModel] = useState<string>();
-  const [video, setVideo] = useState<string>();
+/**
+ * Opens a file: a picture, a sound, a model or a video in its viewer (a video where it can be trimmed, a picture where
+ * it can be cropped), `details` under it; the rest in a tab of their own. `onMade`: the viewer saved new files.
+ */
+export function useOpenFile(root: string, onMade?: () => void): [(path: string, details?: ReactNode) => void, ReactNode] {
+  const [shown, setShown] = useState<{ path: string; details?: ReactNode }>();
   const toast = useToast();
-  const openFile = (path: string) => (viewable(path) ? setModel(path) : MEDIA[extensionOf(path)] === "video" ? setVideo(path) : open(fileUrl(root, path), "_blank"));
-  const dialog = model ? (
-    <ModelDialog url={fileUrl(root, model)} name={model.slice(model.lastIndexOf("/") + 1)} onClose={() => setModel(undefined)} />
-  ) : video ? (
-    <VideoDialog root={root} path={video} onClose={() => setVideo(undefined)} onSaved={(saved) => (setVideo(undefined), toast({ title: t("videoTrim.saved", { path: saved }) }))} />
-  ) : null;
+  const openFile = (path: string, details?: ReactNode) => (viewable(path) || MEDIA[extensionOf(path)] ? setShown({ path, details }) : open(fileUrl(root, path), "_blank"));
+  if (!shown) return [openFile, null];
+  const { path, details } = shown;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const close = () => setShown(undefined);
+  const made = (paths: string[]) => {
+    close();
+    onMade?.();
+    toast({ title: paths.length === 1 ? t("videoTrim.saved", { path: paths[0]! }) : t("assets.made", { count: paths.length }) });
+  };
+  const kind = MEDIA[extensionOf(path)];
+  const dialog = viewable(path) ? (
+    <ModelDialog url={fileUrl(root, path)} name={name} details={details} onClose={close} />
+  ) : kind === "video" ? (
+    <VideoDialog root={root} path={path} details={details} onClose={close} onSaved={(saved) => made([saved])} />
+  ) : kind === "image" ? (
+    <PictureDialog root={root} path={path} details={details} onClose={close} onSaved={made} />
+  ) : (
+    <Dialog open size="sm" title={name} onClose={close}>
+      <audio className="audio-dialog-player" src={fileUrl(root, path)} controls autoPlay />
+      {details}
+    </Dialog>
+  );
   return [openFile, dialog];
+}
+
+/** A project picture in the viewer, with the tools there are for pictures. */
+function PictureDialog(props: { root: string; path: string; details: ReactNode; onClose: () => void; onSaved: (paths: string[]) => void }) {
+  const tools = useMediaTools(props.root);
+  return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
 }
 

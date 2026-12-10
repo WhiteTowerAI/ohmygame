@@ -3,7 +3,7 @@
 // a grid, or run a tool on it (Remove background, a plugin's). A crop or grid is done by the engine (`omg image
 // crop|grid`), as new PNGs beside the picture; the caller gets their paths, a tool's files too. Only PNG and JPEG can be
 // cut, as the engine reads those.
-import { type PointerEvent, useState } from "react";
+import { type PointerEvent, type ReactNode, useState } from "react";
 import { copyText } from "./clipboard.ts";
 import { download } from "./download.ts";
 import { fileUrl, projectClient } from "./engine.ts";
@@ -39,8 +39,8 @@ const MAX_PIECES = 50;
 /** Whether the engine can crop the file: it reads PNG and JPEG. */
 export const croppable = (path: string) => /\.(png|jpe?g)$/i.test(path);
 
-/** `editable`: it can be cropped and cut here (not on a phone-sized screen, where the canvas only shows). */
-export function ImageDialog({ root, path, editable = true, tools = [], onClose, onSaved }: { root: string; path: string; editable?: boolean; tools?: MediaTool[]; onClose: () => void; onSaved: (paths: string[]) => void }) {
+/** `editable`: it can be cropped and cut here (not on a phone-sized screen, where the canvas only shows). `details` go under it. */
+export function ImageDialog({ root, path, editable = true, tools = [], details, onClose, onSaved }: { root: string; path: string; editable?: boolean; tools?: MediaTool[]; details?: ReactNode; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const url = fileUrl(root, path);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const toast = useToast();
@@ -299,6 +299,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], onClose, 
             </>
           )}
         </div>
+        {mode === "view" && details}
       </div>
     </Dialog>
   );
