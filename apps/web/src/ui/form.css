@@ -98,6 +98,17 @@
   display: none;
 }
 
+/* A number is typed, or stepped with the arrow keys: WebKit's always-shown stepper is the system's control. */
+.ui-input input[type="number"] {
+  appearance: textfield;
+}
+
+.ui-input input::-webkit-inner-spin-button,
+.ui-input input::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+}
+
 .ui-input input:disabled {
   color: var(--color-text-tertiary);
 }

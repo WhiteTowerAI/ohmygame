@@ -26,6 +26,10 @@ const BOX = css(`
   }
   .box::-webkit-search-decoration,
   .box::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+  /* A number is typed, or stepped with the arrow keys: WebKit's always-shown stepper is the system's control. */
+  .box[type="number"] { appearance: textfield; }
+  .box::-webkit-inner-spin-button,
+  .box::-webkit-outer-spin-button { margin: 0; appearance: none; }
   .box:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
   .box[aria-invalid="true"], .box[aria-invalid="true"]:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--color-danger); }
   .box:disabled { opacity: 0.4; cursor: default; }

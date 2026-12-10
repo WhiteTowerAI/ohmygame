@@ -4268,6 +4268,12 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   font: inherit;
   font-size: var(--text-sm);
   outline: 0;
+  appearance: none;
+}
+
+.onboarding-search > input::-webkit-search-decoration,
+.onboarding-search > input::-webkit-search-cancel-button {
+  display: none;
 }
 
 .onboarding-provider-list {
