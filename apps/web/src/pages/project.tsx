@@ -4,7 +4,6 @@
 // the game first.
 import { forgetProject, rememberProject } from "../preferences.ts";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
@@ -39,7 +38,7 @@ import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
-import { FloatingChat } from "./floating-chat.tsx";
+import { waitsForAnswer } from "./chat-thread.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -500,10 +499,18 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       ),
   });
 
-  // The question waiting for an answer and the composer: in the chat panel, or in the floating bar over the area in
-  // front while the chat panel is out of sight (not on a phone, where the chat is a tab like the rest).
-  const [chatInput] = useState(() => Object.assign(document.createElement("div"), { className: "chat-input" }));
-  const floating = !narrow && chat.chats !== undefined && (chat.ready.length > 0 || chat.chats.length > 0) && !visiblePanels(layout, maximized).includes("chat");
+  const chatVisible = narrow ? phoneActive === "chat" : visiblePanels(layout, maximized).includes("chat");
+  const chatAttention = chat.items.some(waitsForAnswer);
+  const chatRunning = chat.status === "working" || chat.status === "waiting";
+  const chatInputNode = (
+    <ChatInput
+      state={chat}
+      placeholder={chatKind && kindPlaceholder(chatKind)}
+      focus={canvasShown ? canvasFocus : undefined}
+      picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
+      asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, attach: attached, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
+    />
+  );
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
     plugin: () => (
@@ -512,11 +519,11 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         root={project.root}
         onPrompt={(text) => {
           setStarter({ text, at: Date.now() });
-          if (narrow) show("chat");
+          if (!chatVisible) show("chat");
         }}
       />
     ),
-    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} onOpenFile={openFile} />,
+    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} size={gameSize} error={previewError} onRetry={() => void loadPreview()} crash={gameError} onCrashClose={() => setGameError(undefined)} onFix={askToFix} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
     ),
@@ -529,7 +536,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           onFocus={setCanvasFocus}
           onSaveStyle={() => {
             setStyleAsked((count) => count + 1);
-            if (narrow) show("chat");
+            if (!chatVisible) show("chat");
           }}
         />
       </Suspense>
@@ -672,6 +679,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 {failed}
               </span>
             )}
+            {!chatVisible && (chatRunning || chatAttention) ? (
+              <Button size="sm" variant={chatAttention ? "primary" : "ghost"} className="project-chat-pill" onClick={() => show("chat")}>
+                <span className={`project-chat-dot${chatAttention ? " is-attention" : ""}`} aria-hidden="true" />
+                {chatAttention ? t("chat.waitingOnYou") : t("chat.workingNotice")}
+              </Button>
+            ) : null}
             {!pluginProject && preview && !noPage && (
               <span className="project-top-play">
                 <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
@@ -708,18 +721,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           phone={narrow}
           phoneActive={phoneActive}
           onPhoneSelect={setPhoneActive}
-          overlay={floating ? <FloatingChat key={chat.current} state={chat} input={chatInput} onExpand={() => show("chat")} onOpenFile={openFile} /> : undefined}
         />
-        {createPortal(
-          <ChatInput
-            state={chat}
-            placeholder={chatKind && kindPlaceholder(chatKind)}
-            focus={canvasShown ? canvasFocus : undefined}
-            picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
-            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, attach: attached, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
-          />,
-          chatInput,
-        )}
       </div>
     </div>
     </Browse.Provider>

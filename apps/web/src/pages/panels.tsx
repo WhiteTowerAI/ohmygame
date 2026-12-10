@@ -203,7 +203,7 @@ export function saveLayout(project: string, layout: Layout): void {
 
 type MovingParent = Element & { moveBefore?: (node: Node, child: Node | null) => void };
 
-export function place(parent: Element, node: Element): void {
+function place(parent: Element, node: Element): void {
   if (node.parentNode === parent) return;
   const { moveBefore } = parent as MovingParent;
   if (moveBefore && node.isConnected && parent.isConnected) {
@@ -260,7 +260,6 @@ export function Dock({
   phone,
   phoneActive,
   onPhoneSelect,
-  overlay,
 }: {
   layout: Layout;
   /** Every panel there is; ids in the layout without one are skipped. */
@@ -274,8 +273,6 @@ export function Dock({
   phone: boolean;
   phoneActive: PanelId;
   onPhoneSelect: (id: PanelId) => void;
-  /** Floats over the area in front (the maximized one, else the middle), as the chat's bar. */
-  overlay?: ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const parking = useParking();
@@ -347,6 +344,19 @@ export function Dock({
     if (layout[drag.area].size !== drag.size) onChange({ ...layout, [drag.area]: { ...layout[drag.area], size: drag.size } });
   }
   useEffect(() => () => document.documentElement.classList.remove("is-resizing-dock"), []);
+  const tabViewKey = phone ? (phoneFront ?? "") : `${max ?? ""}|${AREAS.map((area) => `${area}:${activeOf(area) ?? ""}:${layout[area].size}`).join("|")}`;
+  useEffect(() => {
+    const container = root.current;
+    if (!container) return;
+    for (const tab of container.querySelectorAll<HTMLElement>(".dock-tab.is-active")) {
+      const list = tab.closest<HTMLElement>(".dock-tab-list");
+      if (!list) continue;
+      const listRect = list.getBoundingClientRect();
+      const tabRect = tab.getBoundingClientRect();
+      if (tabRect.left < listRect.left) list.scrollLeft -= listRect.left - tabRect.left;
+      else if (tabRect.right > listRect.right) list.scrollLeft += tabRect.right - listRect.right;
+    }
+  }, [tabViewKey]);
 
   const track = (area: "left" | "right") => (has(area) ? `minmax(${SIDE_MIN}px, var(--drag-${area}, ${sizeOf(area)}px))` : "");
   const row = (middle: string) => [has("left") ? "left" : "", middle, has("right") ? "right" : ""].filter(Boolean).join(" ");
@@ -447,14 +457,13 @@ export function Dock({
             </IconButton>
           ) : null}
         </div>
-        <div className={`dock-body${overlay && area === (max ?? "center") ? " has-float" : ""}`} onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
+        <div className="dock-body" onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
           {ids.map((id) => (
             <div key={id} role="tabpanel" aria-label={byId.get(id)!.title} className="dock-panel" hidden={id !== active}>
               {mounted.current.has(id) ? <PanelMount node={nodeOf(id)} parking={parking} /> : null}
             </div>
           ))}
           {ids.length ? null : <Empty fill title={t("panels.empty")} />}
-          {!phone && area === (max ?? "center") ? overlay : null}
         </div>
         {area === "center" || phone || max ? null : (
           <div

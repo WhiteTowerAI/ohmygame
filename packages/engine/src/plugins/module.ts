@@ -606,11 +606,13 @@ export function pluginsModule(): EngineModule {
       await rm(target, { recursive: true, force: true, maxRetries: 10 });
       await cp(staged.root, target, { recursive: true });
       const state = await readState();
+      const existed = Boolean(state.plugins[manifest.name]);
       const keepDisabled = Boolean(options.preserveDisabled && state.plugins[manifest.name]?.disabled);
       reconcileRetained(state, manifest.name, staged.source);
       state.plugins[manifest.name] = { source: staged.source, version: manifest.version, sha256, installedAt: new Date().toISOString(), ...(keepDisabled ? { disabled: true } : {}) };
       await writeState(state);
       const result = keepDisabled ? { entries: [] as string[], problems: [] as string[] } : await load(manifest.name);
+      publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems, ...(!existed ? { installed: true } : {}) });
       const missing = Object.keys(manifest.secrets).filter((key) => !readKeys()[manifest.name]?.[key]);
       const lines = [
         keepDisabled
@@ -1027,12 +1029,13 @@ export function pluginsModule(): EngineModule {
             await rm(target, { recursive: true, force: true, maxRetries: 10 });
             await symlink(root, target, process.platform === "win32" ? "junction" : "dir");
             const state = await readState();
+            const existed = Boolean(state.plugins[manifest.name]);
             reconcileRetained(state, manifest.name, root);
             state.plugins[manifest.name] = { source: root, version: manifest.version, sha256: "", installedAt: new Date().toISOString(), dev: true };
             await writeState(state);
             const result = await load(manifest.name);
             watchDev(manifest.name, root);
-            publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems });
+            publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems, ...(!existed ? { installed: true } : {}) });
             const lines = [`Linked ${manifest.name} ${manifest.version} from ${root}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help). Saving a file loads it again; omg plugin remove ${manifest.name} unlinks it and keeps the folder.`];
             for (const problem of result.problems) lines.push(`Problem: ${problem}`);
             return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, folder: root, entries: result.entries, problems: result.problems } };
@@ -1505,6 +1508,7 @@ export function pluginsModule(): EngineModule {
         await Promise.all(enabled.map(([name]) => load(name).catch((cause: unknown) => log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`))));
         for (const [name, installed] of enabled)
           if (installed.dev && existsSync(installed.source)) watchDev(name, installed.source);
+        if (enabled.length) publish("plugin.changed", { startup: true });
       }),
     );
 

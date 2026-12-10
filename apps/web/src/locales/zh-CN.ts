@@ -615,6 +615,7 @@ const zhCN: typeof en = {
     providerDisabled: "已停用",
     providerAvailable: "已启用",
     providerEnableName: "启用 {{name}}",
+    providerBaseUrl: "接口地址",
     providerBaseUrlHint: "可选的自定义接口地址；留空则使用官方地址。",
     providerKeepKey: "留空则保留已保存的密钥",
     providerRefreshModels: "刷新模型",
@@ -1042,14 +1043,6 @@ const zhCN: typeof en = {
     devModeNotice: "直接链接该文件夹而非复制：保存文件时会自动重新加载。",
     linkDev: "以开发模式链接",
   },
-  floatingChat: {
-    label: "Agent",
-    grip: "拖动移动，双击放回原处",
-    expand: "在对话面板中打开",
-    fold: "收起",
-    ask: "让 agent 做点什么",
-    working: "正在处理…",
-  },
   browser: {
     back: "后退",
     forward: "前进",
@@ -1164,6 +1157,8 @@ const zhCN: typeof en = {
   },
   chat: {
     latest: "回到最新",
+    workingNotice: "正在处理…",
+    waitingOnYou: "等待回复",
     switched: "换成 {{agent}}",
     laterLabel: "定时消息",
     laterCommand: "稍后发送：30m、2h、1d、02:30，或 limit（额度恢复后）",

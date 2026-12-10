@@ -3,7 +3,7 @@
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
 import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { onEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
@@ -13,7 +13,6 @@ import { CopyCommand } from "./parts.tsx";
 import { openSignIn } from "./account.tsx";
 import { Alert, Button, Empty, IconButton } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
-import { place } from "./panels.tsx";
 import { ChatHistory } from "./chat-history.tsx";
 import { lastModel, pickerModels, useAgentModels, type PickerModel } from "./model-picker.tsx";
 import { Event, Thread, Question, Questions } from "./chat-thread.tsx";
@@ -460,13 +459,10 @@ export function ChatActions({ state }: { state: ChatState }) {
 }
 
 /** The chat panel, as OhMyGame's agent pane: the timeline, then a question waiting for an answer, then the composer. */
-/**
- * `input` holds the question and the composer (ChatInput), rendered elsewhere so they keep what is typed as they
- * move between this panel and the floating bar; `floating` says they are in the bar now.
- */
-export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatState; input: HTMLElement; floating: boolean; onOpenFile?: (file: string) => void }) {
+export function ChatPane({ state, input, onOpenFile }: { state: ChatState; input: ReactNode; onOpenFile?: (file: string) => void }) {
   const { chats, agents, items, failed } = state;
   const body = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   // Scrolled up from the end: Back to latest shows, `lift` above the question and composer at the bottom.
   const [behind, setBehind] = useState(false);
@@ -481,10 +477,11 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
   // card not left under the composer.
   useEffect(() => {
     const element = body.current;
-    if (!element) return;
+    const slot = inputRef.current;
+    if (!element || !slot) return;
     measure.current = () => {
       // What stays at the bottom as the chat scrolls: the question card and the composer, not a notice above them.
-      const stuck = element.contains(input) ? [...input.children].filter((child) => getComputedStyle(child).position === "sticky") : [];
+      const stuck = [...slot.children].filter((child) => getComputedStyle(child).position === "sticky");
       const top = Math.min(...stuck.map((child) => child.getBoundingClientRect().top));
       setLift(stuck.length ? Math.max(0, element.getBoundingClientRect().bottom - top) : 0);
     };
@@ -494,16 +491,16 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
     });
     const watch = () => {
       sizes.disconnect();
-      for (const child of input.children) sizes.observe(child);
+      for (const child of slot.children) sizes.observe(child);
     };
     const children = new MutationObserver(watch);
-    children.observe(input, { childList: true });
+    children.observe(slot, { childList: true });
     watch();
     return () => {
       sizes.disconnect();
       children.disconnect();
     };
-  }, [input, Boolean(chats)]);
+  }, [Boolean(chats)]);
 
   if (chats === undefined) return failed ? <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} /> : null;
   if (!state.ready.length && !chats.length) return <NoAgent agents={agents} onCheck={state.checkAgain} />;
@@ -524,12 +521,9 @@ export function ChatPane({ state, input, floating, onOpenFile }: { state: ChatSt
           {items.length ? <Thread state={state} onOpenFile={onOpenFile} /> : null}
           {failed && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
-        <div
-          className="dock-mount"
-          ref={(slot) => {
-            if (slot && !floating) place(slot, input);
-          }}
-        />
+        <div ref={inputRef} className="chat-input">
+          {input}
+        </div>
       </div>
       {behind && items.length ? (
         <Button

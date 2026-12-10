@@ -572,7 +572,7 @@ textarea.prompt-editor {
   background: var(--color-surface);
 }
 /* One page alone, for `omg plugin shot`: the whole window, as wide as the picture asked for. */
-.plugin-shot {
+.plugin-shot-page {
   position: fixed;
   inset: 0;
   background: var(--color-surface);
@@ -1105,12 +1105,6 @@ button.project-skill-row.project-skill-open {
   min-width: 0;
 }
 
-.plugin-add-review {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
 /* Settings: a key or a folder typed in its row. */
 .settings-key {
   display: flex;
@@ -1391,26 +1385,6 @@ a.settings-nav-item {
   gap: var(--space-2);
 }
 
-/* A project's "…" on its card, over the meta's right end: shown on hover, always where there's no hover. */
-.project-card-actions {
-  position: absolute;
-  right: -2px;
-  bottom: 4px;
-  opacity: 0;
-}
-
-.project-card:hover .project-card-actions,
-.project-card:focus-within .project-card-actions,
-.project-card-actions:has([aria-expanded="true"]) {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .project-card-actions {
-    opacity: 1;
-  }
-}
-
 /* The project's name in its page's top bar opens the project's menu. */
 button.project-name:focus-visible {
   outline: 2px solid var(--color-focus);
@@ -1518,91 +1492,6 @@ button.project-name > svg {
   }
 }
 
-/* Messages waiting their turn, above the prompt box: OhMyGame's queue (styles/composer.css), which the copied file predates. */
-.message-queue {
-  display: flex;
-  flex-direction: column;
-  max-height: 144px;
-  margin: 0 0 var(--space-1);
-  overflow-y: auto;
-  font-family: var(--font-sans);
-}
-
-.message-queue-row {
-  display: flex;
-  min-width: 0;
-  height: 30px;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 4px 0 var(--space-2);
-  border-radius: var(--radius-md);
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-}
-
-.message-queue-row:hover {
-  background: var(--color-hover);
-}
-
-.message-queue-marker {
-  flex: none;
-  color: var(--color-text-tertiary);
-}
-
-.message-queue-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Hidden actions leave the text its room, and stay reachable by keyboard. */
-.message-queue-actions {
-  display: flex;
-  flex: none;
-  gap: 2px;
-  width: 0;
-  overflow: hidden;
-  opacity: 0;
-  transition: opacity var(--duration-fast);
-}
-
-.message-queue-row:hover .message-queue-actions,
-.message-queue-row:focus-within .message-queue-actions {
-  width: auto;
-  overflow: visible;
-  opacity: 1;
-}
-
-.message-queue-actions button {
-  display: inline-flex;
-  min-width: 22px;
-  height: 22px;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--color-text-tertiary);
-  font: inherit;
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-
-.message-queue-actions button:hover:not(:disabled) {
-  background: var(--color-selected);
-  color: var(--color-text);
-}
-
-.message-queue-actions button:disabled {
-  cursor: default;
-  opacity: 0.4;
-}
-
 /* The agent's to-do list above the box: a queue-like row that opens the list. */
 .todo-progress {
   margin: 0 0 var(--space-1);
@@ -1679,10 +1568,6 @@ button.project-name > svg {
     opacity: 1;
   }
 }
-
-/* Files dragged over the canvas, and importing them: OhMyGame's canvas.css, which the copied file predates. */
-.canvas-file-drop-overlay { position: absolute; inset: 8px; z-index: 20; display: flex; align-items: center; justify-content: center; gap: 8px; pointer-events: none; border: 1px dashed var(--color-ink); border-radius: var(--radius-md); background: color-mix(in srgb, var(--color-surface) 90%, transparent); color: var(--color-text-secondary); font-size: var(--text-sm); }
-.canvas-file-import-status { position: absolute; top: 14px; right: 16px; z-index: 6; display: flex; align-items: center; gap: 6px; color: var(--color-text-secondary); font-size: var(--text-xs); }
 
 /* A recorded playtest, above its screenshots. */
 .playtest-video {
@@ -2220,151 +2105,28 @@ a.project-row-open {
 }
 .media-picker-count { color: var(--color-text-secondary); font-size: var(--text-sm); }
 
-/* Settings › Account's token usage, as OhMyGame's settings.css draws it. */
-
-.usage-totals {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
-  gap: var(--space-4);
-  padding: var(--space-4);
-}
-
-.usage-heatmap-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-4);
-}
-
-.usage-heatmap-head,
-.usage-heatmap-legend {
-  display: flex;
-  align-items: center;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-}
-
-.usage-heatmap-head {
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.usage-heatmap-facts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--space-3);
-  font-variant-numeric: tabular-nums;
-}
-
+/* Settings › Usage additions on top of ohmygame.css's .usage-* rules. */
 .usage-heatmap-head > span:first-child {
   white-space: nowrap;
 }
 
 /* A year of weeks fills a wide page; on a phone the cells keep a size to see and the weeks scroll. */
 .usage-heatmap {
-  display: flex;
-  gap: 3px;
   overflow-x: auto;
   scrollbar-width: none;
 }
 
 .usage-heatmap-week {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 3px;
   min-width: 9px;
-}
-
-.usage-heatmap-cell {
-  display: block;
-  aspect-ratio: 1;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--color-text) 7%, transparent);
 }
 
 .usage-heatmap-cell.is-level-1 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 30%, transparent); }
 .usage-heatmap-cell.is-level-2 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 55%, transparent); }
 .usage-heatmap-cell.is-level-3 { background: color-mix(in srgb, var(--usage-color, var(--color-accent)) 80%, transparent); }
 .usage-heatmap-cell.is-level-4 { background: var(--usage-color, var(--color-accent)); }
-.usage-heatmap-cell.is-future { visibility: hidden; }
-
-/* The chosen period stands out; days before it fade back. */
-.usage-heatmap:has(.is-in-range) .usage-heatmap-cell:not(.is-in-range) {
-  opacity: 0.45;
-}
-
-.usage-heatmap-legend {
-  justify-content: flex-end;
-  gap: 3px;
-  font-size: var(--text-xs);
-}
-
-.usage-heatmap-legend .usage-heatmap-cell {
-  width: 10px;
-}
-
-.usage-heatmap-legend > span:first-child {
-  margin-right: 3px;
-}
-
-.usage-heatmap-legend > span:last-child {
-  margin-left: 3px;
-}
-
-.usage-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(60px, 140px) 64px 40px;
-  align-items: center;
-  gap: var(--space-3);
-  min-height: 48px;
-  padding: var(--space-2) var(--space-4);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-row-name {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.usage-row-name strong {
-  overflow: hidden;
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-row-name > span {
-  flex-shrink: 0;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-}
-
-.usage-row-meter {
-  height: 4px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--color-border);
-}
 
 .usage-row-meter > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
   background: var(--usage-color, var(--color-accent));
-}
-
-.usage-row-tokens {
-  text-align: right;
-}
-
-.usage-row-share {
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
-  text-align: right;
 }
 
 /* On a phone the name and the figures need the row; the share says what the meter did. */
@@ -2383,13 +2145,6 @@ a.project-row-open {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-}
-
-/* Settings › MCP Server's commands, as OhMyGame's settings form spaces them. */
-.settings-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
 }
 
 /* The project menu's Change icon: the default icons and their backgrounds, as OhMyGame's appearance settings. */
@@ -2705,23 +2460,7 @@ a.project-row-open {
 /* The main design document's mark on its canvas node. */
 .canvas-document-main { display: grid; flex: 0 0 auto; place-items: center; width: 20px; height: 20px; color: var(--color-accent); }
 
-/* A plugin's Try it requests (plugins.tsx), as OhMyGame's plugin examples, and the project they go to. */
-.plugin-prompt-list { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
-.plugin-prompt {
-  max-width: 100%;
-  padding: 5px var(--space-3);
-  border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  text-align: left;
-  cursor: pointer;
-}
-.plugin-prompt:hover:not(:disabled) { background: var(--color-hover); color: var(--color-text); }
-.plugin-prompt:disabled { cursor: default; opacity: 0.6; }
+/* A plugin's Try it picker dialog (plugins.tsx); .plugin-prompt-list/.plugin-prompt come from ohmygame.css. */
 .plugin-try-body { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .plugin-try-words { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-raised); color: var(--color-text-secondary); font-size: var(--text-sm); line-height: 1.5; }
 .plugin-try-projects { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; }
@@ -4493,7 +4232,30 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 @media (prefers-reduced-motion: reduce) {
   .onboarding-pup-hop.is-hopping,
   .onboarding-pup-sleep,
-  .onboarding-pup-bubble {
+  .onboarding-pup-bubble,
+  .project-chat-dot {
     animation: none;
+  }
+}
+
+.project-chat-pill {
+  gap: 6px;
+}
+
+.project-chat-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  animation: project-chat-pulse 1.2s ease-in-out infinite;
+}
+
+.project-chat-dot.is-attention {
+  background: currentColor;
+}
+
+@keyframes project-chat-pulse {
+  50% {
+    opacity: 0.35;
   }
 }
