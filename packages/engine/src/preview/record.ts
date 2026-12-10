@@ -32,8 +32,7 @@ const RECORDER = `(() => {
       bytes += event.data.size;
     }
   };
-  recorder.start(1000);
-  const began = performance.now();
+  let began = 0;
   let drawing = Promise.resolve();
   let drawn = 0;
   window.__frame = (data) => {
@@ -42,6 +41,10 @@ const RECORDER = `(() => {
       const picture = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
       context.drawImage(picture, 0, 0, canvas.width, canvas.height);
       picture.close();
+      if (recorder.state === "inactive") {
+        began = performance.now();
+        recorder.start(1000);
+      }
       track.requestFrame();
       drawn++;
     }).catch(() => {});
@@ -49,6 +52,7 @@ const RECORDER = `(() => {
   };
   window.__finish = async () => {
     await drawing;
+    if (recorder.state === "inactive") return { video: "", duration: 0, drawn };
     // A busy machine's encoder may have given nothing yet: ask for what it has, with the last picture again, until it
     // has given some (3 s at most), so a short playtest isn't an empty video.
     for (let tries = 0; drawn && !bytes && tries < 30; tries++) {
@@ -81,21 +85,52 @@ export async function record(browser: Browser, page: Page, width: number, height
   await page.bringToFront();
   const session: CDPSession = await page.context().newCDPSession(page);
   const started = Date.now();
+  const minGap = 1000 / FRAME_RATE;
   let last = 0;
   let frames = 0;
+  let stopped = false;
+  let pending: string | undefined;
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let sending = Promise.resolve();
+  const push = (data: string) => {
+    last = Date.now();
+    frames++;
+    sending = sending.then(() => recorder.evaluate((encoded) => (globalThis as unknown as { __frame(data: string): Promise<void> }).__frame(encoded), data)).catch(() => {});
+  };
+  const flush = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+    if (pending === undefined) return;
+    const data = pending;
+    pending = undefined;
+    push(data);
+  };
   session.on("Page.screencastFrame", (frame: { data: string; sessionId: number }) => {
     void session.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
     const now = Date.now();
-    if (now - started > MAX_SECONDS * 1000 || now - last < 1000 / FRAME_RATE) return;
-    last = now;
-    frames++;
-    sending = sending.then(() => recorder.evaluate((data) => (globalThis as unknown as { __frame(data: string): Promise<void> }).__frame(data), frame.data)).catch(() => {});
+    if (stopped || now - started > MAX_SECONDS * 1000) return;
+    const wait = minGap - (now - last);
+    if (wait <= 0) {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      pending = undefined;
+      push(frame.data);
+      return;
+    }
+    // Keep the latest frame within the rate-limit window so a burst's final paint isn't dropped.
+    pending = frame.data;
+    if (!flushTimer) flushTimer = setTimeout(flush, Math.ceil(wait));
   });
   await session.send("Page.startScreencast", { format: "jpeg", quality: 85, maxWidth: width, maxHeight: height, everyNthFrame: 1 });
   return {
     async finish(file) {
+      stopped = true;
       await session.send("Page.stopScreencast").catch(() => {});
+      flush();
       await sending;
       try {
         if (!frames) return { saved: false, why: "the game showed no frames" };

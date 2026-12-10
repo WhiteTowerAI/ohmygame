@@ -391,6 +391,12 @@ describe("with the engine", () => {
     const group = omg("test");
     expect(group.code).toBe(2);
     expect(group.stdout).toContain("test slow");
+    const groupJson = omg("test", "--json");
+    expect(groupJson.code).toBe(2);
+    expect(JSON.parse(groupJson.stdout)).toMatchObject({ ok: false, error: { code: "usage", next: "omg test --help" } });
+    const unknownSubJson = omg("test", "nope", "--json");
+    expect(unknownSubJson.code).toBe(2);
+    expect(JSON.parse(unknownSubJson.stdout)).toMatchObject({ ok: false, error: { code: "usage", message: "Unknown command omg test nope", next: "omg test --help" } });
     // The engine's own validation maps back to flags.
     const invalid = omg("test", "echo", "x", "--times", "9");
     expect(invalid.code).toBe(2);
