@@ -38,8 +38,12 @@ record who is working on a task to avoid duplication.
 
 ## Review and merge
 
-Check that ordinary PRs target `dev`, have a focused scope and a Conventional
-Commit title, and say what changed, why, and how they were checked. Review
+Start with whether the problem is real and worth the complexity, and whether
+the change fixes the root cause across sibling paths directly rather than
+patching a symptom or adding detours and redundant code ([AGENTS.md](../AGENTS.md)).
+Check that ordinary PRs target `dev`, have a focused scope (no unrelated files
+in the diff) and a Conventional Commit title, and say what changed, why, and
+how they were checked. Review
 behavior, tests, public contracts, and documentation together, and the
 screenshots for UI changes. A change to stored data or a public contract
 follows [compatibility](compatibility.zh-CN.md). Confirm CI passed for the

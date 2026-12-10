@@ -99,6 +99,9 @@ refactor. Everything a frontend does goes through the engine's command
 catalog: a new capability is an entry in `packages/engine`, and the CLI, web
 UI, MCP server, and agents all get it from there. A change to stored data or a
 public contract follows the [compatibility rules](docs/compatibility.zh-CN.md).
+Code and design rules are in [AGENTS.md](AGENTS.md) (root-cause fixes across
+sibling paths, built-in primitives before new dependencies, and no redundant
+helpers or wrappers).
 
 Maintainers update [CHANGELOG.md](CHANGELOG.md) during release preparation.
 Ordinary PRs do not need a changelog entry; explain user-visible changes in
