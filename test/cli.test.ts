@@ -1597,6 +1597,7 @@ describe("with the engine", () => {
       expect(omg("chat", "send", "your instructions").stdout).toContain("You are a fake agent in a test, working on the game in the current folder.\n\nThe person's own instructions for you:\nReply in haiku.");
       const id = JSON.parse(omg("chat", "list", "--json").stdout).result.data.chats[0].id as string;
       expect(omg("chat", "instructions").stdout).toMatch(/^OhMyGame's instructions for Fake agent:\nYou are a fake agent in a test[^\n]*\n\nYours \(chat\.instructions\):\nReply in haiku\.\n\nSkills: .+\n\nMCP servers: none$/);
+      expect(omg("chat", "program", "claude", game)).toMatchObject({ code: 2, stderr: expect.stringContaining(`${game} isn't a program on this computer`) });
       expect(omg("chat", "program", "claude", process.execPath)).toMatchObject({ code: 0, stdout: `Claude Code runs ${process.execPath}.` });
       expect(omg("chat", "program", "claude")).toMatchObject({ code: 0, stdout: "Claude Code is looked for again on this computer." });
       expect(omg("chat", "rename", "Haiku chat")).toMatchObject({ code: 0, stdout: `Renamed chat ${id}: Haiku chat` });
@@ -1864,7 +1865,21 @@ describe("with the engine", () => {
       expect(JSON.parse(there("schema", "helper_keep").stdout)).toMatchObject({ agents: false });
       // Its program where the person points, looked for where the plugin says once they take that back.
       expect(there("plugin", "program", "helper")).toMatchObject({ code: 0, stdout: `tool  not found\nnode  ${process.execPath}` });
+      // A folder isn't a program: refused, and what was set stays.
+      expect(there("plugin", "program", "helper", "tool", aiHome)).toMatchObject({ code: 2, stderr: expect.stringContaining(`${aiHome} isn't a program on this computer`) });
+      expect(there("plugin", "program", "helper").stdout).not.toContain("(set by you)");
       expect(there("plugin", "program", "helper", "tool", process.execPath).stdout).toBe(`helper runs tool at ${process.execPath}.`);
+      if (process.platform === "win32") {
+        const text = path.join(aiHome, "readme.txt");
+        writeFileSync(text, "This is not a program.\n");
+        expect(there("plugin", "program", "helper", "tool", text).code).toBe(2);
+        expect(there("chat", "program", "claude", text).code).toBe(2);
+        const command = path.join(aiHome, "helper-tool");
+        writeFileSync(`${command}.cmd`, "@exit /b 0\r\n");
+        expect(there("plugin", "program", "helper", "tool", command).code).toBe(0);
+        expect(there("helper", "where").stdout).toBe(`${command}.cmd`);
+        expect(there("plugin", "program", "helper", "tool", process.execPath).code).toBe(0);
+      }
       expect(there("helper", "where").stdout).toBe(process.execPath);
       expect(there("plugin", "program", "helper", "tool").stdout).toBe("tool is looked for again: not found.");
       expect(there("helper", "where").stdout).toBe("null");

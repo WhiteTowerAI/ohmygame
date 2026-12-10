@@ -7,6 +7,7 @@ import path from "node:path";
 import { type AgentSpec, readAgents } from "../plugins/manifest.ts";
 import { bundledFolder } from "../plugins/bundled.ts";
 import { EngineError } from "../core/errors.ts";
+import { programAt } from "../core/process.ts";
 import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
 import { acpDriver, agentSetting } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
@@ -100,7 +101,7 @@ export const programFromEnv = (agent: string) => started.has(agentSetting(agent)
  */
 export function setProgram(home: string, key: string, typed: string | undefined): string | undefined {
   const file = typed?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
-  if (file !== undefined && !(path.isAbsolute(file) && existsSync(file))) throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give its absolute path.`);
+  if (file !== undefined && !(path.isAbsolute(file) && programAt(file))) throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give the absolute path of its file.`);
   const stored = readPrograms(home);
   refuseUnreadable(stored, programsFile(home));
   const programs = { ...stored.value };

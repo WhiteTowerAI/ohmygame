@@ -1,8 +1,8 @@
 // The programs a plugin may start (`programs` in omg-plugin.json), found and run by the engine for it: a plugin's
 // own process can't start any. They run in the project's folder with this person's environment, minus the engine's
 // own variables (OMG_*), and their output comes back as text, the end of it when long.
-import { killProgram, programIn, spawnProgram } from "../core/process.ts";
-import { accessSync, constants, readdirSync, statSync } from "node:fs";
+import { killProgram, programAt, programIn, runnable, spawnProgram } from "../core/process.ts";
+import { readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
@@ -16,16 +16,6 @@ export const NODE = "@node";
 export const DATA = "@data/";
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 30 * 60_000;
-
-const runnable = (file: string) => {
-  try {
-    // Windows has no execute bit: a file is a program by its extension (programIn).
-    if (process.platform !== "win32") accessSync(file, constants.X_OK);
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
-};
 
 /** Newest first: editors installed side by side are named by version (`2022.3.10f1`, `UE_5.4`). */
 const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric: true });
@@ -61,8 +51,6 @@ function expand(pattern: string): string[] {
  */
 export function findPrograms(program: Program, data?: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const folders = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  // On Windows `…/bin/editor` names editor.exe or editor.cmd.
-  const named = (file: string) => programIn(path.dirname(file), path.basename(file), env) ?? file;
   const found: string[] = [];
   for (const place of program.find) {
     if (place === NODE) {
@@ -70,17 +58,22 @@ export function findPrograms(program: Program, data?: string, env: NodeJS.Proces
       continue;
     }
     if (place.startsWith(DATA)) {
-      const file = data && named(path.join(data, place.slice(DATA.length)));
-      if (file?.startsWith(`${data}${path.sep}`) && runnable(file)) found.push(file);
+      const file = data && programAt(path.join(data, place.slice(DATA.length)), env);
+      if (file?.startsWith(`${data}${path.sep}`)) found.push(file);
       continue;
     }
     if (!place.includes("/")) {
-      const first = folders.map((folder) => programIn(folder, place, env)).find((file) => file !== undefined && runnable(file));
+      const first = folders.map((folder) => programIn(folder, place, env)).find((file) => file !== undefined && runnable(file, env));
       if (first) found.push(first);
       continue;
     }
     const file = place.startsWith("~/") ? path.join(os.homedir(), place.slice(2)) : place;
-    if (path.isAbsolute(file)) found.push(...(file.includes("*") ? expand(file) : [file]).map(named).filter(runnable));
+    if (path.isAbsolute(file)) {
+      for (const candidate of file.includes("*") ? expand(file) : [file]) {
+        const program = programAt(candidate, env);
+        if (program) found.push(program);
+      }
+    }
   }
   return [...new Set(found)];
 }

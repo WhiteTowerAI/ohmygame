@@ -2,7 +2,7 @@
 // `name` plus one of PATHEXT's extensions, and a `.cmd` or `.bat` (what npm installs) only starts through cmd.exe with
 // its arguments quoted for it, which cross-spawn does; elsewhere both are the plain thing.
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import crossSpawn from "cross-spawn";
@@ -13,9 +13,11 @@ import { EngineError } from "./errors.ts";
 /** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
 export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 
+const WINDOWS_PROGRAM_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
+
 /** The file `name` names in `folder`, if there is one (on Windows trying PATHEXT's extensions). */
 export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
-  const extensions = platform === "win32" && !path.extname(name) ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
+  const extensions = platform === "win32" && !path.extname(name) ? (env.PATHEXT ?? WINDOWS_PROGRAM_EXTENSIONS).split(";").filter(Boolean) : [""];
   for (const extension of extensions) {
     const file = path.join(folder, name + extension.toLowerCase());
     try {
@@ -25,6 +27,29 @@ export function programIn(folder: string, name: string, env: NodeJS.ProcessEnv =
     }
   }
   return undefined;
+}
+
+/** Whether `file` is a file with a program extension on Windows or execute permission elsewhere. */
+export function runnable(file: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    if (process.platform === "win32") {
+      const extension = path.extname(file).toLowerCase();
+      const extensions = [WINDOWS_PROGRAM_EXTENSIONS, env.PATHEXT ?? ""].flatMap((value) => value.split(";"));
+      if (!extension || !extensions.some((candidate) => candidate.toLowerCase() === extension)) return false;
+    } else accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The program at a path, as the engine will start it: the file, or on Windows the file that `…\editor` names
+ * (`editor.exe`, `editor.cmd`). Undefined for a folder, or for anything else that isn't a program.
+ */
+export function programAt(file: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const named = programIn(path.dirname(file), path.basename(file), env) ?? file;
+  return runnable(named, env) ? named : undefined;
 }
 
 /**
