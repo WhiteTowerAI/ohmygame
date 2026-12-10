@@ -33,8 +33,6 @@
   .context-menu { position: fixed; z-index: 20; min-width: 156px; }
   .context-menu[hidden] { display: none; }
   .context-menu > li { font-size: var(--text-sm, 12px); user-select: none; -webkit-user-select: none; }
-  .note { position: fixed; right: 12px; bottom: 12px; left: 12px; z-index: 10; padding: 8px 12px; border-radius: var(--radius-md, 8px); background: var(--color-ink); color: var(--color-on-ink); }
-  .note[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -64,7 +62,6 @@
   <div id="status" class="status"></div>
 </section>
 <ul id="menu" class="omg-menu context-menu" role="menu" hidden></ul>
-<div id="note" class="note" role="status" hidden></div>
 <script>
   let asked = 0;
   const waiting = new Map();
@@ -115,7 +112,6 @@
 
   const grid = document.getElementById("grid");
   const footer = document.getElementById("footer");
-  const note = document.getElementById("note");
   const query = document.getElementById("query");
   const collection = document.getElementById("collection");
   const scale = document.getElementById("scale");
@@ -131,7 +127,6 @@
   const menu = document.getElementById("menu");
 
   let search = 0;
-  let timer;
   let selected = null;
   let addingId = null;
   const feedback = new Map();
@@ -146,13 +141,6 @@
   sendButton.textContent = text.sendToChat;
   copyButton.textContent = text.copyImage;
   closeButton.setAttribute("aria-label", text.close);
-
-  function say(message) {
-    note.textContent = message;
-    note.hidden = false;
-    clearTimeout(timer);
-    timer = setTimeout(() => (note.hidden = true), 3500);
-  }
 
   function fileNameFor(item, factor) {
     const words = String(item.name ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
@@ -285,23 +273,25 @@
 
   bindDrag(detailImg, () => selected, () => detailImg);
 
+  function report(item, message, error = false) {
+    feedback.set(item.id, { text: message, error });
+    if (selected?.id === item.id) syncDetail();
+  }
+
   async function addToProject(item) {
     if (!item || addingId !== null) return;
     addingId = item.id;
     feedback.delete(item.id);
-    if (selected?.id === item.id) syncDetail();
+    syncDetail();
     try {
       const result = await call("pixel_sprites_add", { id: item.id, scale: Number(scale.value) });
       const file = (result.files?.[0] ?? item.name).split(/[\\/]/).pop();
-      const message = text.added(file);
-      feedback.set(item.id, { text: message, error: false });
-      say(message);
+      report(item, text.added(file));
     } catch (error) {
-      feedback.set(item.id, { text: error.message, error: true });
-      say(error.message);
+      report(item, error.message, true);
     } finally {
       addingId = null;
-      if (selected?.id === item.id) syncDetail();
+      syncDetail();
     }
   }
 
@@ -309,13 +299,9 @@
     if (!item) return;
     try {
       await request({ omg: "attach", item: dragPayload(item) });
-      feedback.set(item.id, { text: text.sentToChat, error: false });
-      if (selected?.id === item.id) syncDetail();
-      say(text.sentToChat);
+      report(item, text.sentToChat);
     } catch (error) {
-      feedback.set(item.id, { text: error.message, error: true });
-      if (selected?.id === item.id) syncDetail();
-      say(error.message);
+      report(item, error.message, true);
     }
   }
 
@@ -323,13 +309,9 @@
     if (!item) return;
     try {
       await request({ omg: "copy", imageUrl: scaledDataUrl(item, Number(scale.value) || 4) });
-      feedback.set(item.id, { text: text.copiedImage, error: false });
-      if (selected?.id === item.id) syncDetail();
-      say(text.copiedImage);
+      report(item, text.copiedImage);
     } catch (error) {
-      feedback.set(item.id, { text: error.message, error: true });
-      if (selected?.id === item.id) syncDetail();
-      say(error.message);
+      report(item, error.message, true);
     }
   }
 
@@ -337,12 +319,9 @@
     if (!item) return;
     try {
       await request({ omg: "copy", text: item.id });
-      const message = text.copiedId(item.id);
-      feedback.set(item.id, { text: message, error: false });
-      if (selected?.id === item.id) syncDetail();
-      say(message);
+      report(item, text.copiedId(item.id));
     } catch (error) {
-      say(error.message);
+      report(item, error.message, true);
     }
   }
 

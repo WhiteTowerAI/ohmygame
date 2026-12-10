@@ -150,7 +150,12 @@ export function fetchErrorReason(cause: unknown, timeoutText = "timed out"): str
   const code = nested?.code ?? inner?.code;
   const reason = code && !raw.includes(code) ? `${raw} (${code})` : raw;
   const password = proxy && new URL(proxy).password;
-  return password ? reason.replaceAll(password, "***").replaceAll(decodeURIComponent(password), "***") : reason;
+  if (!password) return reason;
+  let decoded = password;
+  try {
+    decoded = decodeURIComponent(password);
+  } catch {}
+  return reason.replaceAll(password, "***").replaceAll(decoded, "***");
 }
 
 /** Human-readable explanation when a `netFetch` call fails before completing. */

@@ -170,22 +170,16 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         }
         return;
       }
-      if (message.omg === "attach" && message.id === undefined) {
-        const parsed = parsePluginDropItem(message.item);
-        if (parsed) attachRef.current?.(parsed);
-        return;
-      }
-      if (message.id === undefined) return;
-      // Not to the page loaded after it (a plugin in development saved), whose requests have the same ids again; but
-      // still when this listener was replaced while it worked (the panel drawn again), or the page would wait for good.
-      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) => loaded.current === page && window.postMessage({ ...body, id: message.id }, "*", transfer);
+      const answer = (body: Record<string, unknown>, transfer: Transferable[] = []) =>
+        message.id !== undefined && loaded.current === page && window.postMessage({ ...body, id: message.id }, "*", transfer);
       if (message.omg === "attach") {
         const parsed = parsePluginDropItem(message.item);
-        if (!attachRef.current) return answer({ omg: "error", message: "Chat isn't available from this page" });
-        if (!parsed) return answer({ omg: "error", message: "Nothing to attach" });
+        if (!attachRef.current) return void answer({ omg: "error", message: "Chat isn't available from this page" });
+        if (!parsed) return void answer({ omg: "error", message: "Nothing to attach" });
         attachRef.current(parsed);
-        return answer({ omg: "result", result: { ok: true } });
+        return void answer({ omg: "result", result: { ok: true } });
       }
+      if (message.id === undefined) return;
       if (message.omg === "copy") {
         try {
           await copyFromPlugin(message);

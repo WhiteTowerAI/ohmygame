@@ -34,8 +34,6 @@
   .context-menu { position: fixed; z-index: 20; min-width: 156px; }
   .context-menu[hidden] { display: none; }
   .context-menu > li { font-size: var(--text-sm, 12px); user-select: none; -webkit-user-select: none; }
-  .note { position: fixed; right: 12px; bottom: 12px; left: 12px; z-index: 10; padding: 8px 12px; border-radius: var(--radius-md, 8px); background: var(--color-ink); color: var(--color-on-ink); }
-  .note[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -63,7 +61,6 @@
   <div id="status" class="status"></div>
 </section>
 <ul id="menu" class="omg-menu context-menu" role="menu" hidden></ul>
-<div id="note" class="note" role="status" hidden></div>
 <script>
   let asked = 0;
   const waiting = new Map();
@@ -112,7 +109,6 @@
 
   const grid = document.getElementById("grid");
   const footer = document.getElementById("footer");
-  const note = document.getElementById("note");
   const query = document.getElementById("query");
   const collection = document.getElementById("collection");
   const detail = document.getElementById("detail");
@@ -134,17 +130,9 @@
   closeButton.setAttribute("aria-label", text.close);
 
   let searchId = 0;
-  let timer;
   let selected = null;
   let downloadingId = null;
   const feedback = new Map();
-
-  function say(message) {
-    note.textContent = message;
-    note.hidden = false;
-    clearTimeout(timer);
-    timer = setTimeout(() => (note.hidden = true), 3500);
-  }
 
   function dragPayload(item) {
     const details = [item.author, item.license].filter(Boolean).join(", ");
@@ -208,8 +196,8 @@
     const items = [
       { label: text.add, run: () => void addToProject(item) },
       { label: text.sendToChat, run: () => void sendToChat(item) },
-      { label: text.copyId, run: () => void copyTextValue(item.id, text.copiedId) },
-      ...(item.url ? [{ label: text.copyLink, run: () => void copyTextValue(item.url, text.copiedLink) }] : []),
+      { label: text.copyId, run: () => void copyTextValue(item, item.id, text.copiedId) },
+      ...(item.url ? [{ label: text.copyLink, run: () => void copyTextValue(item, item.url, text.copiedLink) }] : []),
     ];
     menu.replaceChildren(
       ...items.map((entry) => {
@@ -240,28 +228,27 @@
   addEventListener("blur", closeMenu);
   document.querySelector(".scroll").addEventListener("scroll", closeMenu);
 
+  function report(item, message, error = false) {
+    feedback.set(item.id, { text: message, error });
+    if (selected?.id === item.id) syncDetail();
+  }
+
   async function addToProject(target) {
     if (!target || downloadingId !== null) return;
     downloadingId = target.id;
     feedback.delete(target.id);
-    if (selected?.id === target.id) syncDetail();
+    syncDetail();
     try {
       const result = await call("sketchfab_add", { id: target.id }, (message) => {
-        if (message) {
-          feedback.set(target.id, { text: message, error: false });
-          if (selected?.id === target.id) syncDetail();
-        }
+        if (message) report(target, message);
       });
       const file = (result.data?.name ?? result.files?.[0] ?? target.name).split(/[\\/]/).pop();
-      const message = text.added(file);
-      feedback.set(target.id, { text: message, error: false });
-      say(message);
+      report(target, text.added(file));
     } catch (error) {
-      feedback.set(target.id, { text: error.message, error: true });
-      say(error.message);
+      report(target, error.message, true);
     } finally {
       downloadingId = null;
-      if (selected?.id === target.id) syncDetail();
+      syncDetail();
     }
   }
 
@@ -269,22 +256,18 @@
     if (!item) return;
     try {
       await request({ omg: "attach", item: dragPayload(item) });
-      feedback.set(item.id, { text: text.sentToChat, error: false });
-      if (selected?.id === item.id) syncDetail();
-      say(text.sentToChat);
+      report(item, text.sentToChat);
     } catch (error) {
-      feedback.set(item.id, { text: error.message, error: true });
-      if (selected?.id === item.id) syncDetail();
-      say(error.message);
+      report(item, error.message, true);
     }
   }
 
-  async function copyTextValue(value, doneMessage) {
+  async function copyTextValue(item, value, doneMessage) {
     try {
       await request({ omg: "copy", text: value });
-      say(doneMessage);
+      report(item, doneMessage);
     } catch (error) {
-      say(error.message);
+      report(item, error.message, true);
     }
   }
 

@@ -109,18 +109,16 @@ export async function dropItemToComposer(item: ChatDropItem): Promise<{ files: F
       files.push(new File([decoded.bytes], safeFileName(item.name, ext), { type: decoded.mime }));
     } else if (isSameOriginFileUrl(item.imageUrl)) {
       const response = await fetch(item.imageUrl);
-      if (response.ok) {
-        const blob = await response.blob();
-        const type = blob.type || "image/png";
-        files.push(new File([blob], safeFileName(item.name, type.split("/")[1] ?? "png"), { type }));
-      }
+      if (!response.ok) throw new Error(`Couldn't read ${item.name}`);
+      const blob = await response.blob();
+      const type = blob.type || "image/png";
+      files.push(new File([blob], safeFileName(item.name, type.split("/")[1] ?? "png"), { type }));
     }
   } else if (item.fileUrl && isSameOriginFileUrl(item.fileUrl)) {
     const response = await fetch(item.fileUrl);
-    if (response.ok) {
-      const blob = await response.blob();
-      files.push(new File([blob], safeFileName(item.name), { type: blob.type || "application/octet-stream" }));
-    }
+    if (!response.ok) throw new Error(`Couldn't read ${item.name}`);
+    const blob = await response.blob();
+    files.push(new File([blob], safeFileName(item.name), { type: blob.type || "application/octet-stream" }));
   }
   return { files, ...(item.text ? { text: item.text } : {}) };
 }
