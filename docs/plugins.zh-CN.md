@@ -121,6 +121,8 @@ const call = (entry, input = {}) =>
 - 存几个值：`{ omg: "store", id, key, value }` 存一个（任意 JSON），`{ omg: "store", id, key }` 读，回 `{ value }`（没有是 `null`），加 `remove: true` 删，不写 `key` 回全部 `{ values }`。存在插件自己的文件夹（`host.data`）的 `store.json` 里，条目也能读，最多 1 MB；大文件用 `host.save`。命令行是 `omg plugin store <插件> [键] [--value]`。
 - 说它现在显示什么：`{ omg: "state", summary, state }`，`summary` 一句话（最长 500 字），`state` 是任意 JSON（最多 64 KB），不回答，变了再发一次。Agent 用 `omg panels` 读这个项目里开着的页面说的（还有项目外的页面），所以人说「面板里选中的那一帧」时 Agent 不用截图就知道是哪一帧。页面关了就撤掉；只在引擎运行期间记着。
 - 听事件：`{ omg: "subscribe", events: ["job.finished"] }`，之后每件收到 `{ omg: "event", type, data }`。现在有两件（`PLUGIN_EVENTS`）：`job.finished` 是一个会改东西的条目跑完了（只读的不算，页面一直在调它们，也没留下什么），`data` 是 `{ entry, status, subject?, files }`：条目的完整名字，`succeeded`、`failed` 或 `cancelled`，它的第一个参数，它做出的文件（相对项目）；`chat.finished` 是一个对话里 Agent 这一轮做完了，`data` 是 `{ chat }`。引擎算好放到事件流上（`plugin.event`，`{ event, project, data }`），网页转给要听的页面。项目面板只收这个项目里的，别处的页面收所有项目的，`data` 多一个 `project`。再发一次换成新的一组，发空数组就不听了。
+- 拖到对话输入框或发送到对话：`dragstart` 时发 `{ omg: "drag", item: { name, imageUrl?, text? } }`（`dragend` 时发 `{ omg: "drag", item: null }` 清除），`imageUrl` 仅接受 `data:image/(png|jpeg|webp|gif);base64,…`，落到当前项目对话框时会自动转为图片附件或插入引用文字；菜单/按钮也可以发 `{ omg: "attach", id, item }` 直接送入当前项目对话框。
+- 写剪贴板：无源沙箱不能直接写系统剪贴板，页面可以发 `{ omg: "copy", id, text }` 或 `{ omg: "copy", id, imageUrl }`（`data:image/…;base64,…`），由宿主网页代写并回 `{ omg: "result" }` 或 `{ omg: "error", message }`。
 
 带 `id` 的别的请求（以后的 OhMyGame 才认的）回 `{ omg: "error", id, message }`，页面不会一直等；要用新请求的插件写 `minAppVersion`。
 

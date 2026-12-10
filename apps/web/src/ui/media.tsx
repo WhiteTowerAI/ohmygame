@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from "react";
+import type { DragEvent, ReactNode, Ref } from "react";
 import { CategoryMark } from "./chip.js";
 import type { Category } from "./display.js";
 import "./media.css";
@@ -16,6 +16,9 @@ export function MediaTile({
   badge,
   action,
   ratio = "4 / 3",
+  draggable,
+  onDragStart,
+  onDragEnd,
 }: {
   ref?: Ref<HTMLButtonElement>;
   src?: string;
@@ -29,6 +32,9 @@ export function MediaTile({
   badge?: ReactNode;
   action?: ReactNode;
   ratio?: string;
+  draggable?: boolean;
+  onDragStart?: (event: DragEvent<HTMLButtonElement>) => void;
+  onDragEnd?: (event: DragEvent<HTMLButtonElement>) => void;
 }) {
   const tile = (
     <button
@@ -37,6 +43,9 @@ export function MediaTile({
       className={`ui-media${selected ? " is-selected" : ""}`}
       aria-pressed={onClick ? selected : undefined}
       onClick={onClick}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
     >
       <span className="ui-media-preview" style={{ aspectRatio: ratio }}>
         {src ? (

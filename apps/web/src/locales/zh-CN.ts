@@ -1376,6 +1376,7 @@ const zhCN: typeof en = {
     noMatch: "没有符合的素材",
     revealFinder: "在访达中显示",
     revealFolder: "在文件夹中显示",
+    sendToChat: "发送到对话框",
     revealFailed: "无法显示文件",
     saved: "已保存 {{path}}",
     made: "已保存 {{count}} 个文件",

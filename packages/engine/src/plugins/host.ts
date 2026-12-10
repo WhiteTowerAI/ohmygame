@@ -13,7 +13,7 @@ import type { EntryCatalog } from "../core/catalog.ts";
 import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { ModuleContext } from "../core/module.ts";
-import { netFetch } from "../core/network.ts";
+import { describeFetchError, netFetch } from "../core/network.ts";
 import { relativePath } from "../core/relative.ts";
 import { findProject, projectRoot, writeInside } from "../project/paths.ts";
 import { allowedHost, checkEntry, entryPrefix, type Manifest, type Program, wordsIn } from "./manifest.ts";
@@ -61,13 +61,19 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
     let method = request.method.toUpperCase();
     let body: Uint8Array | undefined = request.body;
     for (let hop = 0; ; hop++) {
-      const response = await netFetch(target, {
-        method,
-        headers: keepsSecrets(target) ? withSecrets : plain,
-        ...(body && method !== "GET" && method !== "HEAD" ? { body: Buffer.from(body) } : {}),
-        redirect: "manual",
-        signal,
-      });
+      let response: Response;
+      try {
+        response = await netFetch(target, {
+          method,
+          headers: keepsSecrets(target) ? withSecrets : plain,
+          ...(body && method !== "GET" && method !== "HEAD" ? { body: Buffer.from(body) } : {}),
+          redirect: "manual",
+          signal,
+        });
+      } catch (cause) {
+        if (signal.aborted) throw cause;
+        throw new Error(describeFetchError(target, cause));
+      }
       const location = response.headers.get("location");
       if (response.status >= 300 && response.status < 400 && location && hop < 5) {
         const next = new URL(location, target);
@@ -82,7 +88,13 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
       const length = Number(response.headers.get("content-length") ?? 0);
       // A HEAD answer carries the size of what a GET would send, and no body.
       if (method !== "HEAD" && length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
-      const bytes = new Uint8Array(await response.arrayBuffer());
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(await response.arrayBuffer());
+      } catch (cause) {
+        if (signal.aborted) throw cause;
+        throw new Error(describeFetchError(target, cause));
+      }
       if (bytes.length > MAX_RESPONSE) throw new Error("host.fetch: the response is larger than 100 MB");
       // The public part of the address only: a key in the query stays here.
       const shown = new URL(target);

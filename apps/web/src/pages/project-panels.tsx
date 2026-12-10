@@ -6,10 +6,11 @@ import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
-import { DangerCircle, Film, FolderOpen, Image, Pause, Play, Running, Search, Spinner, X } from "../icons.ts";
+import { DangerCircle, Film, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, X } from "../icons.ts";
 import { publishProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { onceSeen } from "../seen.ts";
+import { type ChatDropItem, clearActiveDrag, setActiveDrag } from "./chat-drop.ts";
 import type { useFileActions } from "./code-actions.tsx";
 import { ModelStill, viewable } from "./model-view.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
@@ -215,6 +216,8 @@ type AssetsProps = {
   actions: ReturnType<typeof useFileActions>;
   /** Files were made (a crop, a trim): the list is read again. */
   onChanged: () => void;
+  /** Sends an asset into the project's chat box. */
+  onAttach?: (item: ChatDropItem) => void;
 };
 
 const nameOf = (asset: Asset) => asset.path.slice(asset.path.lastIndexOf("/") + 1);
@@ -270,7 +273,7 @@ function VideoFrame({ url }: { url: string }) {
   );
 }
 
-export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged }: AssetsProps) {
+export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach }: AssetsProps) {
   const [openFile, dialog] = useOpenFile(root, onChanged);
   const toast = useToast();
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
@@ -330,8 +333,10 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
             const isIcon = !!icon && within(root, icon) === asset.path;
             const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
             const url = fileUrl(root, asset.path);
+            const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
             const target = { path: asset.path, folder: false };
             const items = [
+              ...(onAttach ? [{ label: t("assets.sendToChat"), icon: <MessageCircle size="sm" />, onSelect: () => onAttach(dropItem) }, "separator" as const] : []),
               ...(canCover
                 ? [
                     isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { image: asset.path }) },
@@ -364,6 +369,13 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
                     ) : undefined
                   }
                   onClick={() => (stop(), openFile(asset.path, <AssetFacts asset={asset} />))}
+                  draggable
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData("text/plain", asset.path);
+                    event.dataTransfer.effectAllowed = "copy";
+                    setActiveDrag(dropItem, root, "assets");
+                  }}
+                  onDragEnd={() => clearActiveDrag("assets")}
                 />
               </ContextMenu>
             );

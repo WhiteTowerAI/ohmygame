@@ -94,7 +94,8 @@ async function call(host, url, token = false) {
     response = await host.fetch(url, { headers: token ? TOKEN : {}, signal: host.signal });
   } catch (cause) {
     if (host.signal.aborted) throw cause;
-    throw new Error(`Could not reach Sketchfab (${cause instanceof Error ? cause.message : String(cause)})`);
+    const message = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(message.startsWith("Couldn't reach ") ? message : `Could not reach Sketchfab (${message})`);
   }
   if (response.status === 429) throw new Error("Sketchfab is limiting requests. Try again later.");
   if (token && (response.status === 401 || response.status === 403)) throw new Error("Sketchfab didn't accept the API token. Copy it again from sketchfab.com/settings/password and run omg plugin config sketchfab apiToken <token>.");
