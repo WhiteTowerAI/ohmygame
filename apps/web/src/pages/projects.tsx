@@ -16,7 +16,7 @@ import { pathName, pathParent } from "../paths.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
 
-import { type Check, checkTitle } from "./settings-agents.tsx";
+import type { Check } from "./settings-agents.tsx";
 import { GameIcon } from "../game-icon.tsx";
 import { keepChoice } from "../choices.ts";
 
@@ -487,20 +487,23 @@ export function useChecks(): Check[] | undefined {
   return checks;
 }
 
-/** A notice when this computer lacks something OhMyGame needs (`omg doctor`'s ✗), leading to the settings that say what. */
+/** A notice when no agent is ready to chat (`omg doctor`'s Agents ✗); broken plugins belong on Plugins, not Home. */
 export function Missing({ checks }: { checks: Check[] | undefined }) {
-  const missing = checks?.filter((check) => check.status === "fail") ?? [];
-  if (!missing.length) return null;
-  // Only a model to connect (Pi with no key, the others signed out): a first step, not something wrong.
-  const key = missing.every((check) => check.code === "agents.noKey" || check.code === "agents.signedOut");
-  const signedOut = missing.find((check) => check.code === "agents.signedOut");
+  const agent = checks?.find((check) => check.name === "Agents" && check.status === "fail");
+  if (!agent) return null;
+  const none = agent.code === "agents.none";
+  const signedOut = agent.code === "agents.signedOut" ? agent : undefined;
   return (
     <div className="projects-missing">
       <Alert
-        tone={key ? "info" : "danger"}
-        title={key ? t("projects.keyMissing") : t("projects.computerMissing")}
+        tone="info"
+        title={none ? t("projects.agentMissing") : t("projects.keyMissing")}
         action={
-          key ? (
+          none ? (
+            <Button size="sm" onClick={() => navigate("/settings/about")}>
+              {t("projects.agentMissingAction")}
+            </Button>
+          ) : (
             <>
               <Button size="sm" variant="primary" onClick={openSignIn}>
                 {t("sidebar.signIn")}
@@ -512,14 +515,10 @@ export function Missing({ checks }: { checks: Check[] | undefined }) {
                 {t("projects.keyMissingAgents")}
               </Button>
             </>
-          ) : (
-            <Button size="sm" onClick={() => navigate("/settings/about")}>
-              {t("projects.computerMissingSee")}
-            </Button>
           )
         }
       >
-        {signedOut ? t("projects.signedOutHint", { agents: signedOut.values?.signedOut ?? "", command: signedOut.commands?.[0]?.command ?? "" }) : key ? t("projects.keyMissingHint") : missing.map((check) => checkTitle(check.name)).join(" · ")}
+        {none ? t("projects.agentMissingHint") : signedOut ? t("projects.signedOutHint", { agents: signedOut.values?.signedOut ?? "", command: signedOut.commands?.[0]?.command ?? "" }) : t("projects.keyMissingHint")}
       </Alert>
     </div>
   );
