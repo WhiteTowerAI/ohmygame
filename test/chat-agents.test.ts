@@ -632,19 +632,24 @@ describe.each(AGENTS)("$title", (agent) => {
   });
 
   test.runIf(agent.name === "codex")("a message sent now goes into Codex's turn running (turn/steer)", async () => {
-    const turn = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
-    for (let tries = 0; tries < 500; tries++) {
-      if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    process.env.FAKE_CODEX_ONE_WRITE = "1";
+    try {
+      const turn = await client.call("chat_send", { text: "slow please" }, { wait: 0 });
+      for (let tries = 0; tries < 500; tries++) {
+        if (texts(((await client.run("chat_show")).data as { items: ChatItem[] }).items).some((text) => text.startsWith("agent:"))) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const queued = await client.call("chat_send", { text: "also this" }, { wait: 0 });
+      for (let tries = 0; tries < 500 && !((await client.run("chat_show")).data as { chat: ChatSummary }).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+      expect((await client.run("chat_send_now", { id: "q1" })).data).toMatchObject({ steered: true });
+      const [a, b] = await Promise.all([client.job((turn as { job: JobState }).job.id, 10_000), client.job((queued as { job: JobState }).job.id, 10_000)]);
+      const items = "result" in a ? (a.result.data as Turn).items : [];
+      expect(texts(items).filter((text) => !text.startsWith("agent:1"))).toEqual(["user:slow please", "user:also this", "agent:You also said: also this"]);
+      expect(items.find((item) => item.kind === "user" && item.text === "also this")).toMatchObject({ steered: true });
+      expect("result" in b && texts((b.result.data as Turn).items)).toEqual(texts(items));
+    } finally {
+      delete process.env.FAKE_CODEX_ONE_WRITE;
     }
-    const queued = await client.call("chat_send", { text: "also this" }, { wait: 0 });
-    for (let tries = 0; tries < 500 && !((await client.run("chat_show")).data as { chat: ChatSummary }).chat.queued; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
-    expect((await client.run("chat_send_now", { id: "q1" })).data).toMatchObject({ steered: true });
-    const [a, b] = await Promise.all([client.job((turn as { job: JobState }).job.id, 10_000), client.job((queued as { job: JobState }).job.id, 10_000)]);
-    const items = "result" in a ? (a.result.data as Turn).items : [];
-    expect(texts(items).filter((text) => !text.startsWith("agent:1"))).toEqual(["user:slow please", "user:also this", "agent:You also said: also this"]);
-    expect(items.find((item) => item.kind === "user" && item.text === "also this")).toMatchObject({ steered: true });
-    expect("result" in b && texts((b.result.data as Turn).items)).toEqual(texts(items));
   });
 
   test("without the agent the chat says how to fix it", async () => {

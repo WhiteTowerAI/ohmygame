@@ -790,10 +790,17 @@ export class Chats {
     if (turn && session?.steer && !waiting!.message.plan && !(waiting!.message.agent && waiting!.message.agent !== chat.meta.agent)) {
       const { message } = waiting!;
       const images = message.images ?? [];
-      const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }).catch(() => false);
-      if (steered) {
+      let recorded = false;
+      const record = () => {
+        if (recorded) return;
+        recorded = true;
         this.#flush(chat);
         this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}), steered: true });
+      };
+      // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
+      const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}) }, record).catch(() => false);
+      if (steered || recorded) {
+        record();
         waiting!.release(turn.whole);
         return { queued: queuedOf(waiting!), steered: true };
       }

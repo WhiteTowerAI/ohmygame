@@ -87,9 +87,10 @@ export interface DriverSession {
   stop(): void;
   /**
    * Optional: adds a message to the turn running, for the agent to read between its steps, without stopping it.
-   * Resolves false when the agent didn't take it (the turn had ended), so it goes as a turn of its own.
+   * Calls `accepted` synchronously on the agent's acceptance reply before later records in the same read are handled.
+   * Resolves false when the agent refused it (the turn had ended), so it goes as a turn of its own.
    */
-  steer?(message: UserMessage): Promise<boolean>;
+  steer?(message: UserMessage, accepted?: () => void): Promise<boolean>;
   /** Ends the process. */
   close(): Promise<void>;
 }
@@ -379,7 +380,7 @@ export class AgentProcess {
   }
 
   /** Writes `record` and waits for `settle(id)`; `what` names it if the agent doesn't answer in time (0: no limit). */
-  request(id: string | number, record: Message, what: string, timeout = REQUEST_TIMEOUT_MS): Promise<Message> {
+  request(id: string | number, record: Message, what: string, timeout = REQUEST_TIMEOUT_MS, onReply?: (result: Message) => void): Promise<Message> {
     return new Promise((resolve, reject) => {
       const timer = timeout
         ? setTimeout(() => {
@@ -390,7 +391,12 @@ export class AgentProcess {
       this.#pending.set(id, {
         resolve: (result) => {
           clearTimeout(timer);
-          resolve(result);
+          try {
+            onReply?.(result);
+            resolve(result);
+          } catch (cause) {
+            reject(cause);
+          }
         },
         reject: (error) => {
           clearTimeout(timer);
