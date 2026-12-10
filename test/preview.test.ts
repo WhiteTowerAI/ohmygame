@@ -356,6 +356,24 @@ describe("projects", () => {
     ]);
     expect(assets.text).toContain("In the game (2):");
     expect(assets.text).toContain("Generated (1):");
+    // What the canvas knows of a file comes with it, and follows the file when it's renamed.
+    mkdirSync(path.join(root, ".ohmygame/jobs"), { recursive: true });
+    const slime = { name: "slime.png", path: ".ohmygame/media/generated/slime.png", origin: "generated", prompt: "a green slime" };
+    writeFileSync(path.join(root, ".ohmygame/assets.json"), JSON.stringify({ version: 2, assets: { slime, hero: { name: "hero.png", path: "assets/hero.png", origin: "workspace", sourcedFrom: { source: "Kenney", license: "CC0", item: "x" } } } }));
+    writeFileSync(path.join(root, ".ohmygame/jobs/j1.json"), JSON.stringify({ id: "j1", createdAt: "2026-12-10T00:00:00Z", model: { provider: "fal", id: "flux" }, run: { files: [{ assetId: "slime", path: slime.path }] } }));
+    const facts = async () => Object.fromEntries(((await client(root).run("project_assets", {})).data as { assets: { path: string }[] }).assets.map(({ path, ...asset }) => [path, asset]));
+    expect(await facts()).toMatchObject({
+      "assets/hero.png": { origin: "source", credit: { source: "Kenney", license: "CC0" } },
+      [slime.path]: { origin: "generated", prompt: "a green slime", model: "fal/flux" },
+    });
+    await client(root).run("file_rename", { path: slime.path, name: "goo.png" });
+    expect(JSON.parse(readFileSync(path.join(root, ".ohmygame/assets.json"), "utf8")).assets.slime.path).toBe(".ohmygame/media/generated/goo.png");
+    expect(await facts()).toMatchObject({ ".ohmygame/media/generated/goo.png": { prompt: "a green slime", model: "fal/flux" } });
+    const deleted = (await client(root).run("file_delete", { path: ".ohmygame/media/generated/goo.png" })).data as { id: string };
+    expect(Object.keys(await facts())).not.toContain(".ohmygame/media/generated/goo.png");
+    await client(root).run("file_restore", { id: deleted.id });
+    expect(Object.keys(await facts())).toContain(".ohmygame/media/generated/goo.png");
+    await expect(client(root).run("file_delete", { path: ".ohmygame/assets.json" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 });
 

@@ -1,14 +1,17 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { copyText } from "../clipboard.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
-import { t } from "../i18n.ts";
-import { DangerCircle, Film, FolderOpen, Image, Running, Search, Spinner, X } from "../icons.ts";
+import { language, t } from "../i18n.ts";
+import { DangerCircle, Film, FolderOpen, Image, Pause, Play, Running, Search, Spinner, X } from "../icons.ts";
 import { publishProjects } from "../shell.tsx";
-import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Tabs, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
+import { onceSeen } from "../seen.ts";
+import type { useFileActions } from "./code-actions.tsx";
+import { ModelStill, viewable } from "./model-view.tsx";
 import { SourceBrowser, SourceTabs, useAssetSources } from "./asset-sources.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
 import { size } from "./project-code.tsx";
@@ -203,7 +206,27 @@ const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly A
 
 const IS_MAC = /Mac/.test(navigator.platform);
 
-type AssetsProps = { root: string; cover: string | undefined; icon: string | undefined; assets: Asset[] | undefined; jobs: { id: string; subject: string; startedAt: string }[] };
+type AssetsProps = {
+  root: string;
+  cover: string | undefined;
+  icon: string | undefined;
+  assets: Asset[] | undefined;
+  jobs: { id: string; subject: string; startedAt: string }[];
+  /** The project's file actions: rename and delete. */
+  actions: ReturnType<typeof useFileActions>;
+  /** Files were made (a crop, a trim): the list is read again. */
+  onChanged: () => void;
+};
+
+const nameOf = (asset: Asset) => asset.path.slice(asset.path.lastIndexOf("/") + 1);
+const SORTS = {
+  newest: (a: Asset, b: Asset) => b.modifiedAt.localeCompare(a.modifiedAt),
+  oldest: (a: Asset, b: Asset) => a.modifiedAt.localeCompare(b.modifiedAt),
+  largest: (a: Asset, b: Asset) => b.size - a.size,
+  smallest: (a: Asset, b: Asset) => a.size - b.size,
+  name: (a: Asset, b: Asset) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }),
+};
+type Sort = keyof typeof SORTS;
 
 /** The project's assets and, when installed plugins have them, a tab for each asset source (asset-sources.tsx). */
 export function AssetsPanel(props: AssetsProps) {
@@ -221,11 +244,58 @@ export function AssetsPanel(props: AssetsProps) {
   );
 }
 
-function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & { tabs: ReactNode }) {
-  const [openFile, dialog] = useOpenFile(root);
+/** What's known of an asset, under it in its viewer: where it came from, what made it, its size, time and path. */
+function AssetFacts({ asset }: { asset: Asset }) {
+  const credit = asset.credit;
+  const origin =
+    asset.origin === "generated"
+      ? t("assets.origin.generated")
+      : asset.origin === "uploaded"
+        ? t("assets.origin.uploaded")
+        : credit
+          ? [credit.source, credit.author, credit.license].filter(Boolean).join(" · ")
+          : undefined;
+  const row = (label: string, value: ReactNode) => (
+    <>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </>
+  );
+  return (
+    <dl className="library-sheet-props asset-facts">
+      {origin && row(t("assets.origin.label"), credit?.url && /^https?:\/\//i.test(credit.url) ? <a href={credit.url} target="_blank" rel="noreferrer">{origin}</a> : origin)}
+      {asset.model && row(t("assets.model"), asset.model)}
+      {asset.prompt && row(t("assets.prompt"), <span className="asset-facts-prompt">{asset.prompt}</span>)}
+      {row(t("assets.size"), size(asset.size))}
+      {row(t("assets.modified"), new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(asset.modifiedAt)))}
+      {row(t("assets.path"), asset.path)}
+    </dl>
+  );
+}
+
+/** A video's first frame, once it's on screen. */
+function VideoFrame({ url }: { url: string }) {
+  const [seen, setSeen] = useState(false);
+  const mark = useRef<HTMLSpanElement>(null);
+  useEffect(() => (mark.current ? onceSeen(mark.current, () => setSeen(true)) : undefined), []);
+  return seen ? (
+    <video src={`${url}#t=0.1`} preload="metadata" muted playsInline />
+  ) : (
+    <span ref={mark}>
+      <CategoryMark category="video" size={20} />
+    </span>
+  );
+}
+
+function ProjectAssets({ root, cover, icon, assets, jobs, actions, onChanged, tabs }: AssetsProps & { tabs: ReactNode }) {
+  const [openFile, dialog] = useOpenFile(root, onChanged);
   const toast = useToast();
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>("newest");
+  // One sound at a time plays on the tiles.
+  const player = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState<string>();
   const local = isLocal();
   const reveal = async (file: string) => {
     try {
@@ -242,6 +312,19 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
       toast({ title: t("assets.coverFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
     }
   };
+  const stop = () => {
+    player.current?.pause();
+    setPlaying(undefined);
+  };
+  const listen = (path: string) => {
+    const audio = player.current;
+    if (!audio) return;
+    if (playing === path) return stop();
+    audio.src = fileUrl(root, path);
+    setPlaying(path);
+    // A sound picked before this one started is stopped by this one, not the other way round.
+    audio.play().catch(() => setPlaying((current) => (current === path ? undefined : current)));
+  };
   if (!assets) return null;
   const tabRow = tabs ? <div className="library-filter-row assets-filter-row">{tabs}</div> : null;
   if (!assets.length && !jobs.length)
@@ -257,7 +340,9 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
   const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
   const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
   const words = query.trim().toLowerCase();
-  const shown = assets.filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words)));
+  const shown = assets
+    .filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)))
+    .sort(SORTS[sort]);
   const group = (title: string, inGame: boolean) => {
     const items = shown.filter((asset) => asset.inGame === inGame);
     if (!items.length) return null;
@@ -269,26 +354,41 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
             const isCover = !!cover && within(root, cover) === asset.path;
             const isIcon = !!icon && within(root, icon) === asset.path;
             const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
+            const url = fileUrl(root, asset.path);
+            const target = { path: asset.path, folder: false };
             const items = [
               ...(canCover
                 ? [
                     isCover ? { label: t("assets.autoCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { auto: true }) } : { label: t("assets.setCover"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_cover", { image: asset.path }) },
                     isIcon ? { label: t("assets.clearIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { clear: true }) } : { label: t("assets.setIcon"), icon: <Image size="sm" />, onSelect: () => void setPicture("project_icon", { image: asset.path }) },
+                    "separator" as const,
                   ]
                 : []),
+              ...actions.fileItems(target),
               // Finder opens on the computer running the engine: of no use from a phone.
               ...(local ? [{ label: IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void reveal(asset.path) }] : []),
+              "separator" as const,
+              actions.deleteItem(target),
             ];
+            const listening = playing === asset.path;
             return (
-              <ContextMenu key={asset.path} disabled={!items.length} items={items}>
+              <ContextMenu key={asset.path} items={items}>
                 <MediaTile
-                  src={asset.kind === "image" ? fileUrl(root, asset.path) : undefined}
+                  src={asset.kind === "image" ? url : undefined}
+                  preview={asset.kind === "video" ? <VideoFrame url={url} /> : asset.kind === "model" && viewable(asset.path) ? <ModelStill url={url} version={asset.modifiedAt} /> : undefined}
                   category={asset.kind}
-                  name={inGame ? asset.path : asset.path.slice(asset.path.lastIndexOf("/") + 1)}
+                  name={inGame ? asset.path : nameOf(asset)}
                   meta={size(asset.size)}
                   ratio="1 / 1"
                   badge={[isCover && t("assets.cover"), isIcon && t("assets.icon")].filter(Boolean).join(" · ") || undefined}
-                  onClick={() => openFile(asset.path)}
+                  action={
+                    asset.kind === "audio" ? (
+                      <IconButton className="asset-listen" label={listening ? t("assets.pause") : t("assets.play")} active={listening} onClick={() => listen(asset.path)}>
+                        {listening ? <Pause size="sm" /> : <Play size="sm" />}
+                      </IconButton>
+                    ) : undefined
+                  }
+                  onClick={() => (stop(), openFile(asset.path, <AssetFacts asset={asset} />))}
                 />
               </ContextMenu>
             );
@@ -317,6 +417,7 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
           <div className="assets-search">
             <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
           </div>
+          <Select size="sm" label={t("assets.sort.label")} value={sort} onChange={setSort} options={(Object.keys(SORTS) as Sort[]).map((value) => ({ value, label: t(`assets.sort.${value}`) }))} />
         </div>
       )}
       {jobs.map((job) => (
@@ -325,6 +426,7 @@ function ProjectAssets({ root, cover, icon, assets, jobs, tabs }: AssetsProps & 
       {group(t("assets.inGame"), true)}
       {group(t("assets.generated"), false)}
       {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
+      <audio ref={player} hidden onEnded={() => setPlaying(undefined)} />
       {dialog}
     </div>
   );

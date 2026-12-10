@@ -160,7 +160,6 @@ const input = (media: GenMedia) =>
     ...(media === "image" || media === "video" ? { aspectRatio: Type.Optional(Type.String({ minLength: 1, description: "Width to height, e.g. 16:9, if the model takes one" })) } : {}),
     ...(media !== "audio" ? { resolution: Type.Optional(Type.String({ minLength: 1, description: "e.g. 1K or 720p, if the model takes one" })) } : {}),
     ...(media === "video" || media === "audio" ? { seconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "How long, if the model takes it" })) } : {}),
-    ...(media === "audio" ? { kind: Type.Optional(Type.Union([Type.Literal("speech"), Type.Literal("sound-effect"), Type.Literal("music")], { description: "Picks the default model for it" })) } : {}),
     images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference pictures in the project" })),
     options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "The model's own inputs, beyond these, as `omg models` and the model's command list them" })),
     saveAs: Type.Optional(Type.String({ minLength: 1, description: "Also copy the result to this path in the project, e.g. assets/player.png" })),
@@ -168,7 +167,7 @@ const input = (media: GenMedia) =>
     node: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Make a new version of this canvas node instead of adding a node" })),
     title: Type.Optional(Type.String({ maxLength: 200, description: "The canvas node's title" })),
   });
-type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number; kind?: string };
+type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number };
 
 /** The node a run puts its file on, and what the canvas shows meanwhile. */
 interface Placing {

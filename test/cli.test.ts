@@ -1110,6 +1110,11 @@ describe("with the engine", () => {
       expect(there(game, "file", "new", "videos/intro (trimmed).webm", "--from", path.join(filesHome, "clip.webm"), "--free")).toMatchObject({ code: 0, stdout: "Copied to videos/intro (trimmed) 2.webm." });
       expect(readFileSync(path.join(game, "videos/intro (trimmed) 2.webm"), "utf8")).toBe("webm");
       expect(there(game, "file", "new", ".ohmygame/media/codex/clip.webm", "--from", path.join(filesHome, "clip.webm"))).toMatchObject({ code: 0, stdout: "Copied to .ohmygame/media/codex/clip.webm." });
+      // Generated media is renamed and deleted as the game's files are.
+      expect(there(game, "file", "rename", ".ohmygame/media/codex/clip.webm", "intro.webm")).toMatchObject({ code: 0, stdout: "Renamed .ohmygame/media/codex/clip.webm to .ohmygame/media/codex/intro.webm." });
+      // Not what OhMyGame keeps, through a link among them.
+      symlinkSync(path.join(game, ".ohmygame"), path.join(game, ".ohmygame/media/codex/up"), "junction");
+      expect(there(game, "file", "delete", ".ohmygame/media/codex/up/media")).toMatchObject({ code: 2, stderr: expect.stringContaining(".ohmygame is kept by OhMyGame and Git") });
       expect(there(game, "file", "new", ".ohmygame/clip.webm", "--from", path.join(filesHome, "clip.webm"))).toMatchObject({ code: 2, stderr: expect.stringContaining(".ohmygame is kept by OhMyGame and Git") });
       expect(there(game, "file", "new", "x.webm", "--from", path.join(filesHome, "none.webm"))).toMatchObject({ code: 2, stderr: expect.stringContaining("There is no file") });
       expect(existsSync(path.join(filesHome, "clip.webm"))).toBe(true);

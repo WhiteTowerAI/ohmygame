@@ -55,6 +55,22 @@
   font-size: var(--text-xs);
 }
 
+.ui-media-holder {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.ui-media-holder > .ui-media {
+  flex: 1;
+}
+
+.ui-media-action {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+}
+
 .ui-media-text {
   display: flex;
   flex-direction: column;

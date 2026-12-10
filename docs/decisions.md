@@ -188,6 +188,10 @@ Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex
 
 用到的扩展名照实际的来，不一样就说；项目外的目标拒绝。Agent 以前都自己手动复制文件。
 
+### 音频生成不分语音、音效、音乐的默认模型（2026-12-10）
+
+各家不都这么分：ElevenLabs 音效和音乐是两个条目，fal 的 Stable Audio、豆包 Seed Audio 一个条目都能做；语音是 `speak` 条目，本来就不走 `gen audio`。模型名已经说明它做什么（`elevenlabs/eleven_text_to_sound_v3`、`elevenlabs/music_v2_5`），想要哪种就选哪个模型。声明了却没人用的 `--kind` 删掉。
+
 ## 项目和分享
 
 ### 项目归引擎管；`ohmygame.json` 是 `{}`，只在插件项目里有 `plugin`（2026-12-07）
@@ -333,6 +337,10 @@ Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex
 ### 素材来源由插件声明；从别处选来的文件复制进项目（2026-12-06）
 
 插件的 `sources` 声明来源，引擎统一管缓存、每分钟次数、下载进 `.ohmygame/media/sources/<插件>/` 和 `CREDITS.md`；Agent 加素材也要人点头。媒体选择器里别的项目或电脑来的复制进 `.ohmygame/media/imported/`。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg，剪好的是新文件。用量不另存，从对话记录里算。
+
+### 素材面板读画布的记录；生成的素材能改名、删除（2026-12-10）
+
+`project_assets` 给每个素材带上画布记录里的来源、提示词，和生成它的任务里的模型，素材详情和按提示词搜索都靠它，不另存一份。`.ohmygame/media` 里的文件能改名、删除、恢复（其余的 `.ohmygame` 照旧不让碰）；改名时 `assets.json` 里的路径跟着改，画布上的图不断。删除不动记录，恢复后照常显示。
 
 ### 社区的游戏在应用里玩，卡片上只有赞（2026-12-08，12-09 改）
 
