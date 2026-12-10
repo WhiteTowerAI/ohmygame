@@ -112,7 +112,7 @@ class AcpSession {
   #segment = 0;
   /** Messages sent, for the to-do list's item: one a turn. */
   #sends = 0;
-  #tools = new Map<string, { title: string; step: ChatStep }>();
+  #tools = new Map<string, { title: string; step: ChatStep; name?: unknown; kind?: unknown }>();
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
 
@@ -398,7 +398,12 @@ class AcpSession {
         if (typeof update.toolCallId !== "string") return;
         const id = `${this.#prefix}-tool-${update.toolCallId}`;
         const known = this.#tools.get(id);
-        const described = update.title || update.kind || !known ? describe({ ...update, title: update.title ?? known?.title }, this.#start.cwd) : known;
+        const name = update.name ?? known?.name;
+        const kind = update.kind ?? known?.kind;
+        const described =
+          update.title || update.name || update.kind || !known
+            ? { ...describe({ ...update, title: update.title ?? known?.title, name, kind }, this.#start.cwd), name, kind }
+            : known;
         this.#tools.set(id, described);
         // The reply goes on in an item of its own after the tool.
         if (!known) this.#segment++;
@@ -412,13 +417,15 @@ class AcpSession {
 
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
 function describe(call: Message, cwd: string): { title: string; step: ChatStep } {
-  const title = typeof call.title === "string" && call.title.trim() ? call.title.trim().slice(0, 200) : "Used a tool";
+  const suppliedTitle = typeof call.title === "string" && call.title.trim() ? call.title.trim().slice(0, 200) : undefined;
+  const title = suppliedTitle ?? "Used a tool";
   const where = Array.isArray(call.locations) && typeof call.locations[0]?.path === "string" ? relativePath(cwd, call.locations[0].path) || "." : undefined;
   const mcp = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title) || (typeof call.name === "string" && /ohmygame/.test(call.name));
   if (mcp) return { title, step: { action: "mcp", server: "ohmygame", name: title.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
   const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
   const command = typeof call.rawInput?.command === "string" ? call.rawInput.command : Array.isArray(call.rawInput?.command) ? call.rawInput.command.join(" ") : undefined;
-  return { title, step: { action, ...(action === "command" && command ? { target: command } : where ? { target: where } : {}) } };
+  const name = action === "other" ? (typeof call.name === "string" && call.name.trim() ? call.name.trim().slice(0, 200) : suppliedTitle) : undefined;
+  return { title, step: { action, ...(name ? { name } : {}), ...(action === "command" && command ? { target: command } : where ? { target: where } : {}) } };
 }
 
 /** A finished tool call's text output, for its detail. */

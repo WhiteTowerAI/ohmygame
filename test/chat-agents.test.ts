@@ -1185,9 +1185,16 @@ describe("ACP agent", () => {
     expect(edited.slice(0, 3)).toEqual(["user:edit the notes", "tool:Write notes.txt", "agent:Wrote it."]);
     expect(existsSync(path.join(project, "notes.txt"))).toBe(true);
 
+    const others = (await send("other tools")).items.filter((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(others.map((item) => item.step)).toEqual([
+      { action: "other", name: "update_steps" },
+      { action: "other", name: "Analyze script" },
+      { action: "other" },
+    ]);
+
     await engine.close();
     await start();
-    expect(texts((await send("recall")).items).at(-1)).toBe("agent:Messages: 4");
+    expect(texts((await send("recall")).items).at(-1)).toBe("agent:Messages: 5");
     expect(requests("session/resume").at(-1)!.params.sessionId).toBe(session);
     expect(sessionOf(first.chat.id)).toBe(session);
   });

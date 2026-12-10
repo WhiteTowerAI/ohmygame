@@ -5,6 +5,7 @@
 // so a new process can resume one. What a turn does depends on words in the message:
 //   which model / what effort  says the session's model or thought level
 //   edit    reports an edit tool call on notes.txt, writes the file, then "Wrote it."
+//   other   reports custom/other tool calls (named, title-only, and unnamed), then "Done."
 //   run     asks permission to run `rm -rf build` (allow always, allow once, reject) and says what it was told
 //   slow    streams a line every 20 ms until session/cancel
 //   die     quits with an error
@@ -109,6 +110,14 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     });
     cancelled = undefined;
     return { stopReason: "cancelled" };
+  } else if (/other/.test(asked)) {
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o1", name: "update_steps", title: "Run update_steps", kind: "other", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o1", title: "Run update_steps", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o2", title: "Analyze script", kind: "think", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o2", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o3", kind: "other", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o3", status: "completed" });
+    say(id, "Done.");
   } else if (/edit/.test(asked)) {
     const file = path.join(session.cwd, "notes.txt");
     update(id, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write notes.txt", kind: "edit", status: "in_progress", locations: [{ path: file }] });
