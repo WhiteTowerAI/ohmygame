@@ -680,7 +680,7 @@ function Steps({ steps, thinking = false, made: showMade, root, onOpenFile }: { 
         rows
       ) : (
         <details className="tool-activity-group">
-          <summary className="tool-group-summary">
+          <summary className={`tool-group-summary${thinking ? " tool-group-summary-thinking" : ""}`}>
             {!thinking && <Icon size={13} aria-hidden="true" />}
             <Shimmer text={label} active={Boolean(running) || thinking} className="tool-label" title={label} role={thinking ? "status" : undefined} />
             <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
