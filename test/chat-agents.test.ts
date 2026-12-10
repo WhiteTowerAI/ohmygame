@@ -1159,6 +1159,7 @@ describe("ACP agent", () => {
   afterEach(async () => {
     await engine.close();
     delete process.env.FAKE_ACP_SIGNED_OUT;
+    delete process.env.FAKE_ACP_REQUIRE_MODEL_SET;
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   });
   afterAll(() => {
@@ -1184,6 +1185,39 @@ describe("ACP agent", () => {
     expect(texts(((await client.run("chat_send", { text: "which model now", model: "fake-fast" })).data as Turn).items).at(-1)).toBe("agent:Model: fake-fast");
     expect(texts(((await client.run("chat_send", { text: "what effort", effort: "high" })).data as Turn).items).at(-1)).toBe("agent:Effort: high");
     expect(texts((await send("/review the art")).items).at(-1)).toBe("agent:You said: /review the art");
+  });
+
+  test("only confirms an unchanged default model reactively when the server rejects the first prompt for lacking one", async () => {
+    // Compliant ACP servers get zero set_config_option RPCs when the model is unchanged.
+    await client.run("chat_start", { agent: "fake" });
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(requests("session/set_config_option")).toEqual([]);
+
+    // Servers that require set_config_option before prompting (e.g. agy 1.5.28) recover transparently once per process.
+    process.env.FAKE_ACP_REQUIRE_MODEL_SET = "1";
+    await client.run("chat_models", { agent: "fake" });
+    expect(requests("session/set_config_option")).toEqual([]);
+
+    await client.run("chat_start", { agent: "fake" });
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(requests("session/set_config_option")).toEqual([{ method: "session/set_config_option", params: { sessionId: expect.any(String), configId: "model", value: "fake-fast" } }]);
+    expect(texts((await send("which model again")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(requests("session/set_config_option").length).toBe(1);
+
+    await client.run("chat_start", { agent: "fake", model: "fake-fast" });
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(requests("session/set_config_option").length).toBe(2);
+    const sessionId = requests("session/set_config_option").at(-1)!.params.sessionId;
+
+    await engine.close();
+    await start();
+    expect(texts((await send("which model")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(requests("session/resume")).toEqual([{ method: "session/resume", params: expect.objectContaining({ sessionId }) }]);
+    const modelRequests = requests("session/set_config_option");
+    expect(modelRequests).toHaveLength(3);
+    expect(modelRequests.at(-1)?.params).toEqual({ sessionId, configId: "model", value: "fake-fast" });
+    expect(texts((await send("which model again")).items).at(-1)).toBe("agent:Model: fake-fast");
+    expect(requests("session/set_config_option").length).toBe(3);
   });
 
   test("replies and tool calls stream in; the first message tells it OhMyGame's ways and servers; a new process resumes its session", async () => {

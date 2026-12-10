@@ -16,6 +16,7 @@
 // plan saying what it was told.
 // Anything else: "You said: <message>". FAKE_ACP_SIGNED_OUT makes session/new fail as a signed-out agent's does.
 // FAKE_ACP_HOLD_START=<file> makes session/new wait until that file is there.
+// FAKE_ACP_REQUIRE_MODEL_SET makes session/prompt fail until session/set_config_option has set the model at least once.
 // FAKE_ACP_LOG names a file each request's method and params go to, one JSON line each.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -42,6 +43,8 @@ interface Session {
   messages: string[];
 }
 const sessions = new Map<string, Session>();
+// The executor's model needs to be confirmed in each process, including after a session is resumed.
+const confirmedModels = new Set<string>();
 const save = (session: Session) => writeFileSync(path.join(state, `${session.id}.json`), JSON.stringify(session));
 function load(id: string): Session | undefined {
   const file = path.join(state, `${id}.json`);
@@ -71,6 +74,7 @@ const commands = (sessionId: string) =>
 let cancelled: (() => void) | undefined;
 
 async function prompt(session: Session, blocks: Message[]): Promise<Message> {
+  if (process.env.FAKE_ACP_REQUIRE_MODEL_SET && !confirmedModels.has(session.id)) throw new Error("plan model not specified; you must specify a valid model");
   const texts = blocks.filter((block) => block.type === "text").map((block) => String(block.text));
   const told = texts.some((text) => text.startsWith("<instructions from OhMyGame>"));
   const text = texts.filter((each) => !each.startsWith("<instructions from OhMyGame>")).join("\n");
@@ -179,8 +183,10 @@ async function handle(record: Message): Promise<Message> {
     }
     case "session/set_config_option": {
       const session = sessions.get(params.sessionId)!;
-      if (params.configId === "model") session.model = params.value;
-      else if (params.configId === "mode") session.mode = params.value;
+      if (params.configId === "model") {
+        session.model = params.value;
+        confirmedModels.add(session.id);
+      } else if (params.configId === "mode") session.mode = params.value;
       else session.effort = params.value;
       save(session);
       return { configOptions: configOptions(session) };
@@ -190,6 +196,7 @@ async function handle(record: Message): Promise<Message> {
     case "session/delete":
     case "session/close":
       sessions.delete(params.sessionId);
+      confirmedModels.delete(params.sessionId);
       return {};
   }
   throw Object.assign(new Error(`No method ${record.method}`), { code: -32601 });
