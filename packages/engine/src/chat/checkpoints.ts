@@ -1,6 +1,7 @@
 // What a chat turn changed in the project, so it can be taken back (`omg chat undo`) and put again (`omg chat redo`).
 // Before each turn the engine notes every project file's content (as `omg project files` lists them: not .git,
-// node_modules, dist, .vite or .ohmygame) and the canvas's (.ohmygame/canvas), and again after it; contents are kept once each, by their SHA-256, in
+// node_modules, dist, .vite or .ohmygame), the canvas's (.ohmygame/canvas), the media it shows (.ohmygame/media) and
+// their record (.ohmygame/assets.json), and again after it; contents are kept once each, by their SHA-256, in
 // .ohmygame/checkpoints/objects/ (large ones as clones, where the disk can make them), and a turn's two lists in
 // .ohmygame/checkpoints/<id>.json. Undoing puts back what the turn changed, but only files still as the turn left
 // them: one edited since is a conflict, and the person chooses to keep it or overwrite it. OhMyGame keeps a git-like
@@ -13,8 +14,8 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { countLines, type DiffHunk, lineDiff } from "../core/line-diff.ts";
 import { replaceFile } from "../core/stored.ts";
-import { filesUnder, projectFiles } from "../project/contents.ts";
-import { CANVAS_FOLDER } from "../canvas/store.ts";
+import { filesUnder, MEDIA_FOLDER, type ProjectFile, projectFiles } from "../project/contents.ts";
+import { ASSETS_FILE, CANVAS_FOLDER } from "../canvas/store.ts";
 
 export const CHECKPOINTS_FOLDER = path.join(".ohmygame", "checkpoints");
 /** Larger files aren't kept, so a turn's change to one can't be undone. */
@@ -100,10 +101,19 @@ async function keep(file: string, source: string, size: number): Promise<void> {
   }
 }
 
-/** Notes the project's files and the canvas's, and keeps any content not kept yet: undoing a turn undoes its canvas edits too. */
+/** The asset registry, when the project has one. */
+async function assetsRecord(root: string): Promise<ProjectFile[]> {
+  const info = await lstat(path.join(root, ASSETS_FILE)).catch(() => undefined);
+  return info?.isFile() ? [{ path: ASSETS_FILE.split(path.sep).join("/"), size: info.size, modifiedAt: info.mtime.toISOString() }] : [];
+}
+
+/**
+ * Notes the project's files, the canvas's, its media and their record, and keeps any content not kept yet: undoing a
+ * turn undoes its canvas edits too, and puts back a picture it deleted with the record the canvas shows it by.
+ */
 export async function snapshot(root: string): Promise<Snapshot> {
   // Every file, not the first MAX_FILES a list shows: a change past them would have no undo.
-  const files = [...(await projectFiles(root, Infinity)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/")))];
+  const files = [...(await projectFiles(root, Infinity)).files, ...(await filesUnder(root, CANVAS_FOLDER.split(path.sep).join("/"))), ...(await filesUnder(root, MEDIA_FOLDER)), ...(await assetsRecord(root))];
   const result: Snapshot = {};
   const missing = new Map<string, { source: string; size: number }>();
   for (const file of files) {
