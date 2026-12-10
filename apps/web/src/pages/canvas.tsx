@@ -6,7 +6,7 @@ import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode } from "@omg/protocol";
 import { Background, BackgroundVariant, type Connection, type Edge, MarkerType, NodeToolbar, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewport, useViewportStore, type Viewport } from "@xyflow/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileOfUrl, fileUrl, onEvents, onNewEvents, upload } from "../engine.ts";
+import { fileOfUrl, fileUrl, onNewEvents, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Play, Plus, Skill, Redo2, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
 import { download } from "../download.ts";
@@ -190,7 +190,7 @@ function Board({ client, root, phone, onFocus, onSaveStyle }: { client: EngineCl
     void load();
     // Several writes land together (a node, its job, the registry): read once they settle.
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = onEvents((event) => {
+    const stop = onNewEvents((event) => {
       if (event.type !== "canvas.changed") return;
       const changed = event.data as CanvasChangedEvent;
       if (changed.project !== root || (changed.board && boardId && changed.board !== boardId)) return;

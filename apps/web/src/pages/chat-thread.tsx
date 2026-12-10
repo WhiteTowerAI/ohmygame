@@ -977,6 +977,7 @@ export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatI
 }
 
 /** Where a questions card is, per item: kept while the card closes and opens again (the floating bar, a reload of the chat). */
+const MAX_DRAFTS = 100;
 const drafts = new Map<string, { index: number; picked: ChatQuestionAnswers; own: Record<string, string>; writing: Record<string, boolean> }>();
 
 /**
@@ -989,7 +990,13 @@ export function Questions({ item, onAnswer, onHold }: { item: ChatItem & { kind:
   const update = (next: typeof draft) => {
     // Touching the card stops the recommended answers going in by themselves (chat.answerAfter).
     if (item.answerAt) onHold?.(item.id);
+    drafts.delete(item.id);
     drafts.set(item.id, next);
+    while (drafts.size > MAX_DRAFTS) {
+      const oldest = drafts.keys().next().value;
+      if (oldest === undefined) break;
+      drafts.delete(oldest);
+    }
     setDraft(next);
   };
   const question = item.questions[draft.index];

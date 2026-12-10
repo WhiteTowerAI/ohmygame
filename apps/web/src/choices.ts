@@ -215,6 +215,8 @@ export function followChoices(onEvents: (listener: (event: EngineEvent) => void)
       onSettled?.();
     },
     () => {
+      waiting.length = 0;
+      stopEvents();
       if (!stopped) onSettled?.();
     },
   );

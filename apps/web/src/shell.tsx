@@ -8,7 +8,7 @@ import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
-import { fileUrl, isLocal, listProjects, onEvents, type Project } from "./engine.ts";
+import { fileUrl, isLocal, listProjects, onNewEvents, type Project } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import {
@@ -154,24 +154,42 @@ export function publishProjects(list: Project[]): void {
 }
 
 let followingRenames = false;
+let projectsSeq = 0;
+
+let loadingProjects: Promise<Project[]> | undefined;
+function loadProjectsOnce(): Promise<Project[]> {
+  if (!loadingProjects) {
+    const seq = ++projectsSeq;
+    const run = listProjects()
+      .then((list) => {
+        if (seq === projectsSeq) publishProjects(list);
+        return list;
+      })
+      .finally(() => {
+        if (loadingProjects === run) loadingProjects = undefined;
+      });
+    loadingProjects = run;
+  }
+  return loadingProjects;
+}
 
 /** A renamed project (its first message named it, or `omg project rename`): the list updates, and its page follows. */
 function followRenames(): void {
   if (followingRenames) return;
   followingRenames = true;
-  // Renames from before this page opened are history: the page already shows the names they gave.
-  let replaying = true;
-  onEvents((event) => {
-    if (replaying || event.type !== "project.renamed") return;
+  onNewEvents((event) => {
+    if (event.type !== "project.renamed") return;
     const { from, to } = event.data as ProjectRenamedEvent;
+    const seq = ++projectsSeq;
+    loadingProjects = undefined;
     void listProjects().then((list) => {
+      if (seq !== projectsSeq) return;
       publishProjects(list);
       if (decodeURIComponent(location.pathname) !== `/p/${pathName(from)}`) return;
       history.replaceState(null, "", projectPath({ name: pathName(to) }));
       dispatchEvent(new PopStateEvent("popstate"));
     }, () => {});
   });
-  replaying = false;
 }
 
 export function useProjects(): Project[] | undefined {
@@ -180,7 +198,7 @@ export function useProjects(): Project[] | undefined {
     followRenames();
     projectListeners.add(setList);
     // A failed load leaves the list as it was; the next page tries again. Aborted loads (navigating away) fail too.
-    void listProjects().then(publishProjects, () => {});
+    void loadProjectsOnce().catch(() => {});
     return () => void projectListeners.delete(setList);
   }, []);
   return list;

@@ -4,7 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { NewGameHost } from "./pages/new-game.tsx";
-import { engine, isLocal, onNewEvents, projectClient } from "./engine.ts";
+import { engine, isLocal, onNewEvents, onResync, projectClient } from "./engine.ts";
 import { SignInHost } from "./pages/account.tsx";
 import { Login } from "./pages/login.tsx";
 import { Home } from "./pages/home.tsx";
@@ -54,18 +54,37 @@ export function App() {
   const [onboardingDone, setOnboardingDone] = useState(readOnboardingDone);
   const [choicesReady, setChoicesReady] = useState(() => !isLocal() || readOnboardingDone());
 
+  const authPage = path === "/login" || path === "/pair";
   useEffect(() => {
-    if (path === "/login" || path === "/pair") return;
-    // Any signed-in read tells whether the cookie is still good: it lasts 30 days, across the engine's restarts.
-    // Signed out answers with an error body instead of entries.
-    engine.catalog().then(
-      (catalog) => {
-        setSignedIn(Array.isArray(catalog.entries));
-        if (Array.isArray(catalog.entries)) setPaid(new Set(catalog.entries.filter((entry) => entry.risk === "paid").map((entry) => entry.name)));
-      },
-      () => setSignedIn(false),
-    );
-  }, [path]);
+    if (authPage) return;
+    let live = true;
+    const loadCatalog = () => {
+      // Any signed-in read tells whether the cookie is still good: it lasts 30 days, across the engine's restarts.
+      // Signed out answers with an error body instead of entries.
+      engine.catalog().then(
+        (catalog) => {
+          if (!live) return;
+          const ok = Array.isArray(catalog.entries);
+          setSignedIn(ok);
+          if (!ok) return;
+          const next = new Set(catalog.entries.filter((entry) => entry.risk === "paid").map((entry) => entry.name));
+          // Keep the Set reference stable when paid entries didn't change so downstream hooks like useGenerating don't re-run.
+          setPaid((current) => (current.size === next.size && [...next].every((name) => current.has(name)) ? current : next));
+        },
+        () => live && setSignedIn((current) => (current === true ? true : false)),
+      );
+    };
+    loadCatalog();
+    const stopEvents = onNewEvents((event) => {
+      if (event.type === "catalog.changed" || event.type === "plugin.changed") loadCatalog();
+    });
+    const stopResync = onResync(loadCatalog);
+    return () => {
+      live = false;
+      stopEvents();
+      stopResync();
+    };
+  }, [authPage]);
 
   // A run's end alerts wherever the page is, once signed in (the event stream needs it).
   useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);

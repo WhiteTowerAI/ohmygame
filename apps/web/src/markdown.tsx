@@ -3,7 +3,7 @@
 // (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
 // (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { createContext, Fragment, type ReactNode, useContext } from "react";
+import { createContext, Fragment, memo, type ReactNode, useContext } from "react";
 import { copyText } from "./clipboard.ts";
 import { t } from "./i18n.ts";
 import { Copy, ExternalLink, Globe2 } from "./icons.ts";
@@ -151,7 +151,7 @@ const lines = (list: string[], files: Files) =>
  * `root` and `onFile`: links to the project's files open them; without, they stay text. `levels`: headings keep their
  * level (h1 to h3), for a document read whole; otherwise each is a plain h3, as a chat reply's.
  */
-export function Markdown({ text, root, onFile, levels }: { text: string; root?: string; onFile?: (file: string) => void; levels?: boolean }) {
+export const Markdown = memo(function Markdown({ text, root, onFile, levels }: { text: string; root?: string; onFile?: (file: string) => void; levels?: boolean }) {
   const files: Files = { root, open: onFile };
   return (
     // OhMyGame's markdown-content styles the plain elements.
@@ -183,4 +183,4 @@ export function Markdown({ text, root, onFile, levels }: { text: string; root?: 
       )}
     </div>
   );
-}
+});

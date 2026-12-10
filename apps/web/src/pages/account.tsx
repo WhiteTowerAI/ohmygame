@@ -19,24 +19,49 @@ export interface User {
 
 /** Signed in or not; undefined until the engine has said. */
 let known: User | null | undefined;
+let userVersion = 0;
+let refreshingUser: Promise<void> | undefined;
 const listeners = new Set<(user: User | null) => void>();
 
 function publishUser(user: User | null): void {
+  userVersion++;
+  refreshingUser = undefined;
   known = user;
   for (const listener of listeners) listener(known);
 }
 
-async function refreshUser(): Promise<void> {
-  const data = (await engine.run("account_whoami", {}).catch(() => undefined))?.data as { signedIn: boolean; user?: User } | undefined;
-  if (!data) return;
-  publishUser(data.user ?? null);
+function refreshUser(force = false): Promise<void> {
+  if (force) {
+    userVersion++;
+    refreshingUser = undefined;
+  }
+  if (!refreshingUser) {
+    const version = userVersion;
+    const pending = engine
+      .run("account_whoami", {})
+      .then(
+        (result) => {
+          if (version !== userVersion) return;
+          const data = result.data as { signedIn: boolean; user?: User } | undefined;
+          if (data) publishUser(data.user ?? null);
+        },
+        () => {},
+      )
+      .finally(() => {
+        if (refreshingUser === pending) refreshingUser = undefined;
+      });
+    refreshingUser = pending;
+  }
+  return refreshingUser;
 }
+
+const onWindowFocus = () => void refreshUser();
 
 /** Renames the signed-in account's display name via `omg account rename` and broadcasts it everywhere. */
 export async function renameAccount(name: string): Promise<User> {
   const data = (await engine.run("account_rename", { name })).data as { user?: User };
   if (data.user?.id && (!known || known.id === data.user.id)) publishUser(data.user);
-  else await refreshUser();
+  else await refreshUser(true);
   return data.user!;
 }
 
@@ -44,14 +69,14 @@ export function useUser(): User | null | undefined {
   const [user, setUser] = useState(known);
   useEffect(() => {
     listeners.add(setUser);
+    // Ref-count the shared focus listener so unmounting one consumer never drops it for the rest.
+    if (listeners.size === 1) addEventListener("focus", onWindowFocus);
     // Another component may have asked between this one's render and now.
     if (known === undefined) void refreshUser();
     else setUser(known);
-    // Signed in or out from the command line meanwhile.
-    addEventListener("focus", refreshUser);
     return () => {
       listeners.delete(setUser);
-      removeEventListener("focus", refreshUser);
+      if (listeners.size === 0) removeEventListener("focus", onWindowFocus);
     };
   }, []);
   return user;
@@ -90,7 +115,7 @@ export function SignInHost() {
 /** Signs out here, and everywhere the page shows who is signed in. */
 export async function signOut(): Promise<void> {
   await engine.run("account_logout", {}).catch(() => {});
-  await refreshUser();
+  await refreshUser(true);
 }
 
 export function AccountMenu({ avatarSize }: { avatarSize: number }) {
@@ -213,7 +238,7 @@ export function SignInForm() {
       // Answered at once with the running job, so it can be cancelled.
       await engine.run("account_login", { with: provider }, { wait: 0, signal: waiting.current.signal, onProgress: (running) => (job.current = running.id) });
       job.current = undefined;
-      await refreshUser();
+      await refreshUser(true);
     });
 
   const sendCode = (to: string) =>
@@ -229,7 +254,7 @@ export function SignInForm() {
     if (sentTo)
       void attempt("code", async () => {
         await engine.run("account_login", { with: sentTo, code: code.trim() });
-        await refreshUser();
+        await refreshUser(true);
       });
     else {
       const to = email.trim();

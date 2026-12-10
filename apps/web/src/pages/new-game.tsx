@@ -55,25 +55,54 @@ export const kindHint = (kind: Kind) => t(`projectTypeDescription.${WORDS[kind]}
 export const kindPlaceholder = (kind: Kind) => t(`newGame.placeholder.${WORDS[kind]}`);
 export const isKind = (value: string | null): value is Kind => value === "web" || value === "general" || value === "assets" || value === "plugin";
 
+let loadingTemplates: Promise<PluginTemplate[]> | undefined;
+let templatesSeq = 0;
+let reloadTemplates = false;
+let watchingTemplates = false;
+const templateListeners = new Set<(list: PluginTemplate[]) => void>();
+
+function loadPluginTemplates(force = false): Promise<PluginTemplate[]> {
+  if (loadingTemplates && !force) return loadingTemplates;
+  if (loadingTemplates && force) {
+    reloadTemplates = true;
+    return loadingTemplates;
+  }
+  const seq = ++templatesSeq;
+  const run = engine
+    .run("project_templates", {})
+    .then((result) => {
+      const list = ((result.data as { templates: (PluginTemplate & { plugin?: string })[] }).templates ?? []).filter((each): each is PluginTemplate => Boolean(each.plugin));
+      if (seq === templatesSeq) {
+        keep("plugin-templates", list);
+        for (const listener of templateListeners) listener(list);
+      }
+      return list;
+    })
+    .finally(() => {
+      if (loadingTemplates === run) loadingTemplates = undefined;
+      if (reloadTemplates) {
+        reloadTemplates = false;
+        void loadPluginTemplates(true).catch(() => {});
+      }
+    });
+  loadingTemplates = run;
+  return run;
+}
+
 /** Installed plugins' templates (`omg templates`), cached across page switches and refreshed when plugins change. */
 export function usePluginTemplates(): PluginTemplate[] {
   const [templates, setTemplates] = useState<PluginTemplate[]>(() => kept<PluginTemplate[]>("plugin-templates") ?? []);
   useEffect(() => {
-    let live = true;
-    const load = () =>
-      void engine.run("project_templates", {}).then(
-        (result) => {
-          if (!live) return;
-          const list = ((result.data as { templates: (PluginTemplate & { plugin?: string })[] }).templates ?? []).filter((each): each is PluginTemplate => Boolean(each.plugin));
-          setTemplates(keep("plugin-templates", list));
-        },
-        () => {},
-      );
-    load();
-    const stop = onNewEvents((event) => event.type === "catalog.changed" && load());
+    templateListeners.add(setTemplates);
+    void loadPluginTemplates().catch(() => {});
+    if (!watchingTemplates) {
+      watchingTemplates = true;
+      onNewEvents((event) => {
+        if (event.type === "catalog.changed" || event.type === "plugin.changed") void loadPluginTemplates(true).catch(() => {});
+      });
+    }
     return () => {
-      live = false;
-      stop();
+      templateListeners.delete(setTemplates);
     };
   }, []);
   return templates;
@@ -207,22 +236,13 @@ export async function startProject(kind: Kind, projects: Project[], query?: Reco
 }
 
 export function NewGameHost() {
-  const [open, setOpen] = useState<{ choice: StartChoice; from?: DOMRect }>();
+  const [open, setOpen] = useState<{ choice?: StartChoice; from?: DOMRect }>();
   const [importing, setImporting] = useState(false);
-  const projects = useProjects();
-  const projectsFolder = useProjectsFolder();
-  const pluginTemplates = usePluginTemplates();
-  const templatesRef = useRef(pluginTemplates);
-  templatesRef.current = pluginTemplates;
   useEffect(() => {
     const show = (event: Event) => {
       const detail = (event as CustomEvent<OpenDetail>).detail;
       if (detail.start === "import") return setImporting(true);
-      const choice: StartChoice = detail.template
-        ? { template: detail.template }
-        : detail.kind
-          ? { kind: detail.kind }
-          : rememberedChoice(templatesRef.current);
+      const choice: StartChoice | undefined = detail.template ? { template: detail.template } : detail.kind ? { kind: detail.kind } : undefined;
       setOpen({ choice, from: detail.from });
     };
     // Leaving for another page (Settings from the model picker, say) closes it; what was typed stays.
@@ -234,30 +254,61 @@ export function NewGameHost() {
       removeEventListener("popstate", close);
     };
   }, []);
+  if (!open && !importing) return null;
+  return (
+    <NewGameHostActive
+      open={open}
+      importing={importing}
+      onChoice={(next) => {
+        try {
+          keepChoice(KIND_KEY, "template" in next ? `template:${next.template}` : next.kind);
+        } catch {
+          // The choice still applies to this dialog.
+        }
+        setOpen((current) => current && { ...current, choice: next });
+      }}
+      onCloseOpen={() => setOpen(undefined)}
+      onImport={() => {
+        setOpen(undefined);
+        setImporting(true);
+      }}
+      onCloseImport={() => setImporting(false)}
+    />
+  );
+}
+
+function NewGameHostActive({
+  open,
+  importing,
+  onChoice,
+  onCloseOpen,
+  onImport,
+  onCloseImport,
+}: {
+  open?: { choice?: StartChoice; from?: DOMRect };
+  importing: boolean;
+  onChoice: (next: StartChoice) => void;
+  onCloseOpen: () => void;
+  onImport: () => void;
+  onCloseImport: () => void;
+}) {
+  const projects = useProjects();
+  const projectsFolder = useProjectsFolder();
+  const pluginTemplates = usePluginTemplates();
   return (
     <>
       {open ? (
         <NewGameDialog
-          choice={open.choice}
+          choice={open.choice ?? rememberedChoice(pluginTemplates)}
           from={open.from}
           pluginTemplates={pluginTemplates}
           projects={projects}
-          onChoice={(next) => {
-            try {
-              keepChoice(KIND_KEY, "template" in next ? `template:${next.template}` : next.kind);
-            } catch {
-              // The choice still applies to this dialog.
-            }
-            setOpen((current) => current && { ...current, choice: next });
-          }}
-          onClose={() => setOpen(undefined)}
-          onImport={() => {
-            setOpen(undefined);
-            setImporting(true);
-          }}
+          onChoice={onChoice}
+          onClose={onCloseOpen}
+          onImport={onImport}
         />
       ) : null}
-      {importing && projects ? <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} onClose={() => setImporting(false)} /> : null}
+      {importing && projects ? <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} onClose={onCloseImport} /> : null}
     </>
   );
 }

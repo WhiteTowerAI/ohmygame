@@ -25,6 +25,8 @@ export interface PanelDef {
   toolbar?: ReactNode;
   /** Where it opens when it isn't in the layout, where that isn't homeOf's. */
   home?: AreaId;
+  /** Keep the panel mounted while closed (e.g. unsent chat attachments, canvas undo history, or an active recording). */
+  keepMounted?: boolean;
   content: () => ReactNode;
 }
 
@@ -44,7 +46,7 @@ export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];
 export const isPluginPanel = (id: string): id is `plugin:${string}` => id.startsWith("plugin:");
 
 /** A built-in panel, with what it shows and its controls. */
-export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "badge" | "toolbar"> = {}): PanelDef {
+export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "badge" | "toolbar" | "keepMounted"> = {}): PanelDef {
   const { icon, title } = BUILT_IN[id];
   return { id, title: title(), icon, content, ...extra };
 }
@@ -66,7 +68,7 @@ function pluginIcon(src: string): IconComponent {
 
 /** A plugin's project page as a panel (`plugin:<name>:<page>`), under its title, with the plugin's icon (or a plug). */
 export function pluginPanel(page: { plugin: string; id: string; title: string; icon?: string; area?: AreaId }, content: () => ReactNode): PanelDef {
-  return { id: `plugin:${page.plugin}:${page.id}`, title: page.title, icon: page.icon ? pluginIcon(page.icon) : Plug, ...(page.area ? { home: page.area } : {}), content };
+  return { id: `plugin:${page.plugin}:${page.id}`, title: page.title, icon: page.icon ? pluginIcon(page.icon) : Plug, ...(page.area ? { home: page.area } : {}), keepMounted: true, content };
 }
 
 /** The plugin and page a plugin panel's id names; its title is the plugin's name until the pages are listed. */
@@ -217,7 +219,7 @@ function place(parent: Element, node: Element): void {
   parent.append(node);
 }
 
-/** Where a closed panel's node waits, out of sight but in the document: an iframe that leaves it reloads. */
+/** Where a moving panel's node waits between areas, in the document so an iframe does not reload mid-move. */
 function useParking(): HTMLDivElement {
   const [parking] = useState(() => {
     const lot = document.createElement("div");
@@ -305,9 +307,23 @@ export function Dock({
   const phoneIds = [...PHONE_ORDER.filter((id) => byId.has(id) && areaOf(layout, id)), ...AREAS.flatMap(shown).filter((id) => !PHONE_ORDER.includes(id))];
   const phoneFront = phoneIds.includes(phoneActive) ? phoneActive : phoneIds[0];
 
-  // A panel renders once it has been in sight, then stays rendered.
+  // A panel renders once it has been in sight, then stays rendered while it stays in the layout (or asks to stay mounted).
+  // Closing Browser, idle Game, Plugin frames, and other unkept panels unmounts them so streams, iframes, and WebGL stop.
   const mounted = useRef(new Set<PanelId>());
+  for (const id of mounted.current) {
+    const def = byId.get(id);
+    if (!def || (!areaOf(layout, id) && !def.keepMounted)) mounted.current.delete(id);
+  }
   for (const id of phone ? [phoneFront] : AREAS.filter(has).map(activeOf)) if (id) mounted.current.add(id);
+  // Remove detached container nodes after PanelMount's cleanup has run on commit.
+  useLayoutEffect(() => {
+    for (const [id, node] of nodes.current) {
+      if (!mounted.current.has(id)) {
+        node.remove();
+        nodes.current.delete(id);
+      }
+    }
+  });
 
   function drop(event: DragEvent, area: AreaId, before?: PanelId) {
     event.preventDefault();

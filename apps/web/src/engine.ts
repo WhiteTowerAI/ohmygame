@@ -1,11 +1,50 @@
 // The page the engine served talks to that engine, signed in by its cookie.
 import { EngineClient } from "@omg/client";
-import { type EngineEvent, type JobState, WEB_HEADER } from "@omg/protocol";
+import { type EngineEvent, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, type JobState, WEB_HEADER } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { language, t } from "./i18n.ts";
 import { within } from "./paths.ts";
 
-export const engine = new EngineClient({ url: "" });
+let streamOpened = false;
+let currentBoot = "";
+let baselineBoot = "";
+let baselineId = Number.POSITIVE_INFINITY;
+
+/** Records the earliest pre-read event watermark for the current engine boot before the SSE stream opens. */
+function noteEventBaseline(boot: string, latest: number, startedBeforeStream: boolean): void {
+  if (!startedBeforeStream || !boot || !Number.isFinite(latest)) return;
+  if (!streamOpened) {
+    if (boot !== baselineBoot) {
+      baselineBoot = boot;
+      baselineId = latest;
+    } else if (latest < baselineId) {
+      baselineId = latest;
+    }
+    return;
+  }
+  // An initial read started before SSE opened and finished after: lower the cutoff and replay the missed gap from `seen`.
+  if (boot === currentBoot && latest < liveAfter) {
+    const previous = liveAfter;
+    liveAfter = latest;
+    for (const event of seen) {
+      if (event.id <= latest || event.id > previous) continue;
+      for (const each of Array.from(listeners)) each(event);
+    }
+  }
+}
+
+const trackedFetch: typeof fetch = async (input, init) => {
+  const startedBeforeStream = !streamOpened;
+  const response = await fetch(input, init);
+  if (startedBeforeStream) {
+    const boot = response.headers.get(EVENTS_BOOT_HEADER);
+    const latest = response.headers.get(EVENTS_LATEST_HEADER);
+    if (boot && latest !== null) noteEventBaseline(boot, Number(latest), startedBeforeStream);
+  }
+  return response;
+};
+
+export const engine = new EngineClient({ url: "", fetch: trackedFetch });
 
 /** Opened on this computer, not from a paired device on the network. */
 export function isLocal(): boolean {
@@ -14,7 +53,7 @@ export function isLocal(): boolean {
 
 /** A client for one project's entries: they act on the folder a call comes from. */
 export function projectClient(root: string): EngineClient {
-  return new EngineClient({ url: "", cwd: root });
+  return new EngineClient({ url: "", cwd: root, fetch: trackedFetch });
 }
 
 export interface Project {
@@ -68,11 +107,15 @@ const listeners = new Set<(event: EngineEvent) => void>();
 const resyncs = new Set<() => void>();
 const seen: EngineEvent[] = [];
 let following = false;
+let liveAfter = 0;
 
-/** Engine events from now on, without the ones already seen. Returns a function that stops listening. */
+/** Whether `event` is part of the initial/resync history replay rather than a live event. */
+export const isHistoricalEvent = (event: EngineEvent): boolean => event.id <= liveAfter;
+
+/** Engine events from now on, without the ones already seen or historical replay. Returns a function that stops listening. */
 export function onNewEvents(listener: (event: EngineEvent) => void): () => void {
   let live = false;
-  const stop = onEvents((event) => live && listener(event));
+  const stop = onEvents((event) => live && !isHistoricalEvent(event) && listener(event));
   live = true;
   return stop;
 }
@@ -117,11 +160,16 @@ async function follow(): Promise<void> {
         stallMs: STALL_MS,
         onOpen: (opened) => {
           failures = 0;
+          const first = !streamOpened;
+          streamOpened = true;
           const restarted = boot !== "" && opened.boot !== boot;
           const missed = !restarted && last > 0 && opened.oldest > last + 1;
           boot = opened.boot;
+          currentBoot = opened.boot;
+          if (first) liveAfter = baselineBoot === opened.boot && Number.isFinite(baselineId) ? Math.min(baselineId, opened.latest) : opened.latest;
           if (!restarted && !missed) return;
           if (restarted) last = 0;
+          liveAfter = opened.latest;
           seen.length = 0;
           for (const each of Array.from(resyncs)) each();
         },
@@ -164,25 +212,35 @@ export function useGenerating(paid: Set<string>, root?: string, onFinished?: (jo
     void (async () => {
       await pageSettled;
       if (stopped) return;
-      const listed = (await engine.run("jobs_list", { running: true }).catch(() => undefined))?.data as { jobs: JobState[] } | undefined;
-      if (stopped) return;
-      const known = new Map((listed?.jobs ?? []).filter(mine).map((job) => [job.id, job]));
-      setJobs(new Map(known));
-      // The events seen so far come first, so a job that finished meanwhile is dropped again.
-      stop = onEvents((event) => {
+      let ready = false;
+      const buffered: EngineEvent[] = [];
+      let known = new Map<string, JobState>();
+      const apply = (event: EngineEvent) => {
         const data = event.data as JobState;
         if (event.type === "job.started" && mine(data)) {
           known.set(data.id, { ...data, status: "running", startedAt: event.at });
           update((next) => next.set(data.id, known.get(data.id)!));
         } else if (event.type === "job.progress" && known.has(data.id)) {
           update((next) => next.has(data.id) && next.set(data.id, { ...next.get(data.id)!, progress: data.progress! }));
-        } else if (event.type === "job.finished" && known.has(data.id)) {
-          const job = known.get(data.id)!;
+        } else if (event.type === "job.finished" && (known.has(data.id) || mine(data))) {
+          const job = known.get(data.id) ?? data;
           known.delete(data.id);
           update((next) => next.delete(data.id));
           finished.current?.(job);
         }
+      };
+      // Subscribe before the snapshot request so a completion observed mid-request still refreshes Assets once.
+      stop = onNewEvents((event) => {
+        if (!ready) buffered.push(event);
+        else apply(event);
       });
+      const listed = (await engine.run("jobs_list", { running: true }).catch(() => undefined))?.data as { jobs: JobState[] } | undefined;
+      if (stopped) return;
+      known = new Map((listed?.jobs ?? []).filter(mine).map((job) => [job.id, job]));
+      setJobs(new Map(known));
+      ready = true;
+      for (const event of buffered) apply(event);
+      buffered.length = 0;
     })();
     return () => {
       stopped = true;

@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { EngineClient } from "@omg/client";
 import type { CanvasChangedEvent } from "@omg/protocol";
-import { onEvents } from "../engine.ts";
+import { onNewEvents } from "../engine.ts";
 import { Download, FileText, Image, MessageCircle, MoreHorizontal, Plus, Star } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
@@ -40,9 +40,11 @@ export interface DesignReference {
 }
 
 /** The panel and its toolbar; the state lives with the project page, so the toolbar and the panel share it. */
-export function useDesign({ client, root, referenced, onReference, onQuote, onAskAgent, onFailed }: {
+export function useDesign({ client, root, active = true, referenced, onReference, onQuote, onAskAgent, onFailed }: {
   client: EngineClient;
   root: string;
+  /** False while the Design panel is closed so canvas edits don't trigger unused document fetches. */
+  active?: boolean;
   /** The document the next message carries, if any. */
   referenced?: string;
   onReference: (document: DesignReference | undefined) => void;
@@ -105,9 +107,10 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
     [client, say],
   );
   useEffect(() => {
+    if (!active) return;
     void load();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = onEvents((event) => {
+    const stop = onNewEvents((event) => {
       if (event.type !== "canvas.changed" || (event.data as CanvasChangedEvent).project !== root) return;
       clearTimeout(timer);
       timer = setTimeout(() => void load(), 60);
@@ -116,12 +119,13 @@ export function useDesign({ client, root, referenced, onReference, onQuote, onAs
       stop();
       clearTimeout(timer);
     };
-  }, [load, root]);
+  }, [active, load, root]);
   // Read again whenever the list is (a change anywhere comes as a new list).
   useEffect(() => {
+    if (!active) return;
     if (doc) void read(doc.id);
     else setMarkdown(undefined);
-  }, [doc?.id, documents, read]);
+  }, [active, doc?.id, documents, read]);
 
   // A document left with a refused save keeps it: it shows again, still to be chosen, on coming back.
   const choose = (id: string) => {
