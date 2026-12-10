@@ -9,7 +9,7 @@ import { isComposing } from "../apps/web/src/keys.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
-import { launchBrowser } from "../packages/engine/src/preview/browser.ts";
+import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
 let home: string;
 let engine: RunningEngine;
@@ -228,5 +228,51 @@ describe("web UI", () => {
     expect(isComposing({ key: "Process", isComposing: false })).toBe(true);
     expect(isComposing({ key: "Escape", keyCode: 229, isComposing: false })).toBe(true);
     expect(isComposing({ key: "Escape", keyCode: 27, isComposing: false })).toBe(false);
+  });
+
+  test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
+    if (!findWebKit()) return;
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><style>html,body{margin:0;height:100vh}</style><script>
+        window.totals = { pointerX: 0, pointerY: 0, mouseX: 0, mouseY: 0, coalescedX: 0, coalescedY: 0, maxCoalesced: 0 };
+        addEventListener("pointermove", (e) => {
+          window.totals.pointerX += e.movementX;
+          window.totals.pointerY += e.movementY;
+          const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+          window.totals.maxCoalesced = Math.max(window.totals.maxCoalesced, list.length);
+          for (const child of list) {
+            window.totals.coalescedX += child.movementX;
+            window.totals.coalescedY += child.movementY;
+          }
+        });
+        addEventListener("mousemove", (e) => {
+          window.totals.mouseX += e.movementX;
+          window.totals.mouseY += e.movementY;
+        });
+      </script>`,
+    );
+    const browser = await launchBrowser("webkit");
+    try {
+      const page = await browser.newPage();
+      await page.addInitScript({ content: readFileSync(path.join(import.meta.dirname, "../apps/desktop/src/webkit-movement.js"), "utf8") });
+      await page.goto(`${engine.url}/`);
+      await page.mouse.move(100, 100);
+      // Stall the main thread briefly while firing 10 moves so WebKit coalesces them into one frame.
+      const stall = page.evaluate(`(() => { const t = performance.now(); while (performance.now() - t < 50) {} })()`);
+      const moves = Array.from({ length: 10 }, (_, index) => page.mouse.move(100 + (index + 1) * 10, 100 + (index + 1) * 5));
+      await Promise.all([stall, ...moves]);
+      await page.waitForTimeout(100);
+      const totals = (await page.evaluate("window.totals")) as Record<string, number>;
+      expect(totals.maxCoalesced).toBeGreaterThan(1);
+      expect(totals.mouseX).toBe(100);
+      expect(totals.mouseY).toBe(50);
+      expect(totals.pointerX).toBe(100);
+      expect(totals.pointerY).toBe(50);
+      expect(totals.coalescedX).toBe(100);
+      expect(totals.coalescedY).toBe(50);
+    } finally {
+      await browser.close();
+    }
   });
 });

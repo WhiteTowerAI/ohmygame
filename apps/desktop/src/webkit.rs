@@ -1,20 +1,22 @@
 //! What WebKit leaves to the app and wry's WKUIDelegate doesn't do: a page's pointer lock, which WebKit refuses unless
-//! the delegate allows it (so a game can't capture the mouse to turn its camera), and `alert`, `confirm` and `prompt`,
-//! which it drops without a delegate to show them (`confirm` answers false at once). Chrome does both itself, so
-//! WebView2 on Windows and OhMyGame's Electron app need nothing. Every view gets them as it is made: the window's
-//! page, the game's own view and a community game's window. A game's popup (its sign-in) also closes when its page
-//! asks (`window.close()`), which only a popup may: a game's own view would close the app's window. And a navigation's
-//! handler (`on_navigation`) can tell whether the page itself or one of its frames goes (`main_frame`): wry gives it
-//! only the address.
+//! the delegate allows it (so a game can't capture the mouse to turn its camera), coalesced mouse deltas (`movementX`
+//! and `movementY`), which WebKit's `WebPageProxy` forgets to sum when throttling `mousemove` to one per frame (so
+//! pointer-lock cameras lose most mouse motion), and `alert`, `confirm` and `prompt`, which it drops without a delegate
+//! to show them (`confirm` answers false at once). Chrome does all three itself, so WebView2 on Windows and OhMyGame's
+//! Electron app need nothing. Every view gets them as it is made: the window's page, the game's own view and a
+//! community game's window. A game's popup (its sign-in) also closes when its page asks (`window.close()`), which only
+//! a popup may: a game's own view would close the app's window. And a navigation's handler (`on_navigation`) can tell
+//! whether the page itself or one of its frames goes (`main_frame`): wry gives it only the address.
 
 /// The plugin that gives each new view what it lacks.
 pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri::plugin::Builder::new("webkit")
-        .on_webview_ready(|_webview| {
-            #[cfg(target_os = "macos")]
-            let _ = _webview.with_webview(|platform| unsafe { mac::adopt(platform.inner().cast()) });
-        })
-        .build()
+    let builder = tauri::plugin::Builder::new("webkit").on_webview_ready(|_webview| {
+        #[cfg(target_os = "macos")]
+        let _ = _webview.with_webview(|platform| unsafe { mac::adopt(platform.inner().cast()) });
+    });
+    #[cfg(target_os = "macos")]
+    let builder = builder.js_init_script_on_all_frames(include_str!("webkit-movement.js"));
+    builder.build()
 }
 
 /// Whether the navigation being decided is the page's own, not one of its frames' (WebView2 asks only for the page's).
