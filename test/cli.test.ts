@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { claudeDriver, codexDriver, findWebKit, flagName, piDriver, writePicture, writeZip } from "../packages/engine/src/index.ts";
 import { unzip } from "../packages/engine/src/core/zip.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
@@ -2127,12 +2127,24 @@ describe("generating", () => {
 });
 
 describe("omg mcp", () => {
+  const openChildren: ReturnType<typeof spawn>[] = [];
+  afterEach(async () => {
+    while (openChildren.length) {
+      const child = openChildren.pop()!;
+      if (child.exitCode === null && child.signalCode === null) {
+        child.stdin?.end();
+        await new Promise((resolve) => child.once("exit", resolve));
+      }
+    }
+  });
+
   async function session(env: Record<string, string> = {}, args = ["mcp"]) {
     const child = spawn(binary, args, {
       cwd: home,
       env: { ...process.env, OMG_HOME: home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, ...env },
       stdio: ["pipe", "pipe", "inherit"],
     });
+    openChildren.push(child);
     const waiting = new Map<number, (value: Record<string, any>) => void>();
     const notifications: string[] = [];
     createInterface({ input: child.stdout! }).on("line", (line) => {
