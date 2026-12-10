@@ -247,7 +247,7 @@ export function previewModule(): EngineModule {
         name: "play",
         command: ["play"],
         summary: "Playtest the game in a headless browser: act like a player, get screenshots and errors",
-        description: `Opens the project's preview in headless Chromium, runs the steps in order, and reports screenshots (the last one is taken at the end), page errors, console errors and warnings, failed loads, and what the game exposes as window.__OHMYGAME_PLAYTEST__ (a function, or an object with snapshot()). Look at the screenshots. ${STEP_HELP} ${PLAYERS_HELP} The SDK's room client then reports each page's room, and the report says whether they agree.`,
+        description: `Opens the project's preview in headless Chromium (or WebKit with --engine webkit to check Safari/iOS/macOS desktop issues), runs the steps in order, and reports screenshots (the last one is taken at the end), page errors, console errors and warnings, failed loads, and what the game exposes as window.__OHMYGAME_PLAYTEST__ (a function, or an object with snapshot()). Look at the screenshots. ${STEP_HELP} ${PLAYERS_HELP} The SDK's room client then reports each page's room, and the report says whether they agree.`,
         risk: "write",
         scope: "project",
         input: Type.Object({
@@ -256,6 +256,7 @@ export function previewModule(): EngineModule {
           width: Type.Integer({ minimum: 200, maximum: 3840, default: 960, description: "Viewport width in pixels" }),
           height: Type.Integer({ minimum: 200, maximum: 2160, default: 640, description: "Viewport height in pixels" }),
           settle: Type.Integer({ minimum: 0, maximum: 30_000, default: 1000, description: "Milliseconds to let the game start before the first step" }),
+          engine: Type.Union([Type.Literal("chromium"), Type.Literal("webkit")], { default: "chromium", description: "Browser engine: chromium (default) or webkit (for Safari/iOS/macOS desktop checks)" }),
           record: Type.Boolean({ default: false, description: "Also record the playtest as a WebM video (no sound; the first minute)" }),
           players: Type.Integer({ minimum: 1, maximum: MAX_PLAYERS, default: 1, description: "Players, each in a browser of their own, for multiplayer games" }),
         }),
@@ -271,13 +272,14 @@ export function previewModule(): EngineModule {
             width: input.width,
             height: input.height,
             settleMs: input.settle,
+            engine: input.engine,
             record: input.record,
             players: input.players,
             signal: context.signal,
             progress: (message) => context.progress(message),
           });
           const text = [
-            `Played ${report.title ? `"${report.title}"` : preview.url}${input.players > 1 ? ` as ${input.players} players` : ""} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
+            `Played ${report.title ? `"${report.title}"` : preview.url}${report.engine === "webkit" ? " in WebKit" : ""}${input.players > 1 ? ` as ${input.players} players` : ""} with ${steps.length} step${steps.length === 1 ? "" : "s"}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}.`,
             ...describeReport(report),
           ].join("\n");
           return { text, data: { url: preview.url, ...report }, files: [...report.screenshots, ...(report.video ? [report.video] : [])] };
@@ -337,6 +339,25 @@ function describeReport(report: PlayReport): string[] {
     ...section("Console", report.console),
     ...(report.rooms ? [`Rooms: ${report.rooms}`] : []),
     ...(report.state === undefined ? [] : report.players ? (report.state as unknown[]).map((state, at) => `Player ${at + 1}'s state: ${clip(JSON.stringify(state) ?? "none")}`) : [`Game state: ${JSON.stringify(report.state)}`]),
+    ...describeDiagnostics(report),
     ...(report.video ? [`Recording: ${report.video}`] : report.noVideo ? [`No recording: ${report.noVideo}.`] : []),
   ];
+}
+
+function describeDiagnostics(report: PlayReport): string[] {
+  const diagnostics = report.diagnostics;
+  if (!diagnostics) return [];
+  const lines = [`WebKit: ~${diagnostics.fps} fps${diagnostics.maxStallMs >= 150 ? `, max stall ${diagnostics.maxStallMs} ms` : ""}`];
+  if (diagnostics.contextLost) lines.push(`WebGL context lost: ${diagnostics.contextLost}`);
+  if (diagnostics.missingExtensions?.length) lines.push(`Missing WebGL extensions: ${diagnostics.missingExtensions.join(", ")}`);
+  if (diagnostics.unsupportedMedia?.length) lines.push(`Unsupported media types: ${diagnostics.unsupportedMedia.join(", ")}`);
+  const c2d = diagnostics.canvas2d;
+  if (c2d) {
+    const notes: string[] = [];
+    if (c2d.filter) notes.push("ctx.filter used (ignored in WebKit)");
+    if ((c2d.radial ?? 0) >= 50) notes.push(`${c2d.radial} radial gradients`);
+    if ((c2d.shadow ?? 0) >= 50) notes.push(`${c2d.shadow} shadowBlur calls`);
+    if (notes.length) lines.push(`Canvas 2D hotspots: ${notes.join(", ")}`);
+  }
+  return lines;
 }
