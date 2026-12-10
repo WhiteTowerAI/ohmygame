@@ -6,32 +6,56 @@
     <meta name="viewport" content="width=device-width" />
     <title>OhMyGame</title>
     <style>
-      :root { color-scheme: light dark; font: 14px/1.5 -apple-system, system-ui, sans-serif; }
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+      :root {
+        color-scheme: light dark;
+        font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        --bg: #f2f2f2;
+        --ink: #1a1a1a;
+        --muted: #666666;
+        --border: rgb(0 0 0 / 16%);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141414;
+          --ink: #ececec;
+          --muted: #aeaeae;
+          --border: rgb(255 255 255 / 16%);
+        }
+      }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink); }
       main { max-width: 32rem; padding: 2rem; }
       h1 { font-size: 16px; font-weight: 600; margin: 0 0 0.5rem; }
-      pre { white-space: pre-wrap; font: 12.5px/1.5 ui-monospace, monospace; opacity: 0.7; margin: 0 0 1rem; }
+      pre { white-space: pre-wrap; font: 12.5px/1.5 ui-monospace, monospace; color: var(--muted); margin: 0 0 1rem; overflow-wrap: anywhere; }
       /* Windows: the window has no title bar (main.rs); this row drags it, and closes it at its end. */
       .title-bar { display: none; position: fixed; top: 0; right: 0; left: 0; height: 32px; justify-content: flex-end; }
       .desktop-windows .title-bar { display: flex; }
       .title-bar button { width: 46px; border: 0; border-radius: 0; font-size: 16px; }
       .title-bar button:hover { background: #c42b1c; color: #fff; }
-      button { font: inherit; padding: 0.35rem 0.9rem; border-radius: 8px; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent); background: none; color: inherit; cursor: pointer; }
+      button { font: inherit; padding: 0.35rem 0.9rem; border-radius: 8px; border: 1px solid var(--border); background: none; color: inherit; cursor: pointer; }
+      button:hover { border-color: var(--ink); }
     </style>
   </head>
   <body>
     <div class="title-bar" data-tauri-drag-region>
-      <button type="button" aria-label="Close" title="Close" onclick="closeWindow()">×</button>
+      <button id="close-btn" type="button" aria-label="Close" title="Close" onclick="closeWindow()">×</button>
     </div>
     <main>
-      <h1>OhMyGame couldn't start its engine</h1>
+      <h1 id="heading">OhMyGame couldn't start its engine</h1>
       <pre id="detail"></pre>
-      <button onclick="location.href = 'retry://'">Try again</button>
+      <button id="retry-btn" onclick="location.href = 'retry://'">Try again</button>
     </main>
     <script>
       function closeWindow() {
         const shell = window.__TAURI_INTERNALS__;
         shell?.invoke("plugin:window|close", { label: shell.metadata?.currentWindow?.label });
+      }
+      if (/^zh\b/i.test(navigator.language || "")) {
+        document.documentElement.lang = "zh-CN";
+        document.getElementById("heading").textContent = "OhMyGame 没能启动引擎";
+        document.getElementById("retry-btn").textContent = "重试";
+        const closeBtn = document.getElementById("close-btn");
+        closeBtn.setAttribute("aria-label", "关闭");
+        closeBtn.setAttribute("title", "关闭");
       }
       document.getElementById("detail").textContent = new URLSearchParams(location.search).get("error") ?? "";
     </script>

@@ -5,6 +5,7 @@ import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatCommand, ChatItem, ChatLater, ChatQueued, ChatTodo } from "@omg/protocol";
 import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { handlePasteFiles } from "../clipboard.ts";
 import { fileUrl, upload } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowUp, Bolt, Check, ChevronDown, ChevronUp, Circle, CircleDot, ClipboardList, Clock, CornerDownRight, FileText, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
@@ -283,11 +284,8 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
       setDropping(false);
       add([...event.dataTransfer.files]);
     },
-    onPaste: (event: ClipboardEvent) => {
-      const files = [...event.clipboardData.files];
-      if (!files.length) return;
-      event.preventDefault();
-      add(files);
+    onPaste: (event: ClipboardEvent<HTMLElement>) => {
+      handlePasteFiles(event, add, setNotice);
     },
   };
 

@@ -1,0 +1,302 @@
+//! Main-window bounds persistence (physical pixels for mixed-DPI accuracy, screen-aware default + restore)
+//! and startup appearance lookup so the window opens on the right monitor without flashing the wrong theme color.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tauri::window::Color;
+use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Theme, WebviewWindow};
+
+const DEFAULT_WIDTH_LOGICAL: f64 = 1280.0;
+const DEFAULT_HEIGHT_LOGICAL: f64 = 820.0;
+const MIN_WIDTH_LOGICAL: f64 = 720.0;
+const MIN_HEIGHT_LOGICAL: f64 = 480.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorkArea {
+    /// Physical desktop coordinates from `monitor.work_area()`.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowBounds {
+    /// Physical desktop coordinates so mixed-DPI Windows monitors always restore to the exact display.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+/// Engine data directory (`OMG_HOME` or `~/.ohmygame`), where lightweight desktop window state lives alongside `ui.json`.
+pub fn omg_home() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os("OMG_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(custom));
+    }
+    let home = if cfg!(windows) { std::env::var_os("USERPROFILE") } else { std::env::var_os("HOME") }?;
+    Some(PathBuf::from(home).join(".ohmygame"))
+}
+
+fn bounds_path() -> Option<PathBuf> {
+    Some(omg_home()?.join("desktop-window.json"))
+}
+
+/// Computes a screen-aware centered default size in physical pixels: `min(1280, 90%) × min(820, 88%)` logical, clamped to the work area.
+pub fn default_bounds(area: WorkArea) -> WindowBounds {
+    let scale = area.scale.max(0.5);
+    let max_w = (DEFAULT_WIDTH_LOGICAL * scale).round() as u32;
+    let max_h = (DEFAULT_HEIGHT_LOGICAL * scale).round() as u32;
+    let min_w = ((MIN_WIDTH_LOGICAL * scale).round() as u32).min(area.width);
+    let min_h = ((MIN_HEIGHT_LOGICAL * scale).round() as u32).min(area.height);
+    let width = ((area.width.saturating_mul(90)) / 100).min(max_w).max(min_w);
+    let height = ((area.height.saturating_mul(88)) / 100).min(max_h).max(min_h);
+    let x = area.x + ((area.width.saturating_sub(width)) / 2) as i32;
+    let y = area.y + ((area.height.saturating_sub(height)) / 2) as i32;
+    WindowBounds { x, y, width, height, maximized: false }
+}
+
+/// Whether physical `bounds` is large enough and leaves a draggable portion of its top edge inside one connected monitor.
+pub fn fits_any_monitor(bounds: &WindowBounds, areas: &[WorkArea]) -> bool {
+    let right = i64::from(bounds.x) + i64::from(bounds.width);
+    let bottom = i64::from(bounds.y) + i64::from(bounds.height);
+    areas.iter().any(|area| {
+        let scale = area.scale.max(0.5);
+        let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
+        let min_h = (MIN_HEIGHT_LOGICAL * scale).round() as u32;
+        if bounds.width < min_w || bounds.height < min_h {
+            return false;
+        }
+        let area_right = i64::from(area.x) + i64::from(area.width);
+        let area_bottom = i64::from(area.y) + i64::from(area.height);
+        let overlap_w = right.min(area_right) - i64::from(bounds.x).max(i64::from(area.x));
+        let overlap_h = bottom.min(area_bottom) - i64::from(bounds.y).max(i64::from(area.y));
+        let margin_top = (24.0 * scale).round() as i64;
+        let margin_bottom = (48.0 * scale).round() as i64;
+        let min_overlap_w = (120.0 * scale).round() as i64;
+        let min_overlap_h = (80.0 * scale).round() as i64;
+        let top_visible = i64::from(bounds.y) >= i64::from(area.y) - margin_top && i64::from(bounds.y) <= area_bottom - margin_bottom;
+        overlap_w >= min_overlap_w && overlap_h >= min_overlap_h && top_visible
+    })
+}
+
+fn monitor_work_areas(app: &AppHandle) -> (Option<WorkArea>, Vec<WorkArea>) {
+    let to_area = |monitor: tauri::Monitor| -> WorkArea {
+        let scale = monitor.scale_factor().max(0.5);
+        let area = monitor.work_area();
+        WorkArea {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width.max(1),
+            height: area.size.height.max(1),
+            scale,
+        }
+    };
+    let primary = app.primary_monitor().ok().flatten().map(to_area);
+    let all = app.available_monitors().map(|list| list.into_iter().map(to_area).collect()).unwrap_or_default();
+    (primary, all)
+}
+
+pub fn load_bounds_from(path: &Path) -> Option<WindowBounds> {
+    let raw = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    if value["version"].as_u64() != Some(2) {
+        return None;
+    }
+    Some(WindowBounds {
+        x: value["x"].as_i64()?.try_into().ok()?,
+        y: value["y"].as_i64()?.try_into().ok()?,
+        width: value["width"].as_u64()?.try_into().ok()?,
+        height: value["height"].as_u64()?.try_into().ok()?,
+        maximized: value["maximized"].as_bool().unwrap_or(false),
+    })
+}
+
+pub fn save_bounds_to(path: &Path, bounds: &WindowBounds) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payload = serde_json::json!({
+        "version": 2,
+        "x": bounds.x,
+        "y": bounds.y,
+        "width": bounds.width,
+        "height": bounds.height,
+        "maximized": bounds.maximized,
+    });
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    if fs::write(&tmp, format!("{payload}\n")).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Resolves the initial physical bounds for the main window: restored from disk if still on screen, else centered on the primary display.
+pub fn resolve_initial_bounds(app: &AppHandle, smoke: bool) -> WindowBounds {
+    let (primary, all) = monitor_work_areas(app);
+    if !smoke {
+        if let Some(saved) = bounds_path().and_then(|path| load_bounds_from(&path)) {
+            if !all.is_empty() && fits_any_monitor(&saved, &all) {
+                return saved;
+            }
+        }
+    }
+    primary.map(default_bounds).unwrap_or(WindowBounds {
+        x: 80,
+        y: 60,
+        width: DEFAULT_WIDTH_LOGICAL as u32,
+        height: DEFAULT_HEIGHT_LOGICAL as u32,
+        maximized: false,
+    })
+}
+
+/// Applies physical position & size (and maximized state) directly to `window` before showing it.
+pub fn apply_bounds(window: &WebviewWindow, bounds: &WindowBounds) {
+    let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+    let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
+    if bounds.maximized {
+        let _ = window.maximize();
+    }
+}
+
+/// Records the main window's current physical normal bounds and maximized state (skipped in fullscreen/minimized/smoke runs).
+pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBounds>, smoke: bool) {
+    if smoke || window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    let next = if maximized {
+        // Keep the last normal size/position so unmaximizing after restart restores cleanly.
+        let mut kept = match *last {
+            Some(existing) => existing,
+            None => return,
+        };
+        kept.maximized = true;
+        kept
+    } else {
+        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+        let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+            return;
+        };
+        let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
+        let min_h = (MIN_HEIGHT_LOGICAL * scale).round() as u32;
+        if size.width < min_w || size.height < min_h {
+            return;
+        }
+        WindowBounds {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            maximized: false,
+        }
+    };
+    if *last == Some(next) {
+        return;
+    }
+    *last = Some(next);
+    if let Some(path) = bounds_path() {
+        save_bounds_to(&path, &next);
+    }
+}
+
+/// Reads the saved `omg.appearance` choice from `<home>/ui.json`, if any.
+pub fn parse_saved_appearance(raw: &str) -> Option<Theme> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    match value["values"]["omg.appearance"].as_str() {
+        Some("light") => Some(Theme::Light),
+        Some("dark") => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+fn system_prefers_dark() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+            .is_ok_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).trim().eq_ignore_ascii_case("dark"))
+    }
+    #[cfg(windows)]
+    {
+        crate::quiet("reg")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
+            .output()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("0x0"))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        true
+    }
+}
+
+/// Returns `(explicit_window_theme, background_color)` matching `--gray-0` (`#141414` dark, `#f2f2f2` light)
+/// so the window never flashes the wrong background color before the web UI paints.
+pub fn initial_appearance() -> (Option<Theme>, Color) {
+    let explicit = omg_home()
+        .and_then(|home| fs::read_to_string(home.join("ui.json")).ok())
+        .and_then(|raw| parse_saved_appearance(&raw));
+    let dark = match explicit {
+        Some(Theme::Dark) => true,
+        Some(Theme::Light) => false,
+        _ => system_prefers_dark(),
+    };
+    let color = if dark { Color(0x14, 0x14, 0x14, 0xff) } else { Color(0xf2, 0xf2, 0xf2, 0xff) };
+    (explicit, color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_bounds_clamps_to_small_laptop_work_area() {
+        // 13" Retina laptop work area: 1280x740 logical @ 2x = 2560x1480 physical
+        let bounds = default_bounds(WorkArea { x: 0, y: 50, width: 2560, height: 1480, scale: 2.0 });
+        assert_eq!(bounds.width, 2304); // 90% of 2560 (1152 logical)
+        assert_eq!(bounds.height, 1302); // 88% of 1480 (651 logical)
+        assert_eq!(bounds.x, 128);
+        assert_eq!(bounds.y, 50 + 89);
+        assert!(!bounds.maximized);
+    }
+
+    #[test]
+    fn default_bounds_caps_at_1280x820_logical_on_large_display() {
+        let bounds = default_bounds(WorkArea { x: 0, y: 0, width: 2560, height: 1440, scale: 1.0 });
+        assert_eq!(bounds.width, 1280);
+        assert_eq!(bounds.height, 820);
+        assert_eq!(bounds.x, 640);
+        assert_eq!(bounds.y, 310);
+    }
+
+    #[test]
+    fn validates_mixed_dpi_and_disconnected_monitors_in_physical_pixels() {
+        let monitors = [
+            WorkArea { x: 0, y: 0, width: 1920, height: 1080, scale: 1.0 },
+            WorkArea { x: 1920, y: 0, width: 3840, height: 2160, scale: 2.0 },
+        ];
+        // Saved on primary @ 100%: physical (1100, 100) stays unambiguously on primary.
+        let on_primary = WindowBounds { x: 1100, y: 100, width: 1200, height: 800, maximized: false };
+        assert!(fits_any_monitor(&on_primary, &monitors));
+
+        // Disconnected third monitor far to the right is rejected.
+        let disconnected = WindowBounds { x: 6000, y: 100, width: 1200, height: 800, maximized: false };
+        assert!(!fits_any_monitor(&disconnected, &monitors));
+    }
+
+    #[test]
+    fn round_trips_bounds_json_and_appearance() {
+        let path = std::env::temp_dir().join(format!("omg-bounds-test-{}.json", std::process::id()));
+        let saved = WindowBounds { x: 120, y: 80, width: 1100, height: 760, maximized: true };
+        save_bounds_to(&path, &saved);
+        assert_eq!(load_bounds_from(&path), Some(saved));
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{"omg.appearance":"light"}}"#), Some(Theme::Light));
+        assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{"omg.appearance":"dark"}}"#), Some(Theme::Dark));
+        assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{}}"#), None);
+    }
+}

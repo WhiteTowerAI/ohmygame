@@ -4,13 +4,14 @@
 // same event; the first one to claim it alerts.
 import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
 import { navigate } from "./app.tsx";
+import { inShell, shellInvoke } from "./appearance.ts";
 import { onNewEvents } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import { runNotifications, runSound } from "./preferences.ts";
 import { projectPath } from "./shell.tsx";
 
-/** Whether this browser can show notifications from the page (not over plain http on the network, as a phone pairs). */
+/** Whether this browser/WebView can show Web Notifications (not plain HTTP on LAN, and not macOS WKWebView). */
 export const notificationsAvailable = () => "Notification" in window && isSecureContext;
 
 let audio: AudioContext | undefined;
@@ -56,7 +57,35 @@ export function watchRuns(): () => void {
   const last = new Map<string, string>();
   const planned = new Set<string>();
   const failed = new Set<string>();
-  return onNewEvents((event) => {
+  const waiting = new Set<string>();
+  const unread = new Map<string, string>();
+  let lastBadge = -1;
+
+  const syncBadge = () => {
+    if (!inShell()) return;
+    const count = waiting.size + unread.size;
+    if (count === lastBadge) return;
+    lastBadge = count;
+    void shellInvoke("set_badge", { count }).catch(() => {});
+  };
+
+  const clearHere = () => {
+    if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+    let changed = false;
+    for (const [chat, where] of unread) {
+      if (location.pathname === where) {
+        unread.delete(chat);
+        changed = true;
+      }
+    }
+    if (changed) syncBadge();
+  };
+
+  addEventListener("focus", clearHere);
+  addEventListener("popstate", clearHere);
+  document.addEventListener("visibilitychange", clearHere);
+
+  const stop = onNewEvents((event) => {
     if (event.type === "chat.item") {
       const { chat, item } = event.data as ChatItemEvent;
       // A turn that proposed a plan ends with "a plan is ready" rather than "finished".
@@ -68,6 +97,8 @@ export function watchRuns(): () => void {
     const { chat, project, status } = event.data as ChatStatusEvent;
     const before = last.get(chat);
     last.set(chat, status);
+    if (status === "waiting") waiting.add(chat);
+    else waiting.delete(chat);
     const finished = status === "idle" && before === "working";
     const crashed = status === "off" && before === "working" && failed.has(chat);
     const kind = status === "waiting" ? "question" : (finished && failed.has(chat)) || crashed ? "failed" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
@@ -75,19 +106,42 @@ export function watchRuns(): () => void {
       planned.delete(chat);
       failed.delete(chat);
     }
-    if (!kind) return;
+    if (!kind) {
+      syncBadge();
+      return;
+    }
     const name = pathName(project);
     const where = projectPath({ name });
-    if (document.visibilityState === "visible" && document.hasFocus() && location.pathname === where) return;
-    const notify = runNotifications() && notificationsAvailable() && Notification.permission === "granted";
-    if ((!notify && !runSound()) || !claim(event.id)) return;
+    const lookingHere = document.visibilityState === "visible" && document.hasFocus() && location.pathname === where;
+    if (lookingHere) {
+      unread.delete(chat);
+      syncBadge();
+      return;
+    }
+    if (kind !== "question") unread.set(chat, where);
+    syncBadge();
+    const canWebNotify = notificationsAvailable() && Notification.permission === "granted";
+    const notify = runNotifications() && canWebNotify;
+    const attention = inShell() && runNotifications();
+    if ((!notify && !attention && !runSound()) || !claim(event.id)) return;
     if (runSound()) chime();
+    if (attention) void shellInvoke("request_attention").catch(() => {});
     if (!notify) return;
-    const note = new Notification(name, { body: t(`runAlerts.${kind}`), tag: chat });
+    const body = t(`runAlerts.${kind}`);
+    const note = new Notification(name, { body, tag: chat });
     note.onclick = () => {
+      if (inShell()) void shellInvoke("focus_window").catch(() => {});
       window.focus();
       if (location.pathname !== where) navigate(where);
       note.close();
     };
   });
+
+  return () => {
+    stop();
+    removeEventListener("focus", clearHere);
+    removeEventListener("popstate", clearHere);
+    document.removeEventListener("visibilitychange", clearHere);
+    if (inShell() && lastBadge > 0) void shellInvoke("set_badge", { count: 0 }).catch(() => {});
+  };
 }

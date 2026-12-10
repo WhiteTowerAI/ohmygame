@@ -8,9 +8,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod game_view;
 mod webkit;
+mod window_state;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -19,15 +22,15 @@ use std::time::Duration;
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, Theme, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, Theme, Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
 static WINDOWS: AtomicUsize = AtomicUsize::new(0);
 static ENGINE_ORIGIN: Mutex<Option<Url>> = Mutex::new(None);
 
-fn require_page(webview: &tauri::Webview) -> Result<(), String> {
+pub(crate) fn require_page(webview: &tauri::Webview) -> Result<(), String> {
     let label = webview.label();
     if label != MAIN && !label.starts_with("page-") {
         return Err("Only OhMyGame's page may use this.".to_owned());
@@ -64,7 +67,7 @@ fn omg() -> PathBuf {
 }
 
 /// A command-line program, run without a console window flashing up on Windows.
-fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(crate) fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut command = Command::new(program);
     #[cfg(windows)]
@@ -123,7 +126,8 @@ fn open_in_browser(url: &str) {
 /// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
 /// Only a plain command: words of letters, digits and `-._/:@=`, so nothing is chained or quoted. macOS and Windows.
 #[tauri::command]
-fn open_terminal(command: String) -> Result<(), String> {
+fn open_terminal(webview: tauri::Webview, command: String) -> Result<(), String> {
+    require_page(&webview)?;
     let plain = !command.trim().is_empty() && command.len() <= 200 && command.chars().all(|each| each.is_ascii_alphanumeric() || " -._/:@=".contains(each));
     if !plain {
         return Err("Only a plain command opens in a terminal.".to_owned());
@@ -231,11 +235,16 @@ fn pick_folder_blocking(initial: Option<&Path>) -> Result<Option<String>, String
     }
 }
 
-/// Applies `percent` (snapped to the nearest allowed zoom step) to every window and notifies the page.
+/// Applies `percent` (snapped to the nearest allowed zoom step) to every engine page webview and notifies it.
+/// Uses `app.webviews()` rather than `webview_windows()` because a window hosting a native game child webview
+/// is absent from `webview_windows()`.
 fn apply_zoom(app: &AppHandle, percent: u32) -> u32 {
     let step = ZOOMS.into_iter().min_by_key(|each| each.abs_diff(percent)).unwrap_or(100);
     ZOOM.store(step, Ordering::Relaxed);
-    for each in app.webview_windows().values() {
+    for (label, each) in app.webviews() {
+        if label != MAIN && !label.starts_with("page-") {
+            continue;
+        }
         let _ = each.set_zoom(f64::from(step) / 100.0);
         // The page persists the zoom and places the game's view again (native-game.ts), in the new zoom's points.
         let _ = each.eval(format!("dispatchEvent(new CustomEvent('omg-zoom', {{ detail: {{ percent: {step} }} }}))"));
@@ -248,6 +257,100 @@ fn apply_zoom(app: &AppHandle, percent: u32) -> u32 {
 fn set_zoom(webview: tauri::Webview, app: AppHandle, percent: u32) -> Result<u32, String> {
     require_page(&webview)?;
     Ok(apply_zoom(&app, percent))
+}
+
+/// Shows, unminimizes, and focuses the window (used when clicking a notification while the window is hidden to the tray).
+#[tauri::command]
+fn focus_window(webview: tauri::Webview) -> Result<(), String> {
+    require_page(&webview)?;
+    let window = webview.window();
+    let _ = window.show();
+    let _ = window.unminimize();
+    game_view::sync_window_views(&window);
+    let _ = window.set_focus();
+    Ok(())
+}
+
+/// Per-webview badge counts so closing or unmounting one window never clears another window's active badge.
+static BADGES: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+
+fn publish_badge(app: &AppHandle, count: u32) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(window) = app.get_window(MAIN).or_else(|| app.windows().into_values().next()) {
+            let _ = window.set_badge_label(if count == 0 { None } else { Some(count.to_string()) });
+        }
+    }
+    #[cfg(windows)]
+    {
+        let dot = if count == 0 { None } else { Some(windows_badge_dot()) };
+        for window in app.windows().into_values() {
+            let _ = window.set_overlay_icon(dot.clone());
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        if let Some(window) = app.get_window(MAIN) {
+            let _ = window.set_badge_count(if count == 0 { None } else { Some(i64::from(count)) });
+        }
+    }
+    if let Some(tray) = app.tray_by_id("ohmygame") {
+        let tip = if count == 0 { "OhMyGame".to_owned() } else { format!("OhMyGame ({count})") };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+}
+
+#[cfg(windows)]
+fn windows_badge_dot() -> Image<'static> {
+    // 16x16 anti-aliased OhMyGame blue dot (#2563eb) with a subtle white rim for Windows taskbar overlay.
+    const SIZE: usize = 16;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    let center = 7.5_f32;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dist = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
+            let offset = (y * SIZE + x) * 4;
+            if dist <= 5.5 {
+                rgba[offset..offset + 4].copy_from_slice(&[0x25, 0x63, 0xeb, 0xff]);
+            } else if dist <= 7.0 {
+                rgba[offset..offset + 4].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+            }
+        }
+    }
+    Image::new_owned(rgba, SIZE as u32, SIZE as u32)
+}
+
+fn update_webview_badge(app: &AppHandle, label: &str, count: Option<u32>) {
+    let total = {
+        let mut lock = BADGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let map = lock.get_or_insert_with(HashMap::new);
+        match count {
+            Some(value) if value > 0 => {
+                map.insert(label.to_owned(), value);
+            }
+            _ => {
+                map.remove(label);
+            }
+        }
+        map.values().copied().max().unwrap_or(0)
+    };
+    publish_badge(app, total);
+}
+
+/// Updates the app-wide Dock badge (macOS) or taskbar overlay dot & tray tooltip (Windows).
+#[tauri::command]
+fn set_badge(webview: tauri::Webview, app: AppHandle, count: u32) -> Result<(), String> {
+    require_page(&webview)?;
+    update_webview_badge(&app, webview.label(), Some(count));
+    Ok(())
+}
+
+/// Asks the OS for informational attention once (macOS Dock bounce / Windows taskbar flash).
+#[tauri::command]
+fn request_attention(webview: tauri::Webview) -> Result<(), String> {
+    require_page(&webview)?;
+    let _ = webview.window().request_user_attention(Some(UserAttentionType::Informational));
+    Ok(())
 }
 
 /// `name` in `folder`, or with " 2", " 3"… before its extension when that is taken.
@@ -293,6 +396,7 @@ fn community_game(url: &Url) -> bool {
 /// (`game_view::navigates`, `game_view::new_window`). Async: on Windows a window made from a synchronous command deadlocks (Tauri's docs).
 #[tauri::command]
 async fn community_window(webview: tauri::Webview, url: String, title: String, close: bool) -> Result<(), String> {
+    require_page(&webview)?;
     let address = Url::parse(&url).map_err(|cause| cause.to_string())?;
     if !community_game(&address) {
         return Err("Only a game in OhMyGame's community opens in a window of its own.".to_owned());
@@ -385,20 +489,41 @@ fn make_main(app: &AppHandle, address: Result<Url, String>) -> tauri::Result<()>
             *guard = Some(origin.clone());
         }
     }
-    let window = page_window(app, MAIN, url, engine.clone())
+    let bounds = window_state::resolve_initial_bounds(app, smoke());
+    let (theme, bg) = window_state::initial_appearance();
+    let mut builder = page_window(app, MAIN, url, engine.clone())
         .title("OhMyGame")
-        .inner_size(1280.0, 820.0)
+        .visible(false)
         .min_inner_size(720.0, 480.0)
-        .build()?;
+        .background_color(bg);
+    if let Some(theme) = theme {
+        builder = builder.theme(Some(theme));
+    }
+    let window = builder.build()?;
+    window_state::apply_bounds(&window, &bounds);
     frameless(&window);
-    // Closing hides it: the menu bar icon and the engine stay.
-    let hidden = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    let _ = window.show();
+    // Closing hides it: the menu bar icon and the engine stay. Track bounds so restarts restore where the user left it.
+    let tracked = window.clone();
+    let last_bounds = Mutex::new(Some(bounds));
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            if let Ok(mut guard) = last_bounds.lock() {
+                window_state::record_window_bounds(&tracked, &mut guard, smoke());
+            }
             api.prevent_close();
-            let _ = hidden.hide();
-            game_view::sync_window_views(&hidden.as_ref().window());
+            let _ = tracked.hide();
+            game_view::sync_window_views(&tracked.as_ref().window());
         }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            if let Ok(mut guard) = last_bounds.lock() {
+                window_state::record_window_bounds(&tracked, &mut guard, smoke());
+            }
+        }
+        WindowEvent::Destroyed => {
+            update_webview_badge(tracked.app_handle(), tracked.label(), None);
+        }
+        _ => {}
     });
     Ok(())
 }
@@ -601,9 +726,11 @@ fn frameless(window: &tauri::WebviewWindow) {
 }
 
 fn tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open OhMyGame", true, None::<&str>)?;
-    let browser = MenuItem::with_id(app, "browser", "Open in Browser", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit OhMyGame", true, None::<&str>)?;
+    let zh = chinese();
+    let say = |en: &'static str, cn: &'static str| if zh { cn } else { en };
+    let open = MenuItem::with_id(app, "open", say("Open OhMyGame", "打开 OhMyGame"), true, None::<&str>)?;
+    let browser = MenuItem::with_id(app, "browser", say("Open in Browser", "在浏览器中打开"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", say("Quit OhMyGame", "退出 OhMyGame"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &browser, &PredefinedMenuItem::separator(app)?, &quit])?;
     // macOS draws the template icon in the menu bar's colours; elsewhere the app's own icon.
     let builder = TrayIconBuilder::with_id("ohmygame");
@@ -615,6 +742,16 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     builder
         .tooltip("OhMyGame")
         .menu(&menu)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .on_tray_icon_event(|tray, event| {
+            if !cfg!(target_os = "macos") {
+                match event {
+                    TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+                    | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => show(tray.app_handle()),
+                    _ => {}
+                }
+            }
+        })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show(app),
             // `omg open` opens the default browser, signed in.
@@ -672,6 +809,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             true,
             &[
                 &item("reload", "Reload", "重新加载", "Ctrl+R")?,
+                &item("force-reload", "Force Reload", "强制重新加载", "Ctrl+Shift+R")?,
                 &item("devtools", "Toggle Developer Tools", "切换开发者工具", "Ctrl+Shift+I")?,
                 &separator()?,
                 &item("zoom-reset", "Actual Size", "实际大小", "Ctrl+0")?,
@@ -689,6 +827,8 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         &[
             &PredefinedMenuItem::about(app, Some(say("About OhMyGame", "关于 OhMyGame")), None)?,
+            &separator()?,
+            &item("settings", "Settings…", "设置…", "CmdOrCtrl+,")?,
             &separator()?,
             &PredefinedMenuItem::services(app, Some(say("Services", "服务")))?,
             &separator()?,
@@ -722,6 +862,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         &[
             &item("reload", "Reload", "重新加载", "CmdOrCtrl+R")?,
+            &item("force-reload", "Force Reload", "强制重新加载", "Shift+CmdOrCtrl+R")?,
             &item("devtools", "Toggle Developer Tools", "切换开发者工具", "Alt+CmdOrCtrl+I")?,
             &separator()?,
             &item("zoom-reset", "Actual Size", "实际大小", "CmdOrCtrl+0")?,
@@ -743,29 +884,64 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(app, &[&application, &file, &edit, &view, &window])
 }
 
-/// What the Edit and View menus' own items do, to the window in front (or the main one).
+/// Reloads the webview bypassing HTTP caches where the platform supports it (`reloadFromOrigin` on macOS WKWebView).
+fn force_reload(webview: &tauri::Webview) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        let _ = webview.with_webview(|platform| unsafe {
+            let view: *mut AnyObject = platform.inner().cast();
+            let _: *mut AnyObject = msg_send![view, reloadFromOrigin];
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = webview.reload();
+    }
+}
+
+/// What the App, Edit and View menus' own items do, to the window in front (or the main one).
+/// Resolves via `app.windows()` + `app.get_webview(label)` so windows hosting a native game child webview are found too.
 fn on_app_menu(app: &AppHandle, event: MenuEvent) {
-    let windows = app.webview_windows();
+    let windows = app.windows();
     let Some(window) = windows.values().find(|window| window.is_focused().unwrap_or(false)).or_else(|| windows.get(MAIN)) else {
         return;
     };
+    let page = app.get_webview(window.label());
     let now = ZOOM.load(Ordering::Relaxed);
     match event.id().as_ref() {
+        "settings" => {
+            if let Some(page) = page {
+                let _ = page.eval("dispatchEvent(new CustomEvent('omg-navigate', { detail: '/settings' }))");
+            }
+        }
         "reload" => {
-            let _ = window.eval("location.reload()");
+            if let Some(page) = page {
+                let _ = page.reload();
+            }
+        }
+        "force-reload" => {
+            if let Some(page) = page {
+                force_reload(&page);
+            }
         }
         "devtools" => {
-            if window.is_devtools_open() {
-                window.close_devtools();
-            } else {
-                window.open_devtools();
+            if let Some(page) = page {
+                if page.is_devtools_open() {
+                    page.close_devtools();
+                } else {
+                    page.open_devtools();
+                }
             }
         }
         "quit" => app.exit(0),
         // `omg-edit` lets the page undo its own changes; one it doesn't take is the focused text field's.
         "undo" | "redo" => {
-            let command = event.id().as_ref();
-            let _ = window.eval(format!("(() => {{ if (dispatchEvent(new CustomEvent('omg-edit', {{ cancelable: true, detail: '{command}' }}))) document.execCommand('{command}'); }})()"));
+            if let Some(page) = page {
+                let command = event.id().as_ref();
+                let _ = page.eval(format!("(() => {{ if (dispatchEvent(new CustomEvent('omg-edit', {{ cancelable: true, detail: '{command}' }}))) document.execCommand('{command}'); }})()"));
+            }
         }
         "fullscreen" => {
             let _ = window.set_fullscreen(!window.is_fullscreen().unwrap_or(false));
@@ -795,7 +971,22 @@ fn main() {
         .menu(app_menu)
         .on_menu_event(on_app_menu)
         .on_window_event(game_view::window_event)
-        .invoke_handler(tauri::generate_handler![game_view::game_place, game_view::game_remove, game_view::game_post, game_view::game_tell, game_view::game_capture, game_view::game_fullscreen, community_window, open_terminal, pick_folder, set_zoom])
+        .invoke_handler(tauri::generate_handler![
+            game_view::game_place,
+            game_view::game_remove,
+            game_view::game_post,
+            game_view::game_tell,
+            game_view::game_capture,
+            game_view::game_fullscreen,
+            community_window,
+            open_terminal,
+            pick_folder,
+            set_zoom,
+            focus_window,
+            set_badge,
+            request_attention,
+            clipboard::read_clipboard_files,
+        ])
         .setup(|app| {
             game_view::keep_pointer();
             game_view::watch_escape(app.handle().clone());
