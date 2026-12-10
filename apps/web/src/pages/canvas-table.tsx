@@ -176,31 +176,31 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
   return (
     <div className={`canvas-node canvas-text-node canvas-table-node${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
+      <header className="canvas-media-node-label canvas-node-label is-document">
+        <Columns2 size={14} aria-hidden="true" />
+        {editable && selected ? (
+          <input
+            ref={titleInput}
+            className="canvas-document-title nodrag"
+            aria-label={t("canvas.tableTitle")}
+            value={name}
+            maxLength={200}
+            onChange={(event) => setName(event.target.value)}
+            onBlur={rename}
+            onKeyDown={(event) => {
+              if (isComposing(event)) return;
+              if (event.key === "Enter") event.currentTarget.blur();
+              else if (event.key === "Escape") {
+                setName(title);
+                requestAnimationFrame(() => titleInput.current?.blur());
+              }
+            }}
+          />
+        ) : (
+          <span title={title}>{title}</span>
+        )}
+      </header>
       <div className="canvas-text-output">
-        <header className="canvas-media-node-label canvas-node-label is-document">
-          <Columns2 size={14} aria-hidden="true" />
-          {editable && selected ? (
-            <input
-              ref={titleInput}
-              className="canvas-document-title nodrag"
-              aria-label={t("canvas.tableTitle")}
-              value={name}
-              maxLength={200}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={rename}
-              onKeyDown={(event) => {
-                if (isComposing(event)) return;
-                if (event.key === "Enter") event.currentTarget.blur();
-                else if (event.key === "Escape") {
-                  setName(title);
-                  requestAnimationFrame(() => titleInput.current?.blur());
-                }
-              }}
-            />
-          ) : (
-            <span title={title}>{title}</span>
-          )}
-        </header>
         {!local ? (
           <p className="canvas-table-empty">{t("canvas.tableMissing")}</p>
         ) : (

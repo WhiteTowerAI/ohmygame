@@ -418,11 +418,11 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
   return (
     <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
+      <header className="canvas-media-node-label canvas-node-label is-text">
+        <Type size={14} aria-hidden="true" />
+        <span>{node.title || t("canvas.kind.text")}</span>
+      </header>
       <div className="canvas-text-output">
-        <header className="canvas-media-node-label canvas-node-label is-text">
-          <Type size={14} aria-hidden="true" />
-          <span>{node.title || t("canvas.kind.text")}</span>
-        </header>
         {readOnly ? (
           <div className={`canvas-text-body${saved ? "" : " is-placeholder"}`}>{saved || hint}</div>
         ) : (
@@ -479,41 +479,41 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
   return (
     <div className={`canvas-node canvas-text-node canvas-document-node${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
+      <header className="canvas-media-node-label canvas-node-label is-document">
+        <FileText size={14} aria-hidden="true" />
+        {editable && selected ? (
+          <input
+            ref={titleInput}
+            className="canvas-document-title nodrag"
+            aria-label={t("canvas.documentTitle")}
+            value={name}
+            maxLength={200}
+            onChange={(event) => setName(event.target.value)}
+            onBlur={rename}
+            onKeyDown={(event) => {
+              if (isComposing(event)) return;
+              if (event.key === "Enter") event.currentTarget.blur();
+              else if (event.key === "Escape") {
+                setName(title);
+                requestAnimationFrame(() => titleInput.current?.blur());
+              }
+            }}
+          />
+        ) : (
+          <span title={title}>{title}</span>
+        )}
+        {/* As OhMyGame's: the main design document is marked; a selected other one can become it. */}
+        {main ? (
+          <span className="canvas-document-main" role="img" aria-label={t("canvasDoc.main")} title={t("canvasDoc.main")}>
+            <Star size="xs" />
+          </span>
+        ) : documentId && document && selected && !readOnly ? (
+          <button type="button" className="canvas-node-open nodrag" aria-label={t("canvasDoc.setMain")} title={t("canvasDoc.setMain")} onClick={() => void setMain(documentId)}>
+            <Star size="xs" />
+          </button>
+        ) : null}
+      </header>
       <div className="canvas-text-output">
-        <header className="canvas-media-node-label canvas-node-label is-document">
-          <FileText size={14} aria-hidden="true" />
-          {editable && selected ? (
-            <input
-              ref={titleInput}
-              className="canvas-document-title nodrag"
-              aria-label={t("canvas.documentTitle")}
-              value={name}
-              maxLength={200}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={rename}
-              onKeyDown={(event) => {
-                if (isComposing(event)) return;
-                if (event.key === "Enter") event.currentTarget.blur();
-                else if (event.key === "Escape") {
-                  setName(title);
-                  requestAnimationFrame(() => titleInput.current?.blur());
-                }
-              }}
-            />
-          ) : (
-            <span title={title}>{title}</span>
-          )}
-          {/* As OhMyGame's: the main design document is marked; a selected other one can become it. */}
-          {main ? (
-            <span className="canvas-document-main" role="img" aria-label={t("canvasDoc.main")} title={t("canvasDoc.main")}>
-              <Star size="xs" />
-            </span>
-          ) : documentId && document && selected && !readOnly ? (
-            <button type="button" className="canvas-node-open nodrag" aria-label={t("canvasDoc.setMain")} title={t("canvasDoc.setMain")} onClick={() => void setMain(documentId)}>
-              <Star size="xs" />
-            </button>
-          ) : null}
-        </header>
         {editing ? (
           <textarea
             ref={editor}
