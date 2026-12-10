@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { TOOL_MEDIA, type Tool } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
 
@@ -234,6 +235,7 @@ export interface EntrySpec {
   input: Record<string, unknown>;
   positional?: string[];
   provides?: (typeof MEDIA)[number];
+  tool?: Tool;
   /** Only its pages call it (writing their own files): left out of agents' MCP tools and a panel chat's list. */
   agents?: false;
   /** Inputs `omg plugin check` checks against the schema, and runs for entries that only read. */
@@ -385,6 +387,15 @@ export function checkEntry(value: unknown): EntrySpec | string {
   const input = spec.input ?? { type: "object", properties: {} };
   if (typeof input !== "object" || (input as { type?: unknown }).type !== "object") return `Entry ${spec.name} input must be a JSON Schema object`;
   if (spec.provides !== undefined && !MEDIA.includes(spec.provides)) return `Entry ${spec.name} provides must be one of ${MEDIA.join(", ")}`;
+  let tool: Tool | undefined;
+  if (spec.tool !== undefined) {
+    const { media, title } = spec.tool as { media?: unknown; title?: unknown };
+    const named = words(title, 40);
+    if (!Array.isArray(media) || !media.length || !media.every((kind) => TOOL_MEDIA.includes(kind)) || !named) return `Entry ${spec.name} tool must be { "media": [${TOOL_MEDIA.map((kind) => `"${kind}"`).join(", ")} …], "title": a name of up to 40 characters, or language → name with "en" }`;
+    const { properties, required } = input as { properties?: Record<string, { type?: unknown }>; required?: unknown[] };
+    if (properties?.file?.type !== "string" || (required ?? []).some((name) => name !== "file")) return `Entry ${spec.name} is a tool, so it takes the file as a string "file" and needs nothing else`;
+    tool = { media: [...new Set(media as Tool["media"])], title: named };
+  }
   const examples = spec.examples ?? [];
   if (!Array.isArray(examples) || examples.length > 10 || !examples.every((example) => example && typeof example === "object" && typeof example.input === "object" && example.input !== null && !Array.isArray(example.input) && (example.about === undefined || typeof example.about === "string")))
     return `Entry ${spec.name} examples must list up to 10 { "input": {...}, "about"? }`;
@@ -398,6 +409,7 @@ export function checkEntry(value: unknown): EntrySpec | string {
     input: input as Record<string, unknown>,
     ...(Array.isArray(spec.positional) ? { positional: spec.positional.filter((item): item is string => typeof item === "string") } : {}),
     ...(spec.provides ? { provides: spec.provides } : {}),
+    ...(tool ? { tool } : {}),
     ...(spec.agents === false ? { agents: false as const } : {}),
     ...(examples.length ? { examples: examples.map(({ input, about }) => ({ input, ...(about ? { about } : {}) })) } : {}),
   };

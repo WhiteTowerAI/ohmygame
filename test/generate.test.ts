@@ -19,11 +19,12 @@ import fs from "node:fs";
 const sprite = fs.readFileSync(new URL("./sprite.png", import.meta.url));
 export default [
   { name: "draw", summary: "Draw a picture", risk: "paid", scope: "project", provides: "image", positional: ["prompt"],
-    input: { type: "object", properties: { prompt: { type: "string" }, model: { enum: ["sketch", "paint"], default: "sketch" }, aspectRatio: { enum: ["1:1", "16:9"] } }, required: ["prompt"] },
+    input: { type: "object", properties: { prompt: { type: "string" }, model: { enum: ["sketch", "paint"], default: "sketch" }, aspectRatio: { enum: ["1:1", "16:9"] }, steps: { type: "integer", minimum: 1, maximum: 50 } }, required: ["prompt"], additionalProperties: false,
+      allOf: [{ if: { properties: { model: { const: "paint" } } }, then: { properties: { steps: { maximum: 20 } } } }] },
     run: async (input, host) => {
       if (input.prompt.includes("slow")) await new Promise((resolve, reject) => host.signal.addEventListener("abort", () => reject(new Error("stopped"))));
       if (input.prompt.includes("held")) await new Promise((resolve) => setTimeout(resolve, 1500));
-      const file = await host.save("drawing.png", sprite);
+      const file = await host.save(input.steps ? "drawing-" + input.steps + ".png" : "drawing.png", sprite);
       return { text: "Drew " + file.split(/[\\\\/]/).pop(), data: { prompt: input.prompt, model: input.model, aspectRatio: input.aspectRatio ?? null } };
     } },
   { name: "beep", summary: "Make a beep", risk: "paid", scope: "project", provides: "audio",
@@ -80,6 +81,11 @@ describe("with plugins", () => {
     expect(first.data).toMatchObject({ model: "pics/sketch", prompt: "a ship", aspectRatio: null });
     expect(first.files).toEqual([path.join(game, ".ohmygame/media/plugins/pics/drawing.png")]);
     expect((await client().run("gen_image", { prompt: "a ship", model: "pics/paint", aspectRatio: "16:9" })).data).toMatchObject({ model: "pics/paint", aspectRatio: "16:9" });
+    // Each model's settings, for the canvas: what one model alone allows comes from the entry's allOf.
+    const settings = (name: string) => ((models.data as { media: { models: { name: string; settings: object }[] }[] }).media[0]!.models.find((model) => model.name === name)!.settings);
+    expect(settings("pics/sketch")).toEqual({ aspectRatio: { enum: ["1:1", "16:9"] }, steps: { type: "integer", minimum: 1, maximum: 50 } });
+    expect(settings("pics/paint")).toMatchObject({ steps: { maximum: 20 } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/paint", options: { steps: 30 } })).rejects.toMatchObject({ body: { message: expect.stringContaining("/steps must be") } });
 
     // The setting picks the default.
     // A folder setting takes ~ as a shell would, for the web page's settings.
@@ -190,7 +196,8 @@ describe("on the canvas", () => {
     await client().run("canvas_edit", {
       edits: [
         { op: "add", type: "text", id: "note", data: { text: "A red ship." } },
-        { op: "add", type: "image", id: "hero", data: { prompt: "pixel art", model: { provider: "pics", id: "paint" }, params: { aspectRatio: "16:9" } } },
+        // Its model's own setting goes with it; one the model has no place for doesn't.
+        { op: "add", type: "image", id: "hero", data: { prompt: "pixel art", model: { provider: "pics", id: "paint" }, params: { aspectRatio: "16:9", steps: 12, quality: "hd" } } },
         { op: "connect", from: "note", to: "hero" },
         { op: "add", type: "image", id: "odd", data: { prompt: "x", model: { provider: "acme", id: "x" } } },
         { op: "add", type: "image", id: "later", data: { prompt: "y", model: { provider: "codex-cli", id: "codex-image" } } },
@@ -201,7 +208,7 @@ describe("on the canvas", () => {
     });
     const ran = await client().run("canvas_gen", { nodes: ["hero", "odd", "later", "wide"] });
     expect(ran.text.split("\n")).toEqual([
-      "hero: .ohmygame/media/plugins/pics/drawing.png",
+      "hero: .ohmygame/media/plugins/pics/drawing-12.png",
       "odd: failed: No image model acme/x. Models: codex/codex-image, pics/sketch, pics/paint.",
       "later: skipped: odd failed",
       expect.stringMatching(/^wide: \.ohmygame\/media\/codex\/codex-.+\.png$/),

@@ -1174,7 +1174,11 @@ try {
 
   // The canvas: Next writes it and runs its nodes (Codex Image through test/fixtures/fake-codex.ts).
   const second = path.join(work, "second");
-  const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
+  const boardOf = () => JSON.parse(omg(["canvas", "board", "--json"], second)).result.data as { board?: { nodes: { id: string; type: string; title?: string; position: { x: number; y: number }; data: Record<string, unknown> }[]; edges: unknown[] } };
+  const until = async (done: () => boolean, message: string) => {
+    for (let tries = 0; tries < 50 && !done(); tries++) await page.waitForTimeout(100);
+    if (!done()) throw new Error(message);
+  };
   await page.click("[role=tab]:has-text('Canvas')");
   await page.waitForSelector("text=No canvas yet.");
   await page.click(".canvas-toolbar button[aria-label=Add]");
@@ -1191,11 +1195,24 @@ try {
   if (boardOf().board?.nodes[0]?.data.prompt !== "a red slime, slow1500") throw new Error("The prompt wasn't saved to the node");
   step("Canvas: a selected node's prompt is saved and runs; it shows generating, then its picture");
 
-  await image.locator("button[aria-label^='Shape:']").click();
-  await page.click("[role=menuitemradio]:has-text('3:2')");
-  for (let tries = 0; tries < 50 && (boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2"; tries++) await page.waitForTimeout(100);
-  if ((boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio !== "3:2") throw new Error("The shape wasn't saved");
-  step("Canvas: a node's shape is picked from the ones its model draws");
+  // A long prompt is written in a dialog: the same form, made big; closing it saves.
+  await image.locator("button[aria-label='Expand prompt editor']").click();
+  const bigPrompt = page.locator("[role=dialog] textarea[aria-label='Describe what to make']");
+  if ((await bigPrompt.inputValue()) !== "a red slime, slow1500") throw new Error("The prompt editor didn't show the prompt");
+  await bigPrompt.fill("a red slime, slow1500, in a hat");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(out, "canvas-prompt-editor.png") });
+  await page.keyboard.press("Escape");
+  await until(() => boardOf().board?.nodes[0]?.data.prompt === "a red slime, slow1500, in a hat", "Closing the prompt editor didn't save the prompt");
+  step("Canvas: the prompt editor shows the node's prompt big and saves it on closing");
+
+  await image.locator("button[aria-label=Settings]").click();
+  await page.click(".canvas-settings button:has-text('3:2')");
+  await until(() => (boardOf().board!.nodes[0]!.data.params as { aspectRatio: string }).aspectRatio === "3:2", "The shape wasn't saved");
+  await image.locator("button[aria-label=Settings]:has-text('3:2')").waitFor();
+  await page.screenshot({ path: path.join(out, "canvas-settings.png") });
+  await page.keyboard.press("Escape");
+  step("Canvas: a node's settings are the ones its model takes; the shape picked shows on the chip");
 
   const firstVersion = boardOf().board!.nodes[0]!.data.assetId;
   await page.fill("textarea[aria-label='Describe what to make']", "a blue slime, slow1500");
@@ -1281,6 +1298,34 @@ try {
   await page.waitForFunction(`document.querySelectorAll(".react-flow__node-text").length === 1`);
   step("Canvas: right-click on a node offers Duplicate, which Edit › Undo takes back and ⇧⌘Z redoes; on the board, Add's nodes, Upload, Undo and Redo (light, dark)");
 
+  // ⌘C then at once ⌘V; Copy, then Paste where the board was right-clicked; Undo takes the copies off.
+  await note.locator(".canvas-node-label").click();
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.keyboard.press("ControlOrMeta+v");
+  await until(() => nodeCount() === counted + 1, "⌘V right after ⌘C didn't paste");
+  await note.click({ button: "right", position: { x: 20, y: 10 } });
+  await page.click("[role=menuitem]:has-text('Copy')");
+  await page.locator(".react-flow__pane").click({ button: "right", position: { x: 400, y: 20 } });
+  await page.click("[role=menuitem]:has-text('Paste')");
+  await until(() => nodeCount() === counted + 2, "Paste didn't put the copy on the board");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await until(() => nodeCount() === counted, "Undo didn't take the pasted copies off");
+  await page.waitForFunction(`document.querySelectorAll(".react-flow__node-text").length === 1`);
+  // Two nodes chosen together are grouped; Ungroup takes the group away and leaves them.
+  await note.locator(".canvas-node-label").click();
+  await image.locator(".canvas-node-label").click({ modifiers: ["Shift"] });
+  await image.locator(".canvas-node-label").click({ button: "right" });
+  await page.click("[role=menuitem]:has-text('Group')");
+  await until(() => boardOf().board!.nodes.some((node) => node.type === "group"), "Group didn't make a group");
+  await page.locator(".react-flow__node-group").waitFor();
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
+  await page.screenshot({ path: path.join(out, "canvas-group.png") });
+  await page.locator(".react-flow__node-group").click({ button: "right", position: { x: 8, y: 8 } });
+  await page.click("[role=menuitem]:has-text('Ungroup')");
+  await until(() => !boardOf().board!.nodes.some((node) => node.type === "group") && nodeCount() === counted, "Ungroup didn't take the group away and leave its nodes");
+  step("Canvas: Copy and Paste (and ⌘V) put copies on the board; two nodes chosen together are grouped, and Ungroup leaves them");
+
   // Sized by its corner: letting go saves the size, and Undo puts the old one back.
   const noteNode = () => boardOf().board!.nodes.find((node) => node.data.text !== undefined)! as { width?: number; height?: number };
   await note.locator(".canvas-node-label").click();
@@ -1321,10 +1366,6 @@ try {
   const designId = () => boardOf().board!.nodes.find((node) => node.data.documentId !== undefined)!.data.documentId as string;
   const designFile = () => path.join(second, ".ohmygame/canvas/documents", `${designId()}.md`);
   const designText = () => readFileSync(designFile(), "utf8");
-  const until = async (done: () => boolean, message: string) => {
-    for (let tries = 0; tries < 50 && !done(); tries++) await page.waitForTimeout(100);
-    if (!done()) throw new Error(message);
-  };
   await design.locator(".canvas-node-label").click();
   await design.locator("button[aria-label='Edit Markdown']").click();
   const markdown = design.locator("textarea.canvas-document-editor");
@@ -1378,6 +1419,18 @@ try {
   await tableNode.locator("td:has-text('Bat')").click();
   await tableNode.locator("button:has-text('Remove column')").click();
   await until(() => JSON.stringify(cells()) === JSON.stringify([[5], [2], [""]]), "The column wasn't removed");
+  // Cells copied from a spreadsheet fill from the chosen one, adding the column they need.
+  await tableNode.locator("td:has-text('2')").click();
+  await page.evaluate(`(() => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "7\\t\\"big\\nslow\\"\\n8\\tsmall\\n");
+    document.querySelector(".react-flow__node-table td input").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  })()`);
+  await until(() => JSON.stringify(cells()) === JSON.stringify([[5, ""], [7, "big\nslow"], [8, "small"]]), "The pasted cells weren't saved");
+  const exported = page.waitForEvent("download");
+  await tableNode.locator("button:has-text('Export CSV')").click();
+  const csv = readFileSync((await (await exported).path())!, "utf8");
+  if (!csv.includes('7,"big\nslow"\r\n8,small')) throw new Error(`Export CSV gave ${JSON.stringify(csv)}`);
   await page.screenshot({ path: path.join(out, "canvas-table-light.png") });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(300);
@@ -1385,12 +1438,13 @@ try {
   await page.emulateMedia({ colorScheme: "light" });
   await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
   await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
   await until(() => JSON.stringify(cells()) === JSON.stringify([["Slime", 5], ["Bat", 2], ["", ""]]), "Undo didn't bring the column back");
   await tableNode.locator("td:has-text('Slime')").waitFor();
   // Off the board again, for the steps that count nodes.
   omg(["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "remove", id: boardOf().board!.nodes.find((node) => node.data.tableId !== undefined)!.id }] })], second);
   await tableNode.waitFor({ state: "detached" });
-  step("Canvas: a table's cells are written in place; rows and columns are added and removed, and Undo takes it back");
+  step("Canvas: a table's cells are written in place; rows and columns are added and removed, cells pasted from a spreadsheet fill in, it exports as CSV, and Undo takes it back");
 
   const from = (await note.locator(".react-flow__handle.source").boundingBox())!;
   const to = (await image.locator(".react-flow__handle.target").boundingBox())!;
@@ -1468,10 +1522,16 @@ try {
   await page.locator("[role=dialog]:has-text('Run 2 nodes?')").waitFor();
   await page.click("[role=dialog] button:has-text('Run')");
   await squashed.locator("img").waitFor({ timeout: 20_000 });
+  // From a node on: it and what reads it.
+  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 20 } });
+  await image.locator(".canvas-media-node-label").click({ button: "right" });
+  await page.click("[role=menuitem]:has-text('Run from here')");
+  await page.locator("[role=dialog]:has-text('Run 2 nodes?')").waitFor();
+  await page.click("[role=dialog] button:has-text('Cancel')");
   // A third version (the fake Codex draws the same picture again, so it shows as the second's file).
   await image.locator(".canvas-node-versions small:has-text('/3')").waitFor({ timeout: 20_000 });
   await page.getByRole("tab", { name: "Game", exact: true }).click();
-  step("Canvas: Run selected asks once for both, then runs the image and the one reading it");
+  step("Canvas: Run selected asks once for both, then runs the image and the one reading it; Run from here offers the same two");
 
   // Files onto the canvas: a Markdown file dropped where the pointer is, a picture picked from Add → Upload.
   await page.click("[role=tab]:has-text('Canvas')");
@@ -1779,7 +1839,22 @@ try {
     await page.screenshot({ path: path.join(out, "image-viewer-phone.png") });
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1440, height: 900 });
-    step("Canvas: a picture opens full size, copies and downloads; a crop and a grid split are saved beside it as PNGs and nodes (light, dark, phone)");
+
+    // Tools for a picture, in the viewer and on the node's menu: a blue sprite on magenta loses the magenta.
+    const sprite = new Uint8Array(32 * 32 * 4);
+    for (let pixel = 0; pixel < 32 * 32; pixel++) sprite.set(pixel % 32 >= 8 && pixel % 32 < 24 && pixel >= 256 && pixel < 768 ? [30, 60, 220, 255] : [255, 0, 255, 255], pixel * 4);
+    await writePicture(path.join(work, "second/sprite.png"), { width: 32, height: 32, data: sprite });
+    omg(["canvas", "import", "sprite.png"], path.join(work, "second"));
+    const spriteNode = page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite.png']") }).first();
+    await spriteNode.waitFor();
+    await spriteNode.locator("button[aria-label^='Open']").click();
+    await page.getByRole("button", { name: "Remove background" }).click();
+    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 7}`, undefined, { timeout: 30_000 });
+    if (!existsSync(path.join(work, "second/sprite-cutout.png"))) throw new Error("Remove background wrote no sprite-cutout.png");
+    await spriteNode.click({ button: "right" });
+    await page.click("[role=menuitem]:has-text('Remove background')");
+    await page.waitForFunction(`document.querySelectorAll(".canvas-media-node img").length === ${before + 8}`, undefined, { timeout: 30_000 });
+    step("Canvas: a picture opens full size, copies and downloads; a crop, a grid split and Remove background (in the viewer and on the node menu) are saved beside it as PNGs and nodes (light, dark, phone)");
   }
 
   {
@@ -1855,11 +1930,36 @@ try {
     await waitUntil(() => readFileSync(path.join(second, `.ohmygame/canvas/documents/${meteor}.md`), "utf8").endsWith("Grab the stars."), "The edit wasn't saved");
     await page.waitForSelector(".design-doc-text p:has-text('Grab the stars.')");
     await page.screenshot({ path: path.join(out, "design-split.png") });
+    // Changed elsewhere (an agent) while the person writes: their save doesn't go over it; they pick which to keep.
+    const meteorText = () => readFileSync(path.join(second, `.ohmygame/canvas/documents/${meteor}.md`), "utf8");
+    await page.click(".design-doc-source");
+    omg(["canvas", "document", meteor, "--markdown", "# Meteor Run\n\nThe agent's version."], second);
+    await page.press(".design-doc-source", "ControlOrMeta+End");
+    await page.keyboard.type(" Fast.");
+    await page.locator(".design-doc-notice:has-text('changed elsewhere')").waitFor();
+    if (!meteorText().includes("The agent's version.")) throw new Error("The person's save went over the other change");
+    await page.screenshot({ path: path.join(out, "design-conflict.png") });
+    await page.click(".design-doc-notice button:has-text('Keep mine')");
+    await waitUntil(() => meteorText().endsWith("Grab the stars. Fast."), "Keep mine didn't save the person's text");
+    await page.locator(".design-doc-notice").waitFor({ state: "detached" });
+    // A picture from the assets goes in where the cursor was, and shows in the page.
+    await page.click("button[aria-label='Insert picture'] >> visible=true");
+    await page.locator(".ui-dialog:has-text('Insert picture') button:has-text('sheet.png')").first().click();
+    await waitUntil(() => /!\[sheet\]\([^)]*sheet\.png\)/.test(meteorText()), "The picture wasn't put in the document");
+    await page.locator(".design-doc-text img[src*='sheet.png']").waitFor();
+    // A web link's right-click opens it in the project's Browser panel.
+    const linked = `${omg(["preview"], second)}?linked`;
+    await page.fill(".design-doc-source", `# Meteor Run\n\n## Goal\n\nDodge the rocks. Grab the stars.\n\nPlay [the game](${linked}).`);
+    await page.locator(`.design-doc-text a[href='${linked}']`).click({ button: "right" });
+    await page.click("[role=menuitem]:has-text('Open in the Browser panel')");
+    await page.locator(".browser-address").waitFor();
+    await waitUntil(async () => (await page.locator(".browser-address").inputValue()).endsWith("?linked"), "The link didn't open in the Browser panel");
+    await openPanel(page, "Design");
     await page.click("[role=radio]:has-text('Read') >> visible=true");
     // On the canvas: the main design document is marked; a picture's right-click asks for a style Skill.
     await openPanel(page, "Canvas");
     await page.locator(".canvas-document-node:has-text('Meteor Run') .canvas-document-main").waitFor();
-    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sheet.png']") }).first().locator("img").click({ button: "right" });
+    await page.locator(".canvas-media-node", { has: page.locator("img[src*='sprite-cutout.png']") }).first().locator("img").click({ button: "right" });
     await page.click("[role=menuitem]:has-text('Save style as Skill')");
     await page.locator(".dock-area-left .composer-context:has-text('Save style as Skill')").waitFor();
     await page.locator(".dock-area-left .composer-context:has-text('(1 selected)')").waitFor();
@@ -1872,7 +1972,7 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "design-phone.png") });
     await page.setViewportSize({ width: 1440, height: 900 });
-    step("Design: the canvas's documents read with an outline, one made the main design (marked on the canvas), quoted and sent whole, edited beside the page; a picture's style asked for as a Skill (light, dark, phone)");
+    step("Design: the canvas's documents read with an outline, one made the main design (marked on the canvas), quoted and sent whole, edited beside the page without writing over a change made meanwhile, a picture put in, a link opened in the Browser panel; a picture's style asked for as a Skill (light, dark, phone)");
   }
 
   await openPanel(page, "Code");

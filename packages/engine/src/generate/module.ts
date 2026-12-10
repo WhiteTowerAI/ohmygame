@@ -5,6 +5,7 @@ import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CallResult, EntryDescriptor } from "@omg/protocol";
 import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
@@ -28,12 +29,30 @@ export interface Model {
   description?: string;
   /** The entry that runs it. */
   entry: string;
-  aspectRatios?: string[];
+  /** What can be set for it beyond the prompt and pictures (aspectRatio, seconds, its own inputs), as JSON Schema. */
+  settings: Properties;
   default?: boolean;
 }
 
 type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
-const propertiesOf = (descriptor: EntryDescriptor) => ((descriptor.input as { properties?: Properties }).properties ?? {}) as Properties;
+type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: { properties?: Properties } }[] };
+/**
+ * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
+ * adds (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } } }`).
+ */
+function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
+  const input = descriptor.input as Input;
+  const properties = { ...input.properties };
+  for (const part of input.allOf ?? []) {
+    const when = part.if?.properties;
+    if (!when || Object.keys(when).join() !== "model" || !part.then?.properties || id === undefined) continue;
+    if (when.model!.const === undefined ? !when.model!.enum?.includes(id) : when.model!.const !== id) continue;
+    for (const [key, value] of Object.entries(part.then.properties)) properties[key] = { ...properties[key], ...value };
+  }
+  return properties;
+}
+/** What a model has set by `gen` itself, not shown as its settings. */
+const GIVEN = new Set(["prompt", "model", "images"]);
 const choices = (property: Properties[string] | undefined): string[] | undefined => {
   const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
   return values?.every((value) => typeof value === "string") ? (values as string[]) : undefined;
@@ -48,12 +67,15 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
     .document()
     .entries.filter((entry) => entry.provides === media)
     .flatMap((entry) => {
-      const properties = propertiesOf(entry);
+      const properties = inputsOf(entry);
       const owner = entry.command[0]!;
-      const ids = choices(properties.model) ?? [entry.command.slice(1).join("-")];
-      const aspectRatios = choices(properties.aspectRatio);
+      const named = choices(properties.model);
+      const ids = named ?? [entry.command.slice(1).join("-")];
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
-      return ids.map((id) => ({ name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), ...(aspectRatios ? { aspectRatios } : {}) }));
+      return ids.map((id) => {
+        const settings = Object.fromEntries(Object.entries(inputsOf(entry, named ? id : undefined)).filter(([key]) => !GIVEN.has(key)));
+        return { name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), settings };
+      });
     });
 }
 
@@ -109,7 +131,7 @@ function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: st
   const asked = named && own(named);
   const pick = (found: Model): Choice => {
     const entry = catalog.get(found.entry)!;
-    const id = choices(propertiesOf(entry.descriptor).model) ? found.name.slice(found.name.indexOf("/") + 1) : undefined;
+    const id = choices(inputsOf(entry.descriptor).model) ? found.name.slice(found.name.indexOf("/") + 1) : undefined;
     return { model: found.name, entry, ...(id ? { id } : {}) };
   };
   if (asked) {
@@ -156,7 +178,7 @@ interface Placing {
 
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
 function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
-  const properties = propertiesOf(choice.entry.descriptor);
+  const properties = inputsOf(choice.entry.descriptor, choice.id);
   const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images };
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
   for (const [key, item] of Object.entries(asked)) {
@@ -207,7 +229,7 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
  */
 async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
   const root = await projectRoot(context.cwd ?? process.cwd());
-  const params = { ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(media === "video" && value.seconds ? { duration: value.seconds } : {}) };
+  const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
   let run: NodeRun | undefined;
   let note = "";
@@ -312,6 +334,8 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
     throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
   });
   const params = (data.params ?? {}) as Json;
+  // The model's own inputs are kept beside the ones every model may have, by their names.
+  const options = Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key)));
   const model = data.model as { provider?: string; id?: string } | undefined;
   return {
     ...(prompt ? { prompt } : {}),
@@ -319,18 +343,18 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
     ...(images.length ? { images } : {}),
     ...(typeof params.aspectRatio === "string" && params.aspectRatio !== "adaptive" ? { aspectRatio: params.aspectRatio } : {}),
     ...(typeof params.resolution === "string" ? { resolution: params.resolution } : {}),
-    ...(node.type === "video" && typeof params.duration === "number" ? { seconds: params.duration } : {}),
+    ...(typeof params.duration === "number" ? { seconds: params.duration } : {}),
+    ...(Object.keys(options).length ? { options } : {}),
   } as GenInput;
 }
 
-/** The settings a model has no place for: a node keeps them all, a model reads what it takes. */
+/** Without the settings a model has no place for: a node keeps them all, a model reads what it takes. */
 function fitted(choice: Choice, value: GenInput): GenInput {
-  const properties = propertiesOf(choice.entry.descriptor);
+  const properties = inputsOf(choice.entry.descriptor, choice.id);
+  const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
-  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) {
-    const allowed = choices(properties[key]);
-    if (!(key in properties) || (allowed && typeof kept[key] === "string" && !allowed.includes(kept[key]))) delete kept[key];
-  }
+  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
+  if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => fits(key, item)));
   return kept as GenInput;
 }
 

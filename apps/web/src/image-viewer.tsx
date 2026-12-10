@@ -1,10 +1,13 @@
 // A picture full size in a dialog, as OhMyGame's canvas media viewer: copy and download it, crop it (its
 // canvas-image-crop.tsx's box: drag a new one, move it, or pull its edges, in an aspect ratio or free) or cut it into
-// a grid. A crop or grid is done by the engine (`omg image crop|grid`), as new PNGs beside the picture; the caller
-// gets their paths. Only PNG and JPEG can be cut, as the engine reads those.
+// a grid, or run a tool on it (Remove background, a plugin's). A crop or grid is done by the engine (`omg image
+// crop|grid`), as new PNGs beside the picture; the caller gets their paths, a tool's files too. Only PNG and JPEG can be
+// cut, as the engine reads those.
 import { type PointerEvent, useState } from "react";
 import { copyText } from "./clipboard.ts";
+import { download } from "./download.ts";
 import { fileUrl, projectClient } from "./engine.ts";
+import { type MediaTool, runTool } from "./media-tools.ts";
 import { Copy, Download, Spinner } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { Button, Dialog, IconButton, Input, Select, useToast } from "./ui/index.ts";
@@ -37,7 +40,7 @@ const MAX_PIECES = 50;
 export const croppable = (path: string) => /\.(png|jpe?g)$/i.test(path);
 
 /** `editable`: it can be cropped and cut here (not on a phone-sized screen, where the canvas only shows). */
-export function ImageDialog({ root, path, editable = true, onClose, onSaved }: { root: string; path: string; editable?: boolean; onClose: () => void; onSaved: (paths: string[]) => void }) {
+export function ImageDialog({ root, path, editable = true, tools = [], onClose, onSaved }: { root: string; path: string; editable?: boolean; tools?: MediaTool[]; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const url = fileUrl(root, path);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const toast = useToast();
@@ -49,6 +52,8 @@ export function ImageDialog({ root, path, editable = true, onClose, onSaved }: {
   /** "Other": the columns and rows are typed. */
   const [custom, setCustom] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** The tool running, whose button spins. */
+  const [using, setUsing] = useState<string>();
   const [error, setError] = useState<string>();
   const [drag, setDrag] = useState<{ start: Point; area: Area; handle: string }>();
   const canCopy = window.isSecureContext && typeof ClipboardItem !== "undefined";
@@ -114,20 +119,26 @@ export function ImageDialog({ root, path, editable = true, onClose, onSaved }: {
     height: Math.min(size.height, Math.round(area.top + area.height)) - Math.round(area.top),
   };
 
-  const save = async () => {
+  /** Runs what makes the new files; the dialog closes on them, or says why there are none. */
+  const make = async (work: () => Promise<string[]>) => {
     setBusy(true);
     setError(undefined);
     try {
-      const client = projectClient(root);
-      const result =
-        mode === "crop" ? await client.run("image_crop", { file: path, ...whole }) : await client.run("image_grid", { file: path, columns: grid.columns, rows: grid.rows });
-      const data = result.data as { file?: string; files?: string[] };
-      onSaved(data.files ?? (data.file ? [data.file] : []));
+      onSaved(await work());
     } catch (cause) {
       setError(t("imageViewer.failed", { error: cause instanceof Error ? cause.message : String(cause) }));
       setBusy(false);
     }
   };
+
+  const save = () =>
+    make(async () => {
+      const client = projectClient(root);
+      const result =
+        mode === "crop" ? await client.run("image_crop", { file: path, ...whole }) : await client.run("image_grid", { file: path, columns: grid.columns, rows: grid.rows });
+      const data = result.data as { file?: string; files?: string[] };
+      return data.files ?? (data.file ? [data.file] : []);
+    });
 
   const start = (next: Mode) => {
     setMode(next);
@@ -226,6 +237,12 @@ export function ImageDialog({ root, path, editable = true, onClose, onSaved }: {
               ) : (
                 <span className="image-viewer-size">{t("imageViewer.onlyPngJpeg")}</span>
               )}
+              {editable &&
+                tools.map((tool) => (
+                  <Button key={tool.name} icon={busy && using === tool.name ? <Spinner size="sm" /> : undefined} disabled={busy || !size.width} onClick={() => (setUsing(tool.name), void make(() => runTool(root, tool.name, path)))}>
+                    {tool.title}
+                  </Button>
+                ))}
             </>
           )}
           {mode === "crop" && (
@@ -285,13 +302,6 @@ export function ImageDialog({ root, path, editable = true, onClose, onSaved }: {
       </div>
     </Dialog>
   );
-}
-
-function download(url: string, name: string) {
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
 }
 
 async function toPng(blob: Blob): Promise<Blob> {

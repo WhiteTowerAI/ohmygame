@@ -154,6 +154,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
           input: spec.input as never,
           ...(spec.positional ? { positional: spec.positional as never[] } : {}),
           ...(spec.provides ? { provides: spec.provides } : {}),
+          ...(spec.tool ? { tool: spec.tool } : {}),
           ...(spec.agents === false ? { agents: false as const } : {}),
           // What the person says yes to before a public entry runs: what it does, and with what.
           ...(spec.risk === "public"

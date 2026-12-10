@@ -475,11 +475,17 @@ describe("with the engine", () => {
     // The only document is the game's main design, which agents read by its id or as --main.
     expect(run({ home, cwd: game }, ["canvas", "documents", "--main"]).stdout).toBe("# Ship notes\n\n# Ship\n\nThree lives.");
     expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nFour lives."]).stdout).toBe(`Document ${index.documents[0].id} "Ship notes": saved.`);
+    // A change from a text that is no longer the document's is refused, so it can't write over the other change.
+    expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nNine lives.", "--base", "# Ship\n\nThree lives."])).toMatchObject({ code: 1, stderr: expect.stringContaining("changed since this edit began") });
+    expect(run({ home, cwd: game }, ["canvas", "document", index.documents[0].id, "--markdown", "# Ship\n\nFive lives.", "--base", "# Ship\n\nFour lives."]).code).toBe(0);
     // A CSV as a table, which an agent reads by its node.
     writeFileSync(path.join(game, "waves.csv"), "Wave,Rocks\n1,5\n2,9\n");
     const table = run({ home, cwd: game }, ["canvas", "import", "waves.csv"]);
     const tableNode = /Added (table-\w+) \(table "waves\.csv"\)/.exec(table.stdout)![1]!;
     expect(run({ home, cwd: game }, ["canvas", "read", "--nodes", tableNode]).stdout).toContain("  2 columns × 2 rows:\n  Wave\tRocks\n  1\t5\n  2\t9");
+    // Another CSV, or cells copied from a spreadsheet (tab-separated), in its place.
+    expect(run({ home, cwd: game }, ["canvas", "edit", "--input", JSON.stringify({ edits: [{ op: "table", id: tableNode, csv: 'Wave\tBoss\n3\t"Big, slow"\n' }] })]).code).toBe(0);
+    expect(run({ home, cwd: game }, ["canvas", "read", "--nodes", tableNode]).stdout).toContain("  2 columns × 1 row:\n  Wave\tBoss\n  3\tBig, slow");
     // Any other file, and a folder, as file nodes.
     mkdirSync(path.join(game, "levels"));
     writeFileSync(path.join(game, "levels", "one.tmx"), "<map/>");
@@ -816,10 +822,14 @@ describe("with the engine", () => {
     const pics = path.join(home, "pics-plugin");
     mkdirSync(pics);
     writeFileSync(path.join(pics, "omg-plugin.json"), JSON.stringify({ name: "pics", displayName: { en: "Pics", "zh-CN": "图片" }, version: "0.1.0", description: "Pictures", secrets: { token: { about: "Its token", hosts: ["pics.example.test"] } }, entries: "entries.mjs" }));
-    writeFileSync(path.join(pics, "entries.mjs"), `export default [{ name: "draw", summary: "Draw", risk: "paid", scope: "project", provides: "image", input: { type: "object", properties: { prompt: { type: "string" } } }, run: async () => "drew" }];\n`);
+    // And a tool for pictures, offered on them; one that needs more than the file isn't.
+    const tool = (name: string, extra = {}) => `{ name: "${name}", summary: "Flip", risk: "write", scope: "project", tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } }, input: { type: "object", properties: { file: { type: "string" }, ...${JSON.stringify(extra)} }, required: ["file", ...Object.keys(${JSON.stringify(extra)})] }, run: async () => "flipped" }`;
+    writeFileSync(path.join(pics, "entries.mjs"), `export default [{ name: "draw", summary: "Draw", risk: "paid", scope: "project", provides: "image", input: { type: "object", properties: { prompt: { type: "string" } } }, run: async () => "drew" }, ${tool("flip")}, ${tool("turn", { degrees: { type: "integer" } })}];\n`);
     const providers = () => (JSON.parse(omg("provider", "list", "--json").stdout) as { result: { data: { providers: { id: string }[] } } }).result.data.providers;
     expect(providers().map((provider) => provider.id)).not.toContain("pics");
-    expect(omg("plugin", "add", pics, "--yes").code).toBe(0);
+    expect(omg("plugin", "add", pics, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Entry turn is a tool, so it takes the file as a string \"file\" and needs nothing else") });
+    expect(JSON.parse(omg("schema", "pics", "flip").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Flip", "zh-CN": "翻转" } } });
+    expect(JSON.parse(omg("schema", "image", "cutout").stdout)).toMatchObject({ tool: { media: ["image"], title: { en: "Remove background" } } });
     expect(providers().find((provider) => provider.id === "pics")).toEqual({ id: "pics", title: "Pics", displayName: { en: "Pics", "zh-CN": "图片" }, kinds: ["image"], set: false, plugin: "pics", pluginKey: "token" });
     expect(omg("provider", "list").stdout).toMatch(/pics +not set +Pics: image/);
     expect(omg("provider", "key", "pics", "pics-secret")).toMatchObject({ code: 0, stdout: expect.stringContaining("Set pics token") });

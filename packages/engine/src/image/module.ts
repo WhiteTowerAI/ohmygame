@@ -52,6 +52,7 @@ export function imageModule(): EngineModule {
           "Removes the background of a sprite drawn on one plain color (the color most of the picture's edge has), keeping the same color inside the sprite unless --all. Edge pixels get soft alpha. Writes a PNG; the original stays as it is.",
         risk: "write",
         scope: "project",
+        tool: { media: ["image"], title: { en: "Remove background", "zh-CN": "去除背景" } },
         positional: ["file"],
         input: Type.Object({
           file: Type.String({ minLength: 1, description: "The picture (PNG or JPEG)" }),
