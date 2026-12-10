@@ -221,10 +221,23 @@ fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -
             run_entry(out, globals, home, entry, &words[used..])
         }
         Match::Group(entries, depth) => {
-            out.data(&help::group(&words[..depth], &entries));
-            Ok(if globals.help || words.len() == depth { if globals.help { Exit::Ok } else { Exit::Usage } } else {
-                return Err(CliError::usage(format!("Unknown command omg {}", words.iter().take_while(|word| !word.starts_with('-')).cloned().collect::<Vec<_>>().join(" "))));
-            })
+            if globals.help {
+                out.data(&help::group(&words[..depth], &entries));
+                return Ok(Exit::Ok);
+            }
+            let prefix = words[..depth].join(" ");
+            if words.len() == depth {
+                if out.json {
+                    return Err(CliError::usage(format!("Missing subcommand for omg {prefix}")).next(format!("omg {prefix} --help")));
+                }
+                out.data(&help::group(&words[..depth], &entries));
+                return Ok(Exit::Usage);
+            }
+            if !out.json {
+                out.data(&help::group(&words[..depth], &entries));
+            }
+            let unknown = words.iter().take_while(|word| !word.starts_with('-')).cloned().collect::<Vec<_>>().join(" ");
+            Err(CliError::usage(format!("Unknown command omg {unknown}")).next(format!("omg {prefix} --help")))
         }
         Match::None => {
             let words_known = catalog.commands().into_iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "setup", "claude", "codex", "completion", "help"]);

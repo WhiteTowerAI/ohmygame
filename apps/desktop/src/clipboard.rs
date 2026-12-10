@@ -8,6 +8,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+#[cfg(target_os = "macos")]
+use tauri::Manager;
 
 const MAX_FILES: usize = 50;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
@@ -23,14 +25,27 @@ pub async fn read_clipboard_files(webview: tauri::Webview) -> Result<serde_json:
     if !window.is_visible().unwrap_or(false) || !window.is_focused().unwrap_or(false) {
         return Ok(serde_json::Value::Array(Vec::new()));
     }
-    // Snapshot native clipboard paths synchronously on the calling thread before doing blocking disk I/O.
-    let paths = native_clipboard_paths();
-    if paths.is_empty() {
-        return Ok(serde_json::Value::Array(Vec::new()));
-    }
-    tauri::async_runtime::spawn_blocking(move || collect_clipboard_files(&paths))
-        .await
-        .map_err(|cause| cause.to_string())?
+    #[cfg(target_os = "macos")]
+    let app = webview.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let paths = {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            app.run_on_main_thread(move || {
+                let _ = tx.send(native_clipboard_paths());
+            })
+            .map_err(|cause| cause.to_string())?;
+            rx.recv().unwrap_or_default()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let paths = native_clipboard_paths();
+        if paths.is_empty() {
+            return Ok(serde_json::Value::Array(Vec::new()));
+        }
+        collect_clipboard_files(&paths)
+    })
+    .await
+    .map_err(|cause| cause.to_string())?
 }
 
 fn read_regular_file_bounded(path: &Path, remaining_total: u64) -> Result<Option<(Vec<u8>, u64)>, String> {
