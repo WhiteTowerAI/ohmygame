@@ -2677,8 +2677,14 @@ try {
   // What the entry says while it runs shows beside the button.
   await kit.locator("omg-command-button [part=progress]:has-text('Waving')").waitFor();
   await kit.locator("#said:has-text('Waved from the notes plugin')").waitFor();
+  // The page draws its frame again for another appearance (it is keyed by it): a click before the new one is there lands
+  // in the old frame as it goes, and its result never shows. The page is light here.
+  let drawn: "light" | "dark" = "light";
   for (const scheme of ["light", "dark"] as const) {
+    const before = await page.locator(".plugin-settings-page iframe.plugin-panel").elementHandle();
     await page.emulateMedia({ colorScheme: scheme });
+    if (scheme !== drawn) await page.waitForFunction((frame) => !frame?.isConnected, before);
+    drawn = scheme;
     await kit.locator("omg-empty").waitFor();
     await kit.locator("omg-command-button").click();
     await kit.locator("#said:has-text('Waved from the notes plugin')").waitFor();
