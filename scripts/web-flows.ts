@@ -1738,7 +1738,7 @@ try {
   omg(["plugin", "add", stock, "--yes"]);
   if (await page.locator(".assets [role=tab]:has-text('This project')").count()) throw new Error("Assets still has source tabs");
   await openPanel(page, "Stock");
-  const stockFrame = page.frameLocator("iframe.plugin-frame").last();
+  const stockFrame = page.frameLocator("iframe.plugin-panel[title=stock]");
   await stockFrame.locator("#add").click();
   await stockFrame.locator("#done:has-text('Added moss-gem.png')").waitFor();
   await openPanel(page, "Assets");
