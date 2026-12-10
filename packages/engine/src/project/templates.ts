@@ -6,7 +6,7 @@
 import { access, cp, copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { type Manifest, readManifest, type Words, words } from "../plugins/manifest.ts";
+import { iconOf, type Manifest, readManifest, type Words, words } from "../plugins/manifest.ts";
 
 export const TEMPLATES = path.join(import.meta.dirname, "templates");
 export const DEFAULT_TEMPLATE = "canvas";
@@ -15,6 +15,8 @@ export interface Template {
   name: string;
   /** The plugin it comes from. */
   plugin?: string;
+  /** The plugin's icon as a data: URL, when it has one. */
+  icon?: string;
   title: Words;
   description: Words;
   folder: string;
@@ -65,10 +67,11 @@ export async function pluginTemplates(home: string): Promise<Template[]> {
 export async function templatesOf(root: string, manifest: Manifest): Promise<Template[]> {
   if (!manifest.templates) return [];
   const folder = path.join(root, manifest.templates);
+  const icon = await iconOf(root, manifest);
   const found: Template[] = [];
   for (const name of (await readdir(folder).catch(() => [] as string[])).filter((name) => TEMPLATE_NAME.test(name)).sort()) {
     const template = await readTemplate(path.join(folder, name), `${manifest.name}/${name}`);
-    if (template) found.push({ ...template, plugin: manifest.name });
+    if (template) found.push({ ...template, plugin: manifest.name, ...(icon ? { icon } : {}) });
   }
   return found;
 }

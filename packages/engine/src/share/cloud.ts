@@ -213,7 +213,7 @@ export class Cloud {
     const body = (await response.json().catch(() => undefined)) as { error?: { code?: string; message?: string } | string } | undefined;
     if (!response.ok) {
       const error = typeof body?.error === "string" ? { code: body.error } : body?.error;
-      throw new CloudError(response.status, error?.message ?? `The cloud answered ${response.status}${error?.code ? ` (${error.code})` : ""}.`);
+      throw new CloudError(response.status, error?.message ?? `The cloud answered ${response.status}${error?.code ? ` (${error.code})` : ""}.`, error?.code);
     }
     return body as T;
   }
@@ -221,9 +221,11 @@ export class Cloud {
 
 export class CloudError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly cloudCode?: string;
+  constructor(status: number, message: string, cloudCode?: string) {
     super(message);
     this.status = status;
+    this.cloudCode = cloudCode;
   }
 
   toEngineError(): EngineError {

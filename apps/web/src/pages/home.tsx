@@ -1,11 +1,11 @@
-// Home, as OhMyGame's (home.tsx): where games start and continue. A kind's card opens the new project dialog on that
-// kind (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those); then the
-// example games (`omg examples`), each copied into a new project to play and change.
+// Home, as OhMyGame's (home.tsx): where games start and continue. A kind or plugin template card opens the new
+// project dialog on it (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those);
+// then the example games (`omg examples`), each playable in place (`omg example play`) or remixed into a new project.
 import { useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine, type Project } from "../engine.ts";
-import { t } from "../i18n.ts";
-import { CircleHelp, Pencil, Plus, Spinner } from "../icons.ts";
+import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
+import { t, wordsIn } from "../i18n.ts";
+import { CircleHelp, Maximize, Pencil, Play, Plug, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { PageFrame, projectPath, useProjects } from "../shell.tsx";
 import { Alert, Button, IconButton, Skeleton, Tooltip } from "../ui/index.ts";
@@ -14,12 +14,14 @@ import { shortcut } from "../command-menu.tsx";
 import { Missing, ProjectCard, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
-import { KINDS, kindHint, kindName, openNewGame } from "./new-game.tsx";
+import { KINDS, kindHint, kindName, openNewGame, PLUGIN_ART, usePluginTemplates } from "./new-game.tsx";
 import { failure } from "./settings.tsx";
 
 export function Home() {
   const projects = useProjects();
   const checks = useChecks();
+  const working = useWorkingProjects();
+  const pluginTemplates = usePluginTemplates();
   // Plugin projects are listed in Plugins › Mine.
   const live = projects?.filter((project) => !project.missing && !project.plugin) ?? [];
   const homePages = usePluginPages("home") ?? [];
@@ -48,7 +50,7 @@ export function Home() {
             </header>
             <div className="home-new-grid">
               {KINDS.map((each) => (
-                <button key={each.kind} type="button" className="new-game-card" onClick={() => openNewGame({ kind: each.kind })}>
+                <button key={each.kind} type="button" className="new-game-card" onClick={(event) => openNewGame({ kind: each.kind, from: event.currentTarget })}>
                   <span className="new-game-art" aria-hidden="true">
                     <img src={each.picture} alt="" draggable={false} />
                   </span>
@@ -58,6 +60,20 @@ export function Home() {
                     </span>
                     <span className="new-game-card-name">{kindName(each.kind)}</span>
                     <span className="new-game-card-hint">{kindHint(each.kind)}</span>
+                  </span>
+                </button>
+              ))}
+              {pluginTemplates.map((each) => (
+                <button key={each.name} type="button" className="new-game-card" onClick={(event) => openNewGame({ template: each.name, from: event.currentTarget })}>
+                  <span className="new-game-art" aria-hidden="true">
+                    <img src={PLUGIN_ART} alt="" draggable={false} />
+                  </span>
+                  <span className="new-game-card-copy">
+                    <span className="new-game-glyph">
+                      {each.icon ? <img src={each.icon} alt="" className="new-game-plugin-icon" /> : <Plug size="md" />}
+                    </span>
+                    <span className="new-game-card-name">{wordsIn(each.title)}</span>
+                    <span className="new-game-card-hint">{wordsIn(each.description)}</span>
                   </span>
                 </button>
               ))}
@@ -78,7 +94,7 @@ export function Home() {
               </header>
               <div className="home-continue-body">
                 {live.slice(0, 4).map((project) => (
-                  <ProjectCard key={project.root} project={project} />
+                  <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} />
                 ))}
               </div>
             </section>
@@ -109,16 +125,20 @@ interface Example {
   description: string;
 }
 
+const exampleCoverUrl = (id: string) => `/v1/example-cover?${new URLSearchParams({ id })}`;
+
 /**
- * 从模板开始, as OhMyGame's: two rows of the example games, each cover from the engine. A card copies its game into a
- * new project beside the others (downloaded the first time) and opens it, where it plays as it is.
+ * 从模板开始, as OhMyGame's: two rows of the example games, each cover from the engine. Clicking a card plays the
+ * example in place (`omg example play`); Remix copies it into a new project beside the others and opens it.
  */
 function Examples({ projects }: { projects: Project[] | undefined }) {
   // The list read last shows at once; the first time, the cards' shapes do.
   const [examples, setExamples] = useState(() => kept<Example[]>("examples"));
   const [columns, setColumns] = useState(4);
+  const [playing, setPlaying] = useState<Example>();
+  const playTrigger = useRef<HTMLButtonElement | null>(null);
   const [starting, setStarting] = useState<string>();
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<{ id: string; message: string }>();
   const grid = useRef<HTMLDivElement>(null);
   useEffect(() => {
     engine.run("project_examples", {}).then(
@@ -136,15 +156,16 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
     return () => observer.disconnect();
   }, []);
   if (examples?.length === 0) return null;
-  const start = async (example: Example) => {
+  const remix = async (example: Example) => {
     if (starting || !projects) return;
     setStarting(example.id);
     setFailed(undefined);
     try {
       const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder(), example.id), example: example.id, autoName: true })).data as { root: string };
+      setPlaying(undefined);
       navigate(projectPath({ name: pathName(made.root) }));
     } catch (cause) {
-      setFailed(failure(cause));
+      setFailed({ id: example.id, message: failure(cause) });
       setStarting(undefined);
     }
   };
@@ -153,7 +174,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
       <header className="home-section-head">
         <h2 id="home-examples-heading">{t("home.startFromTemplate")}</h2>
       </header>
-      {failed ? <Alert tone="danger" title={failed} /> : null}
+      {failed && failed.id !== playing?.id ? <Alert tone="danger" title={failed.message} /> : null}
       <div className="home-continue-body" ref={grid} aria-busy={!examples || undefined} aria-label={examples ? undefined : t("common.loading")}>
         {!examples
           ? Array.from({ length: columns * 2 }, (_, index) => (
@@ -165,21 +186,170 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
           : null}
         {(examples ?? []).slice(0, columns * 2).map((example) => (
           <article key={example.id} className="project-card example-card">
-            <button type="button" className="project-card-open" disabled={!!starting} aria-busy={starting === example.id || undefined} onClick={() => void start(example)}>
+            <button
+              type="button"
+              className="project-card-open"
+              aria-label={t("examples.playName", { name: example.name })}
+              onClick={(event) => {
+                playTrigger.current = event.currentTarget;
+                setPlaying(example);
+              }}
+            >
               <span className="project-card-preview">
-                <img className="project-card-cover" src={`/v1/example-cover?${new URLSearchParams({ id: example.id })}`} alt="" draggable={false} decoding="async" />
-                <span className="example-card-remix">
-                  {starting === example.id ? <Spinner size="sm" /> : <Pencil size="sm" />}
-                  {t(starting === example.id ? "home.remixing" : "home.remix")}
+                <img className="project-card-cover" src={exampleCoverUrl(example.id)} alt="" draggable={false} decoding="async" />
+                <span className="example-card-play">
+                  <Play size="sm" />
+                  {t("examples.play")}
                 </span>
               </span>
               <span className="project-card-meta">
                 <span className="project-card-name">{example.name}</span>
               </span>
             </button>
+            <button
+              type="button"
+              className="example-card-remix"
+              disabled={!!starting || !projects}
+              aria-busy={starting === example.id || undefined}
+              title={t("examples.remixTitle")}
+              onClick={() => void remix(example)}
+            >
+              {starting === example.id ? <Spinner size="sm" /> : <Pencil size="sm" />}
+              {t(starting === example.id ? "home.remixing" : "home.remix")}
+            </button>
           </article>
         ))}
       </div>
+      {playing ? (
+        <ExamplePlayer
+          example={playing}
+          remixing={starting === playing.id}
+          disabled={!!starting || !projects}
+          error={failed?.id === playing.id ? failed.message : undefined}
+          onRemix={() => void remix(playing)}
+          onClose={() => {
+            setPlaying(undefined);
+            playTrigger.current?.focus();
+          }}
+        />
+      ) : null}
     </section>
+  );
+}
+
+/** Plays an example's static build in place on an isolated engine preview port, with Remix and Fullscreen. */
+function ExamplePlayer({
+  example,
+  remixing,
+  disabled,
+  error,
+  onRemix,
+  onClose,
+}: {
+  example: Example;
+  remixing: boolean;
+  disabled: boolean;
+  error?: string;
+  onRemix: () => void;
+  onClose: () => void;
+}) {
+  const playerRef = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const [url, setUrl] = useState<string>();
+  const [progress, setProgress] = useState<string>();
+  const [loadError, setLoadError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    closeButton.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    setUrl(undefined);
+    setLoadError(undefined);
+    setProgress(undefined);
+    void engine
+      .run("example_play", { id: example.id }, { wait: 0, onProgress: (job) => live && setProgress(job.progress?.message) })
+      .then(
+        (result) => {
+          if (!live) return;
+          const data = result.data as { url: string; lanUrl?: string };
+          setUrl(isLocal() ? data.url : (data.lanUrl ?? data.url));
+        },
+        (cause) => live && setLoadError(failure(cause)),
+      );
+    return () => {
+      live = false;
+    };
+  }, [attempt, example.id]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !document.fullscreenElement) onClose();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const toggleFullscreen = async () => {
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    else await playerRef.current?.requestFullscreen().catch(() => {});
+  };
+
+  return (
+    <div className="example-player-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="example-player" ref={playerRef} role="dialog" aria-modal="true" aria-label={t("examples.playName", { name: example.name })}>
+        <div className="example-player-stage">
+          {url ? (
+            <iframe
+              src={url}
+              title={example.name}
+              sandbox="allow-forms allow-modals allow-pointer-lock allow-same-origin allow-scripts"
+              allow="autoplay; fullscreen; gamepad"
+            />
+          ) : loadError ? (
+            <div className="example-player-status">
+              <span role="alert">{loadError}</span>
+              <Button
+                size="sm"
+                onClick={() => {
+                  closeButton.current?.focus();
+                  setAttempt((value) => value + 1);
+                }}
+              >
+                {t("common.retry")}
+              </Button>
+            </div>
+          ) : (
+            <div className="example-player-status" role="status">
+              <Spinner size="md" />
+              <span>{progress ?? t("examples.loadingName", { name: example.name })}</span>
+            </div>
+          )}
+        </div>
+        <div className="example-player-toolbar">
+          <div className="example-player-summary">
+            <img src={exampleCoverUrl(example.id)} alt="" />
+            <div>
+              <strong>{example.name}</strong>
+              {error ? <p className="example-player-error" role="alert">{error}</p> : <p>{example.description}</p>}
+            </div>
+          </div>
+          <div className="example-player-actions">
+            <button type="button" className="example-player-remix" disabled={disabled} aria-busy={remixing || undefined} title={t("examples.remixTitle")} onClick={onRemix}>
+              {remixing ? <Spinner size="sm" /> : <Pencil size="sm" />}
+              {t(remixing ? "home.remixing" : "home.remix")}
+            </button>
+            <button type="button" onClick={() => void toggleFullscreen()} title={t("community.fullscreen")} aria-label={t("community.fullscreen")}>
+              <Maximize size="md" />
+            </button>
+            <button type="button" ref={closeButton} onClick={onClose} title={t("common.close")} aria-label={t("common.close")}>
+              <X size="md" />
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }

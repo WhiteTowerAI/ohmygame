@@ -323,6 +323,11 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
           try {
             game = await cloud.setName(before.gameId, name, context.signal);
           } catch (cause) {
+            if (cause instanceof CloudError) {
+              if (cause.cloudCode === "name_taken") throw new EngineError("conflict", "Another game has this name.");
+              if (cause.cloudCode === "name_reserved") throw new EngineError("invalid_input", "This name is reserved.");
+              if (cause.cloudCode === "name_invalid") throw new EngineError("invalid_input", PAGE_NAME_RULES);
+            }
             throw cloudFailure(cause);
           }
           const url = game.pageUrl ?? before.url;

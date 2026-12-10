@@ -58,6 +58,17 @@ export interface Mention {
   icon?: string;
 }
 
+/** Reads installed plugins with commands and enabled Skills, for the `@` menu in projects and New Game. */
+export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
+  const [plugins, skills] = await Promise.all([client.run("plugin_list", {}), client.run("skill_list", {})]);
+  return [
+    ...(plugins.data as { plugins: { name: string; displayName?: Words; description?: Words; icon?: string; entries: string[] }[] }).plugins
+      .filter((plugin) => plugin.entries.length)
+      .map((plugin): Mention => ({ kind: "plugin", name: plugin.name, ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}), ...(plugin.description ? { description: wordsIn(plugin.description) } : {}), ...(plugin.icon ? { icon: plugin.icon } : {}) })),
+    ...(skills.data as { skills: { name: string; description: string; on: boolean }[] }).skills.filter((skill) => skill.on).map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description })),
+  ];
+}
+
 /** An element picked in the game preview, as the preview's bridge describes it; chat_send takes up to six. */
 export interface PickedElement {
   tag: string;
@@ -256,14 +267,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false }: {
   const loadMentions = useCallback(() => {
     if (mentions) return;
     setMentions("loading");
-    Promise.all([client.run("plugin_list", {}), client.run("skill_list", {})]).then(
-      ([plugins, skills]) =>
-        setMentions([
-          ...(plugins.data as { plugins: { name: string; displayName?: Words; description?: Words; icon?: string; entries: string[] }[] }).plugins
-            .filter((plugin) => plugin.entries.length)
-            .map((plugin): Mention => ({ kind: "plugin", name: plugin.name, ...(plugin.displayName ? { title: wordsIn(plugin.displayName) } : {}), ...(plugin.description ? { description: wordsIn(plugin.description) } : {}), ...(plugin.icon ? { icon: plugin.icon } : {}) })),
-          ...(skills.data as { skills: { name: string; description: string; on: boolean }[] }).skills.filter((skill) => skill.on).map((skill): Mention => ({ kind: "skill", name: skill.name, description: skill.description })),
-        ]),
+    fetchMentions(client).then(
+      (list) => setMentions(list),
       () => setMentions("failed"),
     );
   }, [client, mentions]);

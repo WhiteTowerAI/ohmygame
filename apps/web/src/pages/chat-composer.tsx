@@ -511,7 +511,7 @@ const SAVE_STYLE_TEXT = "Save this style as a Skill.";
 type MenuCommand = ChatCommand & { builtin?: "skill" | "later" | "plan" };
 
 /** A row of the / or @ menu, under its section's heading. */
-interface MenuRow {
+export interface MenuRow {
   key: string;
   section: string;
   icon: ReactNode;
@@ -520,6 +520,24 @@ interface MenuRow {
   code?: boolean;
   description?: string;
   pick: () => void;
+}
+
+/** Matches `query` (prefix matches first) and builds the `@` menu rows for plugins and Skills. */
+export function mentionMenuRows(mentions: Mention[], query: string, onPick: (name: string) => void): MenuRow[] {
+  const lowered = query.toLowerCase();
+  const sort = (list: Mention[]) =>
+    list
+      .filter((each) => `${each.name} ${each.title ?? ""}`.toLowerCase().includes(lowered))
+      .sort((a, b) => Number(!`${a.name} ${a.title ?? ""}`.toLowerCase().startsWith(lowered)) - Number(!`${b.name} ${b.title ?? ""}`.toLowerCase().startsWith(lowered)));
+  const row = (mention: Mention): MenuRow => ({
+    key: `${mention.kind}:${mention.name}`,
+    section: t(mention.kind === "plugin" ? "chat.mentionPlugins" : "chat.mentionSkills"),
+    icon: mention.icon ? <img src={mention.icon} alt="" /> : mention.kind === "plugin" ? <Bolt size="sm" /> : <SkillMark size="sm" />,
+    label: mention.title ?? mention.name,
+    ...(mention.description ? { description: mention.description } : {}),
+    pick: () => onPick(mention.name),
+  });
+  return [...sort(mentions.filter((mention) => mention.kind === "plugin")), ...sort(mentions.filter((mention) => mention.kind === "skill"))].map(row);
 }
 
 /**
@@ -564,17 +582,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
     }));
   } else if (at) {
     const from = caret - at[1]!.length - 1;
-    const known = Array.isArray(state.mentions) ? state.mentions : [];
-    const row = (mention: Mention): MenuRow => ({
-      key: `${mention.kind}:${mention.name}`,
-      section: t(mention.kind === "plugin" ? "chat.mentionPlugins" : "chat.mentionSkills"),
-      icon: mention.icon ? <img src={mention.icon} alt="" /> : mention.kind === "plugin" ? <Bolt size="sm" /> : <SkillMark size="sm" />,
-      label: mention.title ?? mention.name,
-      ...(mention.description ? { description: mention.description } : {}),
-      pick: () => picks.mention(mention.name, from),
-    });
-    const named = (mention: Mention) => `${mention.name} ${mention.title ?? ""}`;
-    rows = [...first(known.filter((mention) => mention.kind === "plugin"), named), ...first(known.filter((mention) => mention.kind === "skill"), named)].map(row);
+    rows = mentionMenuRows(Array.isArray(state.mentions) ? state.mentions : [], query, (name) => picks.mention(name, from));
   }
   const open = Boolean(slash || at) && closedFor !== text;
   const index = Math.min(selected, Math.max(0, rows.length - 1));
@@ -604,7 +612,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown };
 }
 
-function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuRow[]; loading: boolean; selected: number; onHover: (index: number) => void }) {
+export function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuRow[]; loading: boolean; selected: number; onHover: (index: number) => void }) {
   const list = useRef<HTMLDivElement>(null);
   // The chosen row stays in view as the arrow keys move through a long list.
   useEffect(() => {

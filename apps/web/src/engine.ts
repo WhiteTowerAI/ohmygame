@@ -193,6 +193,54 @@ export function useGenerating(paid: Set<string>, root?: string, onFinished?: (jo
   return [...jobs.values()];
 }
 
+/** Project roots whose agent currently has a running `chat_send` job, kept live from the event stream. */
+export function useWorkingProjects(): Set<string> {
+  const [roots, setRoots] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    let stopped = false;
+    let stop = () => {};
+    let stopResync = () => {};
+    const active = new Map<string, string>();
+    const sync = () => setRoots(new Set(active.values()));
+    const read = async () => {
+      const listed = (await engine.run("jobs_list", { running: true }).catch(() => undefined))?.data as { jobs: JobState[] } | undefined;
+      if (stopped) return;
+      active.clear();
+      for (const job of listed?.jobs ?? []) if (job.entry === "chat_send" && job.cwd) active.set(job.id, job.cwd);
+      sync();
+    };
+    void (async () => {
+      await pageSettled;
+      if (stopped) return;
+      await read();
+      if (stopped) return;
+      stop = onEvents((event) => {
+        const data = event.data as JobState;
+        if (event.type === "job.started" && data.entry === "chat_send" && data.cwd) {
+          active.set(data.id, data.cwd);
+          sync();
+        } else if (event.type === "job.finished" && active.delete(data.id)) {
+          sync();
+        }
+      });
+      stopResync = onResync(() => void read());
+    })();
+    return () => {
+      stopped = true;
+      stop();
+      stopResync();
+    };
+  }, []);
+  return roots;
+}
+
+/** Whether `root` (or a folder inside it) has a running chat turn. */
+export function isProjectWorking(working: Set<string>, root: string): boolean {
+  if (working.has(root)) return true;
+  for (const cwd of working) if (within(root, cwd) !== undefined) return true;
+  return false;
+}
+
 /** The time now, updated every second while `on`, for running clocks. */
 export function useNow(on: boolean): number {
   const [now, setNow] = useState(Date.now);

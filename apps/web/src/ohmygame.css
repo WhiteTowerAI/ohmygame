@@ -620,6 +620,9 @@
   object-fit: cover;
 }
 /* 从模板开始's cards: Remix over the cover's corner, shown on hover, on focus and while it runs. */
+.example-card {
+  position: relative;
+}
 .example-card .project-card-preview {
   position: relative;
 }
@@ -630,20 +633,32 @@
   position: absolute;
   top: 8px;
   right: 8px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 5px 9px;
+  border: 0;
   border-radius: var(--radius-pill);
   background: rgb(255 255 255 / 92%);
   color: #17181a;
+  font: inherit;
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
+  cursor: pointer;
   opacity: 0;
+  transition: opacity var(--duration-fast), background var(--duration-fast);
 }
-.example-card .project-card-open:is(:hover, :focus-visible):not(:disabled) .example-card-remix,
-.example-card .project-card-open[aria-busy="true"] .example-card-remix {
+.example-card-remix:hover:not(:disabled) {
+  background: #fff;
+}
+.example-card:is(:hover, :focus-within) .example-card-remix,
+.example-card-remix[aria-busy="true"] {
   opacity: 1;
+}
+.example-card-remix:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 @media (hover: none) {
   .example-card-remix {
