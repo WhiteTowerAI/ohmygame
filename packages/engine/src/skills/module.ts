@@ -272,11 +272,12 @@ export function skillsModule(): EngineModule {
         input: Type.Object({
           name: Type.String({ minLength: 1 }),
           scope: Type.Optional(Type.Union([Type.Literal("builtin"), Type.Literal("plugin"), Type.Literal("global"), Type.Literal("project")], { description: "Where it comes from, when there are several of the name" })),
+          plugin: Type.Optional(Type.String({ minLength: 1, description: "Plugin name, when reading a plugin's Skill" })),
           file: Type.Optional(Type.String({ minLength: 1, description: "One of its text files instead of SKILL.md, as listed" })),
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope));
+          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const files = filesOf(skill.folder);

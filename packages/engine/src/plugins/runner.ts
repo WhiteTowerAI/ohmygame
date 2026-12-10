@@ -195,23 +195,27 @@ export class PluginProcess {
   #nextRun = 0;
   #idle: NodeJS.Timeout | undefined;
   #stderr = "";
+  #stderrLine = "";
 
   readonly #data: string;
   readonly #project: string | undefined;
+  readonly #onLog: ((level: "info" | "error", text: string) => void) | undefined;
 
   /** `data` is the plugin's own folder for downloads and caches; `project`, a real path, the project it may also read and write. */
-  constructor(name: string, folder: string, entriesFile: string, data: string, project?: string) {
+  constructor(name: string, folder: string, entriesFile: string, data: string, project?: string, onLog?: (level: "info" | "error", text: string) => void) {
     this.#name = name;
     this.#data = data;
     this.#folder = folder;
     this.#entriesFile = entriesFile;
     this.#project = project;
+    this.#onLog = onLog;
   }
 
   /** What the module exports, unchecked. Starts the process if it isn't running. */
   entries(): Promise<unknown[]> {
     if (this.#ready) return this.#ready;
     this.#stderr = "";
+    this.#stderrLine = "";
     const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
     const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, ...project, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
       // Not its own folder or its data: Windows won't replace or remove a folder a running program works in.
@@ -223,7 +227,20 @@ export class PluginProcess {
       windowsHide: true,
     });
     this.#child = child;
-    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (this.#stderr = (this.#stderr + chunk).slice(-2000)));
+    const flushStderr = () => {
+      const line = this.#stderrLine.trim();
+      this.#stderrLine = "";
+      if (line) this.#onLog?.("error", line);
+    };
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+      this.#stderr = (this.#stderr + chunk).slice(-2000);
+      this.#stderrLine += chunk;
+      const lines = this.#stderrLine.split(/\r?\n/);
+      this.#stderrLine = lines.pop() ?? "";
+      for (const line of lines) if (line.trim()) this.#onLog?.("error", line.trim());
+      if (this.#stderrLine.length > 8192) flushStderr();
+    });
+    child.stderr!.on("end", flushStderr);
     const ready = new Promise<unknown[]>((resolve, reject) => {
       const timer = setTimeout(() => reject(this.#failure("didn't load within 15 s")), START_MS);
       child.on("message", (message: Message) => {
@@ -297,7 +314,10 @@ export class PluginProcess {
     const running = this.#runs.get(message.run);
     if (!running) return;
     if (message.type === "result") return running.resolve(message.result);
-    if (message.type === "failed") return running.reject(running.cause ?? new EngineError("failed", message.message));
+    if (message.type === "failed") {
+      this.#onLog?.("error", message.message);
+      return running.reject(running.cause ?? new EngineError("failed", message.message));
+    }
     if (message.type === "progress") return running.hooks.progress(String(message.message).slice(0, 300), message.fraction);
     const answer = (work: Promise<unknown>) =>
       work.then(
@@ -330,8 +350,8 @@ export class PluginProcesses {
   readonly servers = new McpServers();
   readonly #make: (project?: string) => PluginProcess;
 
-  constructor(name: string, folder: string, entriesFile: string, data: string) {
-    this.#make = (project) => new PluginProcess(name, folder, entriesFile, data, project);
+  constructor(name: string, folder: string, entriesFile: string, data: string, onLog?: (level: "info" | "error", text: string) => void) {
+    this.#make = (project) => new PluginProcess(name, folder, entriesFile, data, project, onLog);
   }
 
   /** The process for runs in `project` (a real path), or outside any. */

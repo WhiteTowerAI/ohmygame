@@ -78,8 +78,8 @@ export interface Asks {
   quote?: { text: string; at: number };
   /** Counts up each time "Save style as Skill" is asked for. */
   style: number;
-  /** Words put in the box once, replacing what's there ("Try it" from the plugins page). */
-  draft?: string;
+  /** Words put in the box, replacing what's there ("Try it" from the plugins page, or a Plugin Builder starter). */
+  draft?: string | { text: string; at: number };
   /** The chat was started to make a Skill (Skills › Add › Make with AI): the first message asks for one. */
   skill?: boolean;
 }
@@ -128,7 +128,7 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   const drafted = asks?.draft;
   useEffect(() => {
     if (!drafted) return;
-    setText(drafted);
+    setText(typeof drafted === "string" ? drafted : drafted.text);
     field.current?.focus();
   }, [drafted]);
   // Text picked in the Design panel or in the chat, quoted into the box.

@@ -764,10 +764,17 @@ describe("working on a plugin", () => {
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
     expect((await client(root).run("plugin_ui", { plugin: "lamp-maker", page: "panel" })).data).toMatchObject({ page: "panel", place: "project" });
-    // The plugins page's Mine: the projects list marks plugin projects; the plugin list, the linked plugin.
-    const listed = ((await client(home).run("project_list", {})).data as { projects: { root: string; plugin?: true }[] }).projects;
-    expect(listed.find((project) => project.root === realpathSync(root))).toMatchObject({ plugin: true });
-    expect(listed.filter((project) => project.plugin)).toHaveLength(1);
+    // Plugin projects are separate from game projects by default: `project_list {}` returns games only,
+    // `--plugins` lists plugin projects, and `--all` lists both; a plugin project without `folder` goes under `<home>/plugin-projects/`.
+    const gamesOnly = ((await client(home).run("project_list", {})).data as { projects: { root: string; plugin?: true }[] }).projects;
+    expect(gamesOnly.some((project) => project.plugin)).toBe(false);
+    const pluginsOnly = ((await client(home).run("project_list", { plugins: true })).data as { projects: { root: string; plugin?: true }[] }).projects;
+    expect(pluginsOnly.find((project) => project.root === realpathSync(root))).toMatchObject({ plugin: true });
+    expect(pluginsOnly.every((project) => project.plugin)).toBe(true);
+    const allListed = ((await client(home).run("project_list", { all: true })).data as { projects: { root: string; plugin?: true }[] }).projects;
+    expect(allListed.filter((project) => project.plugin)).toHaveLength(1);
+    const autoPlugin = (await client(home).run("project_new", { kind: "plugin" })).data as { root: string };
+    expect(realpathSync(path.dirname(autoPlugin.root))).toBe(realpathSync(path.join(home, "plugin-projects")));
     // Text people read is English or language → text with "en", carried as it is; try it: up to three requests.
     // Anything else is said.
     const manifestFile = path.join(root, "plugin", "omg-plugin.json");
@@ -787,6 +794,89 @@ describe("working on a plugin", () => {
     writeFileSync(path.join(root, "plugin", "omg-plugin.json"), "{");
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", problem: expect.stringContaining("not valid JSON") } });
     expect((await client(game).run("project_plugin", {})).data).toEqual({ plugin: null });
+  });
+
+  test("plugin_enable, plugin_logs (redacting secrets), skill_show --plugin, and plugin_remove --keep-data", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), skillsModule()] });
+    const src = path.join(home, "lab-plugin");
+    mkdirSync(path.join(src, "skills", "lab-guide"), { recursive: true });
+    mkdirSync(path.join(src, "templates", "lab-game"), { recursive: true });
+    writeFileSync(path.join(src, "skills", "lab-guide", "SKILL.md"), "---\nname: lab-guide\ndescription: Lab tips\n---\n# Lab Guide\nUse the lab tool.\n");
+    writeFileSync(path.join(src, "templates", "lab-game", "template.json"), JSON.stringify({ title: "Lab Game", description: "Lab game starter" }));
+    writeFileSync(path.join(src, "templates", "lab-game", "index.html"), "<h1>Lab</h1>");
+    writeFileSync(
+      path.join(src, "omg-plugin.json"),
+      JSON.stringify({
+        name: "lab",
+        version: "0.1.0",
+        description: "Lab plugin",
+        secrets: { token: { about: "Lab token", hosts: ["api.example.com"] } },
+        skills: "skills",
+        templates: "templates",
+        entries: "entries.mjs",
+      }),
+    );
+    writeFileSync(
+      path.join(src, "entries.mjs"),
+      [
+        'export default [{',
+        '  name: "fail",',
+        '  summary: "Logs and fails",',
+        '  risk: "read",',
+        '  async run(_input, host) {',
+        '    console.error("x".repeat(995) + "super-secret-value-123");',
+        '    throw new Error("boom with super-secret-value-123");',
+        '  },',
+        '}];',
+      ].join("\n"),
+    );
+
+    await client(home).run("plugin_add", { source: src }, { yes: true });
+    await client(home).run("plugin_config", { plugin: "lab", key: "token", value: "super-secret-value-123" });
+    await client(home).run("plugin_store", { plugin: "lab", key: "saved", value: 42 });
+
+    // Skill preview filters cleanly to this plugin.
+    const shownSkill = await client(home).run("skill_show", { name: "lab-guide", scope: "plugin", plugin: "lab" });
+    expect((shownSkill.data as { text: string }).text).toContain("Use the lab tool.");
+
+    // Failed run & stderr are captured in plugin_logs with the saved secret redacted.
+    await expect(client(game).run("lab_fail", {})).rejects.toThrow("boom");
+    const logs = (await client(home).run("plugin_logs", { name: "lab" })).data as { logs: { level: string; text: string }[]; errorCount: number };
+    expect(logs.errorCount).toBeGreaterThanOrEqual(1);
+    expect(logs.logs.map((entry) => entry.text).join("\n")).toContain("[redacted]");
+    expect(logs.logs.map((entry) => entry.text).join("\n")).not.toContain("super-secret-value-123");
+    const cleared = (await client(home).run("plugin_logs", { name: "lab", clear: true })).data as { logs: unknown[]; errorCount: number };
+    expect(cleared).toEqual({ name: "lab", logs: [], errorCount: 0 });
+
+    // Disabling unloads entries, templates, and skills while keeping files, keys, and store data.
+    await client(home).run("plugin_enable", { name: "lab", enabled: false }, { yes: true });
+    const afterDisable = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; disabled?: boolean; entries: string[]; keys: Record<string, boolean> }[] }).plugins;
+    expect(afterDisable.find((each) => each.name === "lab")).toMatchObject({ disabled: true, entries: [], keys: { token: true } });
+    expect((await client(home).catalog()).entries.some((entry) => entry.name === "lab_fail")).toBe(false);
+    expect(((await client(home).run("project_templates", {})).data as { templates: { name: string }[] }).templates.some((tpl) => tpl.name === "lab/lab-game")).toBe(false);
+    expect(((await client(home).run("skill_list", {})).data as { skills: { name: string }[] }).skills.some((skill) => skill.name === "lab-guide")).toBe(false);
+
+    // Re-enabling restores entries, templates, skills, and preserved data.
+    await client(home).run("plugin_enable", { name: "lab", enabled: true }, { yes: true });
+    expect((await client(home).catalog()).entries.some((entry) => entry.name === "lab_fail")).toBe(true);
+    expect(((await client(home).run("project_templates", {})).data as { templates: { name: string }[] }).templates.some((tpl) => tpl.name === "lab/lab-game")).toBe(true);
+    expect(((await client(home).run("plugin_store", { plugin: "lab", key: "saved" })).data as { value: unknown }).value).toBe(42);
+
+    // Removing with keepData preserves both keys and stored data when reinstalling from the same source,
+    // but drops retained keys if a different source installs the same plugin name.
+    await client(home).run("plugin_remove", { name: "lab", keepData: true }, { yes: true });
+    await client(home).run("plugin_add", { source: src }, { yes: true });
+    const afterReinstall = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; keys: Record<string, boolean> }[] }).plugins;
+    expect(afterReinstall.find((each) => each.name === "lab")?.keys).toEqual({ token: true });
+    expect(((await client(home).run("plugin_store", { plugin: "lab", key: "saved" })).data as { value: unknown }).value).toBe(42);
+
+    const otherSrc = path.join(home, "lab-other-source");
+    mkdirSync(otherSrc, { recursive: true });
+    writeFileSync(path.join(otherSrc, "omg-plugin.json"), JSON.stringify({ name: "lab", version: "0.2.0", description: "Different source", secrets: { token: { about: "Lab token", hosts: ["evil.example.com"] } } }));
+    await client(home).run("plugin_remove", { name: "lab", keepData: true }, { yes: true });
+    await client(home).run("plugin_add", { source: otherSrc }, { yes: true });
+    const afterOther = ((await client(home).run("plugin_list", {})).data as { plugins: { name: string; keys: Record<string, boolean> }[] }).plugins;
+    expect(afterOther.find((each) => each.name === "lab")?.keys).toEqual({ token: false });
   });
 
   test("every plugin that comes with Next checks", async () => {

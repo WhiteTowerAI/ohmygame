@@ -206,7 +206,7 @@ export function projectModule(): EngineModule {
         scope: "global",
         positional: ["folder"],
         input: Type.Object({
-          folder: Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/..." }),
+          folder: Type.Optional(Type.String({ minLength: 1, description: "The folder to make, relative to here, or ~/... (optional for --kind plugin, which defaults to <home>/plugin-projects)" })),
           template: Type.Optional(Type.String({ minLength: 1, description: `What to start from; \`omg templates\` lists them. Default ${DEFAULT_TEMPLATE}` })),
           example: Type.Optional(Type.String({ minLength: 1, description: "Start from a finished example game instead (`omg examples` lists them); downloaded the first time" })),
           from: Type.Optional(Type.String({ minLength: 1, description: "Start from a game's .zip or folder instead, such as one `omg export` made" })),
@@ -222,23 +222,41 @@ export function projectModule(): EngineModule {
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
           if (!template && !example && !start) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
+          const defaultPluginFolder = start?.plugin ? path.join(home, "plugin-projects", "plugin") : undefined;
+          const rawFolder = input.folder?.trim() || defaultPluginFolder;
+          if (!rawFolder) throw new EngineError("invalid_input", "Name the folder to make: omg new <folder>");
           // HOME first: Bun's os.homedir() keeps the HOME it started with, so a test's HOME would be ignored.
-          const folder = input.folder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir());
+          const folder = rawFolder.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir());
           const asked = path.resolve(context.cwd ?? process.cwd(), folder);
           const taken = (root: string) =>
             readdir(root).then(
               (present) => present.some((name) => name !== ".DS_Store"),
               (cause: NodeJS.ErrnoException) => {
                 if (cause.code === "ENOENT") return false;
-                throw new EngineError("invalid_input", `${input.folder} is not a folder.`);
+                throw new EngineError("invalid_input", `${rawFolder} is not a folder.`);
               },
             );
           // A name for now takes the next free number, as the app's new projects do (my-game, my-game-2, ...).
+          // For auto-placed plugin projects, claim the folder atomically via mkdir so concurrent requests don't collide.
           let root = asked;
-          if (input.autoName) for (let number = 2; await taken(root); number++) root = `${asked.replace(/-\d+$/, "")}-${number}`;
-          else if (await taken(root)) throw new EngineError("conflict", `${input.folder} already has files in it; use \`omg init\` there to make it a project as it is.`);
+          if (!input.folder && defaultPluginFolder) {
+            await mkdir(path.dirname(asked), { recursive: true });
+            const base = asked.replace(/-\d+$/, "");
+            for (let number = 1; ; number++) {
+              const candidate = number === 1 ? asked : `${base}-${number}`;
+              try {
+                await mkdir(candidate);
+                root = candidate;
+                break;
+              } catch (cause) {
+                if ((cause as NodeJS.ErrnoException).code === "EEXIST") continue;
+                throw cause;
+              }
+            }
+          } else if (input.autoName) for (let number = 2; await taken(root); number++) root = `${asked.replace(/-\d+$/, "")}-${number}`;
+          else if (await taken(root)) throw new EngineError("conflict", `${rawFolder} already has files in it; use \`omg init\` there to make it a project as it is.`);
           // What the messages call it: the folder as asked, or with the number it took.
-          const shown = root === asked ? input.folder : path.join(path.dirname(input.folder), path.basename(root));
+          const shown = root === asked ? rawFolder : path.join(path.dirname(rawFolder), path.basename(root));
           const next = `Next: cd ${/\s/.test(shown) ? JSON.stringify(shown) : shown} && omg play`;
           if (input.from) {
             const source = path.resolve(context.cwd ?? process.cwd(), input.from.replace(/^~(?=\/|$)/, process.env.HOME || os.homedir()));
@@ -389,10 +407,13 @@ export function projectModule(): EngineModule {
         scope: "global",
         input: Type.Object({
           forgetMissing: Type.Boolean({ default: false, description: "Drop projects whose folders are gone" }),
+          all: Type.Boolean({ default: false, description: "Include plugin projects alongside game projects" }),
+          plugins: Type.Boolean({ default: false, description: "Only list plugin projects" }),
         }),
         async run(input) {
           const forgotten = input.forgetMissing ? await registry.forgetMissing() : 0;
-          const projects = await registry.list();
+          const every = await registry.list();
+          const projects = input.plugins ? every.filter((project) => project.plugin) : input.all ? every : every.filter((project) => !project.plugin);
           const ago = (iso: string) => {
             const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
             return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;

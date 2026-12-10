@@ -105,6 +105,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries 
     const entry = catalog.get(wanted);
     if (!entry) throw new EngineError("not_found", `${how}: there is no entry ${wanted} in this engine`);
     const { risk, scope, ai } = entry.descriptor;
+    if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
     if (!own && risk === "write" && scope !== "project") throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
     const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !allowsAi(name) ? "ai" : undefined;
     return { entry, ...(ask ? { ask } : {}) };

@@ -25,21 +25,31 @@ function agentsIn(folder: string): AgentSpec[] {
   }
 }
 
-/** Installed plugin names in `home` (from plugins.json), sorted. */
-export function installedPlugins(home: string): string[] {
+/** Installed plugin records in `home` (from plugins.json). */
+function installedState(home: string): Record<string, { disabled?: boolean }> {
   try {
-    return Object.keys((JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, unknown> }).plugins ?? {}).sort();
+    return (JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
   } catch {
-    return [];
+    return {};
   }
 }
 
-/** The plugin folders to read, by name: bundled, then installed over them. */
+/** Active (non-disabled) installed plugin names in `home` (from plugins.json), sorted. */
+export function installedPlugins(home: string): string[] {
+  return Object.entries(installedState(home))
+    .filter(([, value]) => !value?.disabled)
+    .map(([name]) => name)
+    .sort();
+}
+
+/** The plugin folders to read, by name: bundled, then installed over them (excluding disabled plugins). */
 export function pluginFolders(home: string): Map<string, string> {
   const folders = new Map<string, string>();
   const bundled = bundledFolder();
   if (bundled) for (const name of readdirSync(bundled).sort()) if (existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
-  for (const name of installedPlugins(home)) folders.set(name, path.join(home, "plugins", name));
+  const map = installedState(home);
+  for (const [name, value] of Object.entries(map)) if (value?.disabled) folders.delete(name);
+  for (const name of Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name).sort()) folders.set(name, path.join(home, "plugins", name));
   return folders;
 }
 
