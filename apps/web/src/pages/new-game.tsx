@@ -114,10 +114,17 @@ function useNewChatModel() {
   };
 }
 
-/** Makes a project of `kind` named for now beside the others; its path for opening. */
+/** Makes a project of `kind`: plugin projects live in `<home>/plugin-projects`, games beside the others. */
 async function makeProject(kind: Kind, projects: Project[]): Promise<{ root: string; path: string }> {
-  const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder()), kind, autoName: true })).data as { root: string };
+  const input = kind === "plugin" ? { kind, autoName: true } : { folder: suggestFolder(projects, await readProjectsFolder()), kind, autoName: true };
+  const made = (await engine.run("project_new", input)).data as { root: string };
   return { root: made.root, path: `${projectPath({ name: pathName(made.root) })}?kind=${kind}` };
+}
+
+/** Makes a new game project from a named template (e.g. a plugin's template) and opens it. */
+export async function startFromTemplate(template: string, projects: Project[]): Promise<void> {
+  const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder()), template, autoName: true })).data as { root: string };
+  navigate(projectPath({ name: pathName(made.root) }));
 }
 
 /**

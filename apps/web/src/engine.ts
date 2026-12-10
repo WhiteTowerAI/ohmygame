@@ -41,7 +41,7 @@ export async function upload(body: Blob, name?: string): Promise<string> {
 }
 
 export async function listProjects(): Promise<Project[]> {
-  return ((await engine.run("project_list", {})).data as { projects: Project[] }).projects;
+  return ((await engine.run("project_list", { all: true })).data as { projects: Project[] }).projects;
 }
 
 /** The address of a file in a known project, for <img> and links. */

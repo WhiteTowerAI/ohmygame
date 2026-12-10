@@ -21,7 +21,7 @@ import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } 
 import { useEffect, useRef, useState } from "react";
 import { fileUrl, onNewEvents } from "../engine.ts";
 import { language, t } from "../i18n.ts";
-import { Empty, Loading, useConfirm } from "../ui/index.ts";
+import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
 
 const TOKENS = [
   "--color-app",
@@ -99,7 +99,7 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 }
 
 /** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
-export function PluginPanel({ client, root, plugin, page: pageId }: { client: EngineClient; root?: string; plugin: string; page?: string }) {
+export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0 }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
   const [page, setPage] = useState<{ html: string; base: string; page: string; load: number }>();
@@ -132,7 +132,7 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
         heard.current = new Set();
         setPage((last) => ({ ...loaded, load: (last?.load ?? 0) + 1 }));
       }, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
-  }, [client, plugin, pageId, reloads]);
+  }, [client, plugin, pageId, reloads, reloadKey]);
 
   // Light or dark changed: the frame starts again with the new colours.
   useEffect(() => {
@@ -256,7 +256,16 @@ export function PluginPanel({ client, root, plugin, page: pageId }: { client: En
     return () => removeEventListener("omg-edit", edit);
   }, []);
 
-  if (failed) return <Empty fill tone="error" title={t("plugins.panelFailed")} description={failed} />;
+  if (failed)
+    return (
+      <Empty
+        fill
+        tone="error"
+        title={t("plugins.panelFailed")}
+        description={failed}
+        action={<Button onClick={() => setReloads((count) => count + 1)}>{t("pluginPage.reload")}</Button>}
+      />
+    );
   if (!page) return <Loading />;
   return (
     <>

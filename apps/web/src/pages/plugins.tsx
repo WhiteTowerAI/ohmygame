@@ -12,14 +12,16 @@ import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useCallba
 import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
+import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
-import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Search, Sparkles, Spinner, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
+import { ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Package, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
-import { startProject } from "./new-game.tsx";
+import { startFromTemplate, startProject } from "./new-game.tsx";
+import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, UninstallPluginDialog } from "./plugin-dialogs.tsx";
 import { ProviderDetail } from "./providers.tsx";
 import { Group, Row, TextControl } from "./settings.tsx";
 import { createPortal } from "react-dom";
@@ -68,6 +70,10 @@ interface Installed {
   update?: string;
   /** Linked from a folder with `omg plugin dev`: this person is making it. */
   dev?: boolean;
+  /** Turned off by the user (`omg plugin enable --no-enabled`): kept on disk with its keys and data, not loaded. */
+  disabled?: boolean;
+  /** Runtime error logs recorded since OhMyGame started. */
+  errorCount?: number;
   /** Part of OhMyGame (an agent, a company's models): installed from the start, and nothing removes it. */
   builtIn?: true;
   /** What it makes for `omg gen`: a model service. */
@@ -125,6 +131,7 @@ interface Available {
   pages?: PageFact[];
   skills?: string[];
   try?: Words[];
+  stars?: number;
 }
 
 /** A plugin in the plugin index, as `plugin market` lists it. */
@@ -142,6 +149,7 @@ interface Indexed {
   uses: Used[];
   programs?: string[];
   installed?: string;
+  stars?: number;
 }
 
 /** An index plugin as Discover's dialog shows it: the programs it runs are named, not looked for. */
@@ -189,8 +197,17 @@ const GROUPS = [
   { id: "more", sections: ["theme", "learning"] },
 ] as const satisfies readonly { id: string; sections: readonly string[] }[];
 type Group = (typeof GROUPS)[number]["id"];
-/** All, a group, or one of its sections (`<group>:<section>`). */
-type Shelf = "all" | Group | `${Group}:${string}`;
+/** All, Featured, a group, or one of its sections (`<group>:<section>`). */
+type Shelf = "all" | "featured" | Group | `${Group}:${string}`;
+
+interface MarketMeta {
+  featured: string[];
+  saved?: boolean;
+  error?: string;
+  stars: Record<string, number>;
+}
+
+const EMPTY_MARKET: MarketMeta = { featured: [], stars: {} };
 
 /** What places a plugin on Discover. */
 interface Facts {
@@ -250,14 +267,22 @@ export function PluginTile({ name, icon, large = false }: { name: string; icon?:
 
 type Tab = "discover" | "installed" | "mine";
 
+const tabFromQuery = (): Tab | undefined => {
+  const value = new URLSearchParams(location.search).get("tab");
+  return value === "discover" || value === "installed" || value === "mine" ? value : undefined;
+};
+
 export function Plugins({ selected }: { selected?: string }) {
   // What was read last shows at once (kept.ts) while it is read again.
   const [plugins, setPlugins] = useState(() => kept<Installed[]>("plugins"));
   const [available, setAvailable] = useState(() => kept<Available[]>("plugins:available") ?? []);
   const [entries, setEntries] = useState(() => kept<Map<string, Entry>>("plugins:entries") ?? new Map<string, Entry>());
+  const [market, setMarket] = useState(() => kept<MarketMeta>("plugins:market") ?? EMPTY_MARKET);
   const [failed, setFailed] = useState<string>();
   const [adding, setAdding] = useState(false);
-  const [tab, setTab] = useState<Tab>(selected ? "installed" : "discover");
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [tab, setTab] = useState<Tab>(() => (selected ? "installed" : (tabFromQuery() ?? "discover")));
   const projects = useProjects();
   const [shelf, setShelf] = useState<Shelf>("all");
   const [query, setQuery] = useState("");
@@ -266,14 +291,43 @@ export function Plugins({ selected }: { selected?: string }) {
   const { narrow } = useSidebarLayout();
   const local = isLocal();
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refreshMarket = false) => {
     try {
-      // The plugin index can be off or out of reach: Discover still lists what comes with OhMyGame.
-      const [listed, catalog, market] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog(), engine.run("plugin_market", {}).catch(() => undefined)]);
+      // The plugin index can be off or out of reach: Discover still lists what comes with OhMyGame,
+      // while surfacing any index error or offline cached copy. When forcing a refresh, read the market first
+      // so `plugin_list` sees newly available updates from the refreshed index.
+      const fetchMarket = () =>
+        engine
+          .run("plugin_market", refreshMarket ? { refresh: true } : {})
+          .then((result) => ({ ok: true as const, data: result.data as { plugins?: Indexed[]; featured?: string[]; saved?: boolean } }))
+          .catch((cause: unknown) => ({ ok: false as const, error: failure(cause) }));
+      const [listed, catalog, marketResult] = refreshMarket
+        ? await (async () => {
+            const fresh = await fetchMarket();
+            const [list, cat] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog()]);
+            return [list, cat, fresh] as const;
+          })()
+        : await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog(), fetchMarket()]);
       setEntries(keep("plugins:entries", new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry]))));
       const data = listed.data as { plugins: Installed[]; available?: Available[] };
       const names = new Set(data.plugins.map((plugin) => plugin.name));
-      const indexed = ((market?.data as { plugins?: Indexed[] } | undefined)?.plugins ?? []).filter((plugin) => !names.has(plugin.name)).map(fromIndex);
+      const marketPlugins = marketResult.ok ? (marketResult.data.plugins ?? []) : [];
+      const indexed = marketPlugins.filter((plugin) => !names.has(plugin.name)).map(fromIndex);
+      const stars: Record<string, number> = {};
+      for (const item of marketPlugins) {
+        if (typeof item.stars === "number") {
+          stars[item.id] = item.stars;
+          stars[item.name] = item.stars;
+        }
+      }
+      setMarket(
+        keep("plugins:market", {
+          featured: marketResult.ok ? (marketResult.data.featured ?? []) : [],
+          saved: marketResult.ok ? marketResult.data.saved : undefined,
+          error: marketResult.ok ? undefined : marketResult.error,
+          stars,
+        }),
+      );
       setPlugins(keep("plugins", data.plugins));
       setAvailable(keep("plugins:available", [...(data.available ?? []), ...indexed]));
       setFailed(undefined);
@@ -281,11 +335,27 @@ export function Plugins({ selected }: { selected?: string }) {
       setFailed(failure(cause));
     }
   }, []);
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await load(true);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [load]);
   useEffect(() => void load(), [load]);
   // A plugin linked with `omg plugin dev` loaded again: its version and problems may have changed.
   useEffect(() => onNewEvents((event) => event.type === "plugin.changed" && void load()), [load]);
   useEffect(() => {
-    if (selected) setTab("installed");
+    if (selected) {
+      setTab("installed");
+      return;
+    }
+    const requested = tabFromQuery();
+    if (requested) {
+      setTab(requested);
+      history.replaceState(null, "", location.pathname);
+    }
   }, [selected]);
 
   const words = query.trim().toLowerCase();
@@ -309,10 +379,18 @@ export function Plugins({ selected }: { selected?: string }) {
     setUpdatingAll(false);
   };
 
-  // Discover, as OhMyGame's: All has a few of each group and the way into the rest; a group lists its sections, and the
-  // side list opens the picked group to them.
+  // Discover, as OhMyGame's: All has Featured (when the index names any) and a few of each group with the way into
+  // the rest; a group lists its sections, and the side list opens the picked group to them.
   const discover = () => {
     const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row));
+    const featuredIds = new Set(market.featured.map((id) => id.toLowerCase()));
+    const isFeatured = (plugin: Listed) => {
+      if (!featuredIds.size) return false;
+      const source = (plugin.available?.source ?? plugin.installed?.source.replace(/^market:/, "") ?? "").toLowerCase();
+      return featuredIds.has(source) || featuredIds.has(plugin.name.toLowerCase());
+    };
+    const featuredRows = (rows = shown) => rows.filter(isFeatured);
+    const hasFeatured = featuredRows(listed).length > 0;
     const inGroup = (group: Group, rows = shown) => rows.filter((plugin) => groupOf(plugin) === group);
     // In a kind's section, the gateways come after the companies' own (as OhMyGame's).
     const gateway = (plugin: Listed) => (plugin.categories?.includes("gateway") ? 1 : 0);
@@ -323,49 +401,77 @@ export function Plugins({ selected }: { selected?: string }) {
     // The side list leaves out what nothing is in; a search greys what it left empty.
     const present = GROUPS.filter((group) => inGroup(group.id, listed).length);
     const sectionsHere = (group: Group) => (GROUPS.find((each) => each.id === group)!.sections as readonly string[]).filter((section) => inSection(group, section, listed).length);
-    const [picked, pickedSection] = shelf.split(":") as [Shelf, string | undefined];
+    const activeShelf: Shelf = shelf === "featured" && !hasFeatured ? "all" : shelf;
+    const [picked, pickedSection] = activeShelf.split(":") as [Shelf, string | undefined];
     const count = (id: Shelf) => {
       if (id === "all") return shown.length;
+      if (id === "featured") return featuredRows().length;
       const [group, section] = id.split(":") as [Group, string | undefined];
       return (section ? inSection(group, section) : inGroup(group)).length;
     };
     const open = (plugin: Listed) => (plugin.installed ? navigate(`/plugins/${encodeURIComponent(plugin.name)}`) : setViewing(plugin.available));
     const item = (id: Shelf, label: string, nested = false, within = false) => (
-      <button key={id} type="button" className="plugins-rail-item" data-nested={nested || undefined} data-within={within || undefined} disabled={!count(id)} aria-current={id === shelf ? "true" : undefined} onClick={() => setShelf(id)}>
+      <button key={id} type="button" className="plugins-rail-item" data-nested={nested || undefined} data-within={within || undefined} disabled={!count(id)} aria-current={id === activeShelf ? "true" : undefined} onClick={() => setShelf(id)}>
         <span className="plugins-rail-label">{label}</span>
         <span className="plugins-rail-count">{count(id)}</span>
       </button>
     );
-    // What the main column shows: a few of each group for All, a group's sections, or one section.
+    // What the main column shows: Featured + a few of each group for All, Featured alone, a group's sections, or one section.
     const blocks: { id: string; title: string; plugins: Listed[]; more?: Shelf }[] =
       picked === "all"
-        ? present.map((group) => ({ id: group.id, title: groupLabel(group.id), plugins: inGroup(group.id), more: group.id }))
-        : pickedSection
-          ? [{ id: shelf, title: sectionLabel(picked as Group, pickedSection), plugins: inSection(picked as Group, pickedSection) }]
-          : sectionsHere(picked as Group).length > 1
-            ? [
-                // A group lists each plugin once, in the first of its sections it is in: a gateway under Gateways only.
-                ...((seen) =>
-                  sectionsHere(picked as Group).map((section) => ({
-                    id: `${picked}:${section}`,
-                    title: sectionLabel(picked as Group, section),
-                    plugins: inSection(picked as Group, section).filter((plugin) => !seen.has(plugin.name) && seen.add(plugin.name)),
-                  })))(new Set<string>()),
-                // What names none of the group's sections.
-                { id: `${picked}:`, title: t("plugins.groups.more"), plugins: inGroup(picked as Group).filter((plugin) => !sectionsOf(plugin, picked as Group).length) },
-              ]
-            : [{ id: picked, title: groupLabel(picked as Group), plugins: inGroup(picked as Group) }];
+        ? [
+            ...(hasFeatured && !words ? [{ id: "featured", title: t("plugins.groups.featured"), plugins: featuredRows(), more: "featured" as Shelf }] : []),
+            ...present.map((group) => ({ id: group.id, title: groupLabel(group.id), plugins: inGroup(group.id), more: group.id })),
+          ]
+        : picked === "featured"
+          ? [{ id: "featured", title: t("plugins.groups.featured"), plugins: featuredRows() }]
+          : pickedSection
+            ? [{ id: activeShelf, title: sectionLabel(picked as Group, pickedSection), plugins: inSection(picked as Group, pickedSection) }]
+            : sectionsHere(picked as Group).length > 1
+              ? [
+                  // A group lists each plugin once, in the first of its sections it is in: a gateway under Gateways only.
+                  ...((seen) =>
+                    sectionsHere(picked as Group).map((section) => ({
+                      id: `${picked}:${section}`,
+                      title: sectionLabel(picked as Group, section),
+                      plugins: inSection(picked as Group, section).filter((plugin) => !seen.has(plugin.name) && seen.add(plugin.name)),
+                    })))(new Set<string>()),
+                  // What names none of the group's sections.
+                  { id: `${picked}:`, title: t("plugins.groups.more"), plugins: inGroup(picked as Group).filter((plugin) => !sectionsOf(plugin, picked as Group).length) },
+                ]
+              : [{ id: picked, title: groupLabel(picked as Group), plugins: inGroup(picked as Group) }];
     const sections = blocks.filter((block) => block.plugins.length);
+    const marketNotice = market.error || market.saved ? (
+      <Alert
+        tone={market.error ? "danger" : "info"}
+        title={market.error ? t("plugins.marketFailed") : t("plugins.marketSaved")}
+        action={
+          <>
+            <Button size="sm" variant="secondary" disabled={refreshing} onClick={() => void refresh()}>
+              {t("common.retry")}
+            </Button>
+            {local ? (
+              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/network")}>
+                {t("plugins.networkSettings")}
+              </Button>
+            ) : null}
+          </>
+        }
+      >
+        {market.error ?? t("plugins.marketSavedHint")}
+      </Alert>
+    ) : null;
     return (
       <div className="plugins-browse">
         <nav className="plugins-rail" aria-label={t("plugins.categoriesLabel")}>
           {item("all", t("plugins.groups.all"))}
+          {hasFeatured ? item("featured", t("plugins.groups.featured")) : null}
           {present.map((group) => {
             const own = sectionsHere(group.id);
             const opened = own.length > 1 && picked === group.id;
             return (
               <Fragment key={group.id}>
-                {item(group.id, groupLabel(group.id), false, opened && shelf !== group.id)}
+                {item(group.id, groupLabel(group.id), false, opened && activeShelf !== group.id)}
                 {opened ? (
                   <div className="plugins-rail-sections" role="group" aria-label={groupLabel(group.id)}>
                     {own.map((section) => item(`${group.id}:${section}`, sectionLabel(group.id, section), true))}
@@ -376,6 +482,7 @@ export function Plugins({ selected }: { selected?: string }) {
           })}
         </nav>
         <div className="plugins-browse-main">
+          {marketNotice}
           {sections.length ? (
             sections.map((block) => {
               const cards = picked === "all" && !words ? block.plugins.slice(0, SHELF) : block.plugins;
@@ -444,7 +551,7 @@ export function Plugins({ selected }: { selected?: string }) {
               </div>
               <ul className="installed-plugin-list">
                 {group.plugins.map((plugin) => (
-                  <li key={plugin.name} className="installed-plugin-row">
+                  <li key={plugin.name} className={`installed-plugin-row${plugin.disabled ? " is-disabled" : ""}`}>
                     <button type="button" className="installed-plugin-open" aria-current={plugin === open ? "true" : undefined} onClick={() => navigate(`/plugins/${encodeURIComponent(plugin.name)}`)}>
                       <PluginTile name={titleOf(plugin)} icon={plugin.icon} />
                       <span className="installed-plugin-label">
@@ -452,7 +559,13 @@ export function Plugins({ selected }: { selected?: string }) {
                           <span className="installed-plugin-identity">
                             <span className="installed-plugin-name">{titleOf(plugin)}</span>
                           </span>
-                          {plugin.problems.length ? <span className="plugin-mark-quiet">{t("plugins.problem")}</span> : needsKey(plugin) ? <span className="plugin-mark-quiet">{t("plugins.needsKey")}</span> : null}
+                          {plugin.disabled ? (
+                            <span className="plugin-mark-quiet">{t("plugins.disabled")}</span>
+                          ) : plugin.problems.length ? (
+                            <span className="plugin-mark-quiet">{t("plugins.problem")}</span>
+                          ) : needsKey(plugin) ? (
+                            <span className="plugin-mark-quiet">{t("plugins.needsKey")}</span>
+                          ) : null}
                         </span>
                         {plugin.description ? (
                           <span className="installed-plugin-meta">
@@ -475,7 +588,15 @@ export function Plugins({ selected }: { selected?: string }) {
           ) : null}
           {open ? (
             <div className="installed-plugin-document scroll-on-hover">
-              <PluginPage key={open.name} plugin={open} entries={open.entries.flatMap((name) => entries.get(name) ?? [])} local={local} onChanged={load} />
+              <PluginPage
+                key={open.name}
+                plugin={open}
+                entries={open.entries.flatMap((name) => entries.get(name) ?? [])}
+                projects={projects ?? []}
+                stars={market.stars[open.source.replace(/^market:/, "")] ?? market.stars[open.name]}
+                local={local}
+                onChanged={() => load()}
+              />
             </div>
           ) : null}
         </section>
@@ -563,6 +684,14 @@ export function Plugins({ selected }: { selected?: string }) {
           actions={
             <div className="plugins-toolbar">
               <SearchInput value={query} onChange={setQuery} placeholder={t(tab === "installed" ? "plugins.searchInstalled" : tab === "mine" ? "plugins.searchMine" : "plugins.search")} label={t("plugins.searchLabel")} />
+              <IconButton label={t("plugins.refresh")} disabled={refreshing} onClick={() => void refresh()}>
+                {refreshing ? <Spinner size="sm" /> : <RefreshCw size="sm" />}
+              </IconButton>
+              {local ? (
+                <IconButton label={t("plugins.sourcesTitle")} onClick={() => setSourcesOpen(true)}>
+                  <SlidersHorizontal size="sm" />
+                </IconButton>
+              ) : null}
               {local ? (
                 <DropdownMenu
                   placement="bottom-end"
@@ -631,12 +760,33 @@ export function Plugins({ selected }: { selected?: string }) {
           }}
         />
       ) : null}
+      {sourcesOpen ? <PluginSourcesDialog onClose={() => setSourcesOpen(false)} onSaved={refresh} /> : null}
     </PageFrame>
   );
 }
 
 /** What a plugin adds, as OhMyGame's PluginAddsList: its commands, templates and panel. */
-function AddsList({ entries, templates, pages, skills, agents, name }: { entries: Entry[]; templates?: { name: string; title: Words }[]; pages?: PageFact[]; skills?: string[]; agents?: string; name: string }) {
+function AddsList({
+  entries,
+  templates,
+  pages,
+  skills,
+  agents,
+  name,
+  onTemplate,
+  templateBusy,
+  onSkill,
+}: {
+  entries: Entry[];
+  templates?: { name: string; title: Words }[];
+  pages?: PageFact[];
+  skills?: string[];
+  agents?: string;
+  name: string;
+  onTemplate?: (name: string) => void;
+  templateBusy?: string;
+  onSkill?: (skill: string) => void;
+}) {
   const allPaid = entries.length > 1 && entries.every((entry) => entry.risk === "paid");
   const rows: [string, ReactNode][] = [
     ...(entries.length
@@ -668,7 +818,25 @@ function AddsList({ entries, templates, pages, skills, agents, name }: { entries
           ] as [string, ReactNode],
         ]
       : []),
-    ...(templates?.length ? [[t("plugins.addsTemplate"), templates.map((template) => <div key={template.name}>{wordsIn(template.title)}</div>)] as [string, ReactNode]] : []),
+    ...(templates?.length
+      ? [
+          [
+            t("plugins.addsTemplate"),
+            templates.map((template) =>
+              onTemplate ? (
+                <div key={template.name} className="plugin-template-row">
+                  <span>{wordsIn(template.title)}</span>
+                  <Button size="sm" variant="ghost" disabled={templateBusy !== undefined} icon={templateBusy === template.name ? <Spinner size="sm" /> : <Play size="sm" />} onClick={() => onTemplate(template.name)}>
+                    {t("plugins.useTemplate")}
+                  </Button>
+                </div>
+              ) : (
+                <div key={template.name}>{wordsIn(template.title)}</div>
+              ),
+            ),
+          ] as [string, ReactNode],
+        ]
+      : []),
     ...(pages?.length
       ? [
           [
@@ -687,9 +855,15 @@ function AddsList({ entries, templates, pages, skills, agents, name }: { entries
           [
             t("plugins.addsSkill"),
             <span key="skills" className="plugin-capability-items">
-              {skills.map((skill) => (
-                <code key={skill}>{skill}</code>
-              ))}
+              {skills.map((skill) =>
+                onSkill ? (
+                  <button key={skill} type="button" className="plugin-skill-chip" onClick={() => onSkill(skill)}>
+                    <code>{skill}</code>
+                  </button>
+                ) : (
+                  <code key={skill}>{skill}</code>
+                ),
+              )}
             </span>,
           ] as [string, ReactNode],
         ]
@@ -764,8 +938,8 @@ export function AsksList({ code, programs, uses, ai = false }: { code: boolean; 
   );
 }
 
-/** The side card: where it's from, what it's for, its version. */
-function Information({ source, repository, name, facts, version }: { source: string; repository?: string; name: string; facts: Facts; version: string }) {
+/** The side card: where it's from, what it's for, its version and GitHub stars when known. */
+function Information({ source, repository, name, facts, version, stars }: { source: string; repository?: string; name: string; facts: Facts; version: string; stars?: number }) {
   const group = groupOf(facts);
   const sections = sectionsOf(facts, group);
   // Where Discover lists it: its group, and the sections in it.
@@ -796,15 +970,29 @@ function Information({ source, repository, name, facts, version }: { source: str
         <dd>
           <span className="plugins-mono">v{version}</span>
         </dd>
+        {typeof stars === "number" ? (
+          <>
+            <dt>{t("plugins.stars")}</dt>
+            <dd className="plugin-stars">
+              <Star size="sm" aria-hidden="true" />
+              <span>{stars.toLocaleString()}</span>
+            </dd>
+          </>
+        ) : null}
       </dl>
     </aside>
   );
 }
 
-/** One installed plugin, as OhMyGame's: its head with the update and ⋯, About and Settings (its keys), and Information. */
-function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; entries: Entry[]; local: boolean; onChanged: () => Promise<void> }) {
+/** One installed plugin, as OhMyGame's: its head with the update, enable toggle and ⋯, About and Settings (its keys), and Information. */
+function PluginPage({ plugin, entries, projects, stars, local, onChanged }: { plugin: Installed; entries: Entry[]; projects: Project[]; stars?: number; local: boolean; onChanged: () => Promise<void> }) {
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
+  const [toggling, setToggling] = useState(false);
+  const [templateBusy, setTemplateBusy] = useState<string>();
+  const [removing, setRemoving] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [skillPreview, setSkillPreview] = useState<string>();
   const keys = Object.keys(plugin.keys);
   // A model service is set up as a provider: its Settings are the provider's page, the same as Settings › Providers.
   const service = Boolean(plugin.provides?.length);
@@ -815,14 +1003,36 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
   const [tab, setTab] = useState<"about" | "settings">(needsKey(plugin) ? "settings" : "about");
   const [trying, setTrying] = useState<string>();
   const tries = (plugin.try ?? []).map(wordsIn).filter(Boolean);
-  const remove = async () => {
-    if (!(await confirm({ title: t("plugins.removeTitle", { name: titleOf(plugin) }), description: t("plugins.removeDescription"), confirmLabel: t("plugins.remove"), danger: true }))) return;
+  const devProject = plugin.dev ? projects.find((project) => project.plugin && !project.missing && within(project.root, plugin.source) !== undefined) : undefined;
+  const errorCount = plugin.errorCount ?? 0;
+
+  const toggleEnabled = async (enabled: boolean) => {
+    setToggling(true);
+    setFailed(undefined);
     try {
-      await engine.run("plugin_remove", { name: plugin.name }, { yes: true });
-      navigate("/plugins");
+      await engine.run("plugin_enable", { name: plugin.name, enabled }, { yes: true });
       await onChanged();
     } catch (cause) {
       setFailed(failure(cause));
+    }
+    setToggling(false);
+  };
+  const openFolder = async () => {
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_open", { name: plugin.name });
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  const useTemplate = async (templateName: string) => {
+    setTemplateBusy(templateName);
+    setFailed(undefined);
+    try {
+      await startFromTemplate(templateName, projects);
+    } catch (cause) {
+      setFailed(failure(cause));
+      setTemplateBusy(undefined);
     }
   };
   // Its keys, as fields; a model service's are on its provider's page, unless it isn't one here.
@@ -879,31 +1089,57 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
         </div>
         {local ? (
           <div className="plugin-head-actions">
+            {plugin.builtIn ? null : (
+              <Switch checked={!plugin.disabled} disabled={toggling} label={t("plugins.enableLabel", { name: titleOf(plugin) })} onChange={(on) => void toggleEnabled(on)} />
+            )}
+            {devProject ? (
+              <Button variant="secondary" icon={<Sparkles size="sm" />} onClick={() => navigate(projectPath(devProject))}>
+                {t("plugins.editWithAi")}
+              </Button>
+            ) : null}
             {plugin.update ? (
               <Button variant="primary" icon={updating ? <Spinner size="sm" /> : <RefreshCw size="sm" />} disabled={updating} onClick={() => void update()}>
                 {t("plugins.updateTo", { version: plugin.update })}
               </Button>
             ) : null}
-            {tries.length && !plugin.problems.length ? (
+            {tries.length && !plugin.disabled && !plugin.problems.length ? (
               <Button variant={plugin.update ? "secondary" : "primary"} icon={<Play size="sm" />} aria-haspopup="dialog" onClick={() => setTrying(tries[0])}>
                 {t("plugins.tryNow")}
               </Button>
             ) : null}
-            {plugin.builtIn ? null : <DropdownMenu
-              placement="bottom-end"
-              items={[{ label: t("plugins.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove() }]}
-              trigger={(props) => (
-                <IconButton {...props} label={t("plugins.moreActionsFor", { name: titleOf(plugin) })}>
-                  <MoreHorizontal size="md" />
-                </IconButton>
-              )}
-            />}
+            {plugin.builtIn ? null : (
+              <DropdownMenu
+                placement="bottom-end"
+                items={[
+                  { label: errorCount > 0 ? t("plugins.logsCount", { count: errorCount }) : t("plugins.viewLogs"), icon: <Terminal size="sm" />, onSelect: () => setLogsOpen(true) },
+                  { label: t("plugins.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() },
+                  "separator",
+                  { label: t("plugins.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => setRemoving(true) },
+                ]}
+                trigger={(props) => (
+                  <IconButton {...props} label={t("plugins.moreActionsFor", { name: titleOf(plugin) })}>
+                    <MoreHorizontal size="md" />
+                  </IconButton>
+                )}
+              />
+            )}
           </div>
         ) : null}
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
+      {plugin.disabled ? <Alert tone="info" title={t("plugins.disabledNotice")} /> : null}
       {plugin.problems.length ? (
-        <Alert tone="danger" title={t("plugins.problems")}>
+        <Alert
+          tone="danger"
+          title={t("plugins.problems")}
+          action={
+            local && !plugin.builtIn ? (
+              <Button size="sm" variant="secondary" icon={<Terminal size="sm" />} onClick={() => setLogsOpen(true)}>
+                {t("plugins.viewLogs")}
+              </Button>
+            ) : undefined
+          }
+        >
           {plugin.problems.map((problem) => (
             <div key={problem}>{problem}</div>
           ))}
@@ -924,8 +1160,18 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
             />
           ) : null}
           <div className="plugin-tab" role="tabpanel" aria-label={t("plugins.about")} hidden={tab !== "about"}>
-            <TryList tries={tries} onTry={plugin.problems.length ? undefined : setTrying} />
-            <AddsList entries={entries} templates={plugin.templates} pages={plugin.pages} skills={plugin.skills} name={titleOf(plugin)} agents={plugin.agents?.length ? titleOf(plugin) : undefined} />
+            <TryList tries={tries} onTry={plugin.disabled || plugin.problems.length ? undefined : setTrying} />
+            <AddsList
+              entries={entries}
+              templates={plugin.templates}
+              pages={plugin.pages}
+              skills={plugin.skills}
+              name={titleOf(plugin)}
+              agents={plugin.agents?.length ? titleOf(plugin) : undefined}
+              onTemplate={local && !plugin.disabled ? (name) => void useTemplate(name) : undefined}
+              templateBusy={templateBusy}
+              onSkill={!plugin.disabled ? (skill) => setSkillPreview(skill) : undefined}
+            />
             <AsksList code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} />
           </div>
           {settings ? (
@@ -935,9 +1181,30 @@ function PluginPage({ plugin, entries, local, onChanged }: { plugin: Installed; 
             </div>
           ) : null}
         </div>
-        <Information source={plugin.source} name={plugin.name} facts={{ ...plugin, keys: keys.length }} version={plugin.version} />
+        <Information source={plugin.source} name={plugin.name} facts={{ ...plugin, keys: keys.length }} version={plugin.version} stars={stars} />
       </div>
       {trying ? <TryProject label={t("plugins.tryName", { name: titleOf(plugin) })} description={t("plugins.promptAdded")} words={trying} query={{ try: trying }} onClose={() => setTrying(undefined)} /> : null}
+      {logsOpen ? (
+        <PluginLogsDialog
+          plugin={plugin.name}
+          title={titleOf(plugin)}
+          onClose={() => setLogsOpen(false)}
+          onFixWithAi={devProject ? (prompt) => navigate(`${projectPath(devProject)}?${new URLSearchParams({ try: prompt })}`) : undefined}
+          onChanged={() => void onChanged()}
+        />
+      ) : null}
+      {skillPreview ? <PluginSkillDialog plugin={plugin.name} skill={skillPreview} onClose={() => setSkillPreview(undefined)} /> : null}
+      {removing ? (
+        <UninstallPluginDialog
+          plugin={{ name: plugin.name, title: titleOf(plugin) }}
+          onClose={() => setRemoving(false)}
+          onRemoved={async () => {
+            setRemoving(false);
+            navigate("/plugins");
+            await onChanged();
+          }}
+        />
+      ) : null}
       {confirmDialog}
     </div>
   );
@@ -1137,7 +1404,7 @@ function AvailableDialog({ plugin, local, onClose, onAdded }: { plugin: Availabl
             ) : null}
             <p className="plugins-note">{t("plugins.codeWarning")}</p>
           </div>
-          <Information source={plugin.source ?? plugin.name} repository={plugin.repository} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} />
+          <Information source={plugin.source ?? plugin.name} repository={plugin.repository} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} stars={plugin.stars} />
         </div>
       </div>
     </ModalPanel>
@@ -1223,33 +1490,43 @@ function KeyField({ plugin, name, note, set, local, onChanged }: { plugin: strin
   );
 }
 
-/** Add a plugin from a folder or a GitHub repository: what it would reach and keep, then install. Discover has the ones that come with OhMyGame. */
+/** Add a plugin from a folder or a GitHub repository: what it would reach and keep, then install (or link in dev mode). Discover has the ones that come with OhMyGame. */
 function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [source, setSource] = useState("");
-  // What the preview is of: a bundled plugin's name or the typed source.
-  const [chosen, setChosen] = useState("");
+  const [devMode, setDevMode] = useState(false);
+  // Snapshot of the exact source and mode that was previewed, so confirmation always matches the preview.
+  const [chosen, setChosen] = useState<{ source: string; dev: boolean }>({ source: "", dev: false });
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
+  const desktop = inShell();
 
-  const review = async (from: string) => {
+  const pickFolder = async () => {
+    try {
+      const picked = (await shellInvoke("pick_folder", { initial: source.trim() || null })) as string | null;
+      if (picked) setSource(picked);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  const review = async (from: string, dev: boolean) => {
     setBusy(from);
     setFailed(undefined);
     try {
-      await engine.run("plugin_add", { source: from });
+      await (dev ? engine.run("plugin_dev", { folder: from }) : engine.run("plugin_add", { source: from }));
     } catch (cause) {
       if (cause instanceof ConfirmRequired) {
-        setChosen(from);
+        setChosen({ source: from, dev });
         setPreview(cause.confirm.data as Preview);
       } else setFailed(failure(cause));
     }
     setBusy(undefined);
   };
   const install = async () => {
-    setBusy(chosen);
+    setBusy(chosen.source);
     setFailed(undefined);
     try {
-      const added = (await engine.run("plugin_add", { source: chosen }, { yes: true })).data as { name: string };
+      const added = (await (chosen.dev ? engine.run("plugin_dev", { folder: chosen.source }, { yes: true }) : engine.run("plugin_add", { source: chosen.source }, { yes: true }))).data as { name: string };
       await onAdded(added.name);
     } catch (cause) {
       setFailed(failure(cause));
@@ -1273,7 +1550,7 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
           </Button>
           {preview ? (
             <Button variant="primary" disabled={busy !== undefined} icon={spinner} onClick={() => void install()}>
-              {preview.replaces ? t("plugins.replace", { version: preview.replaces }) : t("plugins.install")}
+              {chosen.dev ? t("plugins.linkDev") : preview.replaces ? t("plugins.replace", { version: preview.replaces }) : t("plugins.install")}
             </Button>
           ) : (
             <Button variant="primary" type="submit" form="add-plugin" disabled={busy !== undefined || !typed} icon={busy === typed && typed ? spinner : undefined}>
@@ -1309,20 +1586,37 @@ function AddPlugin({ onClose, onAdded }: { onClose: () => void; onAdded: (name: 
               </>
             ) : null}
           </dl>
-          <p className="plugins-note">{preview.code ? t("plugins.codeWarning") : t("plugins.noCode")}</p>
+          <p className="plugins-note">{chosen.dev ? t("plugins.devModeNotice") : preview.code ? t("plugins.codeWarning") : t("plugins.noCode")}</p>
           {failed ? <Alert tone="danger" title={failed} /> : null}
         </div>
       ) : (
         <form
           id="add-plugin"
+          className="plugin-add-form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (typed) void review(typed);
+            if (typed) void review(typed, devMode);
           }}
         >
           <Field label={t("plugins.sourceLabel")} error={failed}>
-            {(field) => <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder={t("plugins.sourcePlaceholder")} spellCheck={false} />}
+            {(field) => (
+              <div className="plugin-add-source-row">
+                <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder={t("plugins.sourcePlaceholder")} spellCheck={false} disabled={busy !== undefined} />
+                {desktop ? (
+                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy !== undefined} onClick={() => void pickFolder()}>
+                    {t("plugins.chooseFolder")}
+                  </Button>
+                ) : null}
+              </div>
+            )}
           </Field>
+          <div className="plugin-add-dev">
+            <Switch checked={devMode} disabled={busy !== undefined} label={t("plugins.devMode")} onChange={setDevMode} />
+            <div className="plugin-add-dev-text">
+              <span>{t("plugins.devMode")}</span>
+              <small>{t("plugins.devModeHint")}</small>
+            </div>
+          </div>
         </form>
       )}
     </Dialog>

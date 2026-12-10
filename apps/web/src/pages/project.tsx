@@ -12,6 +12,7 @@ import { gameLink } from "../native-game.tsx";
 import { engine, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating } from "../engine.ts";
 import { t } from "../i18n.ts";
 import {
+  ArrowLeft,
   ChevronDown,
   Circle,
   Globe2,
@@ -19,6 +20,7 @@ import {
   MousePointer2,
   PanelToggle,
   Play,
+  Plug,
   CirclePlus,
   ExternalLink,
   Search,
@@ -44,7 +46,7 @@ import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
 import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
-import { isKind, kindPlaceholder, openNewGame } from "./new-game.tsx";
+import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.tsx";
 import { PluginBuilder } from "./plugin-builder.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
@@ -119,26 +121,27 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
 /** The project's folder was moved or deleted: one place says so, with the ways on. */
 function FolderGone({ project }: { project: ProjectInfo }) {
   const toast = useToast();
+  const back = project.plugin ? "/plugins?tab=mine" : "/projects";
   const remove = async () => {
     try {
       await engine.run("project_forget", { folder: project.root }, { yes: true });
       forgetProject(project.name);
       publishProjects(await listProjects());
-      navigate("/projects");
+      navigate(back);
     } catch (cause) {
       toast({ title: t("projectMenu.forgetFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
     }
   };
   return (
-    <PageFrame active="projects">
+    <PageFrame active={project.plugin ? "plugins" : "projects"}>
       <Empty
         fill
         title={t("project.folderGone")}
         description={<span className="project-gone-path">{project.root}</span>}
         action={
           <>
-            <Button variant="secondary" onClick={() => navigate("/projects")}>
-              {t("project.backToProjects")}
+            <Button variant="secondary" onClick={() => navigate(back)}>
+              {project.plugin ? t("plugins.mineTab") : t("project.backToProjects")}
             </Button>
             <Button onClick={() => void remove()}>{t("project.removeFromList")}</Button>
           </>
@@ -153,7 +156,10 @@ const recheckProjects = () => void listProjects().then(publishProjects, () => {}
 
 function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
-  useEffect(() => rememberProject(project.name), [project.name]);
+  // Plugin projects live in Plugins › Mine and don't take over "Open to: Last project".
+  useEffect(() => {
+    if (!project.plugin) rememberProject(project.name);
+  }, [project.name, project.plugin]);
   const projectMenu = useProjectMenu(project);
   const { narrow } = useSidebarLayout();
   // A phone has no room for the rail: hidden until the title bar's button shows it.
@@ -246,7 +252,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [loadPreview, loadPlaytest, loadContents]);
 
   // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
-  const front: PanelId = kind === "plugin" ? "plugin" : kind === "assets" ? "canvas" : "game";
+  const front: PanelId = kind === "plugin" || project.plugin ? "plugin" : kind === "assets" ? "canvas" : "game";
   // A project opened for the first time starts from the latest layout and keeps a copy of its own at once, so
   // arranging another project later doesn't move its panels.
   const [firstOpen] = useState(() => Boolean(kind) || !hasOwnLayout(project.root));
@@ -264,7 +270,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [firstOpen, project.root]);
   const [phoneActive, setPhoneActive] = useState<PanelId>(front);
   // A plugin project (its ohmygame.json names the plugin's folder) opens on its Plugin panel the first time.
-  const [pluginProject, setPluginProject] = useState(kind === "plugin");
+  const [pluginProject, setPluginProject] = useState(kind === "plugin" || Boolean(project.plugin));
   // What the chat asks for: the kind it was made as, and a plugin project's whenever it opens.
   const chatKind = kind ?? (pluginProject ? "plugin" : undefined);
   useEffect(() => {
@@ -444,6 +450,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const toast = useToast();
   const [designReference, setDesignReference] = useState<DesignReference>();
   const [quote, setQuote] = useState<{ text: string; at: number }>();
+  const [starter, setStarter] = useState<{ text: string; at: number }>();
   const [styleAsked, setStyleAsked] = useState(0);
   const design = useDesign({
     client,
@@ -478,7 +485,16 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const floating = !narrow && chat.chats !== undefined && (chat.ready.length > 0 || chat.chats.length > 0) && !visiblePanels(layout, maximized).includes("chat");
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
-    plugin: () => <PluginBuilder client={client} root={project.root} />,
+    plugin: () => (
+      <PluginBuilder
+        client={client}
+        root={project.root}
+        onPrompt={(text) => {
+          setStarter({ text, at: Date.now() });
+          if (narrow) show("chat");
+        }}
+      />
+    ),
     chat: () => <ChatPane state={chat} input={chatInput} floating={floating} onOpenFile={openFile} />,
     game: () => (
       <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} size={gameSize} error={previewError} onRetry={() => void loadPreview()} crash={gameError} onCrashClose={() => setGameError(undefined)} onFix={askToFix} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
@@ -558,10 +574,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       </div>
     ),
   };
-  // Every panel this project can show, the built-in ones and plugins' alike. Until the plugins' pages are listed, the
-  // ones left open count as there.
+  // Plugin projects keep a focused plugin-building workspace (no game preview, canvas, design docs, assets, or external game panels).
+  const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "files", "browser"]);
   const registry: PanelDef[] = [
-    ...BUILT_INS.filter((id) => id !== "plugin" || pluginProject).map((id) =>
+    ...BUILT_INS.filter((id) => (pluginProject ? PLUGIN_PANELS.has(id) : id !== "plugin")).map((id) =>
       builtInPanel(id, views[id], {
         toolbar: toolbars[id],
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
@@ -569,7 +585,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
-    ...(pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) => pluginPanel(page, () => <PluginPanel client={client} root={project.root} plugin={page.plugin} page={page.id} />)),
+    ...(pluginProject
+      ? []
+      : (pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) => pluginPanel(page, () => <PluginPanel client={client} root={project.root} plugin={page.plugin} page={page.id} />))),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
   // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
@@ -612,7 +630,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 {failed}
               </span>
             )}
-            {preview && !noPage && (
+            {!pluginProject && preview && !noPage && (
               <span className="project-top-play">
                 <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
                   <Play size="md" />
@@ -642,7 +660,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           layout={layout}
           panels={registry}
           onChange={changeLayout}
-          onReset={() => changeLayout(defaultLayout(front))}
+          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : front))}
           maximized={maximized}
           onMaximize={setMaximized}
           phone={narrow}
@@ -656,7 +674,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             placeholder={chatKind && kindPlaceholder(chatKind)}
             focus={canvasShown ? canvasFocus : undefined}
             picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
-            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked, ...(tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
+            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
           />,
           chatInput,
         )}
@@ -666,42 +684,63 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   );
 }
 
-/** The collapsed sidebar, as OhMyGame's project rail: home, every project, a new one, the account. */
+/** The collapsed sidebar: in a game project it switches games; in a plugin project it returns to Plugins › Mine and switches plugin workspaces. */
 function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectInfo[] }) {
+  const [creating, setCreating] = useState(false);
+  const isPlugin = Boolean(current.plugin);
+  const items = projects.filter((project) => !project.missing && (isPlugin ? Boolean(project.plugin) : !project.plugin));
+  const createPlugin = async () => {
+    if (creating) return;
+    setCreating(true);
+    try {
+      await startProject("plugin", projects);
+    } finally {
+      setCreating(false);
+    }
+  };
   return (
     <nav className="sidebar project-rail" aria-label={t("sidebar.projectNavigation")}>
       {/* The rail's corner of the title bar, under the macOS window controls; elsewhere the logo below takes it. */}
       {macWindow() ? <div className="sidebar-titlebar" data-tauri-drag-region="deep" /> : null}
       <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
-        <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} onClick={(event) => follow(event, "/")}>
-          <BrandLogo size={32} />
+        <a
+          href={isPlugin ? "/plugins?tab=mine" : "/"}
+          className="sidebar-brand"
+          aria-label={isPlugin ? t("plugins.mineTab") : t("sidebar.brandHome")}
+          title={isPlugin ? t("plugins.mineTab") : t("sidebar.brandHome")}
+          onClick={(event) => follow(event, isPlugin ? "/plugins?tab=mine" : "/")}
+        >
+          {isPlugin ? <ArrowLeft size="md" /> : <BrandLogo size={32} />}
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">
         <div className="sidebar-project-list">
-          {projects
-            // Plugin projects are listed in Plugins › Mine; the one open shows here too.
-            .filter((project) => !project.missing && (!project.plugin || project.root === current.root))
-            .map((project) => {
-              const here = project.root === current.root;
-              return (
-                <a
-                  key={project.root}
-                  href={projectPath(project)}
-                  className={`sidebar-app${here ? " is-active" : ""}`}
-                  aria-label={project.name}
-                  aria-current={here ? "page" : undefined}
-                  title={project.name}
-                  onClick={(event) => follow(event, projectPath(project))}
-                >
-                  <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
-                </a>
-              );
-            })}
+          {items.map((project) => {
+            const here = project.root === current.root;
+            return (
+              <a
+                key={project.root}
+                href={projectPath(project)}
+                className={`sidebar-app${here ? " is-active" : ""}`}
+                aria-label={project.name}
+                aria-current={here ? "page" : undefined}
+                title={project.name}
+                onClick={(event) => follow(event, projectPath(project))}
+              >
+                {isPlugin ? <Plug size="md" /> : <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />}
+              </a>
+            );
+          })}
         </div>
-        <Tooltip content={t("sidebar.newProject")} placement="right-start">
-          <button type="button" className="sidebar-app sidebar-app-new" aria-label={t("sidebar.newProject")} onClick={() => openNewGame()}>
-            <CirclePlus size="md" />
+        <Tooltip content={isPlugin ? t("plugins.createWithAi") : t("sidebar.newProject")} placement="right-start">
+          <button
+            type="button"
+            className="sidebar-app sidebar-app-new"
+            disabled={creating}
+            aria-label={isPlugin ? t("plugins.createWithAi") : t("sidebar.newProject")}
+            onClick={() => (isPlugin ? void createPlugin() : openNewGame())}
+          >
+            {creating ? <Spinner size="md" /> : <CirclePlus size="md" />}
           </button>
         </Tooltip>
       </div>

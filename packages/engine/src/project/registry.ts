@@ -11,6 +11,8 @@ export interface ProjectRecord {
   root: string;
   addedAt: string;
   lastUsedAt: string;
+  /** Remembered from ohmygame.json so a moved or missing plugin project stays classified as a plugin project. */
+  plugin?: true;
 }
 
 export interface ProjectListing extends ProjectRecord {
@@ -92,8 +94,9 @@ export class ProjectRegistry {
     const records = await this.#load();
     const now = new Date();
     const known = records.get(root);
-    if (known && !options.force && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
-    records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString() });
+    const plugin = (await chosenPlugin(root)) ? (true as const) : undefined;
+    if (known && !options.force && known.plugin === plugin && now.getTime() - Date.parse(known.lastUsedAt) < TOUCH_EVERY_MS) return;
+    records.set(root, { root, addedAt: known?.addedAt ?? now.toISOString(), lastUsedAt: now.toISOString(), ...(plugin ? { plugin } : {}) });
     await this.#save(records);
   }
 
@@ -111,7 +114,7 @@ export class ProjectRegistry {
         const cover = missing ? undefined : ((await chosenCover(record.root)) ?? (await latestShot(record.root)));
         const icon = missing ? undefined : await chosenIcon(record.root);
         const symbol = missing ? undefined : await chosenSymbol(record.root);
-        const plugin = !missing && (await chosenPlugin(record.root));
+        const plugin = missing ? Boolean(record.plugin) : await chosenPlugin(record.root);
         return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}), ...(icon ? { icon } : {}), ...(symbol ? { symbol } : {}), ...(plugin ? { plugin: true as const } : {}) };
       }),
     );
@@ -133,7 +136,7 @@ export class ProjectRegistry {
     const records = await this.#load();
     const known = records.get(from);
     records.delete(from);
-    records.set(to, { root: to, addedAt: known?.addedAt ?? new Date().toISOString(), lastUsedAt: new Date().toISOString() });
+    records.set(to, { root: to, addedAt: known?.addedAt ?? new Date().toISOString(), lastUsedAt: new Date().toISOString(), ...(known?.plugin ? { plugin: true as const } : {}) });
     await this.#save(records);
   }
 

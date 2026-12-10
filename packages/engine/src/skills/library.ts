@@ -130,7 +130,8 @@ function pluginFolder(root: string, folder: unknown): Found[] {
 function pluginSkills(home: string): (Found & { plugin: string })[] {
   let installed: string[];
   try {
-    installed = Object.keys((JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, unknown> }).plugins ?? {}).sort();
+    const map = (JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
+    installed = Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name).sort();
   } catch {
     return [];
   }

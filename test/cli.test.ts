@@ -1842,6 +1842,56 @@ describe("with the engine", () => {
     }
   });
 
+  test("omg plugin enable, logs, remove --keep-data, and omg project list separation", () => {
+    const pluginHome = path.join(home, "plugin-parity-home");
+    const src = path.join(pluginHome, "spark");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(
+      path.join(src, "omg-plugin.json"),
+      JSON.stringify({
+        name: "spark",
+        version: "0.1.0",
+        description: "Spark test plugin",
+        secrets: { apiKey: { about: "Spark key", hosts: ["api.example.com"] } },
+        entries: "entries.mjs",
+      }),
+    );
+    writeFileSync(
+      path.join(src, "entries.mjs"),
+      'export default [{ name: "ping", summary: "Ping", risk: "read", async run() { console.error("secret sk-spark1234567890abcdef"); return "pong"; } }];\n',
+    );
+    const there = (...args: string[]) => run({ home: pluginHome }, args);
+    try {
+      // Plugin projects default to `<home>/plugin-projects/` and stay out of default `omg project list`.
+      const created = JSON.parse(there("new", "--kind", "plugin", "--json").stdout).result.data as { root: string };
+      expect(realpathSync(path.dirname(created.root))).toBe(realpathSync(path.join(pluginHome, "plugin-projects")));
+      expect(JSON.parse(there("project", "list", "--json").stdout).result.data.projects).toHaveLength(0);
+      expect(JSON.parse(there("project", "list", "--plugins", "--json").stdout).result.data.projects).toHaveLength(1);
+      expect(JSON.parse(there("project", "list", "--all", "--json").stdout).result.data.projects).toHaveLength(1);
+
+      expect(there("plugin", "add", src, "--yes").code).toBe(0);
+      expect(there("plugin", "config", "spark", "apiKey", "sk-spark1234567890abcdef").code).toBe(0);
+      expect(there("spark", "ping")).toMatchObject({ code: 0, stdout: "pong" });
+      const logs = there("plugin", "logs", "spark");
+      expect(logs.code).toBe(0);
+      expect(logs.stdout).toContain("[redacted]");
+      expect(logs.stdout).not.toContain("sk-spark1234567890abcdef");
+      expect(there("plugin", "logs", "spark", "--clear").code).toBe(0);
+
+      expect(there("plugin", "enable", "spark", "--no-enabled", "--yes").code).toBe(0);
+      expect(there("spark", "ping").code).not.toBe(0);
+      expect(there("plugin", "enable", "spark", "--enabled", "--yes").code).toBe(0);
+      expect(there("spark", "ping")).toMatchObject({ code: 0, stdout: "pong" });
+
+      expect(there("plugin", "remove", "spark", "--keep-data", "--yes").code).toBe(0);
+      expect(there("plugin", "add", src, "--yes").code).toBe(0);
+      const listed = JSON.parse(there("plugin", "list", "--json").stdout).result.data.plugins as { name: string; keys: Record<string, boolean> }[];
+      expect(listed.find((each) => each.name === "spark")?.keys).toEqual({ apiKey: true });
+    } finally {
+      there("stop", "--no-start");
+    }
+  });
+
   test("omg doctor says what this computer lacks, and bundles a report without tokens", async () => {
     const doctorHome = path.join(home, "doctor-home");
     const plugin = path.join(doctorHome, "needs-tool");

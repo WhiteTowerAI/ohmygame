@@ -304,6 +304,12 @@ Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex
 
 `omg plugin publish` 建仓库、加 topic、发 `v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一版本不重发。作者工具是条目（`omg plugin new|check|dev|publish`）；插件项目打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。页面组件的源码是 `sdk/plugin-ui`，应用直接打包它（发出去的就是测过的）；npm 上的 `@ohmygame/plugin-ui` 只给作者的编辑器用（组件和页面消息的类型），版本从 0.1.0 起、和应用的版本无关，2.x 留给旧版，换过来后标为弃用（2026-12-09）。
 
+### 插件项目与游戏项目分离；插件支持停用、日志与卸载留数据（2026-12-10）
+
+插件项目仍复用底层的项目引擎（对话、文件、检查点、Git），但与游戏项目在目录、列表和工作区上分离：未传目录的新建插件项目默认落在 `<home>/plugin-projects/`，不再混进 `~/Games`；`omg project list` 默认只列游戏项目（`--all` 列全部，`--plugins` 只列插件项目）；打开插件项目只保留对话、插件构建器、代码和浏览器面板，侧栏返回「插件 › 我的」并只切换插件项目，也不改写「打开上次项目」。
+
+已装插件（非内置）支持 `omg plugin enable <name> --enabled/--no-enabled` 停用和恢复：停用记在 `plugins.json` 的 `disabled: true`，卸载条目/页面/模板/Skill/Agent 并停掉开发监听，但保留文件夹、密钥和数据。`omg plugin remove --keep-data` 卸载时可选保留插件数据目录、密钥和 AI/程序偏好（前端卸载确认框默认不勾选）。`omg plugin logs <name> [--clear]`（`localOnly`）从内存环形缓冲（每插件最多 200 条）读取运行时日志，写入前自动将本插件及共享服务商密钥、Bearer/`sk-` 令牌替换为 `[redacted]`；`omg plugin open <name>`（`localOnly`）在系统文件管理器里打开插件目录。插件详情页里的 Skill 预览直接复用 `skill_show --scope plugin --plugin <name>`，不新增命令。
+
 ### Skill 的说明每一步都算 token，正文用到才算（2026-12-05）
 
 量过：Agent 每一步都带着所有 Skill 的名字和说明（短说明一个约 50 token，写满 1,000 字符的约 300）；正文只在用到时读。所以说明写一两句、300 字符内；细节放旁边的文件；只对一个游戏有用的装到项目（`.agents/skills`）。自带的 `ohmygame` 一直带着（不到 150 token）。写法见 [Skill](skills.zh-CN.md)。

@@ -295,9 +295,9 @@ export function useProjectsFolder(): string | undefined {
   return folder;
 }
 
-/** In the folder Settings names, else beside the newest project, else ~/Games; named `base`, numbered while taken. */
+/** In the folder Settings names, else beside the newest game project, else ~/Games; named `base`, numbered while taken. */
 export function suggestFolder(projects: Project[], folder?: string, base = "my-game"): string {
-  const latest = projects.find((project) => !project.missing);
+  const latest = projects.find((project) => !project.missing && !project.plugin);
   const parent = folder ?? (latest ? pathParent(latest.root) : "~/Games");
   const taken = new Set(projects.map((project) => project.name));
   let name = base;

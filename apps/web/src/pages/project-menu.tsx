@@ -53,7 +53,7 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
     if (!(await confirm({ title: t("projectMenu.forgetTitle", { name: project.name }), description: t("projectMenu.forgetDescription", { path: project.root }), confirmLabel: t("projectMenu.forgetConfirm") }))) return;
     try {
       await engine.run("project_forget", { folder: project.root }, { yes: true });
-      if (here()) navigate("/");
+      if (here()) navigate(project.plugin ? "/plugins?tab=mine" : "/");
       await refresh();
     } catch (cause) {
       toast({ title: t("projectMenu.forgetFailed"), description: failure(cause), tone: "danger" });
@@ -84,9 +84,13 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
     isLocal()
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
-    { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) },
-    { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
-    { label: t("projectMenu.models"), icon: <Sparkles size="sm" />, onSelect: () => setChoosingModels(true) },
+    ...(project.plugin
+      ? []
+      : [
+          { label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) },
+          { label: t("mediaPicker.changeIcon"), icon: <Image size="sm" />, onSelect: () => setChoosingIcon(true) },
+          { label: t("projectMenu.models"), icon: <Sparkles size="sm" />, onSelect: () => setChoosingModels(true) },
+        ]),
     { label: t("fileHistory.title"), icon: <History size="sm" />, onSelect: () => setHistory(true) },
     "separator",
     forgetItem,
