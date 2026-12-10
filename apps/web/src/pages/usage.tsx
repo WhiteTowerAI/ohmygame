@@ -9,7 +9,8 @@ import { pathName } from "../paths.ts";
 import { Button, Empty, Loading, SegmentedControl, Stat } from "../ui/index.ts";
 import { useUser } from "./account.tsx";
 import { Group } from "./settings.tsx";
-import { ColorSwatches, readUsageColor, saveUsageColor, type UsageColor, usageColorValue, UsageShareDialog } from "./usage-card.tsx";
+import { useChoiceValue } from "../choices.ts";
+import { ColorSwatches, readUsageColor, saveUsageColor, usageColorValue, UsageShareDialog } from "./usage-card.tsx";
 
 interface Totals {
   input: number;
@@ -159,12 +160,9 @@ export function TokenUsage() {
   const [stats, setStats] = useState<Stats>();
   const [error, setError] = useState<string>();
   const [range, setRange] = useState<Range>("30d");
-  const [color, setColor] = useState<UsageColor>(() => readUsageColor());
+  const color = useChoiceValue(readUsageColor);
   const [shareOpen, setShareOpen] = useState(false);
-  const changeColor = (next: UsageColor) => {
-    setColor(next);
-    saveUsageColor(next);
-  };
+  const changeColor = saveUsageColor;
   // Narrower than a year of weeks (a phone), the heatmap scrolls; it starts at today.
   const map = useRef<HTMLDivElement>(null);
   useEffect(() => {

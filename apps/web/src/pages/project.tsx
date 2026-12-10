@@ -54,7 +54,7 @@ import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel } from
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
 import type { BrowserChangedEvent } from "@omg/protocol";
-import { keepChoice } from "../choices.ts";
+import { keepChoice, useChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -163,7 +163,9 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const projectMenu = useProjectMenu(project);
   const { narrow } = useSidebarLayout();
   // A phone has no room for the rail: hidden until the title bar's button shows it.
-  const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "1" || matchMedia("(max-width: 720px)").matches);
+  const desktopRailHidden = useChoice(RAIL_HIDDEN_KEY) === "1";
+  const [narrowRailOpen, setNarrowRailOpen] = useState(false);
+  const railHidden = narrow ? !narrowRailOpen : desktopRailHidden;
   const [preview, setPreview] = useState<string>();
   // The project has no game page yet (an assets project, a game not made yet), or never will here (TapTap Maker).
   const [noPage, setNoPage] = useState<false | "empty" | "taptap-maker">(false);
@@ -385,13 +387,10 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [shareWanted, setShareWanted] = useState(false);
   // A project file a chat reply links to.
   const [openFile, fileDialog] = useOpenFile(project.root, loadContents);
-  const toggleRail = () =>
-    setRailHidden((hidden) => {
-      if (!narrow) {
-        keepChoice(RAIL_HIDDEN_KEY, hidden ? null : "1");
-      }
-      return !hidden;
-    });
+  const toggleRail = () => {
+    if (narrow) setNarrowRailOpen((open) => !open);
+    else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
+  };
 
   // The canvas board open and what is selected on it, which the chat sends with a message while the canvas is in
   // sight (as OhMyGame's). On a phone the chat takes the place of what was shown: the canvas just left still counts.

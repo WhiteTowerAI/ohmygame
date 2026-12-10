@@ -7,12 +7,9 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ExternalLink, Globe2, MessageCircle } from "../icons.ts";
 import { engine, isLocal } from "../engine.ts";
 import {
-  type AppearanceChoice,
   appearanceChoice,
-  type ChatFont,
   chatFontChoice,
   inShell,
-  type Palette,
   paletteChoice,
   setAppearance,
   setChatFont,
@@ -25,8 +22,9 @@ import {
 import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
 import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Switch, Tooltip } from "../ui/index.ts";
-import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
+import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import { chime, notificationsAvailable } from "../run-alerts.ts";
+import { useChoiceValue } from "../choices.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
@@ -37,11 +35,11 @@ import { GitHubIcon } from "./account.tsx";
 import { Diagnostics } from "./settings-agents.tsx";
 
 export function General() {
-  const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
-  const [opening, chooseOpening] = useState<OpenTo>(openTo);
-  const [sending, chooseSending] = useState<SendKey>(sendKey);
-  const [notifying, setNotifying] = useState(runNotifications);
-  const [sounding, setSounding] = useState(runSound);
+  const language = useChoiceValue(languageChoice);
+  const opening = useChoiceValue(openTo);
+  const sending = useChoiceValue(sendKey);
+  const notifying = useChoiceValue(runNotifications);
+  const sounding = useChoiceValue(runSound);
   const [permission, setPermission] = useState(() => (notificationsAvailable() ? Notification.permission : "denied"));
   const config = useConfig();
   const [platform, setPlatform] = useState<string>();
@@ -83,10 +81,7 @@ export function General() {
             label={t("account.language")}
             value={language}
             options={languages}
-            onChange={(next) => {
-              chooseLanguage(next);
-              setLanguage(next);
-            }}
+            onChange={setLanguage}
           />
         </Row>
         <Row title={t("settings.general.openTo")} description={!local ? t("settings.general.browserHint") : undefined}>
@@ -98,10 +93,7 @@ export function General() {
               { value: "home", label: t("settings.general.openToHome") },
               { value: "last", label: t("settings.general.openToLast") },
             ]}
-            onChange={(next) => {
-              chooseOpening(next);
-              setOpenTo(next);
-            }}
+            onChange={setOpenTo}
           />
         </Row>
       </Group>
@@ -114,10 +106,7 @@ export function General() {
               { value: "enter", label: "Enter" },
               { value: "mod-enter", label: `${IS_MAC ? "⌘" : "Ctrl"} + Enter` },
             ]}
-            onChange={(next) => {
-              chooseSending(next);
-              setSendKey(next);
-            }}
+            onChange={setSendKey}
           />
         </Row>
       </Group>
@@ -158,7 +147,6 @@ export function General() {
             label={t("settings.general.runNotifications")}
             onChange={async (on) => {
               setRunNotifications(on);
-              setNotifying(on);
               if (on && Notification.permission === "default") setPermission(await Notification.requestPermission());
             }}
           />
@@ -169,7 +157,6 @@ export function General() {
             label={t("settings.general.runSound")}
             onChange={(on) => {
               setRunSound(on);
-              setSounding(on);
               // Heard once, so the person knows it (and the page may play it later).
               if (on) chime();
             }}
@@ -194,23 +181,11 @@ function ThemeTile({ selected, label, description, onSelect, children }: { selec
 }
 
 export function Appearance() {
-  const [appearance, chooseAppearance] = useState<AppearanceChoice>(appearanceChoice);
-  const [palette, choosePalette] = useState<Palette>(paletteChoice);
-  const [font, chooseFont] = useState<ChatFont>(chatFontChoice);
-  const [zoom, chooseZoom] = useState<number>(zoomChoice);
+  const appearance = useChoiceValue(appearanceChoice);
+  const palette = useChoiceValue(paletteChoice);
+  const font = useChoiceValue(chatFontChoice);
+  const zoom = useChoiceValue(zoomChoice);
   const desktop = inShell();
-  useEffect(() => {
-    const sync = (event: Event) => {
-      const percent = (event as CustomEvent<{ percent?: number }>).detail?.percent;
-      chooseZoom(typeof percent === "number" ? percent : zoomChoice());
-    };
-    addEventListener("omg-zoom", sync);
-    addEventListener("storage", sync);
-    return () => {
-      removeEventListener("omg-zoom", sync);
-      removeEventListener("storage", sync);
-    };
-  }, []);
   const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   const shown = appearance === "system" ? system : appearance;
   return (
@@ -222,10 +197,7 @@ export function Appearance() {
               key={value}
               selected={appearance === value}
               label={t(`settings.appearances.${value}`)}
-              onSelect={() => {
-                chooseAppearance(value);
-                setAppearance(value);
-              }}
+              onSelect={() => setAppearance(value)}
             >
               {value === "system" ? <SystemThemePreview palette={palette} /> : <ThemePreview appearance={value} palette={palette} />}
             </ThemeTile>
@@ -240,10 +212,7 @@ export function Appearance() {
               selected={palette === value}
               label={t(`settings.palettes.${value}`)}
               description={t(`settings.palettes.${value}Hint`)}
-              onSelect={() => {
-                choosePalette(value);
-                setPalette(value);
-              }}
+              onSelect={() => setPalette(value)}
             >
               <ThemePreview appearance={shown} palette={value} />
             </ThemeTile>
@@ -258,11 +227,7 @@ export function Appearance() {
               label={t("settings.zoom")}
               value={String(zoom)}
               options={ZOOMS.map((step) => ({ value: String(step), label: `${step}%` }))}
-              onChange={(next) => {
-                const percent = Number(next);
-                chooseZoom(percent);
-                setZoom(percent);
-              }}
+              onChange={(next) => setZoom(Number(next))}
             />
           </Row>
         ) : null}
@@ -274,10 +239,7 @@ export function Appearance() {
               { value: "sans", label: t("settings.fontDefault") },
               { value: "serif", label: t("settings.fontSerif") },
             ]}
-            onChange={(next) => {
-              chooseFont(next);
-              setChatFont(next);
-            }}
+            onChange={setChatFont}
           />
         </Row>
       </Group>

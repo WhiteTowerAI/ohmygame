@@ -1,6 +1,6 @@
 // Usage heatmap colors and shareable usage card dialog (landscape, portrait, strip; dark/light; crisp Canvas 2D export).
 import { useEffect, useMemo, useRef, useState } from "react";
-import { keepChoice } from "../choices.ts";
+import { keepChoice, readChoice } from "../choices.ts";
 import { download } from "../download.ts";
 import { language, t } from "../i18n.ts";
 import { Copy, Download } from "../icons.ts";
@@ -26,12 +26,8 @@ const COLOR_VALUES: Record<UsageColor, { page: string; dark: string; light: stri
 const COLOR_KEY = "ohmygame:usage-color";
 
 export function readUsageColor(): UsageColor {
-  try {
-    const stored = localStorage.getItem(COLOR_KEY);
-    return USAGE_COLORS.includes(stored as UsageColor) ? (stored as UsageColor) : "blue";
-  } catch {
-    return "blue";
-  }
+  const stored = readChoice(COLOR_KEY);
+  return USAGE_COLORS.includes(stored as UsageColor) ? (stored as UsageColor) : "blue";
 }
 
 export function saveUsageColor(color: UsageColor): void {
