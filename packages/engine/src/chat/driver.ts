@@ -40,6 +40,11 @@ export interface DriverSink {
   confirm(request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep }): Promise<ChatAnswer>;
   /** The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the turn stops first. */
   questions(questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined>;
+  /**
+   * Optional: the agent's request to its model failed and it will try again by itself, as `message` says (the
+   * attempt, and the provider's words). One `item` a turn, said again for each try, until the turn goes on or ends.
+   */
+  retrying?(item: string, message: string): void;
   /** Optional: the account's usage limits as the agent reported them; each by `id`, replacing what it said before. */
   limits?(limits: AgentLimit[]): void;
   /**

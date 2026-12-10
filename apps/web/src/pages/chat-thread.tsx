@@ -229,7 +229,9 @@ export function Thread({ state, since = 0, onOpenFile }: { state: ChatState; sin
         ) : null}
       </section>
     ) : item.kind === "note" ? (
-      item.about === "stopped" ? null : item.about ? (
+      item.about === "stopped" ? null : item.about === "retrying" ? (
+        <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: item.text })} />
+      ) : item.about ? (
         <TurnError key={item.id} item={item} retry={latestUser && Number(item.id) > Number(latestUser) && !busy ? () => goBack(latestUser) : undefined} state={state} />
       ) : (
         <Event key={item.id} icon={InfoCircle} wrap text={item.text} />

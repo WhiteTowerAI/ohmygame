@@ -132,13 +132,13 @@ Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 
 
 每轮记下 Agent 自己的位置（Pi 的 entry、Claude Code 的消息 uuid、Codex 的 turn id）。之后的轮次收成「之前的版本」，文件用撤销从新到旧撤回。同一个对话里能换 Agent：每个 Agent 一个会话，第一次换过去带交接，换回来接着它自己的会话，补上离开后的事。
 
-### 对话的细节照各 Agent 自己的机制，只在变了时发（2026-12-06）
+### 对话的细节照各 Agent 自己的机制，只在变了时发（2026-12-10）
 
-提问卡、计划模式、思考强度、额度都用 Agent 自己的（Claude Code 的 `AskUserQuestion`、`set_permission_mode`；Codex 的 `requestUserInput`、`collaborationMode`；Pi 的 `set_thinking_level`）。模式和档位记在对话上，变了才发，回到默认就交还 Agent。登录状态问 Agent 自己（`claude auth status`、`codex login status`），不读凭据文件。附件放在对话自己的文件夹，告诉 Agent 路径。Claude Code 一轮的费用是会话累计多出来的那部分，不知道之前是多少就不写。
+提问卡、计划模式、思考强度、额度都用 Agent 自己的（Claude Code 的 `AskUserQuestion`、`set_permission_mode`；Codex 的 `requestUserInput`、`collaborationMode`；Pi 的 `set_thinking_level`）。模式和档位记在对话上，变了才发，回到默认就交还 Agent。列出的默认档位是 Agent 实际起步的那档：Codex 读人的 `config.toml` 里的 `model_reasoning_effort`（`config/read`），没设才用模型自己的；Pi 读 `settings.json` 的 `defaultThinkingLevel`（没设是 `medium`）；ACP 读 `thought_level` 选项的 `currentValue`；否则界面说默认是别档、选那一档又被当成默认不发。登录状态问 Agent 自己（`claude auth status`、`codex login status`），不读凭据文件。附件放在对话自己的文件夹，告诉 Agent 路径。Claude Code 一轮的费用是会话累计多出来的那部分，不知道之前是多少就不写。
 
-### 对话照旧版显示思考、产出、错误和停止；产出的文件由引擎从步骤的返回里找（2026-12-09）
+### 对话照旧版显示思考、产出、错误和停止；产出的文件由引擎从步骤的返回里找（2026-12-10）
 
-维护者要的，照旧版的时间线：Agent 还没动作或安静下来时显示「思考中」（旧版也不显示推理原文，只说在想）；步骤产出的图片、模型、声音、视频在这一轮下面显示成方块，轮次折起来也看得见；步骤按种类展开（命令和输出、文件、网页、搜索词、条目名和返回）；出错的一轮是卡片，说明怎么回事、能重试，用量到上限说何时重置、能到时继续（同 `/later limit`），Agent 的原话在「详情」里；开始工作前就停的只说这一句。
+维护者要的，照旧版的时间线：Agent 还没动作或安静下来时显示「思考中」（旧版也不显示推理原文，只说在想）；步骤产出的图片、模型、声音、视频在这一轮下面显示成方块，轮次折起来也看得见；步骤按种类展开（命令和输出、文件、网页、搜索词、条目名和返回）；出错的一轮是卡片，说明怎么回事、能重试，用量到上限说何时重置、能到时继续（同 `/later limit`），Agent 的原话在「详情」里；开始工作前就停的只说这一句。Agent 自己在重试对模型的请求（Codex 的 `error` 通知带 `willRetry`，Pi 的 `auto_retry_start`）时，这一轮里一条说明原地更新到最近一次，不然人只看到很久没动静。
 
 Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、ACP 的 `plan`）是一轮一个 `todos` 条目，只在输入框上面显示进度，不占时间线。用量带上下文用了多少（`context`），快满（80%）时输入框上面才出现一行和「压缩」，平时不显示，免得多一样要看的（2026-12-09）。
 

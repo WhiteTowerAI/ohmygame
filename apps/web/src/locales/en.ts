@@ -1282,6 +1282,7 @@ export default {
     stopped: "Stopped",
     stoppedBefore: "Stopped before work began",
     stoppedAfter: "Stopped after {{duration}}",
+    modelRetrying: "Model request failed, retrying on its own: {{detail}}",
     endedFailed: "The agent stopped on an error",
     endedFailedHint: "Try again. If it keeps happening, the details say what the agent reported.",
     endedLimit: "Usage limit reached",

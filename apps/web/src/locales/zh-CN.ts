@@ -1283,6 +1283,7 @@ const zhCN: typeof en = {
     stopped: "已停止",
     stoppedBefore: "开始工作前已停止",
     stoppedAfter: "工作 {{duration}} 后停止",
+    modelRetrying: "模型请求失败，自动重试：{{detail}}",
     endedFailed: "Agent 出错停下了",
     endedFailedHint: "可以重试。一直出现的话，详情里有 Agent 报的原话。",
     endedLimit: "已到用量上限",
