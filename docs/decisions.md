@@ -220,9 +220,9 @@ Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex
 
 `omg sdk setup` 把 `@ohmygame/game-sdk` 的浏览器客户端和给 Agent 的指南复制进游戏，放一个 `{}` 的 `manifest.json`。预览时写本机的游戏服务（引擎第一次需要时起，存档、排行榜、按名字登录），分享时在上传的副本里换成云端的、登记多人部署；项目里的文件不动。`omg multiplayer setup|test` 照旧版，规则用 Node 自己读 TypeScript，不带 esbuild。
 
-### `omg play` 用系统的 Chromium，macOS 上用 GPU 画 WebGL（2026-12-07）
+### `omg play` 用系统的 Chromium，macOS 上用 GPU 画 WebGL；界面「AI 试玩」交给对话 Agent（2026-12-07，12-10 改）
 
-顺序：`OMG_BROWSER`、已下载的 Playwright 无头壳，再找装了的 Chrome、Chromium、Edge、Brave；都没有就说装 Chrome 或 Edge。每次自己起浏览器、跑完关掉，截图留最近 10 次。macOS 上用 `--use-angle=metal`：软件渲染时一个 three.js 场景 2.6 帧对 63 帧。步骤是一个有序列表，浏览器起之前就解析好。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio），要带 HTML 的用 `omg play --record`。
+顺序：`OMG_BROWSER`、已下载的 Playwright 无头壳，再找装了的 Chrome、Chromium、Edge、Brave；都没有就说装 Chrome 或 Edge。每次自己起浏览器、跑完关掉，截图留最近 10 次。macOS 上用 `--use-angle=metal`：软件渲染时一个 three.js 场景 2.6 帧对 63 帧。步骤是一个有序列表，浏览器起之前就解析好。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio），要带 HTML 的用 `omg play --record`。游戏工具栏和试玩面板里的「AI 试玩」发消息请当前对话的 Agent 用 `omg play`（含 `--record`）像玩家一样试玩并报告问题；面板保留不依赖 Agent 的「快速检查」，删去无交互的两秒录屏按钮，按 `plugin.event`（`play` 任务完成）实时刷新并列出保留的全部试玩记录和全部截图。
 
 ### 预览：游戏的错误显示在它下面，尺寸是真实大小；导入的项目不再确认一次（2026-12-09）
 

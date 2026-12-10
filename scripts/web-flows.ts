@@ -377,12 +377,23 @@ try {
     step("Desktop shell: the game is the shell's own view over its panel; a menu over it hides it with a still standing in, picking goes through the shell, and leaving the project takes it away");
   }
 
+  // AI playtest asks the chat's agent to play the game itself, in the chat, and shows the Playtest panel, which updates
+  // live as each `omg play` run finishes.
   await page.click("button[aria-label=Playtest]");
+  await page.locator(".user-input:has-text('Playtest the game like a player')").waitFor();
+  await page.locator(".assistant-message:has-text('You said: Playtest the game like a player')").waitFor();
+  step("AI playtest shows the Playtest panel and asks the chat's agent to play the game, which answers in the chat");
+
+  // The panel's quick check watches the game without the agent.
+  await openPanel(page, "Playtest");
+  await page.click(".dock-area-center button:has-text('Quick check')");
   await page.waitForSelector(".playtest-status:has-text('No errors')", { timeout: 60_000 });
   const shots = await page.locator(".playtest-shots img").count();
   if (shots !== 3) throw new Error(`Playtest showed ${shots} screenshots, not 3`);
   await page.screenshot({ path: path.join(out, "after-playtest.png") });
-  step("Playtest opens its panel, with three screenshots and no errors");
+  // The panel asks the agent too, beside the checks that need none.
+  await page.locator(".playtest-head button:has-text('Playtest')").waitFor();
+  step("Quick check in the Playtest panel shows three screenshots and no errors; the panel has AI playtest too");
 
   {
     // The Browser panel shows the project's tab of the engine's browser. The tab opening (an agent's call here) brings
@@ -408,15 +419,24 @@ try {
     await openPanel(page, "Playtest");
   }
 
-  await page.click(".playtest-head button:has-text('Record')");
+  // A recorded run, as the agent's AI playtest makes one (`omg play --record`): the Playtest panel updates live without
+  // reloading, shows the recording above all its screenshots, and lets the person switch between kept runs.
+  omg(["play", "--record", "--step", "wait 1500", "--step", "shot", "--step", "wait 500", "--step", "shot"], path.join(work, "second"));
   await page.waitForSelector(".playtest-video", { timeout: 60_000 });
   await page.waitForFunction(`(() => { const video = document.querySelector(".playtest-video"); return video && video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 1; })()`, undefined, { timeout: 10_000 });
+  if (await page.locator(".playtest-head button:has-text('Record')").count()) throw new Error("The Playtest panel still has Record");
   await page.screenshot({ path: path.join(out, "playtest-recorded.png") });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(out, "playtest-recorded-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
-  step("Record plays the game again and shows the recording, which knows its length, above the screenshots (light, dark)");
+  await page.click(".playtest-head [aria-label=Playtests]");
+  // The one before it: the quick check, which has no recording.
+  await page.locator("[role=option]").nth(1).click();
+  await page.locator(".playtest-video").waitFor({ state: "detached" });
+  const earlier = await page.locator(".playtest-shots img").count();
+  if (earlier !== 3) throw new Error(`The quick check chosen shows ${earlier} screenshots, not 3`);
+  step("A recorded playtest shows its recording, which knows its length, above all its screenshots; an earlier run can be chosen (light, dark)");
 
   const field = "textarea[aria-label=Message]";
   // The chat that named the project, which the page reopened in the renamed folder.

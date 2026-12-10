@@ -1363,7 +1363,10 @@ export default {
     makerPlugins: "Go to Plugins",
   },
   playtest: {
-    record: "Record",
+    quick: "Quick check",
+    runs: "Playtests",
+    run: "{{time}} · {{count}} screenshots · {{outcome}}",
+    runOne: "{{time}} · 1 screenshot · {{outcome}}",
     recording: "Recording of the playtest",
     last: "Last playtest",
     none: "Not played yet",

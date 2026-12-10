@@ -6,7 +6,7 @@ import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, isLocal, listProjects, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
-import { DangerCircle, Film, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, X } from "../icons.ts";
+import { DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, X } from "../icons.ts";
 import { publishProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { onceSeen } from "../seen.ts";
@@ -119,37 +119,77 @@ function NativeGamePreview({ url, reload, title }: { url: string; reload: number
   );
 }
 
-export function PlaytestPanel({ root, playtest, error, playing, onPlaytest }: { root: string; playtest: Playtest | null | undefined; error?: string; playing: boolean; onPlaytest: (record?: boolean) => void }) {
-  if (playtest === undefined) return null;
-  const button = (
-    <Button variant="secondary" size="sm" disabled={playing} icon={playing ? <Spinner size="sm" /> : <Running size="sm" />} onClick={() => onPlaytest()}>
+/** A playtest's outcome in a few words, and how it reads. */
+function outcome(playtest: Playtest): { text: string; tone: string; problems: string[] } {
+  const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => line.startsWith("error"))];
+  if (playtest.incomplete) return { text: t("playtest.incomplete"), tone: "", problems };
+  if (playtest.stoppedAt) return { text: t("playtest.stopped"), tone: "is-danger", problems };
+  if (problems.length) return { text: t(problems.length === 1 ? "playtest.oneError" : "playtest.errors", { count: problems.length }), tone: "is-danger", problems };
+  return { text: t("playtest.clean"), tone: "is-success", problems };
+}
+
+/**
+ * The playtests kept, newest first: the one chosen with all its screenshots and its recording. An AI playtest is often
+ * several runs of `omg play`, so each can be looked at; a new one is shown as it comes.
+ */
+export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onAsk }: { root: string; playtests: Playtest[] | undefined; error?: string; playing: boolean; onPlaytest: () => void; onAsk: () => void }) {
+  const [chosen, setChosen] = useState<string>();
+  const newest = playtests?.[0]?.at;
+  const [seen, setSeen] = useState(newest);
+  if (newest !== seen) {
+    setSeen(newest);
+    setChosen(undefined);
+  }
+  if (playtests === undefined) return null;
+  // AI playtest: the chat's agent plays it, as the game toolbar's button asks; the quick check needs no agent.
+  const ask = (
+    <Button variant="primary" size="sm" icon={<Running size="sm" />} onClick={onAsk}>
       {t("game.playtest")}
     </Button>
   );
-  // The same playtest, kept as a video too.
-  const record = (
-    <Button variant="ghost" size="sm" disabled={playing} icon={<Film size="sm" />} onClick={() => onPlaytest(true)}>
-      {t("playtest.record")}
+  const button = (
+    <Button variant="secondary" size="sm" disabled={playing} icon={playing ? <Spinner size="sm" /> : <Eye size="sm" />} onClick={onPlaytest}>
+      {t("playtest.quick")}
     </Button>
   );
+  const playtest = playtests.find((each) => each.at === chosen) ?? playtests[0];
   if (!playtest)
-    return <Empty fill title={playing ? t("playtest.playing") : t("playtest.none")} description={error} tone={error ? "error" : undefined} action={playing ? undefined : button} />;
-  const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => line.startsWith("error"))];
-  const status = playtest.incomplete
-    ? { text: t("playtest.incomplete"), tone: "" }
-    : playtest.stoppedAt
-      ? { text: t("playtest.stopped"), tone: "is-danger" }
-      : problems.length
-        ? { text: t(problems.length === 1 ? "playtest.oneError" : "playtest.errors", { count: problems.length }), tone: "is-danger" }
-        : { text: t("playtest.clean"), tone: "is-success" };
+    return (
+      <Empty
+        fill
+        title={playing ? t("playtest.playing") : t("playtest.none")}
+        description={error}
+        tone={error ? "error" : undefined}
+        action={
+          playing ? undefined : (
+            <>
+              {ask}
+              {button}
+            </>
+          )
+        }
+      />
+    );
+  const { text, tone, problems } = outcome(playtest);
   return (
     <div className="playtest scroll-on-hover">
       <div className="playtest-head">
-        <strong>{t("playtest.last")}</strong>
-        <span className={`playtest-status ${status.tone}`}>{status.text}</span>
-        <span className="playtest-time">{playing ? t("playtest.playing") : ago(playtest.at)}</span>
-        {record}
+        {playtests.length > 1 ? (
+          <Select
+            size="sm"
+            label={t("playtest.runs")}
+            value={playtest.at}
+            onChange={setChosen}
+            options={playtests.map((each) => ({ value: each.at, label: t(each.screenshots.length === 1 ? "playtest.runOne" : "playtest.run", { time: ago(each.at), count: each.screenshots.length, outcome: outcome(each).text }) }))}
+          />
+        ) : (
+          <strong>{t("playtest.last")}</strong>
+        )}
+        <span className={`playtest-status ${tone}`}>{text}</span>
+        {/* The menu of runs says when each was; one alone says it here. */}
+        {playing || playtests.length === 1 ? <span className="playtest-time">{playing ? t("playtest.playing") : ago(playtest.at)}</span> : <span className="playtest-time" />}
         {button}
+        {ask}
       </div>
       {error && <p className="playtest-problems is-danger">{error}</p>}
       {playtest.video && (
@@ -157,7 +197,7 @@ export function PlaytestPanel({ root, playtest, error, playing, onPlaytest }: { 
         <video key={playtest.video} className="playtest-video" src={fileUrl(root, playtest.video)} controls muted playsInline aria-label={t("playtest.recording")} />
       )}
       <div className="playtest-shots">
-        {playtest.screenshots.slice(-4).map((shot) => (
+        {playtest.screenshots.map((shot) => (
           <a key={shot} href={fileUrl(root, shot)} target="_blank" rel="noreferrer">
             <img src={fileUrl(root, shot)} alt="" />
           </a>
