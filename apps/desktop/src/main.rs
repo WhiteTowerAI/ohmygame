@@ -186,7 +186,10 @@ async fn community_window(webview: tauri::Webview, url: String, title: String, c
         .title(title)
         .inner_size(1280.0, 760.0)
         .disable_drag_drop_handler()
-        .on_navigation(game_view::navigates)
+        .on_navigation({
+            let home = address.clone();
+            move |url| game_view::navigates(url, Some(&home))
+        })
         .on_new_window({
             let app = app.clone();
             move |url, features| game_view::new_window(&app, url, features)

@@ -3,7 +3,9 @@
 //! which it drops without a delegate to show them (`confirm` answers false at once). Chrome does both itself, so
 //! WebView2 on Windows and OhMyGame's Electron app need nothing. Every view gets them as it is made: the window's
 //! page, the game's own view and a community game's window. A game's popup (its sign-in) also closes when its page
-//! asks (`window.close()`), which only a popup may: a game's own view would close the app's window.
+//! asks (`window.close()`), which only a popup may: a game's own view would close the app's window. And a navigation's
+//! handler (`on_navigation`) can tell whether the page itself or one of its frames goes (`main_frame`): wry gives it
+//! only the address.
 
 /// The plugin that gives each new view what it lacks.
 pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
@@ -13,6 +15,14 @@ pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
             let _ = _webview.with_webview(|platform| unsafe { mac::adopt(platform.inner().cast()) });
         })
         .build()
+}
+
+/// Whether the navigation being decided is the page's own, not one of its frames' (WebView2 asks only for the page's).
+pub fn main_frame() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::MAIN_FRAME.with(std::cell::Cell::get);
+    #[cfg(not(target_os = "macos"))]
+    true
 }
 
 /// A game's popup, which closes when its page asks.
@@ -34,6 +44,7 @@ mod mac {
     extern "C" {
         fn object_getClass(object: *const c_void) -> *mut c_void;
         fn class_addMethod(class: *mut c_void, selector: Sel, implementation: *const c_void, types: *const c_char) -> Bool;
+        fn class_replaceMethod(class: *mut c_void, selector: Sel, implementation: *mut c_void, types: *const c_char) -> *mut c_void;
         fn objc_setAssociatedObject(object: *mut AnyObject, key: *const c_void, value: *mut AnyObject, policy: usize);
         fn objc_getAssociatedObject(object: *mut AnyObject, key: *const c_void) -> *mut AnyObject;
     }
@@ -76,6 +87,39 @@ mod mac {
         class_addMethod(class, sel!(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:), prompt as *const c_void, c"v@:@@@@@?".as_ptr());
         class_addMethod(class, sel!(webViewDidClose:), close as *const c_void, c"v@:@".as_ptr());
         let _: () = msg_send![view, setUIDelegate: delegate];
+        let navigation: *mut AnyObject = msg_send![view, navigationDelegate];
+        if !navigation.is_null() {
+            DECIDE.get_or_init(|| {
+                let class = object_getClass(navigation.cast());
+                class_replaceMethod(class, sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as *mut c_void, c"v@:@@@?".as_ptr()) as usize
+            });
+        }
+    }
+
+    thread_local! {
+        /// See `super::main_frame`.
+        pub static MAIN_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    }
+
+    /// wry's own way to decide a navigation, which `decide` calls.
+    static DECIDE: OnceLock<usize> = OnceLock::new();
+
+    /// Notes whether the page itself goes (no target frame is a new window's) while wry decides.
+    extern "C" fn decide(this: *mut AnyObject, selector: Sel, view: *mut AnyObject, action: *mut AnyObject, handler: *mut c_void) {
+        let main = unsafe {
+            let frame: *mut AnyObject = msg_send![action, targetFrame];
+            frame.is_null() || msg_send![frame, isMainFrame]
+        };
+        match DECIDE.get().copied().filter(|original| *original != 0) {
+            Some(original) => {
+                let original: extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut c_void) = unsafe { std::mem::transmute(original) };
+                MAIN_FRAME.with(|each| each.set(main));
+                original(this, selector, view, action, handler);
+                MAIN_FRAME.with(|each| each.set(true));
+            }
+            // WKNavigationActionPolicyAllow
+            None => unsafe { (*handler.cast::<Block<dyn Fn(isize)>>()).call((1,)) },
+        }
     }
 
     /// As a browser: the page asked from a click or a key, which WebKit has checked; Escape gives the pointer back.

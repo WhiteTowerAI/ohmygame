@@ -8,8 +8,9 @@
 //! menus), takes it away (`game_remove`), and talks to the game's bridge (`game_post`); the bridge answers through
 //! `__omgHost` (`game_tell`). Under a menu the page shows a still of the game (`game_capture`) where the view was.
 //! One view per window, labelled `game-<window>`; only the window's page may place it and only the view may tell, the
-//! one command a game's view has (capabilities/game.json). Its page goes anywhere on the web, as in a browser's tab, and
-//! a window it opens with a size (`window.open`, as a sign-in's popup) opens beside it (`new_window`). A view shows
+//! one command a game's view has (capabilities/game.json). Its frames go anywhere on the web while the page itself
+//! stays on its game's site (another site opens in the browser), and a window it opens with a size (`window.open`, as
+//! a sign-in's popup) opens beside it (`new_window`). A view shows
 //! once its page has loaded, and the page hears so (`omg-game-loaded`), so the page's loading screen stands until then;
 //! on macOS it is see-through meanwhile, not hidden, since WebKit doesn't draw a hidden view and the game would start
 //! only once shown, a black pause after its own loading screen. For full screen
@@ -188,14 +189,24 @@ pub fn smoke_tray(page: Webview, address: Url) -> Result<(), String> {
     game_remove(page)
 }
 
-/// Where a game's page may go: anywhere on the web, as in a browser's tab; another kind of address (`mailto:`, an
-/// app's link) is the system's.
-pub fn navigates(url: &Url) -> bool {
-    let stays = matches!(url.scheme(), "http" | "https" | "about" | "blob" | "data");
+/// Where a game's page may go: its frames anywhere on the web, as in a browser's tab; the page itself stays on its
+/// game's site (`home`), and another site opens in the browser, as in OhMyGame's Electron app. A popup (no `home`)
+/// goes anywhere, a sign-in's from site to site. Another kind of address (`mailto:`, an app's link) is the system's.
+pub fn navigates(url: &Url, home: Option<&Url>) -> bool {
+    let stays = match url.scheme() {
+        "about" | "blob" | "data" => true,
+        "http" | "https" => !crate::webkit::main_frame() || home.is_none_or(|home| crate::same_origin(url, home)),
+        _ => false,
+    };
     if !stays {
         crate::open_in_browser(url.as_str());
     }
     stays
+}
+
+/// The address the page has `label`'s view show.
+fn home(label: &str) -> Option<Url> {
+    showing(|map| map.get(label).and_then(|shown| shown.url.parse().ok()))
 }
 
 static POPUPS: AtomicU32 = AtomicU32::new(0);
@@ -216,7 +227,7 @@ pub fn new_window<R: Runtime>(app: &AppHandle<R>, url: Url, features: NewWindowF
     let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(blank))
         .window_features(features)
         .title("OhMyGame")
-        .on_navigation(navigates)
+        .on_navigation(|url| navigates(url, None))
         .on_new_window(move |url, features| new_window(&opener, url, features))
         .build();
     match built {
@@ -232,6 +243,7 @@ fn builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri::Wry>
     // The bridge is the project's game's; a community game has none, and its calls would be refused anyway.
     let host = crate::loopback(&url);
     let opener = app.clone();
+    let view = label.to_owned();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url));
     let builder = if host { builder.initialization_script(HOST) } else { builder };
     let builder = builder
@@ -242,7 +254,7 @@ fn builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri::Wry>
                 loaded(&view);
             }
         })
-        .on_navigation(navigates)
+        .on_navigation(move |url| navigates(url, home(&view).as_ref()))
         .on_new_window(move |url, features| new_window(&opener, url, features));
     #[cfg(target_os = "macos")]
     let builder = match mac::configuration() {
