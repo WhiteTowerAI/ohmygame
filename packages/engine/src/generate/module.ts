@@ -1,6 +1,6 @@
 // `omg gen <media>` and `omg models`: one way to generate, whoever does it. A model is an entry that `provides` the
 // media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry and does --save-as
-// itself, so providers only make the file. See docs/plugins.zh-CN.md, 生成.
+// itself, so providers only make the file. See docs/plugins.md, Generation.
 import { copyFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CallResult, EntryDescriptor } from "@omg/protocol";

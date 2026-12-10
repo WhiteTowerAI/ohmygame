@@ -1,4 +1,4 @@
-// Files and keychain entries the engine keeps. One rule for all of them (docs/compatibility.zh-CN.md): what this
+// Files and keychain entries the engine keeps. One rule for all of them (docs/compatibility.md): what this
 // version can't read (from another version, or damaged) is read as empty and never written over.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";

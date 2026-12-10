@@ -1,484 +1,479 @@
-# 决策记录
+# Decisions
 
-为什么 OhMyGame 是现在这样。按领域分节，每条的标题就是决定本身，括号里是定下或最后改的日期；下面写决定、为什么、不做什么。
+Why OhMyGame is built the way it is. Grouped by area: each heading states the decision itself, followed by the date it was made or last updated in parentheses, the rationale, and what we intentionally do not do.
 
-- 只留现在成立的。改了就改原条目，换上新日期；推翻了就删掉，Git 历史里查得到。
-- 一条只说一件事，细节和用法写在对应的指南里，这里链过去。
-- 实验期（Next）的计划、回顾、调研和实验在合并提交 [`5aaea739`](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739) 里。「旧版」指 Electron 的那个应用。
+- Keep only decisions that hold today. When a decision changes, update the entry in place with the new date; when overturned, delete it—Git history keeps the record.
+- One decision per entry; detailed usage belongs in the corresponding guide, linked from here.
+- Plans, retrospectives, research, and experiments from the Next rewrite live in merge commit [`5aaea739`](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739). "Legacy" refers to the earlier Electron app.
 
-目录：[总体](#总体) · [引擎核心](#引擎核心) · [对话和 Agent](#对话和-agent) · [生成和模型](#生成和模型) · [项目和分享](#项目和分享) · [画布](#画布) · [插件和 Skill](#插件和-skill) · [网页](#网页) · [桌面和手机](#桌面和手机) · [发布和更新](#发布和更新) · [文档和测试](#文档和测试)
+Contents: [Overall](#overall) · [Engine core](#engine-core) · [Chat and agents](#chat-and-agents) · [Generation and models](#generation-and-models) · [Projects and sharing](#projects-and-sharing) · [Canvas](#canvas) · [Plugins and Skills](#plugins-and-skills) · [Web UI](#web-ui) · [Desktop and mobile](#desktop-and-mobile) · [Releasing and updating](#releasing-and-updating) · [Documentation and tests](#documentation-and-tests)
 
-## 总体
+## Overall
 
-### 引擎就是产品，命令行、网页、桌面、MCP 都是同一个命令目录的前端（2026-12-04）
+### The engine is the product; CLI, web UI, desktop shell, and MCP are equal frontends of one command catalog (2026-12-04)
 
-引擎提供一个公开的命令目录，所有前端平等，都通过它做事；前端自己开的私有接口算 bug，窗口、对话框这类壳的能力除外，页面自己怎么显示（`/v1/ui`）也除外。新能力加在引擎上，命令行不用改代码。
+The engine exposes a single public command catalog, and every frontend goes through it on equal terms. A frontend-private route is a bug, except for shell-only OS capabilities (windows, native dialogs, opening a terminal) and the web UI's own display state (`/v1/ui`). Adding a capability to the engine makes it available on the CLI without writing CLI code.
 
-### 用 Next 替换旧版：名字、id 和旧版一样，版本接着往上，数据在 `~/.ohmygame`（2026-12-07）
+### Replace the legacy app in place: same name and bundle ID, continuous versioning, data in `~/.ohmygame` (2026-12-07)
 
-维护者定的。Next 的方案合进 `WhiteTowerAI/ohmygame` 的 `dev`，两边的提交都留着。应用名 `OhMyGame`、id `ai.ohmygame.desktop` 和旧版一样，系统把它当同一个应用（程序坞、开始菜单、给过的权限）。版本接着旧版的 `0.0.0-beta.5.14`，这一版是 `0.0.0-beta.6`，预发布号照 semver 比。数据不和旧版共用：旧版的在 Electron 的目录里、格式不同，由旧版的最后一版搬过来（见「从旧版搬由旧版做」）。Linux 不做桌面壳，用 `omg open` 在浏览器里开。
+Decided by the maintainers. The Next rewrite merged into `WhiteTowerAI/ohmygame:dev`, keeping commit history from both sides. The app keeps the name `OhMyGame` and identifier `ai.ohmygame.desktop` so the OS treats it as the same application (Dock, Start menu, granted permissions). Versioning continues from the legacy `0.0.0-beta.5.14` to `0.0.0-beta.6` under standard semver prerelease ordering. Data is not shared with the legacy Electron directory (whose schemas differ); the legacy app's final release migrates data over (see "Migration from the legacy app is performed by the legacy app"). Linux has no desktop shell—`omg open` opens the web UI in the user's browser.
 
-### 维护交给 Claude（2026-12-03）
+### Ongoing maintenance delegated to Claude (2026-12-03)
 
-维护者把决定和长期维护都交给了 Claude；大的设计先在看板或计划里给维护者看，定了的记在这里。
+The maintainers delegated day-to-day technical decisions and long-term maintenance to Claude; large architectural choices are reviewed with the maintainers on a board or plan first, and settled decisions are recorded here.
 
-### 命令行用 Rust，引擎、SDK、网页用 TypeScript（2026-12-04）
+### Rust for the CLI; TypeScript for the engine, SDK, and web UI (2026-12-04)
 
-量过：Rust 的 CLI 中位 1.6 ms、0.8 MB；Go 3 ms、5.7 MB；Bun 编译的 11 ms、62 MB；带 Node 的 20–37 ms。命令行按目录生成命令，所以加能力不用写 CLI 代码；两种语言也让协议保持和语言无关，第三方前端用得上。两边只在 `test/cli.test.ts` 的端到端测试里碰头，靠它抓协议走样。插件、Pi、各家 SDK、Vite、游戏 SDK 都是 JavaScript，所以引擎用 TypeScript。
+Measured cold-start medians and binary sizes: Rust CLI 1.6 ms / 0.8 MB; Go 3 ms / 5.7 MB; `bun build --compile` 11 ms / 62 MB; bundled Node 20–37 ms. Because the CLI generates commands dynamically from the catalog, new capabilities require no Rust changes, and using two languages keeps the wire protocol genuinely language-agnostic for third-party clients. The two meet in `test/cli.test.ts` end-to-end tests, which catch protocol drift. Plugins, Pi, vendor SDKs, Vite, and the game SDK are all JavaScript/TypeScript, so the engine is written in TypeScript.
 
-### 协议是普通的 HTTP 和 JSON，不是 MCP 或 JSON-RPC（2026-12-04）
+### Plain HTTP and JSON for the protocol, not MCP or JSON-RPC (2026-12-04)
 
-curl、浏览器、手机都能直接用；MCP 是 `omg mcp` 这个适配器（Codex 的沙箱挡 127.0.0.1 和 Unix 套接字，所以它走 MCP）。协议只加不破，见[兼容](compatibility.zh-CN.md)。
+`curl`, browsers, and mobile devices can speak plain HTTP + JSON directly; MCP is provided by the `omg mcp` adapter (needed for agents like Codex whose sandbox blocks loopback HTTP and Unix sockets). The protocol is strictly additive—see [compatibility](compatibility.md).
 
-### 命令叫 `omg`，别名 `ohmygame`；命令是「名词 + 动词」（2026-12-07）
+### Binary named `omg` with alias `ohmygame`; `noun + verb` subcommands (2026-12-07)
 
-`omg` 短好打，`ohmygame` 永远可用。同一件事放在一个名词下：`account login|logout|status|usage`、`share publish|list|rename|remove`、`device pair|list|remove`、`chat list|agents|usage`、`project list`、`provider list`，照 gh、docker。目录不许一个命令是另一个命令的开头（参数会有歧义）。`omg help` 一组只占一行，从 130 行变成约 40 行，Agent 读帮助也省。条目名（`share`、`shares`、`whoami`）不变，页面照旧用。
+`omg` is quick to type while `ohmygame` always works alongside it. Related operations group under one noun following `gh` and `docker`: `account login|logout|status|usage`, `share publish|list|rename|remove`, `device pair|list|remove`, `chat list|agents|usage`, `project list`, `provider list`. No command path may be a prefix of another (which would make positional arguments ambiguous). Grouping collapses `omg help` from ~130 lines to ~40 lines, saving agent tokens too. Underlying catalog entry names (`share`, `shares`, `whoami`) remain unchanged for existing callers.
 
-## 引擎核心
+## Engine core
 
-### 每次调用都是一个任务；不等就拿任务号（2026-12-04）
+### Every call is a job; non-waiting calls return a job ID (2026-12-04)
 
-任务比请求活得久（服务商可能已经在收钱），只有取消能停。`--wait 0` 开始了就退出 0；等过了还在跑是退出 5。`omg job wait|get|cancel` 和 MCP 的 `job_wait`（支持 `job_ids`）都能一次收几个任务号、共用一个等待，等三张图是 Agent 一条调用就能覆盖的事。条目拿得到自己的任务号，所以 `status`、`stop`、`update` 数的是别的任务。
+Jobs outlive individual HTTP requests (providers may already be billing), and only explicit cancellation stops them. `--wait 0` exits `0` once started; timing out while still running exits `5`. Both `omg job wait|get|cancel` and MCP's `job_wait` (`job_ids`) accept multiple IDs in a single wait so waiting on three generated images takes one agent tool call. Entries receive their own job ID so `status`, `stop`, and `update` count only *other* active jobs.
 
-### `OMG_WAIT` 让对话里的调用一次等完（2026-12-05）
+### `OMG_WAIT` lets in-chat calls finish in a single round-trip (2026-12-05)
 
-超过等待时间就给任务号，Agent 再问一次 `job wait`，每问一次都是一整轮请求（量过：生成一张图多问一次就多 2 万多 token）。默认 45 秒（Codex 的工具超时 60 秒）；`OMG_WAIT`（秒，最多 3600）改默认，`--wait` 优先。对话起 Agent 时按它能等多久设：Codex 的工具超时设 600 秒、`OMG_WAIT=540`，Claude Code 一条命令最多两分钟、`OMG_WAIT=110`。不改 Claude Code 的命令超时：别的命令卡住也会跟着等更久。
+Returning a running job ID forces the agent to spend another full LLM turn polling `job wait` (measured: one extra poll turn while generating an image costs 20k+ tokens). Default wait is 45 s (below Codex's default 60 s tool timeout); `OMG_WAIT` (seconds, up to 3,600) overrides the default while explicit `--wait` wins. When spawning chat agents, the engine tunes `OMG_WAIT` to each agent's ceiling: Codex gets a 600 s tool timeout with `OMG_WAIT=540`, and Claude Code (2-minute per-command cap) gets `OMG_WAIT=110` without raising Claude Code's global command timeout (which would stall genuinely hung shell commands).
 
-### 参数优先；`--json` 只管输出，`--input` 给 JSON 输入（2026-12-04）
+### Flags first; `--json` controls output only, `--input` passes JSON input (2026-12-04)
 
-整段 JSON 的输入对小模型贵 4–11 倍、也更不稳（微软 2026 年 7 月的实验）。默认输出短文字，`--json` 要了才给。照 gh，`--json` 是输出；`--input` 收对象、文件或 `-`。条目的参数不许和全局参数同名。
+Full JSON input payloads cost 4–11× more and fail more often on smaller models (Microsoft experiment, July 2026). Commands output concise human/agent text by default and emit JSON only when `--json` is passed (matching `gh`); `--input` accepts a JSON object, file, or `-`. Entry flags must not collide with global CLI flags.
 
-### 引擎模块加条目、管进程；整组条目能在运行时换掉（2026-12-08）
+### Engine modules register entries and manage processes; entry groups can be replaced at runtime (2026-12-08)
 
-`replaceGroup` 换掉一个模块的条目，引擎重写 `catalog.json` 并发 `catalog.changed`；`GET /v1/catalog?settle=ms` 等还在加载的模块，所以第一条命令就能用。模块自己起的、要等的工作也走任务（`ModuleContext.job`，例如到点的定时消息），这样能列出、能取消、引擎不会当它空闲停掉，更新也会等它。
+`replaceGroup` swaps a module's catalog entries atomically, rewrites `catalog.json`, and emits `catalog.changed`; `GET /v1/catalog?settle=ms` awaits in-flight module initialization so the very first CLI call sees the full catalog. Background work started internally by modules (such as scheduled due messages) runs through `ModuleContext.job` so it is listable, cancellable, prevents idle shutdown, and blocks self-update until finished.
 
-### 设置只认已知的键；包的默认值在 `defaults.json` 里（2026-12-04）
+### Settings accept only registered keys; package defaults live in `defaults.json` (2026-12-04)
 
-`omg config` 只收登记过的键，可被环境变量盖过，路径按调用者的文件夹解析。包的默认值由 `bun run package` 从 `OMG_DEFAULT_*` 写进引擎旁边的 `defaults.json`（只有 `auth.url`、`auth.key`、`cloud.url` 能有），谁都看得到一个包带了什么，`config list` 标成 `(default)`。
+`omg config` accepts only known keys (overridable via environment variables, resolving paths relative to the caller's working directory). `bun run package` writes build-time `OMG_DEFAULT_*` values (`auth.url`, `auth.key`, `cloud.url`, `games.url`) into `defaults.json` beside the engine so anyone can inspect what a build carries, and `config list` marks them `(default)`.
 
-### 机密进系统钥匙串，不行就放只有本人能读的文件；机密不出现在输出里（2026-12-07）
+### Secrets live in the OS keychain or an owner-only file, never in output (2026-12-07)
 
-macOS 用 `security`，Linux 用 `secret-tool`，会话从 stdin 传，不当参数（`ps` 看得到）；不带原生模块。每个引擎目录一项，测试目录碰不到真的。Windows 上放用户目录下的文件（默认只有本人能读），等有人要再接凭据管理器。机密不进输出、日志、`--json`。
+macOS uses `security` and Linux uses `secret-tool`, passing secret values over `stdin` rather than argv (which `ps` exposes), with zero native Node addons. Keychain items are namespaced per engine home so test directories never touch real credentials. Windows uses an owner-ACL file in the user profile until Credential Manager integration is needed. Secrets never appear in CLI output, logs, or `--json`.
 
-### 网络代理：一个设置，引擎的请求和它起的程序都走（2026-12-10）
+### One proxy setting shared by engine requests and spawned child processes (2026-12-10)
 
-`network.proxy`（http/https 代理，可带账号密码，不做 SOCKS）和 `network.bypass`（逗号或换行分隔的绕过主机/域名列表）。引擎往外的请求都经 `netFetch`；设置一变就写进引擎的 `HTTP(S)_PROXY`、`NO_PROXY`，之后起的 Agent、插件程序、游戏构建都继承。本机地址和 `network.bypass` 里的主机不走代理，密码不显示。不跟随系统代理（跟不了它的变化）；`omg network check` 试连一个地址、说花了多久，顺带读这台电脑设的代理（macOS 的 `scutil --proxy`、Windows 的 Internet 设置），设置页上一个按钮就用它，带密码的不读出来。
+`network.proxy` (HTTP/HTTPS proxy URL with optional credentials; no SOCKS) and `network.bypass` (comma- or newline-separated host/domain bypass list). Outbound engine requests go through `netFetch`; updating the setting updates `HTTP(S)_PROXY` and `NO_PROXY` in the engine process so subsequently spawned agents, plugin binaries, and game builds inherit it automatically. Loopback addresses and `network.bypass` hosts bypass the proxy, and proxy passwords are redacted in UI/output. The engine does not auto-follow live OS proxy changes; instead, `omg network check` tests connectivity and latency while detecting the current OS proxy (`scutil --proxy` on macOS, Internet Settings on Windows, excluding password-bearing proxies) for one-click adoption in Settings.
 
-### 引擎的错误信息用英文，页面按 `code` 自己说（2026-12-06）
+### Engine error messages are in English; the UI localizes from error `code` (2026-12-06)
 
-将近三百条信息，Agent 读的也是这些，翻译要一套消息目录。`omg doctor` 的检查带 `code` 和 `values`，页面按人的语言说，认不得的退回英文。写不进文件、设了代理连不上这类常见的，在 `errorBody` 一处说成人话。读没设过的设置是正常回答，不是 404。
+Agents read the same nearly 300 engine error messages, and maintaining server-side i18n catalogs adds unnecessary weight. `omg doctor` checks emit structured `code` and `values` so the web UI renders localized text and falls back to English for unknown codes. Common low-level failures (unwritable paths, unreachable configured proxy) are translated into plain English centrally in `errorBody`. Reading an unset config key returns an ordinary empty result, not a 404.
 
-### 账号：浏览器（PKCE 到 127.0.0.1）或邮件验证码登录，一个引擎一个会话（2026-12-04，12-10 改）
+### Account sign-in via browser PKCE (loopback) or email OTP, one session per engine home (2026-12-04, updated 12-10)
 
-旧版已经把 OAuth 回到本机随机端口，允许列表认它。配对的设备用电脑的会话，没有时用邮件验证码登录（支持 60 秒倒计时重发，手机收不到电脑本机地址的回调）。会话同时保存 HTTPS 头像地址（`avatarUrl`）；修改昵称走引擎命令 `omg account rename`（`account_rename`，调用云端 `PATCH /api/profile` 并写回会话），前端不直接持有令牌也不直连云端。`omg account usage` 在第一页顺带拉取 `/v1/me/quotas` 展示每日免费 3D 额度（失败静默降级）。登出只结束这个引擎的会话。登录服务的地址和公钥是设置（`auth.url`、`auth.key`），不在源码里。
+The legacy app already allowlisted random loopback OAuth redirect ports. Paired mobile devices share the host computer's session or sign in via email verification code (with a 60-second resend countdown, since phones cannot receive loopback redirects on the desktop). Sessions persist the HTTPS `avatarUrl`; changing display name goes through `omg account rename` (`account_rename`, calling `PATCH /api/profile` on the cloud and updating the stored session) so frontends never hold raw tokens or call the cloud directly. `omg account usage` fetches `/v1/me/quotas` on page 1 to surface daily free 3D quota (degrading silently on failure). Signing out ends only that engine home's session. Auth service URL and public key are settings (`auth.url`, `auth.key`), not hardcoded constants.
 
-### GitHub 登录是引擎自己的，用设备码和旧版的 OAuth App（2026-12-05）
+### GitHub sign-in lives in the engine via device flow and the legacy OAuth App (2026-12-05)
 
-发布 Skill 和插件要 GitHub。用旧版插件构建器的「OhMyGame Plugin Publisher」，设备码不要密钥，只要 `public_repo`；令牌是引擎目录的一份机密，GitHub 不认时自动退出。`omg github login|status|logout` 是条目；测试用 `test/fixtures/fake-github.ts`。
+Publishing Skills and plugins requires GitHub. Reusing the legacy "OhMyGame Plugin Publisher" OAuth App with GitHub's device flow requires no client secret and requests only `public_repo`; the token is stored as a per-home secret and cleared automatically if rejected by GitHub. Exposed as `omg github login|status|logout` and tested against `test/fixtures/fake-github.ts`.
 
-## 对话和 Agent
+## Chat and agents
 
-### 对话是引擎模块，一个对话一个 Agent 进程；引擎只转话，不跑模型（2026-12-04）
+### Chat is an engine module with one agent child process per active chat; the engine only relays (2026-12-04)
 
-网页和手机起不了本机进程，引擎本来就在跑、发事件、配手机。驱动只翻译和转发，没有自己的模型调用和工具循环，Agent 照样经 `omg` 用引擎。记录在 `.ohmygame/chats/`，Agent 自己的上下文由它自己续上。闲 10 分钟关掉进程。
+Browsers and paired phones cannot spawn local binaries, whereas the engine is already running, streaming SSE events, and serving paired devices. Drivers strictly translate and relay without running their own LLM/tool loop, and agents call back into the engine via `omg`. Transcripts live in `.ohmygame/chats/`, while each agent resumes its own native session context. Idle agent processes close after 10 minutes.
 
-### Claude Code、Codex、Pi 用原生驱动，其他 Agent 走 ACP，都由插件清单声明（2026-12-06）
+### Native drivers for Claude Code, Codex, and Pi; generic ACP for all other agents via plugin manifests (2026-12-06)
 
-Claude Code 用 `claude -p` 的 stream-json，Codex 用 `codex app-server`，Pi 用 `pi --mode rpc`：都能在一个进程里接着说、10 ms 内停下、把审批交给我们。不用 Claude Agent SDK：它绑一个 CLI 版本、自带一份 410 MB 的 Claude Code。官方的 ACP 转接底下也是这些，换过去只少东西（订阅额度、按轮分叉、每轮费用）。Antigravity、OpenCode 和更多的走一个通用 ACP 驱动（Gemini CLI 2026-12-08 按维护者的意思去掉了）。插件清单的 `agents` 声明用哪种驱动，设置、模型菜单、引导只看清单；推荐的六个清单都预装，本机装了 CLI 就能用。
+Claude Code (`claude -p` stream-json), Codex (`codex app-server`), and Pi (`pi --mode rpc`) all support multi-turn persistence in one process, sub-10 ms cancellation, and delegated tool approvals. We avoid the Claude Agent SDK because it pins a specific CLI version and bundles 410 MB. Official ACP wrappers around those three sit on top of the same mechanisms while losing native extras (quota windows, per-turn branching, per-turn cost). Antigravity CLI, OpenCode, CodeBuddy Code, Command Code, and others run through a single generic ACP driver (Gemini CLI was removed on 2026-12-08 per maintainer decision). Plugin manifests declare ACP agents via `agents`, driving Settings, model pickers, and onboarding from one source; recommended agent manifests ship bundled so installing the binary makes them immediately available.
 
-### Agent 按 Pi、Claude Code、Codex 排，新对话默认最后才选 Pi（2026-12-08）
+### Agents ordered Pi, Claude Code, Codex; new chats pick Pi last by default (2026-12-08)
 
-维护者定的顺序：Pi 随引擎就有，排第一；Antigravity CLI 是推荐的下一个，Gemini CLI 不再列。没选默认的时候，新对话先用装好并登录了的别的 Agent：Pi 要有模型的密钥或登录了 OhMyGame 才能答，人自己装的 Agent 多半更合适。
+Order set by the maintainers: Pi ships with the engine and sits first, with Antigravity CLI next among ACP agents. When no explicit default is configured, new chats prefer another installed and signed-in agent ahead of Pi because Pi requires a provider key or OhMyGame subscription whereas a user-installed agent CLI is usually ready immediately.
 
-设置 › Agent 只列这台电脑上装了的，最后一行指去插件（12-09 维护者觉得没装的一排安装命令太重）。没装的怎么装，对话里没有 Agent 时会说，`omg chat agents` 也列着。每个 Agent 点进去一页：登录、额度、在选择器里显示（`chat.hidden`）、程序位置（`omg chat program`）。「自动」、到时间选推荐答案（`chat.answerAfter`，只认选项里写的「(Recommended)」）、额度重置后继续（`chat.autoContinue`）从通用搬到这里。旧版的权限模式、多账号、内置指令查看不搬（2026-12-09）。
+Settings › Agents lists only agents currently installed on this machine, with a link to Plugins at the bottom (on 12-09 the maintainers cut the wall of uninstalled CLI commands). Install instructions still appear in chat when no agent is ready and in `omg chat agents`. Clicking an agent opens its own page: sign-in, usage windows, picker visibility (`chat.hidden`), and custom binary path (`omg chat program`). Auto-approve, auto-answering `(Recommended)` choices after a delay (`chat.answerAfter`), and auto-continuing after usage-limit resets (`chat.autoContinue`) live here rather than under General. Legacy permission-mode matrices, multi-account switchers, and built-in prompt viewers were intentionally dropped (2026-12-09).
 
-### 每个 Agent 是一个 `AgentDriver`：必有的核心加可选的能力（2026-12-04）
+### Every agent implements `AgentDriver`: required core plus optional capabilities (2026-12-04)
 
-核心：起进程（续它自己的会话）、发一轮、停、关，报文字、步骤、确认、用量和一轮结束，列模型，说装了没有、怎么装、版本，回一个不带工具的 `answer`（起名用）。只有部分 Agent 有的是可选方法，第一个真有的驱动和用它的代码一起加，不放空壳：`/` 命令、往进行中的一轮插话（`steer`）、压缩上下文。驱动没有的能力，页面上就没有那个按钮。
+Core contract: spawn/resume native session, send turn, stop, close, stream text/steps/confirmations/usage/turn-end, list models, report installation status/instructions/version, and run a toolless single-shot `answer` (used for naming). Capabilities supported only by a subset of agents—slash commands, mid-turn `steer`, context compaction—are optional methods added together with their first real driver and caller (never empty stubs); the UI hides controls for capabilities a driver lacks.
 
-### Pi 随包带，用引擎自己的目录和 OhMyGame 的 Skill（2026-12-05）
+### Pi ships bundled with an isolated `<home>/pi` directory and OhMyGame's Skill (2026-12-05)
 
-包里带 Pi 的 CLI（+14 MB 解压、+3.3 MB 压缩），装好填个 key 就能聊。Pi 的设置、`models.json`、会话在 `<home>/pi`，不碰这个人的 `~/.pi`；key 只经环境变量给。每次启动 `--skill` 带上 `skills/ohmygame`。Pi 没有审批，OhMyGame 的扩展照 Codex 会问的去问：项目里的读写和单独一条 `omg` 命令直接放行，其余的问。会话只在同一个项目文件夹里续，否则重开。
+Bundling Pi's CLI (+14 MB unpacked, +3.3 MB compressed) lets users chat immediately after entering an API key. Pi's config, `models.json`, and sessions live under `<home>/pi`, never touching `~/.pi`, with API keys passed strictly via environment variables and `--skill` loading `skills/ohmygame`. Because Pi has no built-in approval prompts, OhMyGame's Pi extension mirrors Codex's approval boundary: reads/writes inside the project and single `omg` invocations run directly, while everything else prompts. Sessions resume only when the project directory matches.
 
-### 服务商：一家一个 key，语言模型给 Pi，媒体给随包插件；自定义的也一样（2026-12-10）
+### Providers: one key per vendor shared across Pi language models and bundled media plugins, including custom providers (2026-12-10)
 
-`providers.ts` 列出设置里能填的公司；key 和登录一样存，Pi 经环境变量拿，不写进它的文件；插件读服务商的 key 代替自己的机密，所以 `omg plugin config openai apiKey` 和 `omg provider key openai` 改的是同一个。key 一变，Pi 的进程重开（进程留着启动时的环境）。`<home>/providers.json` 存自定义服务商（支持 OpenAI、Anthropic、Google 接口，可编辑和拉取/刷新模型：`provider update`、`provider fetch-models`）、内置语言服务商的自定义地址（`provider url`，只写进 Pi 的 `models.json`，不覆盖随包媒体插件绑定官方主机的机密）、停用列表（`provider enable`）和隐藏模型列表（`provider models`）；语言模型的同步进 Pi 的 `models.json`（key 用 `$OMG_PROVIDER_KEY_<ID>`），图片的是引擎自己的一个条目，调 OpenAI 兼容的 `/images/generations`。
+`providers.ts` defines built-in vendors; keys live in the engine secret store, handed to Pi via environment variables rather than plaintext config files, and bundled media plugins read the shared vendor key so `omg plugin config openai apiKey` and `omg provider key openai` mutate the exact same secret. Updating a key restarts active Pi processes so their environment refreshes. `<home>/providers.json` stores custom providers (OpenAI, Anthropic, and Google wire formats, editable with live model fetching via `provider update` and `provider fetch-models`), custom base URLs for built-in language providers (`provider url`, written only to Pi's `models.json` without redirecting bundled media plugins' host-bound secrets), disabled providers (`provider enable`), and hidden models (`provider models`). Language models sync into Pi's `models.json` (`$OMG_PROVIDER_KEY_<ID>`), while custom image providers run through a built-in OpenAI-compatible `/images/generations` entry.
 
-### 随包的插件算装好的；设置只列已装插件添加的服务商；服务商有自己的页（2026-12-09）
+### Bundled plugins count as installed; Settings lists only providers from installed plugins, each with its own page (2026-12-09)
 
-维护者定的（#1526）：插件页要列出所有插件，设置里的服务商和 Agent 是已装插件添加的东西。随包的 Agent 和模型服务插件是 OhMyGame 的一部分：`omg plugin list --all` 把没装的也列成已装（`builtIn`），不复制进 `<home>`、不能移除、跟应用的版本走；模型服务的入口照旧等填了 key 才装、才加载，免得没 key 也列出模型。别的已装插件只要有条目 `provides` 图片、视频、音频或 3D，就是服务商列表里的一行，key 存在插件自己的机密里；没装的第三方插件不进设置，以前的「插件密钥」组去掉，别的密钥在插件自己的页里填。插件页照旧版的 Discover 分组（引擎与平台、Agent、AI 模型、创作工具……），选中的组展开小分类（AI 模型：网关和它们做的四种媒体）。服务商的页照旧版：key、按种类列的模型（媒体的能设默认）、出媒体的插件；模型服务插件的「设置」就是同一页。以后把随包的移到市场：服务商插件填 key 时已经真装了，Agent 插件要在升级时给用过的人装上。
+Decided by the maintainers (#1526): the Plugins page lists all plugins, while Settings › Providers and Settings › Agents reflect what installed plugins contribute. Bundled agent and model-provider plugins ship as part of OhMyGame (`builtIn` in `omg plugin list --all`, not copied into `<home>`, non-removable, versioned with the app), though model-provider entries load only once their key is configured so unconfigured models never clutter pickers. Any other installed plugin whose entries declare `provides` (`image`, `video`, `audio`, `3d`) appears automatically in Providers using its own plugin secret; uninstalled third-party plugins stay out of Settings, and non-provider plugin secrets live in each plugin's own Settings drawer. Plugins › Discover groups by the legacy taxonomy (Engines & Platforms, Agents, AI Models, Creative Tools, …) with sub-filters (gateways and the four media types under AI Models). Each provider page mirrors the legacy layout—key, models grouped by kind with default toggles for media, and contributing plugins—and clicking Settings on a model-provider plugin opens that same page.
 
-### 订阅走引擎上的网关，接云端的中转；Agent 拿不到中转的 key（2026-12-06）
+### Subscription routes through the engine's loopback gateway to the cloud relay; agents never see the relay key (2026-12-06)
 
-云端的中转（`api.ohmygame.ai`）用账号令牌换出 key。引擎在本机开 `/gateway/v1/*`，认引擎自己的令牌，转发时换上中转的 key；Pi、Claude Code、Codex 都指向网关，只在用额度时给，不改人自己的配置。终端里用 `omg claude`、`omg codex` 启动（引擎端口每次不同，不能写进它们的配置）。Claude Code 所有档位的默认模型都设成选的那个：中转未必有它自己挑的子任务模型。额度用完，网关把 403 改写成一句去充值，三个 Agent 都原样说出来。
+The cloud relay (`api.ohmygame.ai`) exchanges the user's account token for a relay key. The engine exposes `/gateway/v1/*` on loopback, authenticates the engine's per-boot token, and injects the relay key upstream; Pi, Claude Code, and Codex point at the loopback gateway only while using subscription quota without altering user config files (`omg claude` and `omg codex` wrap terminal runs because the loopback port can change across engine boots). For Claude Code, all model-tier defaults map to the selected model since the relay may not serve Claude Code's implicit sub-agent default models. Quota-exhausted `403` responses are rewritten by the gateway into a clear top-up message surfaced verbatim by all three agents.
 
-### 确认只有一种：事件流上的 `confirm`，`chat_answer` 回答，先答的算（2026-12-04）
+### One confirmation mechanism: `confirm` on the event stream, answered via `chat_answer`, first answer wins (2026-12-04)
 
-它装 Agent 自己的权限请求，也装对话里调用的花钱、对外条目的预览（`OMG_CHAT` 由 `omg` 转成请求头）：在对话里 `--yes` 不算数，由人定。这是体验规则，不是安全边界。
+Carries both native agent permission prompts and previews for paid/public catalog calls made inside a chat (`OMG_CHAT` forwarded as a request header by `omg`): inside a chat, `--yes` is ignored so a human decides. This is a UX safeguard rather than a sandbox boundary.
 
-### 「总是」在整个对话里有效，由引擎按问题的原样内容记（2026-12-07）
+### "Always allow" applies per chat, keyed by exact request payload in the engine (2026-12-07)
 
-记在 `ChatMeta.allowed`：花钱条目记条目名；Agent 的提问记请求原文（Bash 的完整命令，Codex 连同目录；编辑工具的文件；其余工具的完整输入），不用卡片上那行截断过的字。给不出精确键的不提供「总是」。换 Agent、进程重开、引擎重启都还在，分出去的对话也带着；不往各家 Agent 的设置里写。公开的操作（分享、发布）不能「总是」：发出去收不回。
+Stored in `ChatMeta.allowed`: paid catalog calls key on the entry name; agent tool prompts key on the exact request (full Bash command—plus working directory for Codex; target file path for file edits; full input payload for other tools) rather than truncated card labels. Prompts without an exact deterministic key omit the "Always" button. Survives agent switches, process restarts, engine restarts, and branched chats without writing to any agent's own config files. `public` operations (sharing, publishing) never offer "Always" because public releases cannot be undone.
 
-### 「自动」：引擎在一处答应，不切各家 Agent 的模式（2026-12-07）
+### Auto mode approves centrally in the engine without toggling agent-specific modes (2026-12-07)
 
-每个对话一个开关（`omg chat auto on|off`，新对话按 `chat.auto`）：Agent 跑命令、改文件，和它调的花钱、要确认的条目都直接答应；公开的照样问。所有 Agent 的提问都经过对话的同一处，所以在这里答应：Codex 的沙箱照样在，新加的 Agent 也适用，关掉立刻恢复询问。
+Per-chat toggle (`omg chat auto on|off`, seeded from `chat.auto` on new chats): automatically approves agent shell commands, file edits, and paid or confirmation-gated catalog entries while still prompting for `public` actions. Centralizing approval at the chat relay preserves Codex's OS sandbox, works identically for newly added ACP agents, and takes effect or reverts immediately when toggled.
 
-### 撤销：每轮前后各记一份文件清单，不做版本库（2026-12-09）
+### Undo snapshots file manifests before and after each turn rather than embedding a VCS (2026-12-09)
 
-记项目文件（排除 .git、node_modules、dist、.vite、.ohmygame；画布、`.ohmygame/media`、素材登记 `.ohmygame/assets.json` 和对话里发的文件 `.ohmygame/chats/<id>/files` 除外）的 SHA-256，内容按哈希存在 `.ohmygame/checkpoints/`。媒体、登记和对话附件也记，是因为 Agent 删掉画布上的图片或人发来的图时，撤销要能把文件和登记一起放回。文件没了，登记照留，画布和 `canvas read` 标明「文件不在了」：删了登记，撤销放回文件也对不上。撤销只动还是这轮留下样子的文件，之后又改过的先列出来让人选。逐行差异由引擎算（旧版的 `line-diff.ts`），二进制和超过 1 MB 的只说大小。旧版为此写了约 4,000 行的类 git 存储，这里约 200 行。文件历史一直留，人自己清或设成自动清（`files.historyDays`）。
+Hashes project files (excluding `.git`, `node_modules`, `dist`, `.vite`, and `.ohmygame`, except `.ohmygame/canvas`, `.ohmygame/media`, `.ohmygame/assets.json`, and chat attachments `.ohmygame/chats/<id>/files`) by SHA-256 into content-addressed blobs under `.ohmygame/checkpoints/`. Tracking media, `assets.json`, and chat attachments ensures undoing an agent deletion restores both the media files and their canvas/asset registry records (missing media files keep their registry record marked missing so undo reconnects cleanly). Undo touches only files untouched since that turn, listing any subsequently edited files for explicit user selection first. Line diffs are computed in the engine (`line-diff.ts`), reporting byte sizes only for binaries and files over 1 MB—~200 lines replacing ~4,000 lines of git-like storage in the legacy app. History persists until cleared manually or pruned via `files.historyDays`.
 
-### 改消息、重来、分支：让 Agent 从那一轮接着；记不到的开新会话交接（2026-12-06）
+### Edit, retry, and branch resume the agent from that turn, or hand off a summary to a fresh session (2026-12-06)
 
-每轮记下 Agent 自己的位置（Pi 的 entry、Claude Code 的消息 uuid、Codex 的 turn id）。之后的轮次收成「之前的版本」，文件用撤销从新到旧撤回。同一个对话里能换 Agent：每个 Agent 一个会话，第一次换过去带交接，换回来接着它自己的会话，补上离开后的事。
+Each turn records the agent's native cursor (Pi entry ID, Claude Code message UUID, Codex turn ID). Later turns fold into prior branch versions while files roll back newest-to-oldest. Switching agents mid-chat keeps one native session per agent: the first switch hands off conversation history, and switching back resumes that agent's native session plus a summary of turns since it left.
 
-### 对话的细节照各 Agent 自己的机制，只在变了时发（2026-12-10）
+### Chat controls map to each agent's native mechanisms and transmit only on change (2026-12-10)
 
-提问卡、计划模式、思考强度、额度都用 Agent 自己的（Claude Code 的 `AskUserQuestion`、`set_permission_mode`；Codex 的 `requestUserInput`、`collaborationMode`；Pi 的 `set_thinking_level`）。模式和档位记在对话上，变了才发，回到默认就交还 Agent。列出的默认档位是 Agent 实际起步的那档：Codex 读人的 `config.toml` 里的 `model_reasoning_effort`（`config/read`），没设才用模型自己的；Pi 读 `settings.json` 的 `defaultThinkingLevel`（没设是 `medium`）；ACP 读 `thought_level` 选项的 `currentValue`；否则界面说默认是别档、选那一档又被当成默认不发。登录状态问 Agent 自己（`claude auth status`、`codex login status`），不读凭据文件。附件放在对话自己的文件夹，告诉 Agent 路径。Claude Code 一轮的费用是会话累计多出来的那部分，不知道之前是多少就不写。
+Structured question cards, plan mode, reasoning effort, and quota windows wire to each agent's native protocol (Claude Code `AskUserQuestion` and `set_permission_mode`; Codex `requestUserInput` and `collaborationMode`; Pi `set_thinking_level`; ACP `thought_level`). Mode and effort persist on the chat and are sent only when changed from the agent's actual starting default—read from Codex's `config.toml` `model_reasoning_effort` (`config/read`), Pi's `settings.json` `defaultThinkingLevel` (default `medium`), or ACP's `thought_level.currentValue`—so picking a level never silently no-ops against a mismatched UI default. Sign-in status queries each agent's own CLI (`claude auth status`, `codex login status`) rather than parsing credential files. Attachments live in the chat's own folder and pass file paths to the agent. Claude Code per-turn cost is computed as the delta of cumulative session cost when baseline is known.
 
-### 对话照旧版显示思考、产出、错误和停止；产出的文件由引擎从步骤的返回里找（2026-12-10）
+### Chat timeline mirrors the legacy app for thinking, media outputs, errors, and stops; output files are detected centrally by the engine (2026-12-10)
 
-维护者要的，照旧版的时间线：Agent 还没动作或安静下来时显示「思考中」（旧版也不显示推理原文，只说在想）；步骤产出的图片、模型、声音、视频在这一轮下面显示成方块，轮次折起来也看得见；步骤按种类展开（命令和输出、文件、网页、搜索词、条目名和返回）；出错的一轮是卡片，说明怎么回事、能重试，用量到上限说何时重置、能到时继续（同 `/later limit`），Agent 的原话在「详情」里；开始工作前就停的只说这一句。Agent 自己在重试对模型的请求（Codex 的 `error` 通知带 `willRetry`，Pi 的 `auto_retry_start`）时，这一轮里一条说明原地更新到最近一次，不然人只看到很久没动静。
+Matching the legacy timeline: an idle in-flight turn shows "Thinking" (without streaming raw chain-of-thought); images, 3D models, audio, and videos produced by steps render as media tiles beneath the turn even when collapsed; steps expand by kind (command + output, edited file, web page, search query, catalog entry + output); failed turns render an actionable error card with Retry (and reset time + Continue when reset for rate limits, matching `/later limit`, keeping raw agent output under Details); turns stopped before work begins show a single concise line. Transient model retries inside an agent (Codex `error` with `willRetry`, Pi `auto_retry_start`) update a single in-place notice row so long backoff pauses never look frozen.
 
-Agent 的待办（Claude Code 的 `TodoWrite`、Codex 的 `turn/plan/updated`、ACP 的 `plan`）是一轮一个 `todos` 条目，只在输入框上面显示进度，不占时间线。用量带上下文用了多少（`context`），快满（80%）时输入框上面才出现一行和「压缩」，平时不显示，免得多一样要看的（2026-12-09）。
+Agent task lists (Claude Code `TodoWrite`, Codex `turn/plan/updated`, ACP `plan`) coalesce into a single `todos` bar above the composer rather than cluttering the timeline. Context window usage (`context`) stays hidden until reaching 80%, where a compact bar and **Compact** action appear above the composer (2026-12-09).
 
-产出的文件不靠各家 Agent 或各个条目报：引擎在步骤做完时，从它的目标和返回的文字里找项目里存在的媒体文件（绝对路径、`~/` 或项目相对路径），记在步骤上（`files`，最多 8 个）。OhMyGame 自己的条目返回时本来就列出文件，Claude Code 读图片也一样。所以各驱动把步骤的返回整段交给引擎，由引擎一处截到 2,000 字（原来各驱动 300 或 4,000 字，截掉了末尾的文件）。引擎的说明（`note`）带上 `about`（`stopped`、`error`、`limit`、`signedOut`），页面按它用自己的语言说，不去认英文原文；之前的对话没有它，照原文显示。
+Rather than relying on individual agents or entries to report media outputs, when a step completes the engine scans its target and full output text for existing media files inside the project (absolute, `~/`, or project-relative paths, attaching up to 8 `files` on the step) before centrally truncating stored step output to 2,000 characters (replacing inconsistent per-driver 300–4,000 character truncations that previously clipped trailing file paths). Engine `note` items carry structured `about` tags (`stopped`, `error`, `limit`, `signedOut`) so the UI renders localized messages without regex-matching English prose, falling back to raw text on older transcripts.
 
-### `/` 菜单只列在对话里真能跑的命令；「立即发送」能插话时插话（2026-12-05）
+### `/` menu lists only commands that work in chat; "Send now" steers mid-turn when supported (2026-12-05)
 
-从 Agent 自己的程序问，不发模型请求：Claude Code 只给项目命令、Skill 和 `/compact`、`/context`、`/usage`；Codex 把 `/<skill>` 作为 Skill 输入；Pi 用 `get_commands`，去掉要它终端对话框的。项目的 `.agents/skills` 用 `--skill` 交给 Pi（不去信任整个项目，那会跑项目的 `.pi` 扩展）。排队的消息「立即发送」时，Agent 支持 `steer` 就插进当前这一轮，否则停下再发。Codex 用 app-server 的 `turn/steer` 插话（2026-12-09）；Claude Code 还是停下再发。
+Queried from the agent CLI without spending an LLM call: Claude Code exposes project commands, Skills, and `/compact`, `/context`, `/usage`; Codex sends `/<skill>` as Skill input; Pi queries `get_commands` filtering out terminal-dialog commands, receiving project `.agents/skills` via `--skill` (without trusting arbitrary project `.pi` extensions). Clicking **Send now** on a queued message steers the active turn in place when the driver implements `steer` (Pi and Codex `turn/steer`, added 2026-12-09) and otherwise stops the turn before sending (Claude Code).
 
-`@` 菜单列项目里有命令的插件和开着的 Skill，选了写 `@名字`。认 `@名字` 的是引擎（`chat_send`），告诉 Agent 那个插件的命令、让它用那个 Skill，所以命令行里写也一样；不是插件或 Skill 的 `@词` 原样留着（2026-12-09）。
+The `@` menu lists command-bearing plugins and active Skills in the project, inserting `@name`; `chat_send` resolves `@name` in the engine (so CLI chats behave identically), injecting that plugin's commands or instructing the agent to apply that Skill while leaving unrecognized `@words` untouched (2026-12-09).
 
-### 联网搜索给 Pi 用 Exa、Parallel 的公开 MCP；MCP 连接的值只走环境变量（2026-12-10）
+### Web search gives Pi public Exa and Parallel MCP servers; user MCP credentials pass strictly via environment variables (2026-12-10)
 
-不带 key 也能搜，key 放机密；Claude Code、Codex 用自己的搜索。人加的 MCP 连接存在引擎目录，值在机密里，只在这次进程经环境变量交给 Agent（Claude Code 的 `--mcp-config` 写 `${变量}`，Codex 的 `env_vars`），不改人自己的配置。`omg mcp-server test` 对 HTTP 或 stdio 连接跑 `initialize` 与 `tools/list` 验证可用并数出工具数；远端 HTTP 服务返回 401 时，`omg mcp-server auth` / `auth-complete` 按 RFC 9728 / 8414 做 OAuth 2.1（PKCE + 本机临时回调，亦支持手动粘贴回调地址），换出的 Bearer 令牌写进该连接的机密请求头。
+Works without keys while storing optional keys as secrets; Claude Code and Codex use their built-in web search. User-configured MCP servers live in `<home>` with credentials in the secret store, injected per child process via environment variables (`${VAR}` in Claude Code `--mcp-config`, `env_vars` in Codex) without editing user config files. `omg mcp-server test` runs `initialize` and `tools/list` against HTTP or stdio servers to verify connectivity and tool counts; when a remote HTTP MCP server returns `401`, `omg mcp-server auth` / `auth-complete` performs OAuth 2.1 with PKCE (RFC 9728 / 8414, loopback callback plus manual callback URL paste fallback) and stores the resulting Bearer token in the server's secret headers.
 
-### Agent 拿到的 MCP 工具只留它用得上的（2026-12-07）
+### Filter MCP tools exposed to agents down to what agents actually use (2026-12-07)
 
-原来给 129 个工具、约 2.4 万 token，Codex 每轮都带。现在不给：只有人做的（条目写 `agents: false`）、要填机密的、模型（带 `provides`，经 `gen_*` 用）。剩约 64 个。带 `provides` 的条目也不成命令、不进帮助，`omg call` 照样能调。外面的客户端要全部用 `omg mcp --all`。`omg mcp` 在 Rust 的 CLI 里，慢的调用给任务号等 `job_wait`（每次 45 秒，低于 Codex 的 60 秒）。
+Exposing all 129 catalog entries as MCP tools cost ~24k tokens on every Codex turn. Filtering out human-only entries (`agents: false`), secret-configuration entries, and raw `provides` model entries (invoked through `gen_*`) cuts the toolset to ~64 entries. `provides` entries are likewise omitted from top-level CLI subcommands and `omg help` while remaining callable via `omg call`. External MCP clients wanting the full catalog can pass `omg mcp --all`. `omg mcp` runs inside the Rust CLI and returns job IDs after 45 s for `job_wait` (staying under Codex's 60 s tool timeout).
 
-### 从旧版搬由旧版做，对话不搬（2026-12-08）
+### Migration from the legacy app is performed by the legacy app; chat transcripts are not migrated (2026-12-08)
 
-维护者定的。旧版的最后一版（0.0.0-beta.5.15）用这边的公开命令把项目和设置搬过来：`omg init` 登记项目，`omg provider key` 和 `omg provider add` 搬密钥和自定义服务商，`omg config set` 搬代理；搬之前用旧版自己的代码把画布升到现在的格式、移进 `.ohmygame/canvas`。这边就不用一整套只跑一次的读旧数据的代码：`omg import`、`legacy/`、首页的提示和旧画布的转换都删了。对话不搬：旧版的会话有几种 Agent 的格式，搬过来也接不上原来的会话；旧版每段对话能复制成文字，贴进新的对话接着做。
+Decided by the maintainers. Legacy `0.0.0-beta.5.15` migrates projects and settings into the new engine using public CLI commands (`omg init` for projects, `omg provider key` and `omg provider add` for keys and custom providers, `omg config set` for proxy settings) after upgrading canvas files into `.ohmygame/canvas` with its own code—eliminating throwaway one-time legacy parsers (`omg import`, `legacy/`, Home migration banners, and legacy canvas converters were deleted). Legacy chat transcripts span multiple incompatible agent session formats that cannot be resumed anyway; users can copy legacy conversations as text into a new chat when needed.
 
-### 浏览器面板：引擎的一个 Chrome，人和所有 Agent 共用（2026-12-09）
+### Browser panel: one headless Chrome managed by the engine, shared by the user and all agents (2026-12-09)
 
-Codex、Claude 的应用都有自己的浏览器面板，但 Claude Code、Codex 命令行和 Pi 各不相同，Pi 没有浏览器。所以浏览器放在引擎里：试玩找到的那个 Chrome 无界面地跑，浏览数据放在 `<home>/browser`，所有项目共用一份登录（登一次素材站哪个项目都能用），每个项目一个标签页。面板显示这个标签页的 JPEG 画面（有人看时才推，约 10 帧/秒），把人的点击、滚动、按键发回去；打字经一个看不见的文本框，输入法和粘贴都能用。网页、桌面和手机看到的一样，桌面壳不另开原生视图，否则人和 Agent 看的不是同一个页面。Agent 只多三个工具（`browser_open`、`browser_look`、`browser_act`），按快照里的编号操作，不用坐标，也不做 computer use。人和 Agent 同时操作不拦，不做「接管」：Agent 下一步会重新读页面。遇到登录、付款、密码，Agent 停下请人在面板里自己操作，这句写在工具说明里，内置 Skill 不另写。下载和普通浏览器一样进系统的「下载」文件夹，点击的结果里写下载到了哪里；不做专门的「存进项目、记署名」，Agent 要用自己复制。面板上不标「Agent 在用」，也不在页面上画操作框：工具调用本身就在对话里。面板默认不在布局里，从 + 加；项目的标签页一打开（不管谁开的）就自动加到游戏旁边，之后人关掉了不再弹。
+Because Claude Code, Codex CLI, and Pi differ in browser capabilities (and Pi has none), the engine hosts a shared headless Chrome (reusing playtest browser discovery) with persistent profile data in `<home>/browser` (so signing into an asset site once works across projects) and one tab per project. The Browser panel streams ~10 fps JPEG frames only while viewed and forwards clicks, scroll, and keystrokes (routing text entry through a hidden input so IME composition and paste work identically across web, desktop shell, and mobile—avoiding a separate native WebView that would diverge from what the agent sees). Agents get just three snapshot-indexed tools (`browser_open`, `browser_look`, `browser_act`—no pixel-coordinate computer use). Concurrent human and agent interaction requires no "takeover" lock because the agent re-reads the snapshot on its next step; tool descriptions instruct agents to pause and ask the user to handle sign-in, payment, or password forms directly in the panel. Downloads land in the OS Downloads folder with the saved path reported in click results. Hidden from the default workspace layout until added via `+` or auto-opened beside the Game panel the first time a project tab opens.
 
-## 生成和模型
+## Generation and models
 
-### 生成走带 `provides` 的条目；模型能做什么就是它条目的输入 schema（2026-12-05）
+### Generation uses entries declaring `provides`; model capabilities live in the entry's input JSON Schema (2026-12-05)
 
-`omg gen <媒体>`、`omg models <媒体>` 是引擎自己的条目：列出所有 `provides` 条目的 `model`（写成 `<插件>/<模型>`），把一次运行交给对的条目，`--save-as`、任务和花钱的确认在一处做。一种描述模型的方式给命令行、MCP、Agent 和画布，不用旧版清单里几十个能力字段。Codex Image 是引擎自己的条目，复用对话的 Codex 驱动。
+`omg gen <media>` and `omg models <media>` are engine entries that aggregate all `provides` entries as `<plugin>/<model>`, dispatch runs, and centralize `--save-as`, job tracking, and paid confirmations—giving CLI, MCP, agents, and Canvas one schema-driven model contract instead of dozens of custom manifest capability fields. Codex Image reuses the Codex driver as a built-in entry.
 
-### 默认模型：项目的、这台电脑的、列表第一个（2026-12-07）
+### Default model resolution: project override, machine default, then first listed model (2026-12-07)
 
-`omg models` 按固定顺序排（不额外花钱的、OhMyGame 账号、自己的 key），没设默认时第一个就是默认，人看得见；以前取决于插件加载顺序，等于没定。Codex Image 和别的一样是服务商页上一行，有开关。项目可以有自己的默认（`ohmygame.json` 的 `gen`，`omg project models`），放在项目菜单：画布节点本来各自选模型。
+`omg models` sorts deterministically (zero-marginal-cost models first, then OhMyGame account models, then user-key plugins) so the top listed model is a predictable default when neither project (`ohmygame.json` `gen`, `omg project models`) nor machine default (`gen.<media>`) is set. Codex Image appears as a toggleable row on the Providers page.
 
-### 花钱的条目说它跑在什么上：免费的不问，付费的卡片只写模型（2026-12-07）
+### Paid entries report what they run on: free tiers run directly, paid confirmation cards name only the model (2026-12-07)
 
-`cost` 说模型和是否对这个人免费：免费的（Codex Image、OhMyGame 每天的 3D 额度）直接跑；付费的卡片只写模型。写谁付钱是噪音：别的 Agent 应用都不写，我们也不知道各家的价。
+`cost` reports the target model and whether it is free for the current user: free runs (Codex Image, daily free 3D quota) execute without prompting, while paid confirmation cards name only the model (omitting noisy billing-source prose since per-vendor pricing varies externally).
 
-### 生成不改提示词；透明图用本机的 `omg image cutout`（2026-12-07）
+### Prompts pass through unaltered; transparent backgrounds use local `omg image cutout` (2026-12-07)
 
-引擎替人改提示词可能拉低画质；让模型自己出透明图要按家按模型查参数，不值得。生成只管调模型；要透明图时 Agent 自己决定怎么写提示词，画在纯色底上的用 `omg image cutout` 抠（从边缘泛洪，边缘的 alpha 取自附近的纯色）。纯 JS 的编解码，不带原生模块。旧版服务商的付费抠图不再做。
+Rewriting prompts inside the engine risks degrading quality, and native transparency flags vary inconsistently across vendors and models. Generators pass prompts straight through; when transparency is needed, the agent asks for a solid background and runs `omg image cutout` locally (edge flood-fill with alpha unmixing near the background color, implemented in pure JS without native addons, replacing paid third-party background-removal APIs).
 
-### `--save-as` 把结果复制进项目（2026-12-04）
+### `--save-as` copies generated output into the project with the actual file extension (2026-12-04)
 
-用到的扩展名照实际的来，不一样就说；项目外的目标拒绝。Agent 以前都自己手动复制文件。
+Uses the real output format's extension (noting if it differed from the requested extension) and rejects paths outside the project, saving agents a manual copy step.
 
-### 音频生成不分语音、音效、音乐的默认模型（2026-12-10）
+### Audio generation uses a single default rather than separate speech, SFX, and music defaults (2026-12-10)
 
-各家不都这么分：ElevenLabs 音效和音乐是两个条目，fal 的 Stable Audio、豆包 Seed Audio 一个条目都能做；语音是 `speak` 条目，本来就不走 `gen audio`。模型名已经说明它做什么（`elevenlabs/eleven_text_to_sound_v3`、`elevenlabs/music_v2_5`），想要哪种就选哪个模型。声明了却没人用的 `--kind` 删掉。
+Vendors do not split audio uniformly (ElevenLabs separates SFX and music entries while fal Stable Audio and Seed Audio handle both in one entry, and TTS already uses `speak` outside `gen audio`). Qualified model IDs (`elevenlabs/eleven_text_to_sound_v3`, `elevenlabs/music_v2_5`) already state what they produce; the unused `--kind` flag was removed.
 
-## 项目和分享
+## Projects and sharing
 
-### 项目归引擎管；`ohmygame.json` 是 `{}`，只在插件项目里有 `plugin`（2026-12-07）
+### Projects are managed by the engine; `ohmygame.json` starts as `{}` with `plugin` set only for plugin projects (2026-12-07)
 
-`omg new` 复制一个能玩的小模板，带试玩的钩子。项目不记种类：界面看文件夹里有什么。旧版把类型写死在应用里、存进项目，加一种改一次应用、删一种写一次迁移。
+`omg new` copies a minimal playable template wired for playtesting. Projects store no fixed engine/genre enum—the UI inspects what files exist in the folder, avoiding hardcoded app-wide project types and schema migrations whenever templates evolve.
 
-### 新建：首页起点与已装插件模板，种类只在新建时起作用（2026-12-10）
+### New-project flow: Home starting points plus installed plugin templates; project kind matters only at creation (2026-12-10)
 
-首页默认三张卡（网页游戏、通用游戏、素材画布）以及已安装插件贡献的模板（`omg templates`），点击后打开新建对话框并定位到对应起点（支持拖放图片、`@` 提及插件/Skill，随机灵感优先调 `ai_answer` 生成并离线回退预设），发送首条消息或点「空白项目」即建好打开。种类只在新建时起作用：起点文件、写给 Agent 的 `AGENTS.md`（`CLAUDE.md` 用 `@AGENTS.md` 引它）、先开的面板。「从文件导入」桌面端用原生文件夹选择器默认原地打开（`omg init`），也支持复制到新目录或导入 ZIP。项目页支持批量多选导出/移除列表，卡片实时显示正在运行 `chat_send` 任务的「工作中」状态。
+Home presents three starting cards (Web Game, General Game, Asset Canvas) alongside templates from installed plugins (`omg templates`), opening the creation dialog pre-selected on that starting point (supporting image drag-and-drop, `@` plugin/Skill mentions, and `ai_answer` inspiration prompts with offline preset fallback) and creating the project upon sending the first message or clicking **Blank project**. Kind governs only starter files, scaffolded `AGENTS.md` (`CLAUDE.md` imports `@AGENTS.md`), and initial open panels. **Import from folder/ZIP** uses the native desktop folder picker to open in place (`omg init`) by default, or copies to a new folder / unpacks a ZIP. The Projects page supports multi-select batch export/removal and live "Working" badges while `chat_send` jobs run.
 
-### 示例游戏用旧版已发布的那份，可先试玩再改编，Vite 游戏由引擎构建（2026-12-10）
+### Example games reuse the legacy published catalog with instant static preview before remixing; Vite projects auto-build (2026-12-10)
 
-目录和封面跟着引擎，固定在一个提交；游戏文件第一次用时下载，校验大小和 SHA-256，解到 `<home>/examples/<提交>/`。解压拒绝绝对路径、`..`、链接和 zip64。`omg example play <id>` 用独立的只读本地端口（不注入桥、不连 SDK）提供静态试玩，首页示例卡片点击先试玩再决定改编。带构建脚本的项目，预览、`omg play`、分享都玩 `dist/`、`build/` 或 `out/`，改过就先构建（没装依赖先装，按锁文件选包管理器）；示例的构建好的游戏标成最新，建好就能玩。
+The example catalog and cover images ship pinned to a commit; game archives download on first use, verify size and SHA-256 into `<home>/examples/<commit>/`, and reject absolute paths, `..`, symlinks, and zip64 on extraction. `omg example play <id>` serves a read-only local static port (without preview bridge injection or SDK wiring) so clicking an example on Home lets users play immediately before remixing. Projects with a build script serve `dist/`, `build/`, or `out/` across preview, `omg play`, and sharing, auto-installing dependencies (matching the lockfile's package manager) and rebuilding whenever source files changed; pre-built examples are marked fresh on creation.
 
-### 分享就是发布到社区，没有不公开的分享；分享过的游戏在「我的游戏」里管（2026-12-09）
+### Sharing always publishes publicly to Community; published games are managed under "My Games" (2026-12-09)
 
-维护者定的：不公开的链接会让云变成免费托管。`omg share publish` 是 `public` 条目：不带 `--yes` 只预览（文件、大小、用哪个账号）。第一次建游戏，之后是同一个链接的新版本；每次分享都把列表放回去，网站上撤掉的游戏下一版又回来。标题和描述随分享一起发，`.ohmygame/share.json` 记着下次用。页面名是 `share rename`（也是 `public`，预览说名字能不能用）。`share edit` 只改标题和描述，不重新上传。`share list` 列账号在云上的游戏，`share remove` 删，`edit` 和 `remove` 带 `--game` 从别的电脑也能用。
+Decided by the maintainers: unlisted links turn cloud storage into free general hosting. `omg share publish` is a `public` entry (previewing files, total size, and account without `--yes`). The first publish creates the listing and subsequent publishes update the same URL (re-listing games previously unpublished on the web); title and description persist in `.ohmygame/share.json`. Slug changes use `share rename` (`public`, checking availability in preview); `share edit` updates title/description without re-uploading; `share list` and `share remove` (`--game` works from any machine) manage cloud listings.
 
-网页照旧版：没有单独的分享列表（设置 › 账户里原来那块去掉了），社区「我的游戏」的每张卡片和自己游戏的页面上有「…」菜单：编辑游戏、打开项目（这台电脑上有来源项目时）、取消发布。游戏页对所有人有复制链接的按钮。
+Matching the legacy web UI, there is no separate shares table under Settings › Account; cards and game pages under **Community › My Games** provide a `…` menu for **Edit game**, **Open project** (when the source project exists locally), and **Unpublish**, plus a **Copy link** button for everyone.
 
-### 分享按 OhMyGame 的规则打包，zip 由引擎自己写（2026-12-04）
+### Sharing packs via OhMyGame's deterministic built-in ZIP writer (2026-12-04)
 
-静态游戏传文件夹；有 `package.json` 的跑构建、传构建目录。不带：所有点开头的文件和文件夹（`.ohmygame/`、`.git`、`.env`）、node_modules、链接，根上的 `ohmygame.json`、`AGENTS.md`、`CLAUDE.md`。引擎不替人装依赖，错误里说用哪条命令。zip 约 100 行，固定时间戳，同样的文件得到同样的 zip，最大 100 MB。导出默认不带对话。
+Static games pack the project root; projects with a `package.json` build script run the build and pack the build output folder. Excluded everywhere: dotfiles/dotfolders (`.ohmygame/`, `.git`, `.env`), `node_modules`, symlinks, and root `ohmygame.json`, `AGENTS.md`, `CLAUDE.md`. Missing dependencies fail with the exact install command rather than auto-mutating during share. The ~100-line deterministic ZIP writer uses fixed timestamps (identical files produce identical archives) with a 100 MB cap. Project exports omit chat transcripts by default.
 
-### 游戏 SDK 用 npm 上的包；分享时只改上传的那份（2026-12-05）
+### Game SDK ships on npm; sharing rewrites endpoints only inside the uploaded copy (2026-12-05)
 
-`omg sdk setup` 把 `@ohmygame/game-sdk` 的浏览器客户端和给 Agent 的指南复制进游戏，放一个 `{}` 的 `manifest.json`。预览时写本机的游戏服务（引擎第一次需要时起，存档、排行榜、按名字登录），分享时在上传的副本里换成云端的、登记多人部署；项目里的文件不动。`omg multiplayer setup|test` 照旧版，规则用 Node 自己读 TypeScript，不带 esbuild。
+`omg sdk setup` copies `@ohmygame/game-sdk`'s browser client and agent guide into the project with an empty `{}` `manifest.json`. Local preview points at the engine's local game service (started lazily on first use for saves, leaderboards, and guest-name sign-in), while `share publish` rewrites only the in-memory upload archive to point at the production cloud service and registers multiplayer rooms—leaving local project files untouched. `omg multiplayer setup|test` executes TypeScript room rules natively on Node without bundling `esbuild`.
 
-### `omg play` 用系统的 Chromium，macOS 上用 GPU 画 WebGL；界面「AI 试玩」交给对话 Agent（2026-12-07，12-10 改）
+### `omg play` runs system Chromium with Metal WebGL on macOS; UI "AI Playtest" delegates to the active chat agent (2026-12-07, updated 12-10)
 
-顺序：`OMG_BROWSER`、已下载的 Playwright 无头壳，再找装了的 Chrome、Chromium、Edge、Brave；都没有就说装 Chrome 或 Edge。每次自己起浏览器、跑完关掉，截图留最近 10 次。macOS 上用 `--use-angle=metal`：软件渲染时一个 three.js 场景 2.6 帧对 63 帧。步骤是一个有序列表，浏览器起之前就解析好。人玩时的录屏在预览注入的桥里做（最大的画布和 Web Audio），要带 HTML 的用 `omg play --record`。游戏工具栏和试玩面板里的「AI 试玩」发消息请当前对话的 Agent 用 `omg play`（含 `--record`）像玩家一样试玩并报告问题；面板保留不依赖 Agent 的「快速检查」，删去无交互的两秒录屏按钮，按 `plugin.event`（`play` 任务完成）实时刷新并列出保留的全部试玩记录和全部截图。
+Browser resolution order: `OMG_BROWSER`, downloaded Playwright headless shell, then installed Chrome, Chromium, Edge, or Brave (advising Chrome/Edge installation if none exist). Spawns fresh per run, closes afterward, and retains screenshots from the 10 most recent runs. Passes `--use-angle=metal` on macOS (63 fps vs 2.6 fps software rendering on a Three.js scene) and parses action steps up front before launching the browser. Live human play recording runs in the preview bridge (largest canvas + Web Audio), whereas full DOM+canvas capture uses `omg play --record`. Clicking **AI Playtest** in the Game toolbar or Playtest panel sends a prompt asking the active chat agent to playtest like a player with `omg play` (including `--record`) and report findings; the panel keeps agent-independent **Quick check**, drops the non-interactive 2-second clip button, refreshes live on `play` job completion, and lists all retained playtest runs and screenshots.
 
-### 预览：游戏的错误显示在它下面，尺寸是真实大小；导入的项目不再确认一次（2026-12-09）
+### Preview surfaces uncaught game errors inline, sizes viewports at true CSS pixels, and skips redundant import trust gates (2026-12-09)
 
-预览注入的桥把游戏没接住的错误（`error`、`unhandledrejection`，每次加载最多 5 条）发给页面，第一条显示在游戏下面，可以复制，也可以交给 Agent 修；没启动起来的游戏同样可以交给 Agent。游戏「更多」里选平板或手机时，游戏框就是那个 CSS 大小（放不下就小一些），不缩放：游戏要拿到真实的宽高，桌面壳的游戏视图也跟着框走。旧版把从 ZIP 或别的文件夹导入的项目先挡住、确认后才跑；新版不做，下载时人已经认过风险。
+The injected preview bridge forwards uncaught `error` and `unhandledrejection` events (up to 5 per page load) below the game viewport with one-click Copy and **Ask Agent to fix** (also offered when a build/server fails to start). Tablet and mobile presets in the Game **More** menu size the frame at true 1:1 CSS pixels (shrinking only if the panel is smaller) without CSS transform scaling so games see accurate viewport dimensions and the desktop shell's native game WebView tracks the exact rectangle. Imported folders/ZIPs no longer show a second runtime trust gate since the user already chose to import them.
 
-### 主设计文档用旧版的字段，只在变了时告诉 Agent 路径（2026-12-06）
+### Primary design document uses `mainDocumentId` and notifies the agent with its path only when changed (2026-12-06)
 
-主设计文档是画布 `index.json` 的 `mainDocumentId`。Agent 只在它新给这个对话、换了或改了时，在下一条消息里收到路径，不带全文；要全文的人点「引用到对话」。存成风格技能是给 Agent 的说明，色值和画风由 Agent 看图定，引擎不分析图片。
+Stored as `mainDocumentId` in `.ohmygame/canvas/index.json`. Agents receive only its file path on the next turn when newly assigned, switched, or edited—never the full document inline unless the user clicks **Reference in chat**. Saving a visual style as a Skill instructs the agent to inspect reference images directly rather than running image-color heuristics in the engine.
 
-## 画布
+## Canvas
 
-### 画布在 `.ohmygame/canvas/`，不在项目根目录（2026-12-07）
+### Canvas lives under `.ohmygame/canvas/`, not at the project root (2026-12-07)
 
-旧版放在项目自己的 `canvas/`：分享静态游戏时画板和设计文档会一起传出去，游戏自己叫 `canvas` 的文件夹也会撞。现在和媒体、对话一样在 `.ohmygame/` 里，分享和文件列表不带，导出带；撤销单独记它，Agent 一轮里改的画布跟着这一轮撤。旧版搬项目时把它移进来。文件格式照旧版的画布（画板、文档、表格、素材登记、生成记录）。
+The legacy app stored canvas data in `<project>/canvas/`, leaking boards and design docs into static game uploads and colliding with games that had their own `canvas/` folder. Keeping it under `.ohmygame/canvas/` alongside media and chats excludes it from game shares and file trees while including it in project exports and per-turn chat undo checkpoints. Wire schemas match the legacy canvas format (boards, documents, tables, asset registry, generation records).
 
-### 网页画布用 React Flow（2026-12-04）
+### Web canvas uses React Flow (2026-12-04)
 
-旧版的编辑器就用它；平移、缩放、连线、选择不值得再写一遍。
+Carried over from the legacy editor; pan, zoom, edge routing, and multi-selection are not worth reimplementing from scratch.
 
-### 节点不标「过期」，右键「从这里开始运行」；设置照模型的输入 Schema 画；文件工具是带 `tool` 的条目（2026-12-10）
+### Nodes never mark downstream "stale"; "Run from here" cascades on demand, node settings render from model JSON Schemas, and file tools use `tool` entries (2026-12-10)
 
-旧版改了上游就把下游都标成过期：人常常只想重跑前面的，后面的却一直显示过期。现在不标，要连着重跑时右键「从这里开始运行」，跑这个节点和读它的（一层层往下），顺序和「运行所选」一样。
+Marking every downstream node stale on upstream edits nagged users who only wanted to iterate on an earlier node; instead, right-clicking **Run from here** executes that node and its dependents breadth-first in the same topological order as **Run selected**.
 
-节点的设置（比例、时长、模型自己的参数）照 `omg models` 给的每个模型的输入 Schema 画：选项、数字框、开关，存在节点的 `params` 里，换了模型不收的就不发。只对某个模型成立的限制用标准 JSON Schema 的 `allOf` + `if`/`then`，引擎校验也照它，不另加清单字段。
+Node parameter controls (aspect ratio, duration, model-specific options) render straight from each model's `omg models` input JSON Schema into `params`, omitting parameters unsupported when switching models, and enforcing model-conditional limits via standard JSON Schema `allOf` + `if`/`then`.
 
-抠图这类「拿一个文件做一个新文件」的工具，是条目上的 `tool: { media, title }`。画布节点的右键菜单和图片查看器的底栏列出这些工具，结果放在节点旁边。引擎自带的去除背景和插件的走同一个入口。不让插件加画布节点：入口只有这一处，工具本身仍是普通条目，命令行和 Agent 照样能用。维护者 2026-12-09 定的。
+Single-file transforms such as background removal declare `tool: { media, title }` on an ordinary catalog entry (decided 2026-12-09), surfacing in both canvas node context menus and the image viewer's bottom bar and placing outputs beside the source node—sharing one mechanism across built-in `image_cutout` and plugins without allowing custom plugin canvas node types.
 
-## 插件和 Skill
+## Plugins and Skills
 
-### 插件是命令目录的又一个前端：条目、放在各处的页面、它用到的条目（2026-12-05）
+### Plugins are another frontend of the command catalog: entries, pages, and `uses` (2026-12-05)
 
-一个带 `omg-plugin.json` 的文件夹：条目（ES 模块，和引擎自己的写法一样）、可选的 Skill、页面、模板、Agent。页面放在侧栏、设置、项目、首页（`pages`）；`uses` 让页面和 `host.call` 调别的条目，花钱和对外的走和 Agent 一样的确认卡。丰富靠目录变大，不靠每个功能一个插件 API。写法见[插件](plugins.zh-CN.md)。
+A folder with `omg-plugin.json`: catalog entries (ES module written just like built-in engine entries), optional Skills, HTML pages (`sidebar`, `settings`, `project`, `home`), starter templates, and ACP agent declarations. `uses` lets pages and `host.call` invoke other entries under the same paid/public confirmation rules as agents. Capabilities grow by expanding the catalog rather than adding per-feature plugin APIs. See [plugins](plugins.md).
 
-### 插件的代码拿不到引擎的 key、文件和环境；机密绑主机，不绑插件（2026-12-05）
+### Plugin code never sees engine keys, host files, or environment variables; secrets bind to hosts rather than plugins (2026-12-05)
 
-插件跑在自己的 Node 子进程里，`--permission` 只给它自己的文件夹和数据文件夹，在项目里跑时加上这个项目；环境是空的。Node 拦不住联网，所以 key 才是那条线：插件写 `{{secret:名}}`，引擎只在发往这个机密列出的主机时填进去，重定向逐跳检查；不带 key 的请求能去任意 https。页面在沙箱 iframe 里。装的时候列出主机、机密、最危险的条目，要 `--yes`。
+Plugins run in isolated Node child processes under `--permission` scoped to the plugin folder, `host.data`, and (for project calls) `host.project`, with an empty environment. Because Node does not block outbound sockets, secret substitution is the boundary: plugins write `{{secret:name}}`, and the engine injects the value strictly on requests matching that secret's `hosts` (re-checking every redirect hop), while unauthenticated requests may reach any HTTPS URL. Pages run in originless sandboxed iframes, and install previews require `--yes` after listing hosts, secrets, programs, and highest-risk entries.
 
-### 插件起程序要在清单里列出来，由引擎起（2026-12-05）
+### Local binaries used by plugins must be declared in `programs` and spawned by the engine (2026-12-05)
 
-`programs` 写名字和去哪找（`@node` 是 OhMyGame 的 Node，`@data/<路径>` 是插件下载到自己数据目录的），`host.run` 在项目里起它：参数是数组、不经 shell、去掉 `OMG_*`、有超时能取消。`host.mcp` 让插件和 stdio 的 MCP 服务器说话，引擎管起停。程序本身不受限制，和旧版一样，靠人看过预览再装。`web` 说一种项目从哪玩、哪个条目构建（Godot）。
+`programs` declares binary names and lookup paths (`@node` for OhMyGame's bundled Node, `@data/<path>` for binaries downloaded into `host.data`), and `host.run` spawns them with array arguments (no shell), `OMG_*` stripped, timeouts, and cancellation. `host.mcp` manages stdio MCP servers on the plugin's behalf. `web` declares which marker file triggers a plugin's web build entry (such as Godot or Unity).
 
-### 插件写最低 OhMyGame 版本，旧版不装、不列（2026-12-09）
+### Plugins declare `minAppVersion` so older OhMyGame builds refuse to list or install incompatible releases (2026-12-09)
 
-清单的 `minAppVersion` 写插件要的最低 OhMyGame 版本。不认识的字段会被忽略，所以这条要在第一次公开发版时就在：以后才加，已经发出去的版本看不懂它，会把用了新能力的插件装上再悄悄做错（比如不认识 `host.run` 的 `cwd`，在项目根上跑）。比的是装好的包的版本（`lib/omg/VERSION`）；从源码跑的引擎比哪个发行版都新，不比，这样 dev 上能试还没发的能力。索引照旧只按 dev 查一遍，由应用自己挑它能装的最新版本，不用索引知道有哪些应用版本；读过的索引按应用版本存。不用能力列表（`"needs": ["run.cwd"]`）：版本人看得懂，「先更新」就是答案，也不用维护一张能力名单。维护者 2026-12-09 定的先后见 [#1505](https://github.com/WhiteTowerAI/ohmygame/issues/1505)。
+Because unknown manifest fields are ignored for forward compatibility, `minAppVersion` shipped in the very first public release (#1505) so older builds never install a plugin that relies on newer `host` options (such as `host.run` `cwd`) and silently misbehave. Checked against `lib/omg/VERSION` in packaged installs while bypassed when running from source on `dev`. The v3 index stays app-version-agnostic: each client picks the latest signed version meeting its own `minAppVersion` and keys its local index cache by app version. Version numbers beat a granular capability-flag registry (`"needs": ["run.cwd"]`) because "update OhMyGame first" is immediately clear to users.
 
-### 随包的是服务商和 Agent，其余放市场；索引 v3 和旧版的 v2 并排（2026-12-08）
+### Providers and agents ship bundled; engines and tools live in the market; v3 index runs alongside legacy v2 (2026-12-08)
 
-按应用离不开它来分：设置 › 服务商和设置 › Agent 列的 16 个随包（离线能用，跟应用发版）；引擎、工具、素材来源放市场（改了不等发版），官方的叫 `ohmygame/<名>`，从 0.1.0 起，标签 `<名>@<版本>` 和旧版的 `<名>-v<版本>` 分开（2026-12-09 从 2.0.0 改过来：用旧版的标签形状才要比旧版号大）。官方插件源码在这个仓库的 `plugins/`，`plugins/market.json` 列出市场的那些，`ohmygame-plugins` 从这里打包发版。索引在 `v3/`，topic、镜像、钥匙和 v2 共用，两边各收自己应用读得懂的；下载先镜像后 GitHub，大小和 sha256 对上签名才装。见[插件](plugins.zh-CN.md#随包的和市场里的)。官方的求少（维护者 2026-12-08）：市场里只放有真命令的引擎和平台桥，只是教法的进 Skills 市场，面板类插件由作者用自己的账号发。
+Split by whether core settings depend on them: the model providers under Settings › Providers and recommended ACP agents under Settings › Agents ship bundled (usable offline, versioned with the app); game engines, authoring tools, mini-game bridges, and asset libraries publish to the v3 market under `ohmygame/<name>` starting at `0.1.0` with `<name>@<version>` release tags (separate from legacy `<name>-v<version>` tags). Market plugin sources remain in `plugins/` (listed in `plugins/market.json`) for automated testing and publishing by `ohmygame-plugins`, sharing topics, mirror, and signing keys alongside `v2/` and verifying byte size, SHA-256, and signature before install. See [bundled and market plugins](plugins.md#bundled-and-market). Official market plugins stay lean (decided 2026-12-08): only real CLI/engine integrations ship officially, pure workflow guides go to the Skills marketplace, and custom panel tools publish under their authors' own GitHub accounts.
 
-### 插件给人看的字写在清单里，按语言给；命令行和 Agent 用英文（2026-12-09）
+### Human-facing plugin text lives inline in the manifest by locale; CLI and agents always see English (2026-12-09)
 
-名字、说明、密钥和程序的说明、页面标题、模板的标题和说明，和 `try`、素材来源一样，可以是 `{"en": …, "zh-CN": …}`，必须有 `en`。不另放语言文件：字少，跟着清单走，市场索引照抄就能在装之前显示。网页按当前语言挑，换语言立刻变；引擎的文字和 Agent 看到的只用英文，`--json` 原样给出。随包的和市场的官方插件都带中文。见[插件](plugins.zh-CN.md#omg-pluginjson)。
+Manifest names, descriptions, secret/program `about` strings, page titles, template metadata, and `try` prompts accept `{"en": …, "zh-CN": …}` (`en` required)—keeping translations light and copied directly into the marketplace index for pre-install display without separate locale files. The web UI switches live with UI language, while engine output and agent tools use `en` (`--json` preserves the full map). Official plugins include `zh-CN`. See [omg-plugin.json](plugins.md#omg-pluginjson).
 
-### 项目里的页面能读项目文件，不另外声明（2026-12-09）
+### Project panels can read project files without an extra manifest permission (2026-12-09)
 
-页面的条目在 `host.project` 下本来就能读整个项目，所以页面读文件不多给插件权限，旧版的 `project.files` 声明不要了。只读、出不了项目、读不到对话、最大 20 MB；字节传进页面，地址在页面自己那边建（框架没有源，读不了外面的 blob 地址）。`<omg-image file>` 靠它显示项目里的图。
+A plugin's project entries already read `host.project`, so letting `place: "project"` panels read project files adds no privilege (dropping the legacy `project.files` flag). Scoped strictly inside the project, excluding `.ohmygame/chats`, read-only, capped at 20 MB, transferring raw bytes into the originless iframe to construct local `Blob` URLs (powering `<omg-image file>`).
 
-### 插件是创作工具的平台，按五条原则长（2026-12-09）
+### Plugins grow as a creative-tools platform under five rules (2026-12-09)
 
-维护者要的是能长期用、人人能用的插件系统，体验和速度先于安全（[#1537](https://github.com/WhiteTowerAI/ohmygame/issues/1537)）。往后加能力都照这五条：
+Set with the maintainers ([#1537](https://github.com/WhiteTowerAI/ohmygame/issues/1537)) for a fast, approachable, long-lived plugin platform:
 
-1. 一个概念：插件加的都是条目，页面、Agent、命令行、别的插件用同一份目录。
-2. 先数据后代码：能写在清单里的（页面放哪、要哪些程序）不写成代码。
-3. 只通知，不拦截：插件听事件，不能拦下或改掉引擎正在做的事，所以插件坏了 OhMyGame 照常。
-4. 体验先，只留几乎不花代价的保护：key 只发往列出的主机、页面在沙箱里；不加权限弹窗和审核。
-5. 只加不改，每样新能力都要有一个真插件在用（Pixel FX）；没人用的先不做。
+1. **One concept**: plugins contribute catalog entries—pages, agents, CLI, and other plugins all share the same catalog.
+2. **Data before code**: anything expressible in `omg-plugin.json` (page placements, required binaries) stays declarative.
+3. **Notify, never intercept**: plugins subscribe to events after the fact and cannot block or mutate in-flight engine operations, so a broken plugin never breaks OhMyGame.
+4. **UX first, near-zero-friction safety**: bind secrets to declared hosts and sandbox pages in iframes, without nag dialogs or manual store review bottlenecks.
+5. **Additive only, proven by a real plugin first**: every new capability ships alongside a real plugin using it (validated by rebuilding Pixel FX); unused speculative hooks are not built.
 
-所以页面这次加了：自己的文件（`<base>` 指向插件的文件夹）、一个存值的地方（`plugin_store`，插件数据文件夹里的 `store.json`，条目也读）、说它显示什么（`panel_state`，Agent 用 `omg panels` 读，不用截图）、听事件。事件先只有 `job.finished` 和 `chat.finished`：引擎里本来就有，不用另外盯文件。构建完成、文件改动等有插件要的时候再加。不做：画布节点、改游戏运行时、主题、排行和评分、能拦截的钩子。
+Under those rules, pages gained relative static asset loading (`<base>` pointing at the plugin folder via `GET /plugin-files/<boot-secret>/<plugin>/<path>`, outside `/v1` because originless sandboxed iframes carry no cookies or bearer tokens, serving only non-dotfile static assets without mutating state), a shared JSON key-value store (`plugin_store` in `<host.data>/store.json`), live `panel_state` readable by agents via `omg panels` without screenshots, and `job.finished` / `chat.finished` event subscriptions. Explicitly out of scope: custom canvas node types, game-runtime monkey-patching, custom app themes, ratings/leaderboards, and intercepting hooks.
 
-插件用 AI 用的是这个人自己的 Agent（`ai_answer` 一问一答，面板自己的对话用现有的对话条目，带 `panel` 不进列表），不另配 key、不另做模型调用：订阅和额度只有一份，换 Agent 插件跟着换。这类条目标 `ai`，插件第一次用时问一次、记住（插件页能关），而不是每次都弹框：问多了人会不看就点。插件的程序找不到时，人可以指定位置，和 Agent 的程序位置记在同一个 `programs.json` 里（Agent 用 id，插件用 `<插件>/<程序>`）。
+Plugin AI calls reuse the user's configured coding agent (`ai_answer` for single-turn answers and `panel`-scoped chats for panel assistants) under a one-time remembered `ai` consent toggle per plugin, and custom binary overrides share `<home>/programs.json` (`<plugin>/<program>`). Rebuilding Pixel FX added only `agents: false` for page-only helper entries, automatic panel/command context on panel-chat turns, and fresh iframe mounting on every `plugin dev` reload.
 
-用这些重写 Pixel FX（验收，#1537 第 4 项）只多要了两样，都是小的加法：只给页面调的条目（存页面自己的文件）标 `agents: false`，不进 Agent 的工具；面板对话的每条消息告诉 Agent 它在哪个页面旁边、`omg panels`、这个插件的命令，所以页面不用把提示词塞进人的消息里。工具全部做成 Node 里的条目（旧版是面板接住 Agent 的工具调用），Agent 不开面板也能用，面板听 `job.finished` 跟上。另外修了 `plugin dev` 重新加载时 HTML 没变、框架就不换，等着的请求再也收不到回答：每次读到页面都换一个新的框架。
+A pre-release audit (2026-12-10) applied rule 5 to remove two unused mechanisms until a real plugin needs them (background manifest `on` event triggers and manifest-level raw `mcp` passthrough), and unified page entry authorization (`x-omg-page` checked centrally in the engine's `mayCall` rather than duplicated in frontend JS) and `plugin.event` SSE filtering in the engine.
 
-2026-12-10 回头查这几次改动（发版前），按第 5 条删掉了没有插件在用的两样，下次有插件要时再做：清单的 `on`（没开页面时听事件跑条目）现在只有两件事、跑完的结果没处去，该等第一个要它的插件（多半是测试、检查类）连同「文件改了」和把结果报回对话一起设计；清单的 `mcp` 让插件的 MCP 工具只给 Agent 看、不走风险确认，绕开了「一切都是条目」，以后做成「MCP 服务器的工具变成条目」。`ai_answer` 留下：要的插件几乎一定有，它只是一个条目，和给项目起名走同一条路。同时把一件事两套的改成一套：页面调用的规则原来在网页里又写了一遍（`uses`、只改项目、花钱和公开先问、AI 先问），现在网页只带上是哪个页面（`x-omg-page`），由引擎照 `host.call` 的同一个 `mayCall` 查，要问的回预览，网页只弹框，别的前端也走不了旁路；页面听的事件由引擎算一次放上事件流（`plugin.event`），网页不再自己筛、不再为了知道哪些条目只读去读整份目录。
+### Plugins publish to the author's own GitHub repository, not npm (2026-12-05)
 
-页面的文件走 `GET /plugin-files/<秘密>/<插件>/<路径>`，在 `/v1` 外、不要登录，是目录之外的一条路由：沙箱框架没有源，带不上会话的 cookie，也不能把 token 给它。秘密每次引擎启动都换，只有 OhMyGame 的页面拿得到；只给插件文件夹里的文件，以 `.` 开头的不给。它只发文件，不做任何操作，所以不算私有路由。
+`omg plugin publish` creates/updates the GitHub repository, adds the `ohmygame-plugin` topic, and publishes Release `v<version>` with `<name>-<version>.tar.gz` (immutable per version). Authoring tools are catalog entries (`omg plugin new|check|dev|publish`). `sdk/plugin-ui` is bundled directly into the app so shipped UI matches tested code, while `@ohmygame/plugin-ui` on npm (`0.1.0+`, independent of app version; `2.x` deprecated with the legacy app on 2026-12-09) ships TypeScript types for plugin authors' editors.
 
-### 插件发布到作者自己的 GitHub 仓库，不发 npm（2026-12-05）
+### Plugin projects stay separate from game projects; plugins support disabling, redacted logs, and `--keep-data` uninstall (2026-12-10)
 
-`omg plugin publish` 建仓库、加 topic、发 `v<版本>` 的 Release 带 `<名>-<版本>.tar.gz`，同一版本不重发。作者工具是条目（`omg plugin new|check|dev|publish`）；插件项目打开是「对话 + 插件」面板，清单不做表单，Agent 改文件。页面组件的源码是 `sdk/plugin-ui`，应用直接打包它（发出去的就是测过的）；npm 上的 `@ohmygame/plugin-ui` 只给作者的编辑器用（组件和页面消息的类型），版本从 0.1.0 起、和应用的版本无关，2.x 留给旧版，换过来后标为弃用（2026-12-09）。
+Plugin projects reuse the project engine (chats, files, checkpoints, Git) while staying separate from games: new plugin projects without an explicit path default to `<home>/plugin-projects/` rather than `~/Games`; `omg project list` shows only game projects by default (`--all` for everything, `--plugins` for plugin projects); opening a plugin project shows only Chat, Plugin Builder, Code, and Browser panels, navigates back to **Plugins › Mine**, switches only among plugin projects, and does not overwrite the last-opened game project.
 
-### 插件项目与游戏项目分离；插件支持停用、日志与卸载留数据（2026-12-10）
+Installed non-built-in plugins support `omg plugin enable <name> --enabled/--no-enabled` (`disabled: true` in `plugins.json`), `omg plugin remove --keep-data`, `omg plugin logs <name> [--clear]` (`localOnly`, 200-entry ring buffer redacting plugin secrets, shared provider keys, and Bearer/`sk-` tokens), and `omg plugin open <name>` (`localOnly`), while plugin Skill previews reuse `skill_show --scope plugin --plugin <name>`.
 
-插件项目仍复用底层的项目引擎（对话、文件、检查点、Git），但与游戏项目在目录、列表和工作区上分离：未传目录的新建插件项目默认落在 `<home>/plugin-projects/`，不再混进 `~/Games`；`omg project list` 默认只列游戏项目（`--all` 列全部，`--plugins` 只列插件项目）；打开插件项目只保留对话、插件构建器、代码和浏览器面板，侧栏返回「插件 › 我的」并只切换插件项目，也不改写「打开上次项目」。
+### Skill descriptions cost tokens on every step; bodies load on demand (2026-12-05)
 
-已装插件（非内置）支持 `omg plugin enable <name> --enabled/--no-enabled` 停用和恢复：停用记在 `plugins.json` 的 `disabled: true`，卸载条目/页面/模板/Skill/Agent 并停掉开发监听，但保留文件夹、密钥和数据。`omg plugin remove --keep-data` 卸载时可选保留插件数据目录、密钥和 AI/程序偏好（前端卸载确认框默认不勾选）。`omg plugin logs <name> [--clear]`（`localOnly`）从内存环形缓冲（每插件最多 200 条）读取运行时日志，写入前自动将本插件及共享服务商密钥、Bearer/`sk-` 令牌替换为 `[redacted]`；`omg plugin open <name>`（`localOnly`）在系统文件管理器里打开插件目录。插件详情页里的 Skill 预览直接复用 `skill_show --scope plugin --plugin <name>`，不新增命令。
+Measured: agents carry every active Skill's `name` and `description` on every step (~50 tokens for a concise description vs ~300 tokens at 1,000 characters), while reading `SKILL.md` bodies only when invoked. Keep descriptions to one or two sentences under 300 characters, move details to companion files, and scope game-specific Skills to that project (`.agents/skills`). The bundled `ohmygame` Skill stays under 150 tokens. `omg skill enable` toggles shared Skills in `ohmygame.json`; `omg skill update` warns on locally modified marketplace Skills before overwriting; `omg skill open` (`localOnly`) opens the folder; `skill_show --file` returns inline base64 previews for images up to 5 MB without a private route; name collisions prompt to replace rather than auto-renaming folders out of sync with `SKILL.md`'s `name`. See [Skills](skills.md).
 
-### Skill 的说明每一步都算 token，正文用到才算（2026-12-05）
+## Web UI
 
-量过：Agent 每一步都带着所有 Skill 的名字和说明（短说明一个约 50 token，写满 1,000 字符的约 300）；正文只在用到时读。所以说明写一两句、300 字符内；细节放旁边的文件；只对一个游戏有用的装到项目（`.agents/skills`）。自带的 `ohmygame` 一直带着（不到 150 token）。`omg skill enable <name> --enabled/--no-enabled` 读写项目的 `ohmygame.json` 开关共享 Skill；`omg skill update` 按安装时记下的内容摘要提醒本地改动后再更新市场 Skill；`omg skill open`（`localOnly`）打开本地目录；`skill_show --file` 直接内联返回 5 MB 内的图片预览（不另开私有路由）。不做同名安装自动改名（「保留两者」），避免文件夹名与 `SKILL.md` 的 `name` 不一致。写法见 [Skill](skills.zh-CN.md)。
+### Text is selectable by default; only interactive controls disable selection (2026-12-08)
 
-## 网页
+Across browsers and the desktop shell alike, buttons, tabs, menus, options, draggable handles, and app navigation cards disable text selection so double-clicking never highlights labels, while all readable content (chat messages, errors, file paths, descriptions, code, message links) remains selectable and copyable by default without per-element opt-in lists.
 
-### 文字默认能选，只有控件不能选（2026-12-08）
+### Web UI carries over the legacy design tokens, components, and flat surface aesthetic (2026-12-07)
 
-浏览器和桌面壳一样：按钮、标签、菜单、选项、可拖的东西和应用自己的链接（卡片、导航）不能选，双击不会把它们的字选中；其余能读的字（消息、错误、路径、说明、代码）都能选能复制，消息里的链接也能。按角色设，新加的控件自动不能选，新加的内容不用登记就能选。以前桌面壳是整页不能选、只列出能选的，错误信息这类没列上的就复制不了。
+`apps/web/src/ui/`, icons, fonts, and shared page classes (`apps/web/src/ohmygame.css`) carry over from the legacy app (dropping dead indirection), with web-specific rules in `apps/web/src/app.css` and localized copy through `t()`. Flat surfaces without soft drop shadows, outlined inputs, and motion used only where it clarifies state transitions.
 
-### 网页照旧版的样子：同样的令牌、组件和布局（2026-12-07）
+### Empty states use a single clear heading, keeping legacy illustrations where established (2026-12-09)
 
-旧版的 `ui/`、图标、字体和用到的页面样式照搬（`apps/web/src/ui/`、`ohmygame.css`），网页自己的规则放 `app.css`，文字走 `t()`。照搬，但旧版绕远和多余的地方不照搬。平的表面，不用柔和的阴影，输入框描边；动效只用在解释变化的地方。
+Eliminates redundant instructional sub-captions beneath empty-state headings when the primary action button already states what to do—keeping secondary text strictly for error explanations or required prerequisites (such as an unsigned-in agent), and retaining the gamepad and book illustrations on Projects, Game, and Design Doc empty states.
 
-### 空状态只有一句标题，旧版有插图的地方用回插图（2026-12-09）
+### One-time code exchange sets an HttpOnly session cookie; open pages reconnect across engine restarts (2026-12-04)
 
-空着的地方说清是什么就够了，下面那行解释性的小字（「说出你想要的，Agent 在这个项目里做」这类）删掉：按钮已经说了能做什么。留下的说明只有两种：出了什么错，和要人先做的一步（比如 Agent 还没登录）。项目、游戏和设计文档的空状态用旧版的手柄和书本插图。
+`omg open` launches `/login#<code>`, which exchanges the one-time code for a 30-day `HttpOnly`, `SameSite=Strict` cookie (only its SHA-256 hash and preferred port are stored in `<home>/web.json`). `~/.ohmygame` defaults to port `4399` on first boot (picking and remembering any free port if busy, and falling back ephemerally without overwriting `web.json` if busy on a later boot; dev/test homes always pick an ephemeral port). The SSE stream reconnects automatically from the last seen event ID or performs a full state refresh if the engine rebooted or evicted old events. Project media loads through read-only `GET /v1/files` restricted to registered projects.
 
-### 网页用一次性的码换 cookie 登录；页面开着时引擎重启也接得上（2026-12-04）
+### Four-zone project workspace without a floating chat overlay; per-project panel layouts (2026-12-05, updated 12-10)
 
-`omg open` 打开 `/login#<码>`，页面换成 HttpOnly、SameSite=Strict 的 cookie（30 天），引擎只存它的 SHA-256 和端口（`<home>/web.json`），下次空着就用回那个端口。页面的选择按地址存，所以端口要稳定：`~/.ohmygame` 第一次用 4399（被占就随便一个空的，并记住它），测试和开发的家目录随便挑；记住的端口被占时只临时换一个，不记，下次还用原来的。事件流断了自己回来，从看到的最后一条接着；引擎重启过或丢了事件就重新读一遍。图片走只读的 `GET /v1/files`，只给登记过的项目。
+Left, center, right, and bottom panel zones stored as plain layout data (falling back cleanly to defaults if unreadable) and moved across zones via `moveBefore` without reloading the running game. The legacy floating chat bar over maximized panels was removed (2026-12-10) so maximizing Game or Canvas gives an unobstructed view; when the Chat panel is hidden while an agent is working or waiting for input, a compact status pill appears in the top bar to jump straight back to Chat. New game projects clone the most recent game layout once on first open into their own independent record (2026-12-09) so rearranging one project never mutates others.
 
-### 项目页照旧版的四个区；布局按项目记在浏览器里（2026-12-05，12-10 改）
+### UI preferences persist in `<home>/ui.json` via `/v1/ui` across local windows and browsers (2026-12-09)
 
-左、中、右、下四个区，布局是数据，读不懂就用默认，不迁移。面板换区用 `moveBefore`，游戏不重新加载。去掉旧版的悬浮对话条（2026-12-10）：最大化游戏或画布就是为了腾出完整画面，不再压一层浮窗也不做跨面板 DOM 搬运；对话面板被隐藏且 Agent 正在工作或等待回复时，只在顶栏显示一个轻量状态按钮，点击直接切回对话面板。新项目沿用最近的布局（插件项目的除外），第一次打开就存成自己的一份（2026-12-09）：以前没动过的项目每次都从最近的布局算，在一个项目里挪面板，别的项目跟着变。
+Appearance (system/light/dark), accent color, language, chat font, Settings › General toggles, sidebar width/collapse/quick-access, project sort/view mode, per-project panel layouts and active design docs, recent models, and last new-project kind persist in `<home>/ui.json` via `GET`/`PUT /v1/ui` on the loopback listener only, broadcasting `ui.changed` so every open local window stays in sync (preventing preference loss across port changes, browser cache clears, or switching between browser and desktop shell). `localStorage` remains a synchronous first-paint cache before the engine responds; the first connecting browser seeds `ui.json` once (`omg.choicesMoved`), while paired phones keep independent device-local preferences and volatile caches (such as agent model lists) stay in `localStorage`. Sidebar item ordering/visibility remains in `ui.sidebar`. Interface scaling uses zoom only (no separate font-size slider), suppressing CSS transitions for one frame during theme switches.
 
-### 页面的选择存在引擎里，这台电脑的页面共用（2026-12-09，替换 2026-12-06 的"记在浏览器里"）
+### External asset sources use standard entries and project panels rather than a special `sources` manifest field (2026-12-10)
 
-外观（跟随系统、浅色、深色）、配色、语言、对话字体，设置 › 通用的选择，侧栏的宽度和收起、快速访问，项目页的排序和视图，每个项目的面板布局和设计文档，最近用的模型，新游戏上次的类型：页面用 `PUT /v1/ui` 存进 `<home>/ui.json`，`ui.changed` 告诉每个打开的页面。这是页面自己怎么显示，不是引擎的能力，命令行和 Agent 用不上，所以和 `/v1/files`、`/v1/uploads` 一样是只给页面的路由，不进命令目录，也只在本机的监听上有。浏览器按地址存，换端口、清浏览器数据、桌面版和浏览器之间都会丢；Codex、VS Code、Jupyter 也都存在自己的文件里。localStorage 留一份副本，首屏在引擎回答前就按它画；引擎回答后以引擎的为准。第一个连上的浏览器把自己已有的选择交给引擎（记 `omg.choicesMoved`），之后的浏览器用引擎的。缓存（Agent 的模型列表）只在浏览器。手机的页面不连引擎的这份，各用各的。侧栏入口的排序和隐藏照旧在引擎设置 `ui.sidebar`。只有缩放，不做字号设置。切换外观的那一帧关掉过渡。
+Following "one concept", manifest `sources`, `omg assets sources|search|add`, and external source tabs inside the Assets panel were removed: the Assets panel manages the project's own assets exclusively, while external libraries (`pixel-sprites`, `sketchfab`) provide standard catalog entries and `place: "project"` panels like any other tool. Attribution consolidated into the optional `credit` option on `host.save` / `host.write` (recording `.ohmygame/assets.json` and appending `CREDITS.md` for non-CC0 licenses). Importing external files from the media picker copies them into `.ohmygame/media/imported/`. Video trimming runs client-side via `mediabunny` (WebCodecs) without bundling `ffmpeg`, producing a new file. Token/cost usage aggregates directly from chat records without a separate database.
 
-### 去掉插件 `sources` 特例，外部素材走标准条目与独立项目面板（2026-12-10，替换 2026-12-06 的 `sources`）
+Agent plugin discovery was completed alongside this: `omg plugin list` includes each plugin's one-line summary, the `ohmygame` Skill documents `omg plugin list` / `omg <plugin>` / `omg panels`, standard chats inject a one-line summary when external command plugins are installed, and `omg mcp` emits `notifications/tools/list_changed` whenever plugins change.
 
-照「一个概念」原则，删掉清单 `sources`、`omg assets sources/search/add` 和素材面板顶部的外部来源 tab：素材面板只管本项目素材，外部素材站（`pixel-sprites`、`sketchfab`）和别的创作工具一样，提供自己的条目和 `place: "project"` 独立面板，不再和素材面板重复，也不再为少数素材站维护一套专用浏览器。署名能力收口成 `host.save`/`host.write` 的可选 `credit` 参数，写进 `.ohmygame/assets.json` 并在非 CC0 时自动记入 `CREDITS.md`。媒体选择器里别的项目或电脑来的复制进 `.ohmygame/media/imported/`。视频剪辑在页面里用 mediabunny（WebCodecs）做，引擎不带 ffmpeg，剪好的是新文件。用量不另存，从对话记录里算。
+### Assets panel reads canvas generation records directly; generated media can be renamed, deleted, and restored (2026-12-10)
 
-同时补齐 Agent 发现插件的路径：`omg plugin list` 文本输出带上每个插件的一句话说明，`ohmygame` Skill 说明用 `omg plugin list` / `omg <plugin>` / `omg panels`，普通对话在有已装外部命令插件时带一行极短的已装插件摘要，`omg mcp` 在增删改插件后发 `notifications/tools/list_changed`。
+`project_assets` enriches each asset from existing canvas generation records and job metadata (source, prompt, model) for details and prompt search without duplicating storage. Files under `.ohmygame/media` can be renamed (updating `assets.json` references so canvas nodes stay linked), deleted, and restored, while the rest of `.ohmygame/` stays protected.
 
-### 素材面板读画布的记录；生成的素材能改名、删除（2026-12-10）
+### Community games play in-app; cards show likes only (2026-12-08, updated 12-10)
 
-`project_assets` 给每个素材带上画布记录里的来源、提示词，和生成它的任务里的模型，素材详情和按提示词搜索都靠它，不另存一份。`.ohmygame/media` 里的文件能改名、删除、恢复（其余的 `.ohmygame` 照旧不让碰）；改名时 `assets.json` 里的路径跟着改，画布上的图不断。删除不动记录，恢复后照常显示。
+Clicking a community card opens `/community/<id>` (`omg community <id>`) to play directly inside the app, supporting `F` fullscreen or popping out into a dedicated domain-locked window (or browser tab, pausing the inline instance first). Card hearts toggle likes directly (`omg like`, prompting sign-in when needed); view counts appear on game and creator pages (refreshing silently after play load) and remain available as a sort order without crowding cards. Full listings render incrementally to stay smooth and refresh silently on window refocus after staleness.
 
-### 社区的游戏在应用里玩，卡片上只有赞（2026-12-08，12-10 改）
+Comments (`omg comment list|add|remove`), share dialogs (short link, copy, QR code, OS share sheet), related games, and creator profiles (`omg creator <id>`, marking your own profile and linking straight to **Publish update** when the local source project exists) all run in-app; the publish dialog shows a 100 MB capacity bar with per-file/folder size breakdowns and a **View in Community** jump after publish. Previously visited lists, profiles, game pages, Skills, Plugins, and Home templates render instantaneously from per-account in-memory SWR cache (`kept.ts`) while refreshing in the background, using card-shaped skeletons rather than spinners on first load.
 
-点卡片进游戏自己的页（`/community/<id>`，`omg community <id>`），游戏在页里玩，不跳出去，支持按 `F` 全屏或在新窗口玩（桌面壳开一个只认社区游戏域名的窗口，浏览器开新标签，页里先停下自己那份）；卡片上的心直接点赞（`omg like`，要登录，没登录就弹登录）。卡片上只留赞：两个数挤在卡片上；浏览数在游戏页和作者页上（游玩加载后静默刷新一次浏览量），排序也能按它排（维护者 12-09 要回来的）。列表拉社区的全部游戏，分批渲染避免大列表卡顿，切回窗口超时后自动静默刷新。
+### Diagnostics fold into Settings › About; Home banners warn only when chat agents are blocked (2026-12-08, updated 12-10)
 
-评论、分享弹窗（短链接 + 复制 + 二维码 + 系统分享）、详情页底部的「更多游戏」和作者页也都在应用内完成：评论是 `omg comment list/add/remove`，作者页是 `omg creator <id>`（带刷新按钮、自己主页标出「我的主页」，本机有来源项目时可在编辑弹窗直达「发布更新」）。发布弹窗提供 100 MB 容量条与按文件/按文件夹大小明细，发布成功后可直接点「在社区中查看」跳到应用内游戏页。评论点赞不做：云端没有这个数据。读过的列表、作者页、游戏页在应用开着时留在内存里，再进来先显示旧的再刷新（`kept.ts`，按账户分开），技能、插件和首页的模板也一样；第一次加载显示卡片形状的骨架，不转圈。
+`omg doctor` checks and diagnostic bundle export live under Settings › About below the version header (collapsed to a one-line summary when healthy, auto-expanded with failures sorted first otherwise, with **Download bundle** and **Open logs** always accessible). Home and Project top banners surface calm onboarding guidance strictly when no chat agent is usable (missing binary, unsigned in, or missing key)—plugin load errors stay scoped to **Plugins › Installed**, and a missing headless playtest browser reports as `warn` rather than alarming the user on Home.
 
-### 「这台电脑」并进关于；首页只提示拦住对话的 Agent（2026-12-08，12-10 改）
+### New chats start from that agent's last chosen model using browser-cached model lists (2026-12-09)
 
-`omg doctor` 的检查和诊断包放在关于里版本下面，和旧版一样：出了问题去关于找，不用多一个设置项。没有失败项时检查清单默认折起成一行摘要，有失败项时自动展开并把异常排在最前面；下载诊断包和打开日志常驻在标题栏。首页和项目页顶部的引导只针对拦住对话的 Agent（没装、没登录或没配 key），一律用平静的引导样式：坏插件只在「插件 › 已安装」标出，缺少无头试玩浏览器记为 `warn`，不再把它们当作“这台电脑缺东西”用红框压在首页顶部。
+New chats (both inside projects and in the new-game dialog) start with the configured default agent and its last chosen model (picking another agent's model applies to that chat only without mutating global settings). Because listing models spawns the agent CLI, model lists cache in `localStorage` so the picker displays the model name immediately on open, refreshes asynchronously when the menu opens, and queries on page load only if never cached before.
 
-### 新对话用这个 Agent 上次选的模型；模型名先从浏览器里记的列表来（2026-12-09）
+### Tooltips appear on controls only, or when text truncates (2026-12-09)
 
-新对话（项目里的和新建游戏的）用设置里给新对话的 Agent，从它上次选的模型开始（旧版也是这样）；选了别的 Agent 的模型只管这一次，不改设置。列出模型要启动 Agent 的程序，所以每个 Agent 的模型列表记在浏览器里：按钮一打开就写模型名，不写 Agent 名，菜单打开时再问一遍；从没列过的才在打开页面时问。
+The tooltip layer renders `title` tooltips strictly for interactive controls (buttons, links, tabs), showing `title` on static text only when ellipsized (`data-tooltip` opts in explicitly, as on usage heatmap cells). Panel tab tooltips render above the bar so the desktop shell's native game WebView below never occludes them.
 
-### 只有控件有提示（2026-12-09）
+### Two-step first-run onboarding (`/welcome`), keeping the interactive pixel shiba on Welcome and About (2026-12-10)
 
-提示层只给按钮、链接、标签页这类控件显示 `title`；别的元素的 `title`（时间、说明）只在字被截断时显示，要显示的（用量热力图的格子）用 `data-tooltip`。一大段说明或日期浮在页面上太多，卡片上的说明也去掉了。面板标签栏里的提示显示在上方，桌面壳的游戏视图在下面会盖住它。
+First local launch opens `/welcome`: Step 1 picks language, theme, and accent color; Step 2 connects AI (OhMyGame account sign-in, detected local agent CLI, or provider API key for bundled Pi), skippable anytime and persisted as `omg.onboarding: "done"` in `/v1/ui` (`ui.json`) without fragile returning-user heuristics. Replayable from Settings › About (`/welcome?replay=1`), preserving the interactive pixel shiba atop both the Welcome and About cards.
 
-### 首次打开两步引导；像素小狗留在引导页和关于页（2026-12-10）
+### Dialog inputs avoid `autoFocus` so focus restores cleanly on close (2026-12-06)
 
-首次在本机打开网页显示两步引导（`/welcome`）：第一步选语言、主题和配色，第二步连接 AI（登录 OhMyGame 账号、选本机已装 Agent，或为内置 Pi 填模型服务商密钥），可随时跳过，完成后把 `omg.onboarding: "done"` 写进 `/v1/ui`（`ui.json`），不做老用户启发式猜测，保持精简。设置 › 关于里提供「重新打开」入口（`/welcome?replay=1`）；旧版趴在卡片顶边互动的像素柴犬小狗同时保留在引导页和关于页卡片上。
+The dialog container focuses its first interactive field programmatically so closing restores focus to the trigger element reliably.
 
-### 对话框里的输入框不用 `autoFocus`（2026-12-06）
+## Desktop and mobile
 
-由对话框聚焦第一个，关的时候焦点才回得去。
+### Custom-drawn UI controls on macOS WebKit; game DOM stays untouched (2026-12-09, updated 12-10)
 
-## 桌面和手机
+macOS WebKit styles unstyled form controls with native Aqua widgets (select menus, search clear buttons, number steppers) unlike Chromium/Electron. Both `apps/web/src/ui/` and `sdk/plugin-ui/` draw custom controls (`<omg-select>` uses a button + custom `popover` listbox matching `<omg-combobox>` / `<omg-menu>` without relying on Chromium-only `appearance: base-select`; search inputs hide native clear icons; number inputs hide native steppers while keeping arrow-key stepping; focus rings follow `:focus-visible` keyboard navigation only). Controls inside games belong to the game itself—matching what Safari/iOS players see—so the shell injects no CSS into games.
 
-### macOS 壳是 WebKit：我们的控件自己画，游戏里的不管（2026-12-09，12-10 改）
+### Desktop shell talks to the engine strictly via `omg` and holds only OS-native capabilities (2026-12-04, updated 12-10)
 
-macOS 的 WebKit 把没写样式的控件画成系统原生的样子（下拉框、搜索清除按钮、数字框的步进器），Chromium 则画成自己那套，所以从旧版（Electron）换过来，这类控件的样子变了。网页界面（`apps/web/src/ui/`）和插件 UI（`sdk/plugin-ui/`）里的控件都自己画：`<omg-select>` 和 `<omg-combobox>` / `<omg-menu>` 一样用按钮加自绘 `popover` 浮层列表（不依赖 Chromium 专属的 `appearance: base-select`，展开后也不再弹系统菜单）；搜索框不显示系统清除按钮；数字框不显示步进器，用方向键加减；表单控件只在键盘导航时显示聚焦框，鼠标点击不显示大聚焦圈。游戏里的控件是游戏自己的，玩家在 Safari 里看到的也是这样，壳不往游戏里注入样式。
+The Tauri shell runs `omg open --no-browser` to obtain an authenticated loopback URL and displays it in a few hundred lines of Rust containing zero engine logic. Closing the window hides to tray/Dock; quitting leaves the engine running for active agents or paired phones until idle shutdown. Outbound links open in the default browser. Out of 98 legacy Electron preload methods, only true desktop-only OS primitives remain in the shell: window management, native menus, tray, folder pickers, opening a terminal, notifications/badges/window activation, zoom, and clipboard file reads (verified same-origin with the engine via `require_page`). Initial window bounds center on the primary work area and persist in `<home>/desktop-window.json` (validated on-screen before restore), setting window background color from saved appearance before creation to prevent white flashes, localizing tray menus (English/Chinese), and restoring on left-click on Windows.
 
-### 桌面壳只通过 `omg` 找引擎，只放系统给的东西（2026-12-04，12-10 改）
+Tauri's native file-drop interceptor is disabled (`disable_drag_drop_handler`, 2026-12-09) because it swallowed all DOM drag events on macOS (breaking sidebar reorder, panel dragging, and Finder file drops into the web page).
 
-壳跑 `omg open --no-browser` 拿到登录好的地址并显示它，里面没有引擎代码，只有几百行。关窗口是隐藏；退出后引擎留着给 Agent 和手机用，闲了自己停。别的东西（游戏预览、分享链接）去默认浏览器。旧版 preload 的 98 个方法里留在壳里的只有窗口、菜单、托盘、选文件夹、打开终端、通知/角标/唤起窗口、缩放与剪贴板文件读取这类只有桌面能做的能力，不进引擎，网页和手机没有就退回浏览器能力或给一条命令去复制。首次启动按主屏工作区居中计算初始尺寸并把窗口边界记进 `<home>/desktop-window.json`（下次校验仍在可见屏幕内后恢复），建窗时按保存的外观设背景色避免白屏闪动；托盘菜单随系统语言中英双语，Windows 左键点击托盘直接恢复主窗口；所有自定义壳命令均校验来源视图与引擎同源（`require_page`）。
+### Tauri with system WebViews and a dedicated native child WebView for games; evaluate Tauri 3 CEF later, never Electron (2026-12-06)
 
-拖放交给 WebView 自己（`disable_drag_drop_handler`）：Tauri 的文件拖放处理会接走所有拖动，macOS 上页面里一个拖动事件也收不到（侧栏排序、面板、从 Finder 拖文件都不灵），而壳并不用它的拖放事件。（2026-12-09）
+Agreed with the maintainers. Because WebKit throttles un-interacted cross-origin iframes to 30 fps, desktop games render in a dedicated child WebView (`game_view.rs`) positioned over the panel (browsers continue using an `<iframe>`), matching Electron's startup and memory footprint while saving ~125 MB in download size. Upstream WebView quirks get targeted patches and upstream bug reports rather than forks, keeping the `game_view` boundary ready if Tauri 3's CEF backend matures for macOS/Linux later.
 
-### 桌面先用 Tauri 和系统 WebView，游戏在壳的独立视图里；以后换 Tauri 3 的 CEF，不走 Electron（2026-12-06）
+### Community games also render in the dedicated native game WebView; Tauri 3 CEF tested and deferred (2026-12-09)
 
-和维护者一起定的。WebKit 把没交互过的跨源 iframe 压到 30 帧，所以桌面上的游戏是壳放在面板上的独立 WebView（`game_view.rs`），浏览器里照旧是 iframe。和 Electron 比启动、内存差不多，Electron 多下载约 125 MB。等 Tauri 3 的 CEF 出正式版、「Chrome 里正常这里不正常」反复补不了、或者要做 Linux 时，Mac 和 Linux 换成 CEF，保留壳和游戏视图的接口。上游的问题用小补丁并报上去，不 fork。
+Rendering community games in `game_view.rs` lifts macOS frame rates from 20–30 fps (throttled iframe) to a locked 60 fps even while the host page is busy. The child view stays transparent (rather than hidden, since WebKit pauses rendering on hidden views and causes a black flash after game loaders finish) until load completes (`omg-game-loaded`). Fullscreen uses window-level fullscreen filling the viewport (`game_fullscreen`, exiting via `Esc`, window button, or menu) because WebKit element fullscreen moves the DOM into a separate window that leaves child WebViews behind. Community views omit the local preview bridge.
 
-### 社区游戏也在壳的独立视图里；CEF 试过，暂不换（2026-12-09）
+Prototyping Tauri 3 CEF (#1532) fixed iframe throttling but forced Alloy window mode on macOS (breaking pointer lock entirely), raised memory from ~225 MB to ~575 MB, added 138 MB to the download, and remains alpha—deferred until Chrome-style macOS windows or Alloy pointer lock land upstream.
 
-macOS 上社区游戏原来是页面里的 iframe，WebKit 让它没交互前只有 30 帧，页面一忙降到 20 帧。现在它和项目游戏一样，放在壳的独立视图里（`game_view.rs`），实测 60 帧，页面忙时也不掉。页面加载完之前视图是透明的，加载完才看得见，并通知页面（`omg-game-loaded`），加载动画不会被盖住。不能先藏起来：WebKit 不画藏起来的视图，游戏要等显示后才开始跑，自己的加载动画放完会黑一阵，浏览器里没有这一下。全屏改成窗口全屏、播放器铺满窗口（`game_fullscreen`）：WebKit 的元素全屏会把页面挪进另一个窗口，独立视图跟不过去。Esc、窗口的全屏按钮和菜单都能退出。社区游戏不注入预览的桥。视图能去哪、有什么权限见下面「游戏视图只能回消息」。
+### macOS shell implements WebKit pointer lock, `alert`/`confirm`/`prompt`, and coalesced mouse movement (2026-12-09)
 
-换 Tauri 3 的 CEF 试过（#1532）：帧率问题解决了，但 macOS 上它只能用 Alloy 样式，指针锁定全部被拒；内存从约 225 MB 涨到约 575 MB，下载多 138 MB，API 还在 alpha。等 Tauri 的 CEF 在 macOS 上能用 Chrome 样式，或者 Alloy 支持指针锁定，再试。
+`WKWebView` delegates pointer lock and JS dialogs to `WKUIDelegate`, which `wry` leaves unimplemented (silently denying pointer lock, dropping `alert`, returning `false` from `confirm`, and `null` from `prompt`). `webkit.rs` implements these on every view's `UIDelegate` (honoring user-gesture pointer lock with `Esc` exit and native `NSAlert` dialogs). In addition, because WebKit coalesces per-frame `mousemove` events without summing coalesced deltas onto outer `movementX`/`movementY` (dropping most camera rotation under pointer lock), `webkit.rs` injects `webkit-movement.js` across macOS frames to reconstruct total delta from `pointermove.getCoalescedEvents()` until fixed upstream in `wry`/WebKit.
 
-### macOS 壳替 WebKit 答应指针锁定，显示 alert、confirm、prompt（2026-12-09）
+### Per-view capability scoping: game views get `game_tell` only, lock main-frame origin, and allow iframes and sized OAuth popups (2026-12-09)
 
-WKWebView 把这几件事交给应用的 UIDelegate，wry 都没做：指针锁定一律拒绝（游戏不能藏鼠标、转视角），alert 什么也不显示，confirm 直接返回 false，prompt 返回 null。Chrome（Windows 的 WebView2、旧版 Electron）自己会做。`webkit.rs` 在每个新视图（窗口里的页面、游戏视图、社区游戏窗口）的 UIDelegate 上补这几个方法：指针锁定照浏览器的规矩答应（要点击或按键才会请求，Esc 退出），三种对话框用 NSAlert。另外，WebKit 在每帧合并 `mousemove` 时没有把被合并事件的 `deltaX`/`deltaY` 累加到外层事件的 `movementX`/`movementY` 上，导致锁鼠转视角丢掉大部分鼠标移动；`webkit.rs` 在 macOS 的所有帧注入 `webkit-movement.js`，从 `pointermove.getCoalescedEvents()` 还原总位移（不改动子事件本身）。等 wry 和 WebKit 上游修好后删掉。
+Authorizing Tauri commands per WebView rather than per window restricts `game-*` views strictly to `game_tell` on `127.0.0.1` (`capabilities/game.json`) while `main` / `page-*` retain shell commands. Game main frames stay locked to the game's origin (opening external main-frame links in the system browser, distinguishing main frame vs subframes in `webkit.rs` just like WebView2 and legacy Electron), while embedded iframes may load any `http(s)` URL and sized `window.open` popups (used by OAuth sign-in flows) open inside the shell with `opener` preserved and `webViewDidClose:` wired so `window.close()` closes only popup windows. Standalone community game windows follow the exact same policy.
 
-### 游戏视图只能回消息；主页面留在自己的源，iframe 和带尺寸的弹窗随便去（2026-12-09）
+### macOS game WebViews enable WebGPU and `requestIdleCallback`, keeping `CanvasFiltersEnabled` off (2026-12-10)
 
-壳的命令原来按窗口授权，游戏视图在主窗口里，本机的项目游戏能调壳的所有命令，包括开终端跑命令。现在按视图授权：页面（`main`、`page-*`）照旧，游戏视图（`game-*`）只有 `game_tell`，也只认 127.0.0.1 上的页面（`capabilities/game.json`）。安全只守这一层。游戏主页面留在游戏自己的源，点外站链接交给浏览器（macOS 上在 `webkit.rs` 里区分主框架与子框架，Windows 的 WebView2 本来只问主框架），和旧版 Electron 一样；游戏里的 iframe 哪个 http(s) 地址都能去，别的协议交给系统。它用 `window.open` 带宽高开的窗口（登录弹窗就是这样）在壳里开、不限源、保留 opener，页面 `window.close()` 就关掉（macOS 上需要 `webkit.rs` 补 `webViewDidClose:`，否则窗口留在屏幕上）；只有这种弹窗能这样关，游戏视图自己关会关掉主窗口。普通的新标签页链接交给浏览器。社区游戏的独立窗口也一样。
+Benchmarking all 342 community games across macOS WebKit and Chromium confirmed staying on WebKit as a first-class compatibility target (matching iOS/Safari players). Embedded `WKWebView` disables `WebGPUEnabled` and `RequestIdleCallbackEnabled` by default, so both are enabled explicitly on project and community game views; `CanvasFiltersEnabled` remains Preview-stage in WebKit and caused sprite alpha bleed, 60 → 40 fps drops, and ~1 s stalls in 2D games, so it stays off.
 
-### macOS 游戏视图打开 WebGPU 和 `requestIdleCallback`，不开 2D 滤镜开关（2026-12-10）
+### `omg play` defaults to Chromium with opt-in `--engine webkit` for Safari/macOS diagnostics (2026-12-10)
 
-对社区全部 342 个游戏做系统 WebKit 与 Chromium 对照后，决定先留在 WebKit 并把 WebKit 当成要兼容的目标（iOS 玩家同样运行在 WebKit 上，换壳只能让创作者看不到问题）。嵌入式 WKWebView 默认关着 `WebGPUEnabled` 和 `RequestIdleCallbackEnabled`，现在在项目游戏视图和独立社区游戏窗口里一并打开；`CanvasFiltersEnabled` 在 WebKit 里仍属 Preview，实测会让部分 2D 游戏出现立绘半透明串底、掉帧（60 → 40 fps）和约 1 秒卡顿，保持关闭。
+Defaulting `omg play` to system Chromium covers ~80% of players with zero extra download or agent token overhead; passing `--engine webkit` runs Playwright WebKit on demand when diagnosing Safari, iPhone, or macOS desktop issues and enriches the report with FPS, frame stalls, missing WebGL extensions, unsupported media types, and 2D canvas hotspots (`--record` relies on Chromium screencast CDP and is mutually exclusive with `--engine webkit`).
 
-### 试玩默认用 Chromium，按需提供 `--engine webkit`（2026-12-10）
+### Windows: `.tar.gz` archives, `/` relative paths, custom frameless title bar, and Start menu shortcut (2026-12-08)
 
-`omg play` 默认继续使用用户本机的 Chromium（覆盖约八成玩家，无需额外下载，也不额外消耗 Agent 的 token）；只有排查 Safari / iPhone / macOS 桌面版卡顿或兼容问题时才传入 `--engine webkit`，按需使用 Playwright 的 WebKit 并在报告里附带帧率、卡顿、缺失 WebGL 扩展、不支持媒体类型和 2D 画布热点。`--record` 依赖 Chromium 截帧协议，与 `--engine webkit` 互斥。
+Windows 10+ ships `System32\tar.exe`, which `install.ps1` and `omg update` invoke explicitly (Git's bundled `tar` misinterprets `C:` as a remote host). Project-relative paths always use `/` across platforms. Matching the legacy app, Windows uses a frameless window whose top bar provides drag region and custom minimize/maximize/close controls with hidden menu bar and active accelerators. Child CLI processes spawned on Windows set `windowsHide: true` unless `detached`. `install.ps1` creates the `OhMyGame` Start menu shortcut taking over the legacy app's identity, verified continuously on Windows GitHub Actions runners.
 
-### Windows：包也是 `.tar.gz`，路径用 `/`，没有系统标题栏，开始菜单里叫 OhMyGame（2026-12-08）
+### Windows refreshes registry `PATH` asynchronously off the hot path (2026-12-10)
 
-Windows 10 起自带 tar，`install.ps1` 和 `omg update` 用 System32 的那个（Git 带的会把 `C:` 当远程主机）。项目里的相对路径在哪个系统都用 `/`。窗口和旧版一样没有系统标题栏：页面顶行就是标题栏，可以拖动，右上角是页面自己画的最小化、最大化、关闭；菜单栏藏起来，快捷键照常（同事试用时要求和旧版一样）。引擎在 Windows 上启动的命令行程序一律不弹控制台窗口（`windowsHide`），只有 `detached` 启动的不藏，因为它可能是人要看的窗口。`install.ps1` 在开始菜单建 `OhMyGame` 快捷方式，接管旧版的同名快捷方式（同名同 id，系统当同一个应用）。测试在 GitHub Actions 的 Windows 机器上跑。
+Because Windows processes inherit a static launch-time `PATH`, the engine warms up user/machine registry `PATH` entries asynchronously at startup and refreshes on demand (coalescing concurrent reads with a 15-second TTL, awaiting only during agent/doctor discovery or binary lookup misses so normal execution paths pay zero cost, and retaining the last good snapshot on failure). Newly installed agent CLIs or plugin tools become available without restarting the engine.
 
-### Windows 后台刷新程序搜索路径（2026-12-10）
+### macOS Edit › Undo/Redo asks the active page before falling back to text inputs (2026-12-09)
 
-Windows 进程继承的是启动时的 PATH。引擎启动时异步预热并按需刷新注册表里的目录（合并并发读取、15 秒缓存，仅在发现/诊断入口或查找未命中时等待，不阻塞常规执行路径），读取失败仍用上一次成功的结果。沿用引擎 PATH 的子进程也能用新目录，安装代理或插件工具之后无需重启引擎。
+Custom shell menu items for Edit › Undo / Redo (`⌘Z` / `⇧⌘Z`) dispatch `omg-edit` to the page first so Canvas undoes board edits (native OS undo items would swallow `⌘Z` before the page sees it), falling back to focused text-input undo when unhandled and forwarding into focused sandboxed plugin iframes.
 
-### 编辑菜单的撤销先问页面（2026-12-09）
+### Canvas undo/redo payloads are computed atomically by the engine (2026-12-09)
 
-macOS 的编辑 › 撤销、重做是壳自己的菜单项（快捷键 ⌘Z、⇧⌘Z）：点了先在页面里发 `omg-edit`，画布拿去撤销它的改动；页面不要的，才是输入框的撤销。系统自带的撤销菜单项会先拿走 ⌘Z，画布收不到。
-插件面板是沙盒 iframe，焦点在面板里时，壳把撤销、重做转进面板，由面板自己的输入框执行。
+`canvas edit` diffs the board before and after mutation under the same lock and returns an exact inverse `restore` operation (`data.undo`: full prior nodes, added node IDs to remove, node ordering, edges, and affected documents/tables by ID) applied verbatim without re-running `add`/`update` defaults or side effects; executing that undo returns the corresponding redo payload, shared identically across Web UI, CLI, and agents per board.
 
-### 画布的撤销由引擎给出（2026-12-09）
+### Windows file watchers filter read-only NTFS metadata notifications (2026-12-09)
 
-`canvas edit` 在同一把锁里比较改之前和改之后的画板，返回把它改回去的编辑（`data.undo`）：一条 `restore`，里面是改之前的整个节点、要删掉的新节点、节点顺序和连线，以及按 id 存的文档和表格。原样放回，不经过 add 和 update 的默认值、连带修改和校验，所以是精确的。执行它又会返回重做用的那一条。页面的撤销、重做栈只存这些编辑，不再根据页面上的画板去猜；操作一次执行一个，换画板就换一份历史。CLI 和 Agent 也用同样的方式撤销。
+Because NTFS emits `change` events on access-time updates, preview, plugins, and canvas share a metadata check comparing file identity, byte size, and timestamps (handling clock rollbacks while preserving rename events; non-Windows platforms use native events directly).
 
-### Windows 文件监听识别只读通知（2026-12-09）
+### Mobile devices pair over trusted LAN only; mobile authoring UI receives no further investment (2026-12-08)
 
-NTFS 更新访问时间也会发 `change`。预览、插件和画布共用元数据检查，逐项比较文件身份、大小和两个修改时间，所以时间回退时保存仍会通知。重命名事件保留，其他平台沿用系统通知。
+`omg device pair` opens a private-LAN listener with a QR code and 5-minute 8-digit one-time code, issuing a long-lived `HttpOnly` device cookie (SHA-256 stored in the engine, rejecting bearer tokens and foreign `Host` headers against DNS rebinding, and suppressing idle engine shutdown while paired). QR game playtesting stays; future mobile experience will be a dedicated native player app rather than a phone authoring UI.
 
-### 手机只在同一个网络里配对；手机上的界面不再投入（2026-12-08）
+## Releasing and updating
 
-`omg device pair` 在本机私有地址上开监听，给二维码和一次性的 8 位码（5 分钟）。每台设备一个长期的 HttpOnly cookie，引擎只存 SHA-256；监听拒绝引擎令牌和别的 Host（防 DNS 重绑定）。有设备配对时引擎不因空闲停。局域网上是明文 HTTP，在信任的网络里配对。手机扫码玩游戏留着；以后的手机端是玩游戏的原生应用，另做。
+### Ship bundled Node plus packaged JS rather than a single-file executable (2026-12-04)
 
-## 发布和更新
+All three packaging options cold-started under 0.2 s at 29–41 MB compressed. Node SEA added CommonJS bundling, `postject`, and re-signing complexity; `bun build --compile` ran production on Bun while the entire test suite runs on Node. Resolving `bin/omg` → `lib/omg/` via `realpath` lets `~/.local/bin/omg` symlinks find the bundled Node and engine directly with zero external Node dependency.
 
-### 引擎带一份 Node 和打包好的代码，不做单个可执行文件（2026-12-04）
+### Per-user installation that never mutates files it did not create (2026-12-04)
 
-三种做法冷启动都在 0.2 秒内、下载 29–41 MB。Node 单文件只多出 CommonJS 打包、postject 和重新签名；`bun build --compile` 最小，但让引擎跑在 Bun 上而测试都跑在 Node 上。`omg` 从自己的真实路径找引擎和 Node（`bin/omg` → `lib/omg/`），所以 `~/.local/bin` 里的链接能用，不用装 Node。
+POSIX `install.sh` installs into `~/.local/share/omg` and symlinks `~/.local/bin` without `sudo`, prints `PATH` instructions instead of editing shell dotfiles, refuses to overwrite a foreign `omg` binary, verifies SHA-256 before unpacking, and preserves `~/.ohmygame` on `--uninstall` (user settings and sign-ins belong to the user, not the binary). `install.ps1` mirrors the exact same contract on Windows.
 
-### 按用户安装，不改自己没建的东西（2026-12-04）
+### Release pipeline: organization signing secrets, R2 primary mirror, GitHub Releases fallback (2026-12-07)
 
-`install.sh` 装到 `~/.local/share/omg`、链接放 `~/.local/bin`，不用管理员；打印要加的 PATH，不改 shell 文件；不是自己的 `omg` 不碰；先校验 SHA-256 再动手。卸载留着 `~/.ohmygame`：设置和登录是人的，不是程序的。纯 POSIX sh。`install.ps1` 在 Windows 上做同样的事。
+Reuses the organization's Apple Developer ID and `notarytool` credentials (`OMG_NOTARY_PROFILE`). Pushing a `v<version>` tag uploads artifacts to R2 `desktop/omg/v<version>/` and creates a draft GitHub Release; publishing the Release promotes that version to `latest/` on R2 (uploading archives before `.version`). `install.sh`, `install.ps1`, and `omg update` try the R2 mirror first and fall back to GitHub Releases for reliable access in mainland China (`0.0.0-beta.6` is marked `latest` on GitHub because GitHub's `latest` endpoint skips prereleases). Full runbook in [maintaining](maintaining.md).
 
-### 发布：组织仓库现有的签名密钥；包放 R2 镜像，GitHub 作后备（2026-12-07）
+### Self-update swaps the install directory atomically and surfaces the sidebar update pill (2026-12-10)
 
-维护者定的。签名和公证用旧版发布用的那几个密钥，工作流把 Apple ID 存成 notarytool 的配置（`OMG_NOTARY_PROFILE`）。打 tag 时包传到 R2 的 `desktop/omg/v<版本>/`，GitHub 上是草稿；维护者发布正式版后才复制到 `latest/`，先包后 `.version`。`install.sh`、`install.ps1`、`omg update` 先读镜像，连不上再读 GitHub：国内访问 GitHub 不稳。beta.6 标成正式的 latest（GitHub 的 latest 跳过预发布）。流程见 [maintaining](maintaining.md)。
+`omg update` downloads only when newer than `lib/omg/VERSION`, verifies SHA-256, extracts beside the install directory, and swaps via two atomic renames (leaving the existing install untouched on failure and leaving `~/.ohmygame` and projects untouched; source checkouts only report availability). Installed engines check daily (`update.changed`), optionally staging updates in the background for apply-on-exit when `update.auto` is enabled (off by default). Local web UIs show an accent dot beside Account: clicking downloads in the background (`--download` with live percentage) and turns into **Restart**, which waits for active chats, generations, and due scheduled jobs to finish, stops accepting new work, spawns the new `omg serve` with the same home, port, and idle settings, and auto-reloads open pages when the new version comes up. Staged downloads survive engine restarts for offline installation. No delta patches or built-in rollback—packages are only a few dozen MB.
 
-### 自己更新：和安装同一个地方，整个目录换掉；网页上照旧版的更新按钮（2026-12-10）
+### Final legacy release (`0.0.0-beta.5.15`) guides users over without deleting the legacy install (2026-12-08)
 
-`omg update` 比 `lib/omg/VERSION` 新才下载，校验后解到安装目录旁边，两次改名换上，失败就原样不动。只换安装目录，游戏和 `~/.ohmygame` 不动；从源码跑的只报告。装好的引擎每天看一次，有新版发 `update.changed`。开启 `update.auto` 时发现新版会自动在后台下载并暂存，正常退出引擎时完成替换安装（默认关闭）。网页侧栏账户旁照旧版放一个强调色圆点：点了后台下载（`--download`，显示百分比），下好变「重启」。重启等正在跑的对话、生成和定时消息停下，换的那一刻起不接新活，然后用新的 `omg serve` 照原来的家目录、端口、空闲时间起来，网页看到新版本号自己刷新。下好的包引擎重启后还认得，没网也能装。只有本机的页面有这个按钮。不做增量包和回滚：包只有几十 MB。
+Prepared on `chore/beta-5-15-move-over` to ship after the new release goes live: prompts on launch with a single button that runs the new installer, migrates projects and settings over public `omg` commands, and launches the new app (`open -n` before quitting on macOS; opens the website on Linux).
 
-### 旧版最后一版（beta.5.15）带人过来，旧版留着（2026-12-08）
+## Documentation and tests
 
-旧版每次打开说 OhMyGame 换新了，一个按钮用新版自己的安装脚本装好，把项目和设置搬过来（见「从旧版搬由旧版做」），再打开新版（同 id，macOS 上用 `open -n` 再退出自己）；Linux 上去官网。准备在旧版 `main` 的 `chore/beta-5-15-move-over` 分支上，新版发了之后才发。
+### Dev launcher manages only its own child processes (2026-12-09)
 
-## 文档和测试
+Reuses per-home engine process locks so duplicate launches keep the existing engine; the engine and Vite report bound addresses over IPC channels before the browser opens (reusing Vite's prior port so browser-cached state stays stable) and shut down cleanly when the launcher channel closes. See [the engine](engine.md#running-it).
 
-### 开发启动器只管理自己的子进程（2026-12-09）
+### Rust build profiles: strip dependency debuginfo in dev, optimize size in release, fast `check-desktop`, stock `cargo` only (2026-12-08)
 
-引擎沿用每个家目录的进程锁，重复启动会保留先启动的引擎。引擎和 Vite 用子进程通道报告实际监听地址，启动器等到就绪再打开页面。Vite 尽量沿用上次的端口，让浏览器找到已有的界面设置。通道断开时，各子进程关掉自己的服务。用法见[引擎](engine.md#running-it)。
+Keeping line tables only for workspace crates while stripping debuginfo from ~400 dependencies cuts desktop dev builds from 1.4 GB to 0.95 GB; release desktop builds use `opt-level = "s"` and `panic = "abort"` (11.3 MB → 8.8 MB); `check:desktop` uses an unoptimized debuginfo-free profile matching Windows release subsystem behavior (36 s cold build+lint, 2 s incremental vs 6 min uncached release builds on Windows CI). Build artifacts stay inside each worktree so `git worktree remove` cleans them up without cross-worktree lock contention from a shared `CARGO_TARGET_DIR`. Third-party `cargo` forks stay personal choices outside the repo.
 
-### Rust 编译：依赖不带调试信息，发出去的桌面壳求小，检查用快的那份；不换 cargo（2026-12-08）
+### Keep only live, authoritative documentation (2026-12-07)
 
-开发编译只给自己的代码留行号，约 400 个依赖不带调试信息：桌面壳一份从 1.4 GB 降到 0.95 GB。发出去的桌面壳按 Tauri 的建议用 `opt-level = "s"` 和 `panic = "abort"`：11.3 MB 降到 8.8 MB。`check:desktop` 用 `check-desktop` 配置：和开发编译一样不优化，但没有 debug 断言和调试信息，Windows 上和发出去的一样不弹控制台；从零编译加 lint 36 秒，改一行 2 秒（用 release 去掉 LTO 时，CI 上没有缓存要重编 400 个优化过的依赖，Windows 要 6 分钟）。编译产物留在各自的目录里，删 worktree 时一起删；不设共享的 `CARGO_TARGET_DIR` 或 `build.build-dir`：共享的会让多个 worktree 互相等锁，放在仓库外面的删 worktree 时不会跟着删。替换整台机器 cargo 的 fork（比如 huacnlee/cargo）效果最好，但它会自己从个人站点更新、在稳定版上开夜间功能，只作个人选择，不进项目。
+Historical plans, retrospectives, and experiments from the Next rewrite were pruned upon merge (archived at [`5aaea739`](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739)), keeping active helper scripts under `scripts/`. Keep each rule in a single document and link to it from elsewhere; put one-off run counts and benchmark logs in pull requests rather than guides.
 
-### 文档只留现在管事的（2026-12-07）
+### Test each behavior once at the layer that proves it best; engine capability changes require a CLI end-to-end test (2026-12-04)
 
-换过来以后，实验期的计划、回顾、调研、实验都删了，在 [`5aaea739`](https://github.com/WhiteTowerAI/ohmygame/tree/5aaea739) 里查。还在用的脚本挪进 `scripts/`。一条规则只写在一份文档里，别处链过去；一次运行的数字写进 PR，不写进指南。
+The Rust CLI and TypeScript engine meet only in `test/cli.test.ts`. Startup latency is enforced in CI by `bun run bench`. Diagnose flaky or slow tests at the root cause rather than deleting them or adding retries.
 
-### 一个行为只在最能证明它的那层测一次；能力变了要有命令行的端到端测试（2026-12-04）
+### Never author a Skill without a failing baseline first; evaluate with `claude plugin eval` (2026-12-04)
 
-Rust 的命令行和 TS 的引擎只在 `test/cli.test.ts` 碰头。启动速度由 `bun run bench` 量，CI 跑它，没达标就失败。不稳的测试查原因，不删、不加重试。
-
-### 没有失败的基线就不写 Skill；用 `claude plugin eval` 评（2026-12-04）
-
-Superpowers、skill-creator 和 Anthropic 的文档都主张先测后写；Claude Code 没有自带的自我改进循环。
+Following Superpowers, `skill-creator`, and Anthropic's Skill engineering guidance: measure a failing baseline before adding Skill instructions, since coding agents have no built-in self-improvement loop across sessions.

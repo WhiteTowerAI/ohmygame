@@ -46,7 +46,7 @@ in the diff) and a Conventional Commit title, and say what changed, why, and
 how they were checked. Review
 behavior, tests, public contracts, and documentation together, and the
 screenshots for UI changes. A change to stored data or a public contract
-follows [compatibility](compatibility.zh-CN.md). Confirm CI passed for the
+follows [compatibility](compatibility.md). Confirm CI passed for the
 latest revision and resolve substantive review comments before merging.
 
 The checks use a fake cloud (`test/fakes.ts`). For changes to sign-in,

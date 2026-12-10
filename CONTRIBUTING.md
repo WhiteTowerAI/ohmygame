@@ -3,8 +3,7 @@
 OhMyGame is in beta. Bug reports, documentation improvements, small fixes,
 plugins, Skills, and feedback from making real games are welcome.
 
-This guide covers the path from choosing work to getting a PR reviewed. The
-[中文快速指引](docs/contributing.zh-CN.md) is a short introduction in Chinese.
+This guide covers the path from choosing work to getting a PR reviewed.
 How the engine runs, packages, and talks to its frontends is in
 [the engine](docs/engine.md); why things are as they are, in
 [decisions](docs/decisions.md).
@@ -98,7 +97,7 @@ Keep each PR focused on one feature, bug fix, documentation change, chore, or
 refactor. Everything a frontend does goes through the engine's command
 catalog: a new capability is an entry in `packages/engine`, and the CLI, web
 UI, MCP server, and agents all get it from there. A change to stored data or a
-public contract follows the [compatibility rules](docs/compatibility.zh-CN.md).
+public contract follows the [compatibility rules](docs/compatibility.md).
 Code and design rules are in [AGENTS.md](AGENTS.md) (root-cause fixes across
 sibling paths, built-in primitives before new dependencies, and no redundant
 helpers or wrappers).
@@ -114,7 +113,7 @@ the PR description so they can be summarized for the next release.
 | Web UI | Run `bun run check`, then `bun run build:web && node scripts/web-shots.ts <out>` and look at the pages in light and dark. `node scripts/web-flows.ts <out>` clicks through the main flows. Include screenshots in the PR. |
 | Desktop shell | `bun run check:desktop` lints, builds, and tries it in a temp home. |
 | `sdk/` | `cd sdk && bun install && bun run check`. |
-| Plugins and Skills | `omg plugin check <folder>` runs a plugin's examples; try the workflow in a project. See [plugins](docs/plugins.zh-CN.md) and [Skills](docs/skills.zh-CN.md). |
+| Plugins and Skills | `omg plugin check <folder>` runs a plugin's examples; try the workflow in a project. See [plugins](docs/plugins.md) and [Skills](docs/skills.md). |
 
 `bun run check` runs the type checks, oxlint (warnings fail), the
 compatibility markers check, Clippy, the CLI's Rust tests, and the Vitest

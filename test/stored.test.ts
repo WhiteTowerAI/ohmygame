@@ -1,4 +1,4 @@
-// What the engine keeps, it never writes over when this version can't read it (docs/compatibility.zh-CN.md): each
+// What the engine keeps, it never writes over when this version can't read it (docs/compatibility.md): each
 // store gets a file from another version and a damaged one, a change is refused or not written, and the file stays.
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";

@@ -44,8 +44,8 @@
           - "packages/engine/src/skills/**"
           - "plugins/**"
           - "sdk/plugin-ui/**"
-          - "docs/plugins.zh-CN.md"
-          - "docs/skills.zh-CN.md"
+          - "docs/plugins.md"
+          - "docs/skills.md"
 
 "area: ui":
   - changed-files:

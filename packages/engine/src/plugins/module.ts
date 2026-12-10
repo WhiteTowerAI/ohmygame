@@ -1,7 +1,7 @@
 // Plugins: folders with an omg-plugin.json whose entries join the catalog under the plugin's name
 // (`omg elevenlabs speak`). `omg plugin add` installs from a folder or a GitHub release into <home>/plugins/;
 // <home>/plugins.json lists what is installed. Keys live with the sign-in (keychain or a private file) and only
-// the engine uses them. See docs/plugins.zh-CN.md.
+// the engine uses them. See docs/plugins.md.
 import { existsSync, type FSWatcher, watch } from "node:fs";
 import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -744,7 +744,7 @@ export function pluginsModule(): EngineModule {
         command: ["plugin", "new"],
         summary: "Make a new plugin to work on: a folder with its manifest and one entry, and a page or a Skill when asked",
         description:
-          "The folder must not exist yet, or be empty; its name is the plugin's unless --name says otherwise (lowercase words joined by -). It gets omg-plugin.json, entries.mjs with one entry that only reads and an example, a README.md, and with --page a project panel built from OhMyGame's page components, with --skill a Skill. Then: omg plugin check <folder>, and omg plugin dev <folder> to use it while working on it. docs/plugins.zh-CN.md has the rest.",
+          "The folder must not exist yet, or be empty; its name is the plugin's unless --name says otherwise (lowercase words joined by -). It gets omg-plugin.json, entries.mjs with one entry that only reads and an example, a README.md, and with --page a project panel built from OhMyGame's page components, with --skill a Skill. Then: omg plugin check <folder>, and omg plugin dev <folder> to use it while working on it. docs/plugins.md has the rest.",
         risk: "write",
         scope: "global",
         positional: ["folder"],

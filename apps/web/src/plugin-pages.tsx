@@ -1,4 +1,4 @@
-// The installed plugins' pages and where each goes (`pages` in a manifest, docs/plugins.zh-CN.md): a whole page from
+// The installed plugins' pages and where each goes (`pages` in a manifest, docs/plugins.md): a whole page from
 // the sidebar, a section of Settings, a panel of the project page, a card on Home. Listed once for every page that
 // shows them, and again when the catalog changes (a plugin added or removed) or the plugins page asks.
 import { useEffect, useState } from "react";
