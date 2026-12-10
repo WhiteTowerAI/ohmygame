@@ -183,10 +183,21 @@ fn keep_own_handles() {}
 
 fn spawn(home: &Path) -> Result<(), CliError> {
     fs::create_dir_all(home.join("run")).map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not create {}: {cause}", home.display())))?;
+    let log_path = home.join("run/engine.log");
+    let rotate_lock = home.join("run/engine.log.lock");
+    if let Ok(lock) = fs::OpenOptions::new().create_new(true).write(true).open(&rotate_lock) {
+        drop(lock);
+        if let Ok(meta) = fs::metadata(&log_path) {
+            if meta.len() > 5 * 1024 * 1024 {
+                let _ = fs::rename(&log_path, home.join("run/engine.log.1"));
+            }
+        }
+        let _ = fs::remove_file(&rotate_lock);
+    }
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(home.join("run/engine.log"))
+        .open(&log_path)
         .map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not open the engine log: {cause}")))?;
     #[cfg(windows)]
     let absolute_home = std::path::absolute(home).map_err(|cause| CliError::new(Exit::Unavailable, format!("Could not resolve {}: {cause}", home.display())))?;

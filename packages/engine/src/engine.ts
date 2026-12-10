@@ -207,11 +207,15 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   syncPi();
   syncMedia();
   const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
-  // Before a project's folder is renamed or the project forgotten: each module lets go of it, or says why it can't.
-  const holders: ((root: string) => Promise<string | undefined> | string | undefined)[] = [];
+  // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
+  const holders: { release: (root: string) => Promise<string | undefined> | string | undefined; check?: (root: string) => Promise<string | undefined> | string | undefined }[] = [];
   const releaseProject = async (root: string) => {
     for (const holder of holders) {
-      const reason = await holder(root);
+      const reason = await holder.check?.(root);
+      if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
+    }
+    for (const holder of holders) {
+      const reason = await holder.release(root);
       if (reason) throw new EngineError("conflict", `${path.basename(root)} is in use: ${reason}.`);
     }
   };
@@ -236,7 +240,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       lan,
       account,
       check: (source) => void checks.push(source),
-      onRelease: (holder) => void holders.push(holder),
+      onRelease: (release, options) => void holders.push({ release, ...(options?.check ? { check: options.check } : {}) }),
       releaseProject,
     }),
   );

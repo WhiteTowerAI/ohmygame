@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseStored, replaceFile } from "../core/stored.ts";
-import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, PROJECT_FILE } from "./paths.ts";
+import { chosenCover, chosenIcon, chosenPlugin, chosenSymbol, PROJECT_FILE, readProjectSettings } from "./paths.ts";
 
 export interface ProjectRecord {
   root: string;
@@ -111,10 +111,11 @@ export class ProjectRegistry {
     return Promise.all(
       records.map(async (record) => {
         const missing = !existsSync(path.join(record.root, PROJECT_FILE));
-        const cover = missing ? undefined : ((await chosenCover(record.root)) ?? (await latestShot(record.root)));
-        const icon = missing ? undefined : await chosenIcon(record.root);
-        const symbol = missing ? undefined : await chosenSymbol(record.root);
-        const plugin = missing ? Boolean(record.plugin) : await chosenPlugin(record.root);
+        const settings = missing ? undefined : await readProjectSettings(record.root);
+        const cover = missing ? undefined : ((await chosenCover(record.root, settings)) ?? (await latestShot(record.root)));
+        const icon = missing ? undefined : await chosenIcon(record.root, settings);
+        const symbol = missing ? undefined : await chosenSymbol(record.root, settings);
+        const plugin = missing ? Boolean(record.plugin) : await chosenPlugin(record.root, settings);
         return { ...record, name: path.basename(record.root), missing, ...(cover ? { cover } : {}), ...(icon ? { icon } : {}), ...(symbol ? { symbol } : {}), ...(plugin ? { plugin: true as const } : {}) };
       }),
     );

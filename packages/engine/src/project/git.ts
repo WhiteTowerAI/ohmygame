@@ -4,6 +4,7 @@
 // and nothing is staged or committed for them. A project inside another repository isn't one: its parent's changes
 // aren't its own.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
@@ -64,6 +65,8 @@ function git(root: string, args: string[], maxBuffer = 16 * MAX_BYTES): Promise<
 
 /** The repository the project is the top of, with its last commit; none when it isn't one or git isn't installed. */
 async function repository(root: string): Promise<{ head?: string } | undefined> {
+  // Only a repository whose top is `root` counts (line below checks realpath(top) === root), so skip spawning git when `.git` isn't there.
+  if (!existsSync(path.join(root, ".git"))) return undefined;
   let top: string;
   try {
     top = (await git(root, ["rev-parse", "--show-toplevel"])).toString().trim();
@@ -108,8 +111,13 @@ export async function gitChanges(root: string): Promise<GitChanges> {
     const change = match && changes.get(match[3]!);
     if (change && match[1] !== "-") Object.assign(change, { added: Number(match[1]), removed: Number(match[2]) });
   }
+  let truncated = false;
   for (const file of untracked.toString().split("\0")) {
     if (!file || own(file) || changes.has(file)) continue;
+    if (changes.size >= MAX_CHANGES) {
+      truncated = true;
+      break;
+    }
     const change: GitChange = { path: file, change: "added", untracked: true };
     const bytes = (await lstat(path.join(root, file)).catch(() => undefined))?.size ?? Infinity;
     if (bytes <= MAX_BYTES) {
@@ -119,7 +127,7 @@ export async function gitChanges(root: string): Promise<GitChanges> {
     changes.set(file, change);
   }
   const all = [...changes.values()].sort((a, b) => a.path.localeCompare(b.path));
-  return { available: true, ...(repo.head ? { head: repo.head } : {}), changes: all.slice(0, MAX_CHANGES), ...(all.length > MAX_CHANGES ? { truncated: true as const } : {}) };
+  return { available: true, ...(repo.head ? { head: repo.head } : {}), changes: all.slice(0, MAX_CHANGES), ...(truncated || all.length > MAX_CHANGES ? { truncated: true as const } : {}) };
 }
 
 /** One file against the last commit, line by line; links and submodules aren't compared. */

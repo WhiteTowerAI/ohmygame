@@ -90,8 +90,11 @@ async function renameFolder(from: string, to: string): Promise<void> {
 export function projectModule(): EngineModule {
   return ({ home, catalog, config, log, onCall, route, releaseProject, publish }) => {
     const registry = ProjectRegistry.for(home);
-    // Uploads a page left behind (a dialog closed before starting the project).
-    void forgetUploads(path.join(home, UPLOADS), DAY_MS);
+    // Uploads a page left behind (a dialog closed before starting the project); swept periodically during long runs.
+    const sweepUploads = () => void forgetUploads(path.join(home, UPLOADS), DAY_MS).catch(() => {});
+    sweepUploads();
+    const uploadSweep = setInterval(sweepUploads, 6 * 60 * 60_000);
+    uploadSweep.unref();
     // GET /v1/example-cover?id=<example>: the covers the new-project dialog shows.
     route("example-cover", async (url, response) => {
       const cover = coverOf(url.searchParams.get("id") ?? "");
@@ -110,7 +113,7 @@ export function projectModule(): EngineModule {
     route("files", async (url, response, request) => {
       const root = url.searchParams.get("root") ?? "";
       const file = url.searchParams.get("path") ?? "";
-      const known = (await registry.list()).some((project) => project.root === root && !project.missing);
+      const known = root ? (await registry.has(root)) && existsSync(path.join(root, PROJECT_FILE)) : false;
       if (!known) {
         response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
         response.end("Not a known project");
@@ -155,7 +158,7 @@ export function projectModule(): EngineModule {
     // a temp folder first, so a half-written ZIP never reaches the browser; the folder goes once it's sent.
     route("project-export", async (url, response) => {
       const root = url.searchParams.get("root") ?? "";
-      const known = (await registry.list()).some((project) => project.root === root && !project.missing);
+      const known = root ? (await registry.has(root)) && existsSync(path.join(root, PROJECT_FILE)) : false;
       if (!known) {
         response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
         response.end("Not a known project");
@@ -654,6 +657,7 @@ export function projectModule(): EngineModule {
     // A project made just before the engine stops is still written down.
     return {
       stop: async () => {
+        clearInterval(uploadSweep);
         await Promise.all(noting);
         await registry.flush();
         ProjectRegistry.release(home);

@@ -3,7 +3,7 @@ import { mcpModule } from "./mcp/module.ts";
 import { browserModule } from "./browser/module.ts";
 import { searchModule } from "./search/module.ts";
 import { spawn } from "node:child_process";
-import { mkdirSync, openSync } from "node:fs";
+import { mkdirSync, openSync, renameSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -71,7 +71,13 @@ async function main(): Promise<void> {
     // that this one has let go of the home. Its log goes where the CLI's autostart puts it.
     if (engine.relaunch) {
       mkdirSync(path.join(home, "run"), { recursive: true });
-      const log = openSync(path.join(home, "run", "engine.log"), "a");
+      const logFile = path.join(home, "run", "engine.log");
+      try {
+        if (statSync(logFile).size > 5 * 1024 * 1024) renameSync(logFile, `${logFile}.1`);
+      } catch {
+        // No previous log yet, or couldn't rotate.
+      }
+      const log = openSync(logFile, "a");
       const args = ["serve", "--home", path.resolve(home), ...(values.port ? ["--port", values.port] : []), ...(idleMinutes > 0 ? ["--idle-timeout", String(idleMinutes)] : [])];
       spawn(engine.relaunch, args, { cwd: process.cwd(), detached: true, stdio: ["ignore", "ignore", log], windowsHide: true }).unref();
     }

@@ -600,8 +600,10 @@ export function canvasModule(): EngineModule {
           const cwd = call.cwd ?? process.cwd();
           const root = await projectRoot(cwd);
           const uploads = path.join(home, UPLOADS);
-          // What each file is, before anything is copied: one that can't come in stops them all.
-          const files = await Promise.all(
+          const uploadedInputs = input.files.map((given) => path.resolve(cwd, given)).filter((source) => path.dirname(source) === uploads);
+          try {
+            // What each file is, before anything is copied: one that can't come in stops them all.
+            const files = await Promise.all(
             input.files.map(async (given, index) => {
               const source = path.resolve(cwd, given);
               const uploaded = path.dirname(source) === uploads;
@@ -699,6 +701,9 @@ export function canvasModule(): EngineModule {
           } catch (cause) {
             for (const file of copied) await rm(file, { recursive: true, force: true });
             throw cause;
+          }
+          } finally {
+            for (const source of uploadedInputs) await rm(source, { force: true }).catch(() => {});
           }
         },
       }),

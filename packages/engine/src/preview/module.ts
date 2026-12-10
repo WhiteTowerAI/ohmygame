@@ -39,10 +39,15 @@ interface Listening {
 /** Not the game: the engine's and tools' own folders. A plugin's build lands in .ohmygame, so it can't loop. */
 const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules|dist)(?:[\\/]|$)/;
 const SETTLE_MS = 400;
+/** Cap on open preview HTTP servers / recursive watchers across long uptimes; oldest unused previews close first. */
+const MAX_PREVIEWS = 16;
 
 export class Previews {
   readonly #servers = new Map<string, Listening>();
+  readonly #opening = new Map<string, Promise<Listening>>();
   readonly #lanServers = new Map<string, Listening>();
+  readonly #lanOpening = new Map<string, Promise<void>>();
+  readonly #used = new Map<string, number>();
   /** What each project's preview serves, when not the project's folder. */
   readonly #served = new Map<string, string>();
   /** Keys served as static read-only previews (example games): no bridge, no SDK manifest, no watcher. */
@@ -69,22 +74,54 @@ export class Previews {
     lan?.onChange(() => void this.#followLan());
   }
 
+  #touch(key: string): void {
+    this.#used.set(key, Date.now());
+  }
+
+  async #ensureServer(key: string): Promise<void> {
+    if (this.#servers.has(key)) return;
+    let pending = this.#opening.get(key);
+    if (!pending) {
+      pending = this.#listen(key, "127.0.0.1")
+        .then((listening) => {
+          this.#servers.set(key, listening);
+          return listening;
+        })
+        .finally(() => this.#opening.delete(key));
+      this.#opening.set(key, pending);
+    }
+    await pending;
+  }
+
+  async #evictOverflow(keep: string): Promise<void> {
+    if (this.#servers.size <= MAX_PREVIEWS) return;
+    const candidates = [...this.#servers.keys()]
+      .filter((key) => key !== keep && !this.#opening.has(key) && !this.#lanOpening.has(key))
+      .sort((a, b) => (this.#used.get(a) ?? 0) - (this.#used.get(b) ?? 0));
+    const excess = this.#servers.size - MAX_PREVIEWS;
+    for (const key of candidates.slice(0, excess)) await this.close(key);
+  }
+
   async open(root: string, folder?: string): Promise<Preview> {
+    this.#touch(root);
     if (folder) this.#served.set(root, folder);
     else this.#served.delete(root);
-    if (!this.#servers.has(root)) this.#servers.set(root, await this.#listen(root, "127.0.0.1"));
+    await this.#ensureServer(root);
     this.#watch(root);
     await this.#openOnLan(root);
+    await this.#evictOverflow(root);
     return this.get(root)!;
   }
 
   /** Serves a read-only static folder (such as an unpacked example game) on its own isolated port. */
   async openStatic(key: string, folder: string): Promise<Preview> {
+    this.#touch(key);
     const canonical = await realpath(folder).catch(() => folder);
     this.#static.add(key);
     this.#served.set(key, canonical);
-    if (!this.#servers.has(key)) this.#servers.set(key, await this.#listen(key, "127.0.0.1"));
+    await this.#ensureServer(key);
     await this.#openOnLan(key);
+    await this.#evictOverflow(key);
     return this.get(key)!;
   }
 
@@ -99,9 +136,14 @@ export class Previews {
   }
 
   async close(root: string): Promise<boolean> {
+    const opening = this.#opening.get(root);
+    if (opening) await opening.catch(() => {});
+    const lanOpening = this.#lanOpening.get(root);
+    if (lanOpening) await lanOpening.catch(() => {});
     const known = this.#servers.get(root);
     if (!known) return false;
     this.#servers.delete(root);
+    this.#used.delete(root);
     this.#served.delete(root);
     this.#static.delete(root);
     const watching = this.#watchers.get(root);
@@ -113,7 +155,7 @@ export class Previews {
   }
 
   async closeAll(): Promise<void> {
-    await Promise.all([...this.#servers.keys()].map((root) => this.close(root)));
+    await Promise.all([...this.#servers.keys(), ...this.#opening.keys()].map((root) => this.close(root)));
   }
 
   /** Reports the game's files changing, a moment after the last change (an agent writes several at once). */
@@ -132,7 +174,11 @@ export class Previews {
           this.#onChange(root, files);
         }, SETTLE_MS);
       });
-      state.watcher.on("error", () => this.#watchers.delete(root));
+      state.watcher.on("error", () => {
+        clearTimeout(state.timer);
+        state.watcher.close();
+        if (this.#watchers.get(root) === state) this.#watchers.delete(root);
+      });
       this.#watchers.set(root, state);
     } catch {
       // Not watchable (a network drive): the page's reload button still works.
@@ -146,6 +192,7 @@ export class Previews {
         response.end("This device isn't paired. Run `omg device pair` on the computer.");
         return;
       }
+      this.#touch(root);
       this.#onRequest();
       // The game as the project has it talks to the page showing it (bridge.ts); a plugin's build or example doesn't.
       const isStatic = this.#static.has(root);
@@ -172,10 +219,21 @@ export class Previews {
     const lan = this.#lan;
     const address = lan?.address();
     if (!lan || !address || this.#lanServers.has(root)) return;
-    let host = "";
-    const listening = await this.#listen(root, address, (request) => request.headers.host === host && lan.allows(request));
-    host = new URL(listening.url).host;
-    this.#lanServers.set(root, listening);
+    let pending = this.#lanOpening.get(root);
+    if (!pending) {
+      pending = (async () => {
+        let host = "";
+        const listening = await this.#listen(root, address, (request) => request.headers.host === host && lan.allows(request));
+        host = new URL(listening.url).host;
+        if (!this.#servers.has(root) || this.#lan?.address() !== address) {
+          await stop(listening);
+          return;
+        }
+        this.#lanServers.set(root, listening);
+      })().finally(() => this.#lanOpening.delete(root));
+      this.#lanOpening.set(root, pending);
+    }
+    await pending;
   }
 
   async #closeOnLan(root: string): Promise<void> {

@@ -87,7 +87,7 @@ const comesInstalled = (manifest: Manifest) => Boolean(manifest.agents?.length) 
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
 
 export function pluginsModule(): EngineModule {
-  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, files, pageCalls }) => {
+  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, files, pageCalls, onRelease }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
@@ -246,6 +246,7 @@ export function pluginsModule(): EngineModule {
       watchers.delete(name);
       loaded.get(name)?.process?.stop();
       loaded.delete(name);
+      pageFiles.clearPlugin(name);
       catalog.replaceGroup(`plugin:${name}`, []);
     };
 
@@ -626,6 +627,11 @@ export function pluginsModule(): EngineModule {
 
     const pageFiles = pluginPages({ plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files });
     catalog.register(...pageFiles.entries);
+    onRelease((project) => {
+      for (const each of loaded.values()) each.process?.release(project);
+      pageFiles.clearProject(project);
+      return undefined;
+    });
     subscribe(pluginEvents({ catalog, publish }));
     // A page's calls: what its plugin may call (host.ts), and its chats its own.
     pageCalls(async (page, entry, input) => {

@@ -1,5 +1,5 @@
 // The engine's settings: a few known keys in `<home>/config.json`, over the defaults a package was built with.
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -185,15 +185,26 @@ export class Config {
   readonly #file: string;
   readonly #defaults: ConfigDefaults;
   readonly #listeners = new Set<(key: ConfigKey) => void>();
+  #cached: { mtimeMs: number; size: number; stored: Stored<Partial<Record<ConfigKey, string>>> } | undefined;
 
   constructor(home: string, defaults: ConfigDefaults = {}) {
     this.#file = path.join(home, "config.json");
     this.#defaults = defaults;
   }
 
-  /** The settings as `{ version: 1, [key]: value }`. */
+  /** The settings as `{ version: 1, [key]: value }`, cached by mtime/size so repeated reads skip JSON.parse. */
   #read(): Stored<Partial<Record<ConfigKey, string>>> {
-    return readStored(this.#file, {}, ({ version, ...values }) => (version === 1 ? stringsOf(values) : undefined));
+    try {
+      const info = statSync(this.#file);
+      if (this.#cached && this.#cached.mtimeMs === info.mtimeMs && this.#cached.size === info.size) return this.#cached.stored;
+      const stored = readStored(this.#file, {}, ({ version, ...values }) => (version === 1 ? stringsOf(values) : undefined));
+      this.#cached = { mtimeMs: info.mtimeMs, size: info.size, stored };
+      return stored;
+    } catch (cause) {
+      this.#cached = undefined;
+      if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return { value: {} };
+      return readStored(this.#file, {}, ({ version, ...values }) => (version === 1 ? stringsOf(values) : undefined));
+    }
   }
 
   /** The value in effect, and where it comes from. */
@@ -213,6 +224,7 @@ export class Config {
     if (value === undefined) delete values[key];
     else values[key] = value;
     writeStored(this.#file, { version: 1, ...values }, 0o600);
+    this.#cached = undefined;
     for (const listener of this.#listeners) listener(key);
   }
 

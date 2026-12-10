@@ -193,41 +193,46 @@ async function savePictures(project: string, chat: string, cwd: string, images: 
  */
 async function saveFiles(project: string, chat: string, cwd: string, home: string, given: string[], names: string[], pictures: string[]): Promise<string[]> {
   const uploads = path.join(home, UPLOADS);
-  const found = await Promise.all(
-    given.map(async (each, index) => {
-      const source = path.resolve(cwd, each);
-      const uploaded = path.dirname(source) === uploads;
-      const name = path.basename(uploaded ? names[index] || source : source).replace(/[\\/:*?"<>|]/g, "_").replace(/\p{Cc}/gu, "_").replace(/^\.+/, "") || "file";
-      const info = await stat(source).catch(() => undefined);
-      if (info?.isDirectory()) throw new EngineError("invalid_input", `${each} is a folder; send the files in it, or a ZIP of it.`);
-      if (!info?.isFile()) throw new EngineError("invalid_input", `There is no file ${uploaded ? name : each}.`);
-      if (info.size > MAX_FILE_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_FILE_BYTES / 1024 ** 2} MB.`);
-      return { source, uploaded, name, size: info.size };
-    }),
-  );
-  const total = found.reduce((sum, each) => sum + each.size, 0);
-  if (total > MAX_FILES_BYTES) throw new EngineError("invalid_input", `The files come to more than ${MAX_FILES_BYTES / 1024 ** 3} GB; send fewer at a time.`);
-  const folder = path.join(project, CHATS_FOLDER, chat, "files");
-  await mkdir(folder, { recursive: true });
-  const saved: string[] = [];
-  for (const file of found) {
-    const extension = path.extname(file.name).toLowerCase();
-    if (IMAGE_TYPES[extension] && file.size <= MAX_IMAGE_BYTES && pictures.length < MAX_IMAGES) {
-      pictures.push(...(await savePictures(project, chat, cwd, [file.source])));
-      if (file.uploaded) await rm(file.source, { force: true });
-      continue;
+  const uploadedInputs = given.map((each) => path.resolve(cwd, each)).filter((source) => path.dirname(source) === uploads);
+  try {
+    const found = await Promise.all(
+      given.map(async (each, index) => {
+        const source = path.resolve(cwd, each);
+        const uploaded = path.dirname(source) === uploads;
+        const name = path.basename(uploaded ? names[index] || source : source).replace(/[\\/:*?"<>|]/g, "_").replace(/\p{Cc}/gu, "_").replace(/^\.+/, "") || "file";
+        const info = await stat(source).catch(() => undefined);
+        if (info?.isDirectory()) throw new EngineError("invalid_input", `${each} is a folder; send the files in it, or a ZIP of it.`);
+        if (!info?.isFile()) throw new EngineError("invalid_input", `There is no file ${uploaded ? name : each}.`);
+        if (info.size > MAX_FILE_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_FILE_BYTES / 1024 ** 2} MB.`);
+        return { source, uploaded, name, size: info.size };
+      }),
+    );
+    const total = found.reduce((sum, each) => sum + each.size, 0);
+    if (total > MAX_FILES_BYTES) throw new EngineError("invalid_input", `The files come to more than ${MAX_FILES_BYTES / 1024 ** 3} GB; send fewer at a time.`);
+    const folder = path.join(project, CHATS_FOLDER, chat, "files");
+    await mkdir(folder, { recursive: true });
+    const saved: string[] = [];
+    for (const file of found) {
+      const extension = path.extname(file.name).toLowerCase();
+      if (IMAGE_TYPES[extension] && file.size <= MAX_IMAGE_BYTES && pictures.length < MAX_IMAGES) {
+        pictures.push(...(await savePictures(project, chat, cwd, [file.source])));
+        if (file.uploaded) await rm(file.source, { force: true });
+        continue;
+      }
+      const stem = file.name.slice(0, file.name.length - extension.length) || file.name;
+      let target = path.join(folder, file.name);
+      for (let count = 2; existsSync(target); count++) target = path.join(folder, `${stem}-${count}${extension}`);
+      if (file.uploaded) await rename(file.source, target).catch(async () => {
+        await copyFile(file.source, target);
+        await rm(file.source, { force: true });
+      });
+      else await copyFile(file.source, target);
+      saved.push(target);
     }
-    const stem = file.name.slice(0, file.name.length - extension.length) || file.name;
-    let target = path.join(folder, file.name);
-    for (let count = 2; existsSync(target); count++) target = path.join(folder, `${stem}-${count}${extension}`);
-    if (file.uploaded) await rename(file.source, target).catch(async () => {
-      await copyFile(file.source, target);
-      await rm(file.source, { force: true });
-    });
-    else await copyFile(file.source, target);
-    saved.push(target);
+    return saved;
+  } finally {
+    for (const source of uploadedInputs) await rm(source, { force: true }).catch(() => {});
   }
-  return saved;
 }
 
 const beforeInput = Type.String({ pattern: "^([0-9]+d?|[0-9]{4}-[0-9]{2}-[0-9]{2})$", description: "A number of days ago (30 or 30d), or a date (2026-11-01, from its start on this computer's clock)" });
@@ -247,7 +252,7 @@ export function chatModule(options: ChatOptions): EngineModule {
   return (context) => {
     const { catalog } = context;
     const chats = new Chats(options, context);
-    context.onRelease((root) => chats.release(root));
+    context.onRelease((root) => chats.release(root), { check: (root) => chats.busyReason(root) });
     const later = new Later(
       context.home,
       {

@@ -54,6 +54,8 @@ const env: Record<string, string | undefined> = {
   OMG_SKILLS_URL: "http://skills.invalid",
 };
 mkdirSync(env.HOME!, { recursive: true });
+mkdirSync(env.OMG_HOME!, { recursive: true });
+writeFileSync(path.join(env.OMG_HOME!, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
 const omg = (cwd: string, ...command: string[]) => execFileSync(omgBinary, command, { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).trim();
 const json = (cwd: string, ...command: string[]) => JSON.parse(omg(cwd, ...command, "--json")).result;
 

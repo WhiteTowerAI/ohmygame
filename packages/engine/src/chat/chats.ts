@@ -4,7 +4,7 @@
 // with nothing to do; the next message resumes the agent's own session.
 import { isOwnModel } from "../gateway/module.ts";
 import { OHMYGAME_PROVIDER, readHiddenModels } from "../providers/custom.ts";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -20,13 +20,22 @@ import { UNNAMED_FILE } from "../project/paths.ts";
 import { PROJECT_SKILLS, readSkill, sessionSkills } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { folderFor, retitle, suggestName } from "./naming.ts";
-import { applyCheckpoint, checkpointDiff, clearHistory, diff, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
+import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, saveCheckpoint, snapshot, type Snapshot } from "./checkpoints.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { installedPlugins } from "./agents.ts";
 import { MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
+
+/** Best-effort removal of a staged skills folder: Windows can hold files briefly while an agent exits. */
+function removeStaging(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Next engine start sweeps remaining folders in `<home>/chat-skills`.
+  }
+}
 
 /** Without a message, an agent process stops after this long. */
 const IDLE_MS = 10 * 60_000;
@@ -341,13 +350,32 @@ export class Chats {
       return latest && this.find(project, latest.meta.id);
     }
     const known = this.#chats.get(key(project, id));
-    if (known) return known;
+    if (known) {
+      // Refresh LRU order when accessed.
+      this.#chats.delete(key(project, id));
+      this.#chats.set(key(project, id), known);
+      return known;
+    }
     if (!chatExists(project, id)) throw new EngineError("not_found", `No chat ${id} in ${project}`, { next: "omg chat list" });
     const stored = readChat(project, id);
     if (!stored) throw new EngineError("failed", `Chat ${id} was saved by a newer OhMyGame, or is damaged; it is left as it is.`);
     const chat = new Chat(project, stored.meta, stored.items, stored.updatedAt, stored.turns);
-    this.#chats.set(key(project, id), chat);
+    const idKey = key(project, id);
+    this.#chats.set(idKey, chat);
+    this.#evictIdleChats(idKey);
     return chat;
+  }
+
+  /** Drops inactive chats beyond a small cache cap so long-running engines don't hold every transcript in RAM. */
+  #evictIdleChats(keep?: string): void {
+    const MAX_LOADED_CHATS = 40;
+    if (this.#chats.size <= MAX_LOADED_CHATS) return;
+    for (const [idKey, chat] of this.#chats) {
+      if (this.#chats.size <= MAX_LOADED_CHATS) break;
+      if (idKey === keep) continue;
+      if (chat.agent || chat.turn || chat.settling || chat.handoff || chat.queue.length || chat.preparing || chat.endingAgents.size) continue;
+      this.#chats.delete(idKey);
+    }
   }
 
   #changed(chat: Chat, deleted = false): void {
@@ -505,11 +533,20 @@ export class Chats {
     const driver = this.#driver(agent);
     if (!driver.commands) return Promise.resolve([]);
     const at = key(project, agent);
+    const now = Date.now();
     const known = this.#commands.get(at);
-    if (known && Date.now() - known.at < COMMANDS_TTL_MS) return known.commands;
-    const commands = driver.commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() }, skills: { folders: sessionSkills(this.#context.home, project), staging: stagingFolder(this.#context.home, `list-${agent}-${createHash("sha256").update(project).digest("hex").slice(0, 12)}`) } });
-    this.#commands.set(at, { at: Date.now(), commands });
-    commands.catch(() => this.#commands.delete(at));
+    if (known && now - known.at < COMMANDS_TTL_MS) return known.commands;
+    for (const [cachedKey, cached] of this.#commands) {
+      if (now - cached.at >= COMMANDS_TTL_MS) this.#commands.delete(cachedKey);
+    }
+    const staging = stagingFolder(this.#context.home, `list-${agent}-${randomBytes(4).toString("hex")}`);
+    const commands = driver
+      .commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() }, skills: { folders: sessionSkills(this.#context.home, project), staging } })
+      .finally(() => removeStaging(staging));
+    this.#commands.set(at, { at: now, commands });
+    commands.catch(() => {
+      if (this.#commands.get(at)?.commands === commands) this.#commands.delete(at);
+    });
     return commands;
   }
 
@@ -1201,15 +1238,26 @@ export class Chats {
     await Promise.allSettled([...this.#chats.values()].map((chat) => this.#closeAgent(chat)));
   }
 
+  /** Non-empty when a chat in `project` is actively running and blocks folder rename/forget. */
+  busyReason(project: string): string | undefined {
+    const held = [...this.#chats.values()].filter((chat) => chat.project === project);
+    return held.some((chat) => chat.turn || chat.handoff || chat.queue.length) ? "an agent is working in it; stop its chat first" : undefined;
+  }
+
   /**
    * Before the project's folder moves: not while a turn is running; otherwise its idle agents stop and its chats are
    * forgotten here, to be read again from wherever the project is next.
    */
   async release(project: string): Promise<string | undefined> {
+    const busy = this.busyReason(project);
+    if (busy) return busy;
     const held = [...this.#chats.values()].filter((chat) => chat.project === project);
-    if (held.some((chat) => chat.turn || chat.handoff || chat.queue.length)) return "an agent is working in it; stop its chat first";
     await Promise.allSettled(held.map((chat) => this.#closeAgent(chat)));
     for (const chat of held) this.#chats.delete(key(project, chat.meta.id));
+    for (const cachedKey of this.#commands.keys()) {
+      if (cachedKey.startsWith(`${project}\0`)) this.#commands.delete(cachedKey);
+    }
+    forgetProjectHashes(project);
     return undefined;
   }
 
@@ -1350,6 +1398,7 @@ export class Chats {
           clearTimeout(chat.idle);
           this.#status(chat, "off");
           chat.turn?.done(error ?? "The agent stopped.");
+          if (!chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
         },
       },
       );
@@ -1380,9 +1429,14 @@ export class Chats {
   }
 
   #endAgent(chat: Chat, session: DriverSession): void {
-    const closing = session.close().catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`));
+    const closing = session
+      .close()
+      .catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`))
+      .finally(() => {
+        chat.endingAgents.delete(closing);
+        if (!chat.agent && chat.endingAgents.size === 0) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
+      });
     chat.endingAgents.add(closing);
-    void closing.then(() => chat.endingAgents.delete(closing));
   }
 
   async #closeAgent(chat: Chat): Promise<void> {
@@ -1399,7 +1453,9 @@ export class Chats {
     await Promise.all(chat.endingAgents);
     // Its copies of the Skills go with it; the next start makes them again. Not when a message has started the next
     // process meanwhile (a restart for changed settings): the folder is that one's now.
-    if (agent && !chat.agent) rmSync(stagingFolder(this.#context.home, chat.meta.id), { recursive: true, force: true });
+    if (agent && !chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
+    // Keep the chat being closed pinned so callers like `edit()` can resume it on the same Chat instance.
+    this.#evictIdleChats(key(chat.project, chat.meta.id));
   }
 
   /** Saves the agent's replies still being written, so the record has them before anything after them. */

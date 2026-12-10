@@ -478,6 +478,7 @@ class ClaudeSession {
         for (const block of content)
           if (block.type === "tool_result" && this.#tools.has(block.tool_use_id)) {
             const { title, step } = this.#tools.get(block.tool_use_id)!;
+            this.#tools.delete(block.tool_use_id);
             this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", resultText(block.content) || undefined, step);
           }
         return;
@@ -491,6 +492,7 @@ class ClaudeSession {
         this.#busy = false;
         const stopped = this.#stopping;
         this.#stopping = false;
+        this.#streamed.clear();
         // The result's usage adds up the turn's requests.
         // The window of the model that made the last request; the result lists each model the turn used.
         const window = this.#request.model ? count((message.modelUsage as Record<string, Message> | undefined)?.[this.#request.model]?.contextWindow) : 0;
@@ -498,7 +500,15 @@ class ClaudeSession {
         const total = count(message.total_cost_usd);
         if (total) {
           this.#costBefore = total;
-          if (typeof message.session_id === "string") costTotals.set(message.session_id, total);
+          if (typeof message.session_id === "string") {
+            costTotals.delete(message.session_id);
+            costTotals.set(message.session_id, total);
+            while (costTotals.size > 1_000) {
+              const oldest = costTotals.keys().next().value;
+              if (!oldest) break;
+              costTotals.delete(oldest);
+            }
+          }
         }
         const spent = usage ? { usage } : {};
         if (stopped) return this.#sink.ended({ stopped: true, ...spent });

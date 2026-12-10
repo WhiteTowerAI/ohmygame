@@ -26,6 +26,8 @@ const STATE_BYTES = 64 * 1024;
 const SUMMARY_LENGTH = 500;
 /** What `panels` shows of each state; the data has all of it. */
 const STATE_SHOWN = 2000;
+/** Cap on tracked panel states so crashed/unclosed tabs can't grow memory forever. */
+const MAX_PANEL_STATES = 200;
 
 interface PanelState {
   plugin: string;
@@ -44,7 +46,7 @@ export function pluginPages(options: {
   plugin(name: string): { manifest: Manifest; folder: string } | undefined;
   dataOf(name: string): string;
   files: ModuleContext["files"];
-}): { base(plugin: string, file: string): string; entries: Entry[] } {
+}): { base(plugin: string, file: string): string; clearPlugin(plugin: string): void; clearProject(project: string): void; entries: Entry[] } {
   const secret = randomBytes(16).toString("hex");
   options.files(FILES_ROUTE, async (url, response, request) => {
     const [, , given, plugin, ...rest] = url.pathname.split("/");
@@ -84,11 +86,21 @@ export function pluginPages(options: {
   let saying = 0;
   const keyOf = (state: Pick<PanelState, "plugin" | "page" | "instance">) => `${state.plugin}\0${state.page}\0${state.instance}`;
 
+  const clearWhere = (match: (state: PanelState) => boolean) => {
+    for (const [key, state] of states) {
+      if (!match(state)) continue;
+      states.delete(key);
+      said.delete(key);
+    }
+  };
+
   return {
     base: (plugin, file) => {
       const folder = path.posix.dirname(path.posix.normalize(file.split(path.sep).join("/")));
       return `/${FILES_ROUTE}/${secret}/${encodeURIComponent(plugin)}/${folder === "." ? "" : `${folder.split("/").map(encodeURIComponent).join("/")}/`}`;
     },
+    clearPlugin: (plugin) => clearWhere((state) => state.plugin === plugin),
+    clearProject: (project) => clearWhere((state) => state.project === project),
     entries: [
       defineEntry({
         name: "plugin_store",
@@ -158,7 +170,15 @@ export function pluginPages(options: {
           if (byteLength(input.state) > STATE_BYTES) throw new EngineError("invalid_input", `The state is larger than ${STATE_BYTES / 1024} KB of JSON: say less, or say where it is (a file in the project).`);
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           if (said.get(key) !== turn) return { text: `${input.plugin}'s ${input.page} page said something newer.` };
+          // Refresh insertion order so LRU eviction drops the stalest abandoned tab first.
+          states.delete(key);
           states.set(key, { plugin: input.plugin, page: input.page, instance: input.instance, ...(project ? { project } : {}), ...(input.summary ? { summary: input.summary } : {}), ...(input.state === undefined ? {} : { state: input.state }) });
+          while (states.size > MAX_PANEL_STATES) {
+            const oldest = states.keys().next().value;
+            if (!oldest) break;
+            states.delete(oldest);
+            said.delete(oldest);
+          }
           return { text: `Noted what ${input.plugin}'s ${input.page} page shows.` };
         },
       }),

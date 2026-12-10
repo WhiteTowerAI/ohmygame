@@ -579,10 +579,11 @@ export const PAGE_HEADER = "x-omg-page";
 export const MCP_CLIENT_HEADER = "x-omg-mcp-client";
 /** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */
 export const WEB_HEADER = "x-omg-web";
-/** On `GET /v1/events`: this run of the engine (event ids start again at 1 in the next) and the oldest event id it still
- * keeps; asking `since` an id before that one less missed events. */
+/** On `GET /v1/events`: this run of the engine (event ids start again at 1 in the next), the oldest event id it still
+ * keeps, and the latest event id published when the stream opened (so a client can tell replay apart from live events). */
 export const EVENTS_BOOT_HEADER = "x-omg-boot";
 export const EVENTS_OLDEST_HEADER = "x-omg-oldest";
+export const EVENTS_LATEST_HEADER = "x-omg-latest";
 
 /** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame`). */
 export const ENDPOINT_FILE = "run/endpoint.json";

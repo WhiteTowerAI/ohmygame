@@ -504,6 +504,7 @@ class CodexSession {
         if (turn.id && this.#turn && turn.id !== this.#turn) return;
         this.#turn = undefined;
         this.#ended = turn.id;
+        this.#streamed.clear();
         const spentNow = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
         const usage = spentNow && this.#context ? { ...spentNow, context: this.#context } : spentNow;
         this.#base = undefined;
