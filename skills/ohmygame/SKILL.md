@@ -59,7 +59,10 @@ always taken at the end. Click buttons by their text (`click text=Start`)
 rather than guessing coordinates. A step that can't be done stops the rest
 and the report says why; the last screenshot shows where it stopped. A heavy
 game may need more than the default second to load: `--settle 3000`. Mouse
-look in pointer-lock first-person games can't be playtested yet.
+look in pointer-lock first-person games can't be playtested yet. To debug
+Safari, iOS or macOS desktop lag or visual glitches, run
+`omg play --engine webkit` (WebKit renders Canvas 2D on CPU—cache repeated
+gradients/shadows offscreen and avoid `ctx.filter`).
 `omg preview` prints an address to open the game in a normal browser.
 
 Let the game report its own state, so a playtest can check more than
