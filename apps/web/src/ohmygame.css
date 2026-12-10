@@ -7411,6 +7411,9 @@ summary.work-summary:hover {
   cursor: pointer;
   list-style: none;
 }
+.tool-group-summary-thinking {
+  grid-template-columns: minmax(0, auto) 14px;
+}
 .tool-group-summary::-webkit-details-marker {
   display: none;
 }
