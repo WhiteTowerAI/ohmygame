@@ -411,10 +411,10 @@ class PiSession {
   }
 
   /** Adds the person's message to the turn running: Pi reads it once the tools it is running finish. */
-  async steer(message: UserMessage): Promise<boolean> {
+  async steer(message: UserMessage, accepted?: () => void): Promise<boolean> {
     if (!this.#busy) return false;
     try {
-      await this.request({ type: "steer", ...promptOf(message, this.#cwd) });
+      await this.request({ type: "steer", ...promptOf(message, this.#cwd) }, accepted);
       return true;
     } catch {
       return false;
@@ -432,9 +432,9 @@ class PiSession {
   }
 
   /** Sends a command and resolves with its response's data; rejects with what Pi said when it refused. */
-  request(command: Message): Promise<Message> {
+  request(command: Message, onReply?: (result: Message) => void): Promise<Message> {
     const id = `omg-${++this.#next}`;
-    return this.#process.request(id, { id, ...command }, command.type);
+    return this.#process.request(id, { id, ...command }, command.type, undefined, onReply);
   }
 
   #handle(record: Message): void {

@@ -416,13 +416,15 @@ class CodexSession {
   }
 
   /** Adds the person's message to the turn running (`turn/steer`): Codex reads it between its steps. */
-  async steer(message: UserMessage): Promise<boolean> {
+  async steer(message: UserMessage, accepted?: () => void): Promise<boolean> {
     const turn = this.#turn;
     if (!turn || this.#stopWanted) return false;
     try {
       const threadId = await this.#ready;
       const input = [{ type: "text", text: message.text + attachedNote(message, this.#cwd), text_elements: [] }, ...message.images.map((file) => ({ type: "localImage", path: file }))];
-      const steered = await this.#request("turn/steer", { threadId, expectedTurnId: turn, input });
+      const steered = await this.#request("turn/steer", { threadId, expectedTurnId: turn, input }, (reply) => {
+        if (reply.turnId === turn) accepted?.();
+      });
       return steered.turnId === turn;
     } catch {
       return false;
@@ -443,9 +445,9 @@ class CodexSession {
     this.#process.write({ method, ...(params ? { params } : {}) });
   }
 
-  #request(method: string, params: Message): Promise<Message> {
+  #request(method: string, params: Message, onReply?: (result: Message) => void): Promise<Message> {
     const id = ++this.#next;
-    return this.#process.request(id, { id, method, params }, method);
+    return this.#process.request(id, { id, method, params }, method, undefined, onReply);
   }
 
   #handle(message: Message): void {
