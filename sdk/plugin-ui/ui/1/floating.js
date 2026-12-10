@@ -9,6 +9,7 @@ export const FLOATING = css(`
     border-radius: var(--radius-lg); background: var(--color-surface-raised);
     color: var(--color-text); box-shadow: var(--shadow-float); font: inherit;
   }
+  .floating:focus { outline: none; }
 `);
 
 const opened = [];
@@ -86,6 +87,8 @@ export class Floating {
     const placement = this.placement();
     if (this.matchWidth)
       panel.style.width = `${Math.min(a.width, Math.max(0, win.innerWidth - 16))}px`;
+    else if (this.minMatchWidth)
+      panel.style.minWidth = `${Math.min(a.width, Math.max(0, win.innerWidth - 16))}px`;
     const below = Math.max(0, win.innerHeight - a.bottom - 14);
     const above = Math.max(0, a.top - 14);
     const up = placement.startsWith("top")

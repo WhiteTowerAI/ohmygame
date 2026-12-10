@@ -22,7 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { fileUrl, onNewEvents } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
-import { type ChatDropItem, clearActiveDrag, copyFromPlugin, parsePluginDropItem, setActiveDrag } from "./chat-drop.ts";
+import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
 
 const TOKENS = [
   "--color-app",
@@ -52,14 +52,18 @@ const TOKENS = [
   "--radius-sm",
   "--radius-md",
   "--radius-lg",
+  "--scrollbar-thumb",
+  "--scrollbar-thumb-hover",
 ];
+
+const FRAME_SCROLLBAR = `*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-track{background:transparent}*::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:var(--scrollbar-thumb);background-clip:padding-box}*::-webkit-scrollbar-thumb:hover{background-color:var(--scrollbar-thumb-hover)}`;
 
 /** The page's tokens as a stylesheet for the frame, as they are now (light or dark), its appearance for the kit's own, and the language (`<html lang>`) for its words. */
 function tokens(): string {
   const style = getComputedStyle(document.documentElement);
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
   const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
-  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}";addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})</script><style>:root{${values}color-scheme:${appearance}}</style>`;
+  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}";addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})</script><style>:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
 }
 
 /**
@@ -150,7 +154,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     if (!page) return;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
-      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown };
+      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; x?: unknown; y?: unknown; cancelled?: unknown };
       if (!window || event.source !== window || typeof message?.omg !== "string") return;
       // Said, not asked: nothing to answer.
       if (message.omg === "state") {
@@ -162,11 +166,17 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         heard.current = new Set(Array.isArray(message.events) ? message.events.filter(isPluginEvent) : []);
         return;
       }
-      if (message.omg === "drag") {
-        if (message.item === null || message.item === undefined) clearActiveDrag(instance);
-        else {
+      if (message.omg === "drag-start" || message.omg === "drag-move" || message.omg === "drag-end") {
+        const rect = frame.current?.getBoundingClientRect();
+        const x = typeof message.x === "number" && rect ? rect.left + message.x : undefined;
+        const y = typeof message.y === "number" && rect ? rect.top + message.y : undefined;
+        if (message.omg === "drag-start") {
           const parsed = parsePluginDropItem(message.item);
-          if (parsed) setActiveDrag(parsed, root, instance);
+          if (parsed && x !== undefined && y !== undefined) startPointerDrag(parsed, root, instance, x, y);
+        } else if (message.omg === "drag-move") {
+          if (x !== undefined && y !== undefined) movePointerDrag(instance, x, y);
+        } else {
+          endPointerDrag(instance, x, y, message.cancelled === true);
         }
         return;
       }
@@ -250,7 +260,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     addEventListener("message", listen);
     return () => {
       removeEventListener("message", listen);
-      clearActiveDrag(instance);
+      endPointerDrag(instance, undefined, undefined, true);
     };
   }, [client, root, page, plugin, confirm, instance]);
 

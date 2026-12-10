@@ -47,6 +47,8 @@
   --color-on-ink: var(--gray-0);
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: var(--gray-12);
+  --scrollbar-thumb: rgb(255 255 255 / 10%);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 18%);
   --color-success: var(--hue-success);
   --color-danger: var(--hue-danger);
   --color-warning: var(--hue-warning);
@@ -105,6 +107,8 @@
   --hue-warning: #a8771f;
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: #ffffff;
+  --scrollbar-thumb: rgb(0 0 0 / 10%);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 18%);
   --shadow-float: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 2px 4px -2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 6%);
   --color-hover: rgb(0 0 0 / 4%);
   --color-selected: rgb(0 0 0 / 6%);
@@ -115,11 +119,19 @@
 /* Keep page width stable when tabs or disclosures change its scroll height. */
 html { scrollbar-gutter: stable; }
 * { box-sizing: border-box; }
+/* Match OhMyGame's thin transparent-track scrollbars without setting scrollbar-width on WebKit, which would override ::-webkit-scrollbar. */
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: var(--radius-pill, 999px); background: var(--scrollbar-thumb); background-clip: padding-box; }
+*::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+}
 body { margin: 0; padding: var(--space-4); }
 @media (min-width: 720px) {
   body { padding: var(--space-6); }
 }
-:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+:focus-visible { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
 
 .omg-row { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
 .omg-row + .omg-row { border-top: 1px solid var(--color-border); }
@@ -164,8 +176,9 @@ a { color: var(--omg-accent, var(--color-accent)); }
   background-position: right 8px center;
 }
 .omg-input:hover, .omg-select:hover { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
-/* The caret shows where typing goes; a select keeps its keyboard ring. */
-.omg-input:focus { outline: none; }
+/* The caret shows where typing goes; fields use a subtle hairline focus instead of an outline ring. */
+.omg-input:focus, .omg-input:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
+.omg-select:focus:not(:focus-visible) { outline: none; }
 
 .omg-menu {
   list-style: none; margin: 0; padding: var(--space-1); border-radius: var(--radius-lg);

@@ -143,7 +143,7 @@ class OmgTab extends OmgElement {
   static styles = [
     css(`
       :host { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; }
-      :host(:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+      :host(:focus-visible) { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
     `),
   ];
   static template = `<slot></slot>`;
