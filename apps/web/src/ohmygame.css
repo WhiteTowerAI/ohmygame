@@ -6966,6 +6966,14 @@ button {
   display: grid;
   grid-template-columns: 5ch 5ch 3ch minmax(0, 1fr);
 }
+.turn-change-line-added {
+  background: color-mix(in srgb, var(--diff-added) 10%, transparent);
+  color: var(--color-text);
+}
+.turn-change-line-removed {
+  background: color-mix(in srgb, var(--diff-removed) 10%, transparent);
+  color: var(--color-text);
+}
 .turn-change-line-number {
   padding-right: 1ch;
   color: var(--color-text-tertiary);
@@ -6975,6 +6983,12 @@ button {
 .turn-change-line-sign {
   text-align: center;
   user-select: none;
+}
+.turn-change-line-added .turn-change-line-sign {
+  color: var(--diff-added);
+}
+.turn-change-line-removed .turn-change-line-sign {
+  color: var(--diff-removed);
 }
 .turn-change-line-text {
   white-space: pre-wrap;
